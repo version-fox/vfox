@@ -116,7 +116,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -235,7 +235,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -266,8 +266,8 @@ func installAll(autoConfirm bool) error {
 	var (
 		count         = len(plugins) + len(sdks)
 		index         = 0
-		errorStr      string
-		stdout        = os.Stdout
+		errs          []error
+		stdout       = os.Stdout
 		stderr        = os.Stderr
 		pluginsResult = make(map[string]bool)
 		sdksResult    = make(map[string]bool)
@@ -287,9 +287,9 @@ func installAll(autoConfirm bool) error {
 		pluginsResult[plugin] = false
 		if err := manager.Add(plugin, "", ""); err != nil {
 			if errors.Is(err, internal.ErrManifestNotFound) {
-				errorStr = fmt.Sprintf("%s\n[%s] not found in remote registry, please check the name", errorStr, plugin)
+				errs = append(errs, fmt.Errorf("[%s] not found in remote registry, please check the name", plugin))
 			} else {
-				errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+				errs = append(errs, fmt.Errorf("failed to add plugin %s: %w", plugin, err))
 			}
 			continue
 		}
@@ -302,12 +302,12 @@ func installAll(autoConfirm bool) error {
 		sdksResult[sdkVersion] = false
 		lookupSdk, err := manager.LookupSdk(sdkName)
 		if err != nil {
-			errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+			errs = append(errs, fmt.Errorf("failed to install %s: %w", sdkVersion, err))
 			continue
 		}
 		err = lookupSdk.Install(sdk.Version(version))
 		if err != nil {
-			errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+			errs = append(errs, fmt.Errorf("failed to install %s: %w", sdkVersion, err))
 			continue
 		}
 		sdksResult[sdkVersion] = true
@@ -322,10 +322,8 @@ func installAll(autoConfirm bool) error {
 	printPlugin(plugins, pluginsResult)
 	printSdk(sdks, sdksResult)
 
-	if len(errorStr) > 0 {
-		fmt.Println(errorStr)
-	}
-	return nil
+	// Returned errors are printed to standard error and end vfox with status 1.
+	return errors.Join(errs...)
 }
 
 func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]string, err error) {
