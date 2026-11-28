@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -32,6 +33,7 @@ import (
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -45,6 +47,10 @@ var removeAll = os.RemoveAll
 // to fail while a scope link is being retargeted.
 var createDirSymlink = env.CreateDirSymlink
 
+// replacePayloadSymlink replaces a symlink inside the moved payload. Tests
+// replace it to simulate a failure while rewriting payload symlinks.
+var replacePayloadSymlink = replaceSymlink
+
 // linkChange is a directory symlink retargeted during a migration, remembered
 // so it can be pointed back at its old target when a later step fails.
 type linkChange struct {
@@ -52,13 +58,24 @@ type linkChange struct {
 	target string
 }
 
-// MigrateSdkPath moves every entry of the current install root to dest and
-// records dest as storage.sdkPath in the user config. Plugins, config.yaml, and
-// the sdks link directory stay where they are. A nested cache/<sdk> tree left
-// by the v1.0.2–v1.0.7 layout moves with the other children, which is where
-// sdk.NewSdk still looks for it. Directory links that point into the old root
-// are pointed at dest. On failure before the config is saved, moved entries and
-// retargeted links are put back and the config is left unchanged.
+// payloadLinkChange is an absolute symlink or junction inside the moved payload
+// rewritten from the old root to the new root, remembered for rollback.
+type payloadLinkChange struct {
+	relPath   string
+	oldTarget string
+	isDirLink bool
+}
+
+// MigrateSdkPath moves every vfox-managed entry of the current install root to
+// dest and records dest as storage.sdkPath in the user config. Plugins,
+// config.yaml, and the sdks link directory stay where they are. A nested
+// cache/<sdk> tree left by the v1.0.2–v1.0.7 layout moves when every entry in
+// it looks like a vfox SDK directory. Absolute symlinks inside the moved
+// payload that point into the old root, as well as global, invoking-project,
+// and session directory links pointing into the old root, are retargeted to
+// dest. Links in other projects are not touched. On failure before the config
+// is saved, rewritten links and moved entries are put back and the config is
+// left unchanged.
 func (m *Manager) MigrateSdkPath(dest string) error {
 	meta := m.RuntimeEnvContext.PathMeta
 	source, err := absolutePath(meta.Shared.Installs)
@@ -69,48 +86,85 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err != nil {
 		return err
 	}
-	if shared, err := installRootIsShared(meta); err != nil {
+	if external, err := usesExternalVfoxHomeRoot(meta); err != nil {
 		return err
-	} else if shared {
-		return fmt.Errorf("the install root %s belongs to the shared VFOX_HOME %s; "+
-			"moving it would remove the SDKs of every other user of that home, "+
-			"so move it by hand and update storage.sdkPath in %s",
-			source, meta.Shared.Root, meta.Shared.Config)
+	} else if external {
+		return fmt.Errorf("refusing to migrate %s: VFOX_HOME (%s) is not your user home (%s) and %s does not set storage.sdkPath; "+
+			"vfox migrate only updates %s, so move the install root manually and update storage.sdkPath in %s",
+			source, meta.Shared.Root, meta.User.Home, meta.User.Config, meta.User.Config, meta.Shared.Config)
 	}
 
-	// Refuse before creating dest, so a destination inside the install root does
-	// not become a new child of the tree that is supposed to stay put.
-	if info, err := os.Stat(dest); err == nil && !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", dest)
-	} else if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if sameFile(source, dest) {
-		return fmt.Errorf("%s is already the install root", dest)
-	}
-	if pathInside(source, dest) {
-		return fmt.Errorf("%s is inside the install root %s", dest, source)
-	}
-	if pathInside(dest, source) {
-		return fmt.Errorf("install root %s is inside %s", source, dest)
-	}
-
-	if err := os.MkdirAll(dest, pathmeta.ReadWriteAuth); err != nil {
-		return err
-	}
-	if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
+	// Run every validation check before creating dest or modifying anything on disk.
+	destExists := false
+	if info, err := os.Stat(dest); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a directory", dest)
+		}
+		destExists = true
+	} else if !os.IsNotExist(err) {
 		return err
 	}
 
-	names, err := installRootEntries(source)
+	resolvedSource, _, err := resolvePath(source)
 	if err != nil {
 		return err
 	}
-	for _, name := range names {
-		target := filepath.Join(dest, name)
-		if _, err := os.Lstat(target); err == nil {
-			return fmt.Errorf("%s already exists", target)
-		} else if !os.IsNotExist(err) {
+	resolvedDest, destAncestor, err := resolvePath(dest)
+	if err != nil {
+		return err
+	}
+	if sameFile(resolvedSource, resolvedDest) {
+		return fmt.Errorf("%s is already the install root", dest)
+	}
+	if pathInside(resolvedSource, resolvedDest) {
+		return fmt.Errorf("%s is inside the install root %s", dest, source)
+	}
+	if pathInside(resolvedDest, resolvedSource) {
+		return fmt.Errorf("install root %s is inside %s", source, dest)
+	}
+
+	names, sdkDirs, err := managedInstallRootEntries(source)
+	if err != nil {
+		return err
+	}
+	if destExists {
+		for _, name := range names {
+			target := filepath.Join(dest, name)
+			if _, err := os.Lstat(target); err == nil {
+				return fmt.Errorf("%s already exists", target)
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
+			return err
+		}
+	} else if destAncestor != "" {
+		if err := (&config.Storage{SdkPath: destAncestor}).Validate(); err != nil {
+			return err
+		}
+	}
+
+	locks, err := acquireMigrateInstallLocks(sdkDirs)
+	if err != nil {
+		return err
+	}
+	defer func() { closeInstallLocks(locks) }()
+
+	// Windows refuses to rename or delete a directory while any open handle
+	// exists inside it, including our own lock handle. After verifying no lock
+	// is held, release ours right before moving; any concurrent installer's
+	// open handle will still block the directory move on Windows.
+	if runtime.GOOS == "windows" {
+		closeInstallLocks(locks)
+		locks = nil
+	}
+
+	if !destExists {
+		if err := os.MkdirAll(dest, pathmeta.ReadWriteAuth); err != nil {
+			return err
+		}
+		if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
 			return err
 		}
 	}
@@ -118,25 +172,35 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	var moved []string
 	for _, name := range names {
 		if err := moveEntry(filepath.Join(source, name), filepath.Join(dest, name)); err != nil {
-			return undoMigration(nil, moved, source, dest, err)
+			return undoMigration(nil, nil, moved, source, dest, err)
 		}
 		moved = append(moved, name)
 	}
 
-	changes, err := retargetInstallLinks(meta, source, dest)
+	oldRoots := uniquePaths(source, resolvedSource)
+	var payloadChanges []payloadLinkChange
+	for _, name := range moved {
+		got, err := rewritePayloadLinks(dest, name, oldRoots, dest)
+		payloadChanges = append(payloadChanges, got...)
+		if err != nil {
+			return undoMigration(nil, payloadChanges, moved, source, dest, err)
+		}
+	}
+
+	changes, err := retargetInstallLinks(meta, oldRoots, dest)
 	if err != nil {
-		return undoMigration(changes, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, err)
 	}
 
 	file, err := config.LoadFile(meta.User.Config)
 	if err != nil {
-		return undoMigration(changes, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, err)
 	}
 	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, err)
 	}
 	if err := file.Save(); err != nil {
-		return undoMigration(changes, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, err)
 	}
 
 	// The files, links, and config are the source of truth. A registry that
@@ -147,13 +211,31 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	return nil
 }
 
-// installRootIsShared reports whether the install root is shared with other
-// users: VFOX_HOME names a root other than this user's vfox home, and this
-// user's own config does not choose the install root. The migration only
-// writes this user's config, so other users would keep resolving the old root
-// after its entries are gone.
-func installRootIsShared(meta *pathmeta.PathMeta) (bool, error) {
-	if meta.Shared.Root == "" || sameFile(meta.Shared.Root, meta.User.Home) {
+// usesExternalVfoxHomeRoot reports whether VFOX_HOME points to a directory
+// other than this user's own vfox home and this user's config.yaml does not
+// declare storage.sdkPath. Because migrate only updates meta.User.Config,
+// moving that install root would leave meta.Shared.Config out of sync.
+func usesExternalVfoxHomeRoot(meta *pathmeta.PathMeta) (bool, error) {
+	if meta.Shared.Root == "" {
+		return false, nil
+	}
+	sharedAbs, err := absolutePath(meta.Shared.Root)
+	if err != nil {
+		return false, err
+	}
+	userAbs, err := absolutePath(meta.User.Home)
+	if err != nil {
+		return false, err
+	}
+	sharedResolved, _, err := resolvePath(sharedAbs)
+	if err != nil {
+		return false, err
+	}
+	userResolved, _, err := resolvePath(userAbs)
+	if err != nil {
+		return false, err
+	}
+	if sameFile(sharedResolved, userResolved) {
 		return false, nil
 	}
 	if !util.FileExists(meta.User.Config) {
@@ -174,8 +256,50 @@ func absolutePath(path string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
+// resolvePath resolves symlinks in path or, when path does not exist yet, in
+// its nearest existing ancestor, returning the resolved path and that ancestor.
+func resolvePath(path string) (resolved string, existingAncestor string, err error) {
+	cur := filepath.Clean(path)
+	var tail []string
+	for {
+		if r, evalErr := filepath.EvalSymlinks(cur); evalErr == nil {
+			r = filepath.Clean(r)
+			if len(tail) == 0 {
+				return r, r, nil
+			}
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, r)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), r, nil
+		} else if !errors.Is(evalErr, fs.ErrNotExist) {
+			return "", "", evalErr
+		}
+		if info, lerr := os.Lstat(cur); lerr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || env.IsDirSymlink(cur) {
+				return "", "", fmt.Errorf("%s is a broken symlink", cur)
+			}
+			return "", "", fmt.Errorf("%s cannot be resolved", cur)
+		} else if !errors.Is(lerr, fs.ErrNotExist) {
+			return "", "", lerr
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(path), "", nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 func sameFile(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
+	a = filepath.Clean(a)
+	b = filepath.Clean(b)
+	if a == b {
+		return true
+	}
+	if volumeFoldsCase(a) && strings.EqualFold(a, b) {
 		return true
 	}
 	ai, err1 := os.Stat(a)
@@ -262,26 +386,199 @@ func flipASCIICase(s string) string {
 	return s
 }
 
-// installRootEntries lists the names in source. A missing root has nothing to
-// move; the caller still records dest so later installs use it.
-func installRootEntries(source string) ([]string, error) {
+// managedInstallRootEntries lists the vfox-managed top-level entries in source
+// and the SDK directories inside them (including the v1.0.2–v1.0.7 legacy
+// cache/<sdk> layout). A missing root has nothing to move; the caller still
+// records dest so later installs use it. If source contains any entry that does
+// not look like a vfox SDK install, it returns an error listing every unknown
+// entry and ignores nothing silently.
+func managedInstallRootEntries(source string) (names []string, sdkDirs []string, err error) {
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	names := make([]string, len(entries))
-	for i, entry := range entries {
-		names[i] = entry.Name()
+	var unknown []string
+	for _, entry := range entries {
+		name := entry.Name()
+		full := filepath.Join(source, name)
+		managed, err := isManagedSdkDir(full)
+		if err != nil {
+			return nil, nil, err
+		}
+		if managed {
+			names = append(names, name)
+			sdkDirs = append(sdkDirs, full)
+			continue
+		}
+		if name == "cache" {
+			nestedDirs, nestedUnknown, isLegacy, err := inspectLegacyCacheDir(full)
+			if err != nil {
+				return nil, nil, err
+			}
+			if isLegacy {
+				names = append(names, name)
+				sdkDirs = append(sdkDirs, nestedDirs...)
+				continue
+			}
+			if len(nestedUnknown) > 0 {
+				unknown = append(unknown, nestedUnknown...)
+				continue
+			}
+		}
+		unknown = append(unknown, name)
+	}
+	if len(unknown) > 0 {
+		sort.Strings(unknown)
+		return nil, nil, fmt.Errorf("refusing to migrate %s: found entries not managed by vfox: %s", source, strings.Join(unknown, ", "))
 	}
 	sort.Strings(names)
-	return names, nil
+	sort.Strings(sdkDirs)
+	return names, sdkDirs, nil
 }
 
-func undoMigration(changes []linkChange, moved []string, source, dest string, cause error) error {
+// isManagedSdkDir reports whether dir is a real directory that looks like a
+// vfox SDK directory: it holds at least one v-* version directory, vfox install
+// lock file, install/copy marker, or receipt.
+func isManagedSdkDir(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || env.IsDirSymlink(dir) {
+		return false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && strings.HasPrefix(name, "v-") && len(name) > len("v-") {
+			return true, nil
+		}
+		if isVfoxSdkMetaFile(name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func isVfoxSdkMetaFile(name string) bool {
+	if name == ".install.lock" || name == ".vfox-receipt.json" {
+		return true
+	}
+	if !strings.HasPrefix(name, ".v-") {
+		return false
+	}
+	for _, suffix := range []string{".lock", ".installing", ".copy"} {
+		if strings.HasSuffix(name, suffix) && len(name) > len(".v-")+len(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// inspectLegacyCacheDir checks whether dir is a non-empty v1.0.2–v1.0.7
+// cache/<sdk> directory whose children are all vfox-managed SDK directories.
+func inspectLegacyCacheDir(dir string) (sdkDirs []string, unknown []string, ok bool, err error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || env.IsDirSymlink(dir) {
+		return nil, nil, false, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if len(entries) == 0 {
+		return nil, nil, false, nil
+	}
+	for _, entry := range entries {
+		childName := entry.Name()
+		childPath := filepath.Join(dir, childName)
+		managed, err := isManagedSdkDir(childPath)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if managed {
+			sdkDirs = append(sdkDirs, childPath)
+		} else {
+			unknown = append(unknown, filepath.Join("cache", childName))
+		}
+	}
+	if len(unknown) > 0 {
+		return nil, unknown, false, nil
+	}
+	return sdkDirs, nil, true, nil
+}
+
+// acquireMigrateInstallLocks takes a non-blocking exclusive lock on every
+// existing install lock (.install.lock and .v-*.lock) in sdkDirs. If any lock
+// cannot be taken, already-acquired locks are released before returning.
+func acquireMigrateInstallLocks(sdkDirs []string) ([]*os.File, error) {
+	var lockPaths []string
+	for _, dir := range sdkDirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !isInstallLockFile(name) {
+				continue
+			}
+			full := filepath.Join(dir, name)
+			info, err := os.Lstat(full)
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				continue
+			}
+			lockPaths = append(lockPaths, full)
+		}
+	}
+	sort.Strings(lockPaths)
+
+	locks := make([]*os.File, 0, len(lockPaths))
+	for _, lockPath := range lockPaths {
+		file, err := sdk.AcquireInstallLock(lockPath)
+		if err != nil {
+			closeInstallLocks(locks)
+			if sdk.IsInstallLockHeld(err) {
+				return nil, fmt.Errorf("cannot migrate while an installation is in progress (%s is locked): %w", lockPath, err)
+			}
+			return nil, fmt.Errorf("cannot acquire install lock %s: %w", lockPath, err)
+		}
+		locks = append(locks, file)
+	}
+	return locks, nil
+}
+
+func isInstallLockFile(name string) bool {
+	if name == ".install.lock" {
+		return true
+	}
+	return strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".lock") && len(name) > len(".v-.lock")
+}
+
+func closeInstallLocks(locks []*os.File) {
+	for i := len(locks) - 1; i >= 0; i-- {
+		// Nothing is written to lock files; closing only releases the advisory lock.
+		_ = locks[i].Close()
+	}
+}
+
+func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []string, source, dest string, cause error) error {
 	var errs []error
+	if err := restorePayloadLinks(dest, payloadChanges); err != nil {
+		errs = append(errs, err)
+	}
 	if err := rollbackMoves(moved, source, dest); err != nil {
 		errs = append(errs, err)
 	}
@@ -316,6 +613,24 @@ func restoreLinks(changes []linkChange) error {
 	return errors.Join(errs...)
 }
 
+func restorePayloadLinks(dest string, changes []payloadLinkChange) error {
+	var errs []error
+	for i := len(changes) - 1; i >= 0; i-- {
+		change := changes[i]
+		link := filepath.Join(dest, change.relPath)
+		err := withWritableDir(filepath.Dir(link), func() error {
+			if change.isDirLink {
+				return createDirSymlink(change.oldTarget, link)
+			}
+			return replacePayloadSymlink(change.oldTarget, link)
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("restore %s -> %s: %w", link, change.oldTarget, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // moveEntry renames src to dst. A cross-device rename is copied instead, and a
 // symlink or junction is recreated with the same target: a version added with
 // vfox link must stay a link to that external path, not become a copy of it.
@@ -328,17 +643,56 @@ func moveEntry(src, dst string) error {
 		return err
 	}
 	if err := copyEntry(src, dst); err != nil {
-		if rmErr := removeAll(dst); rmErr != nil {
+		if rmErr := removeEntryTree(dst); rmErr != nil {
 			return fmt.Errorf("copy %s to %s: %w; partial copy remains at %s: %w", src, dst, err, dst, rmErr)
 		}
 		return err
 	}
-	if err := removeAll(src); err != nil {
+	if err := removeEntryTree(src); err != nil {
 		// dst is a complete copy. removeAll may already have deleted source
 		// files, so removing dst would drop the only remaining copy.
 		return fmt.Errorf("copied %s to %s but could not remove the source: %w", src, dst, err)
 	}
 	return nil
+}
+
+// removeEntryTree removes path with removeAll. When removal fails on Unix with
+// a permission error because subdirectories lack owner write access (such as
+// 0555 directories), it grants owner write access to those subdirectories and
+// retries once.
+func removeEntryTree(path string) error {
+	err := removeAll(path)
+	if err == nil || runtime.GOOS == "windows" || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if !makeReadOnlyDirsWritable(path) {
+		return err
+	}
+	return removeAll(path)
+}
+
+func makeReadOnlyDirsWritable(root string) bool {
+	changed := false
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 || !d.IsDir() {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		perm := info.Mode().Perm()
+		if perm&0700 != 0700 {
+			if os.Chmod(p, perm|0700) == nil {
+				changed = true
+			}
+		}
+		return nil
+	})
+	return changed
 }
 
 // isCrossDeviceRenameError matches the failures util treats as a cross-device rename.
@@ -357,7 +711,10 @@ func isCrossDeviceRenameError(err error) bool {
 }
 
 // copyEntry copies src to dst without following links. Lstat, not Stat: Stat
-// would copy the directory a link points at and drop the link.
+// would copy the directory a link points at and drop the link. Directories are
+// created with owner write access so children can be copied into read-only
+// directories, then explicitly chmod'd to the exact source permission bits once
+// their children are done so the process umask does not narrow the mode.
 func copyEntry(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -376,7 +733,8 @@ func copyEntry(src, dst string) error {
 		return env.CreateDirSymlink(target, dst)
 	}
 	if info.IsDir() {
-		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+		perm := info.Mode().Perm()
+		if err := os.Mkdir(dst, perm|0700); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(src)
@@ -388,7 +746,7 @@ func copyEntry(src, dst string) error {
 				return err
 			}
 		}
-		return nil
+		return os.Chmod(dst, perm)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("cannot copy %s", src)
@@ -396,27 +754,145 @@ func copyEntry(src, dst string) error {
 	if err := util.CopyFile(src, dst); err != nil {
 		return err
 	}
-	return util.ChangeModeIfNot(dst, info.Mode())
+	return os.Chmod(dst, info.Mode().Perm())
 }
 
-// retargetInstallLinks points directory symlinks at dest when they point into
-// oldRoot: one level of the global and project link directories, and two levels
-// of the user temp directory (a session directory, then its links).
-func retargetInstallLinks(meta *pathmeta.PathMeta, oldRoot, newRoot string) ([]linkChange, error) {
-	var changes []linkChange
-	for _, dir := range []string{meta.Working.GlobalSdkDir, meta.Working.ProjectSdkDir} {
-		got, err := retargetLinks(dir, oldRoot, newRoot, 1)
+// rewritePayloadLinks walks root/rel without following links and rewrites any
+// absolute symlink or junction whose target points inside oldRoots to point to
+// the matching path under newRoot. Each change is returned for rollback.
+func rewritePayloadLinks(root, rel string, oldRoots []string, newRoot string) ([]payloadLinkChange, error) {
+	full := filepath.Join(root, rel)
+	info, err := os.Lstat(full)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(full)
+		if err != nil {
+			return nil, err
+		}
+		newTarget, ok := rewriteAbsLinkTarget(target, oldRoots, newRoot)
+		if !ok {
+			return nil, nil
+		}
+		err = withWritableDir(filepath.Dir(full), func() error {
+			return replacePayloadSymlink(newTarget, full)
+		})
+		if err != nil {
+			if _, statErr := os.Lstat(full); errors.Is(statErr, fs.ErrNotExist) {
+				return []payloadLinkChange{{relPath: rel, oldTarget: target}}, err
+			}
+			return nil, err
+		}
+		return []payloadLinkChange{{relPath: rel, oldTarget: target}}, nil
+	}
+	// A Windows junction has no ModeSymlink; handle it before descending into IsDir.
+	if target, err := env.ReadDirSymlink(full); err == nil {
+		newTarget, ok := rewriteAbsLinkTarget(target, oldRoots, newRoot)
+		if !ok {
+			return nil, nil
+		}
+		err = withWritableDir(filepath.Dir(full), func() error {
+			return createDirSymlink(newTarget, full)
+		})
+		if err != nil {
+			if _, statErr := os.Lstat(full); errors.Is(statErr, fs.ErrNotExist) {
+				return []payloadLinkChange{{relPath: rel, oldTarget: target, isDirLink: true}}, err
+			}
+			return nil, err
+		}
+		return []payloadLinkChange{{relPath: rel, oldTarget: target, isDirLink: true}}, nil
+	}
+	if !info.IsDir() {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(full)
+	if err != nil {
+		return nil, err
+	}
+	var changes []payloadLinkChange
+	for _, entry := range entries {
+		got, err := rewritePayloadLinks(root, filepath.Join(rel, entry.Name()), oldRoots, newRoot)
 		changes = append(changes, got...)
 		if err != nil {
 			return changes, err
 		}
 	}
-	got, err := retargetLinks(meta.User.Temp, oldRoot, newRoot, 2)
+	return changes, nil
+}
+
+func replaceSymlink(target, link string) error {
+	if runtime.GOOS == "windows" {
+		if _, err := os.Lstat(link); err == nil {
+			if err := os.Remove(link); err != nil {
+				return err
+			}
+		}
+		return os.Symlink(target, link)
+	}
+	dir := filepath.Dir(link)
+	for i := 0; i < 100; i++ {
+		tmp := filepath.Join(dir, fmt.Sprintf(".vfox-link-%d-%d", os.Getpid(), i))
+		err := os.Symlink(target, tmp)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, link); err != nil {
+			_ = os.Remove(tmp) // Best-effort cleanup of temp symlink.
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("replace symlink %s: could not allocate temporary link name", link)
+}
+
+// withWritableDir ensures dir is writable by its owner for the duration of fn
+// on Unix, restoring the original permissions afterwards.
+func withWritableDir(dir string, fn func() error) error {
+	if runtime.GOOS == "windows" {
+		return fn()
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	perm := info.Mode().Perm()
+	if perm&0200 != 0 {
+		return fn()
+	}
+	if err := os.Chmod(dir, perm|0200); err != nil {
+		return err
+	}
+	fnErr := fn()
+	chmodErr := os.Chmod(dir, perm)
+	if fnErr != nil {
+		return errors.Join(fnErr, chmodErr)
+	}
+	return chmodErr
+}
+
+// retargetInstallLinks points directory symlinks at newRoot when they point
+// into oldRoots: one level of the global and invoking-project link directories,
+// and two levels of the user temp directory (a session directory, then its
+// links). Links in other projects are not scanned or modified.
+func retargetInstallLinks(meta *pathmeta.PathMeta, oldRoots []string, newRoot string) ([]linkChange, error) {
+	var changes []linkChange
+	for _, dir := range []string{meta.Working.GlobalSdkDir, meta.Working.ProjectSdkDir} {
+		got, err := retargetLinks(dir, oldRoots, newRoot, 1)
+		changes = append(changes, got...)
+		if err != nil {
+			return changes, err
+		}
+	}
+	got, err := retargetLinks(meta.User.Temp, oldRoots, newRoot, 2)
 	changes = append(changes, got...)
 	return changes, err
 }
 
-func retargetLinks(dir, oldRoot, newRoot string, levels int) ([]linkChange, error) {
+func retargetLinks(dir string, oldRoots []string, newRoot string, levels int) ([]linkChange, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -433,7 +909,7 @@ func retargetLinks(dir, oldRoot, newRoot string, levels int) ([]linkChange, erro
 				return changes, lerr
 			}
 			if info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !env.IsDirSymlink(path) {
-				nested, err := retargetLinks(path, oldRoot, newRoot, levels-1)
+				nested, err := retargetLinks(path, oldRoots, newRoot, levels-1)
 				changes = append(changes, nested...)
 				if err != nil {
 					return changes, err
@@ -441,7 +917,7 @@ func retargetLinks(dir, oldRoot, newRoot string, levels int) ([]linkChange, erro
 			}
 			continue
 		}
-		change, ok, err := retargetOne(path, oldRoot, newRoot)
+		change, ok, err := retargetOne(path, oldRoots, newRoot)
 		if ok {
 			changes = append(changes, change)
 		}
@@ -452,7 +928,7 @@ func retargetLinks(dir, oldRoot, newRoot string, levels int) ([]linkChange, erro
 	return changes, nil
 }
 
-func retargetOne(path, oldRoot, newRoot string) (linkChange, bool, error) {
+func retargetOne(path string, oldRoots []string, newRoot string) (linkChange, bool, error) {
 	if !env.IsDirSymlink(path) {
 		return linkChange{}, false, nil
 	}
@@ -461,13 +937,9 @@ func retargetOne(path, oldRoot, newRoot string) (linkChange, bool, error) {
 		return linkChange{}, false, err
 	}
 	abs := cleanLinkTarget(path, target)
-	rel, err := filepath.Rel(oldRoot, abs)
-	if err != nil || !filepath.IsLocal(rel) {
+	newTarget, ok := rewriteTargetRoot(abs, oldRoots, newRoot)
+	if !ok {
 		return linkChange{}, false, nil
-	}
-	newTarget := newRoot
-	if rel != "." {
-		newTarget = filepath.Join(newRoot, rel)
 	}
 	if err := createDirSymlink(newTarget, path); err != nil {
 		// CreateDirSymlink removes the old link before creating the new one.
@@ -488,4 +960,59 @@ func cleanLinkTarget(link, target string) string {
 		target = filepath.Join(filepath.Dir(link), target)
 	}
 	return filepath.Clean(target)
+}
+
+func uniquePaths(paths ...string) []string {
+	var out []string
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		p = filepath.Clean(p)
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// rewriteAbsLinkTarget rewrites target from any root in oldRoots to newRoot
+// when target is an absolute path inside (or equal to) that root. Relative
+// targets and targets outside oldRoots are left unchanged.
+func rewriteAbsLinkTarget(target string, oldRoots []string, newRoot string) (string, bool) {
+	raw := strings.TrimPrefix(target, `\\?\`)
+	raw = strings.TrimPrefix(raw, `\??\`)
+	if !filepath.IsAbs(raw) {
+		return "", false
+	}
+	return rewriteTargetRoot(filepath.Clean(raw), oldRoots, newRoot)
+}
+
+func rewriteTargetRoot(absTarget string, oldRoots []string, newRoot string) (string, bool) {
+	absTarget = filepath.Clean(absTarget)
+	for _, oldRoot := range oldRoots {
+		if rewritten, ok := swapPathRoot(absTarget, oldRoot, newRoot); ok {
+			return rewritten, true
+		}
+	}
+	return "", false
+}
+
+func swapPathRoot(path, oldRoot, newRoot string) (string, bool) {
+	oldRoot = filepath.Clean(oldRoot)
+	fold := volumeFoldsCase(oldRoot)
+	if path == oldRoot || (fold && strings.EqualFold(path, oldRoot)) {
+		return newRoot, true
+	}
+	prefix := oldRoot
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	if len(path) > len(prefix) {
+		head := path[:len(prefix)]
+		if head == prefix || (fold && strings.EqualFold(head, prefix)) {
+			return filepath.Join(newRoot, path[len(prefix):]), true
+		}
+	}
+	return "", false
 }

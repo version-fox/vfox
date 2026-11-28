@@ -19,6 +19,7 @@ package commands
 import (
 	"context"
 
+	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
@@ -41,5 +42,10 @@ func migrateCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	return manager.MigrateSdkPath(cmd.Args().First())
+	if err := manager.MigrateSdkPath(cmd.Args().First()); err != nil {
+		return err
+	}
+	pterm.Println("Migrated SDK install root and updated storage.sdkPath.")
+	pterm.Println("Retargeted global, current project, and session links. In other projects, rerun `vfox use` to relink.")
+	return nil
 }

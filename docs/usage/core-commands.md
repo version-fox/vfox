@@ -404,11 +404,13 @@ vfox migrate <path>
 
 `path`: Directory that becomes the install root. `vfox` creates it when it does not exist.
 
-The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves the entries in that directory. Plugins, `config.yaml`, and the `sdks` link directory stay where they are. A directory link that points into the old root is pointed at the new location. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
+The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves only SDK directories managed by `vfox` (directories containing `v-*` version directories or `vfox` install metadata/lock files) and refuses if the root contains any other files or directories. It also refuses while an SDK installation lock is held. Plugins, `config.yaml`, and the `sdks` link directory stay where they are.
+
+`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under `$VFOX_HOME/tmp`, as well as absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted and no redirect is left at the old root; in other projects, rerun `vfox use` to relink. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
 
 `vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
 
-When `VFOX_HOME` points at a root shared with other users and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your config and the other users would lose their SDKs. Move that root by hand and set `storage.sdkPath` in the shared `config.yaml`.
+When `VFOX_HOME` is set to a directory other than your own user vfox home (`~/.vfox` or `~/.version-fox`) and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your user `config.yaml` and not `$VFOX_HOME/config.yaml`. Move that install root by hand and set `storage.sdkPath` in `$VFOX_HOME/config.yaml` instead.
 
 ## Upgrade
 

@@ -197,7 +197,13 @@ func TestMigrateRetargetsScopeLinks(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Dir(project), 0755))
 	linkDirectory(t, runtime, project)
 
-	f.run(t, "migrate", filepath.Join(f.root, "scope-store")).mustSucceed(t, "migrate")
+	otherProject := filepath.Join(f.root, "other-project", ".vfox", "sdks", "alpha")
+	must(t, os.MkdirAll(filepath.Dir(otherProject), 0755))
+	linkDirectory(t, runtime, otherProject)
+	otherBefore := linkTarget(t, otherProject)
+
+	res := f.run(t, "migrate", filepath.Join(f.root, "scope-store")).mustSucceed(t, "migrate")
+	mustContain(t, "migrate output", res.output(), "global", "current project", "session", "other projects", "vfox use")
 
 	if got := linkTarget(t, inside); !sameLinkTarget(got, moved) {
 		t.Fatalf("session link -> %q, want %q", got, moved)
@@ -207,6 +213,12 @@ func TestMigrateRetargetsScopeLinks(t *testing.T) {
 	}
 	if got := linkTarget(t, project); !sameLinkTarget(got, moved) {
 		t.Fatalf("project link -> %q, want %q", got, moved)
+	}
+	if got := linkTarget(t, otherProject); got != otherBefore {
+		t.Fatalf("other project link -> %q, want it left untouched as %q", got, otherBefore)
+	}
+	if env.IsDirSymlink(filepath.Join(f.shared, "cache")) {
+		t.Fatal("old install root must not be replaced by a redirect symlink")
 	}
 }
 
@@ -313,5 +325,19 @@ func TestMigrateSucceedsWhenRegistryRewriteFails(t *testing.T) {
 	}
 	if rec.calls != 1 {
 		t.Fatalf("registry rewrite calls = %d, want 1", rec.calls)
+	}
+}
+
+func TestMigrateRejectsUnknownEntriesCLI(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.shared, "cache", "notes.txt"), []byte("keep"), 0644))
+	dest := filepath.Join(f.root, "never-created")
+
+	res := f.run(t, "migrate", dest).mustFail(t, "unknown entry in install root")
+	mustContain(t, "unknown entry refusal", res.output(), "notes.txt")
+	if exists(dest) {
+		t.Fatal("destination directory was created despite refusal")
 	}
 }

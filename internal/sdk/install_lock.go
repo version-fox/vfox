@@ -26,6 +26,18 @@ import (
 	"time"
 )
 
+// AcquireInstallLock takes a non-blocking exclusive lock on path.
+// Closing the returned file releases the lock.
+func AcquireInstallLock(path string) (*os.File, error) {
+	return acquireInstallLock(path)
+}
+
+// IsInstallLockHeld reports whether an error from AcquireInstallLock means
+// another descriptor or handle currently holds the lock.
+func IsInstallLockHeld(err error) bool {
+	return installLockHeld(err)
+}
+
 // acquireInstallLock serializes attempts across SDK instances and processes.
 // The file is kept after Close: unlinking it could let another process lock a
 // different inode. Closing the descriptor (including process exit) releases it.
