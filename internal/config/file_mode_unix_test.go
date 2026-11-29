@@ -42,10 +42,20 @@ func TestSaveRestoresConfigAfterInPlaceWriteFails(t *testing.T) {
 		if err := f.Set("path.mode", "aggressive"); err != nil {
 			t.Fatal(err)
 		}
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+		// Only the soft limit is lowered, and it is put back right after
+		// Save: the test binary writes files of its own when it exits, such
+		// as coverage data under go test -coverprofile.
+		var old syscall.Rlimit
+		if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &old); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: old.Max}); err != nil {
 			t.Fatal(err)
 		}
 		err = f.Save()
+		if rerr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &old); rerr != nil {
+			t.Fatal(rerr)
+		}
 		if !errors.Is(err, syscall.EFBIG) {
 			t.Fatalf("Save error = %v, want EFBIG", err)
 		}
