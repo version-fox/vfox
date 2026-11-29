@@ -321,9 +321,38 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **用法**
 
 ```shell
-vfox current [<sdk-name>]
+vfox current [options] [<sdk-name>]
 vfox c
 ```
+
+**选项**
+
+- `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
+
+SDK 的当前版本是项目、会话和全局配置中最先要求的版本（项目优先），前提是该版本已安装。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效，与 `vfox env` 一致。只有名称完全一致的版本才算已安装：只安装了 `1.0.0` 时，`"1"` 不算已安装。
+
+要求的版本没有安装时，`vfox current` 会显示该版本及其作用域：
+
+```shell
+$ vfox current
+ninja -> N/A (1.11.1 in project scope, not installed)
+$ vfox current ninja
+no current version of ninja (1.11.1 in project scope, not installed)
+```
+
+使用 `--json` 时，会列出每个已添加的 SDK，没有可报告的内容时为 `null`：
+
+```json
+{
+  "sdks": [
+    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "installed": false, "active": "1.12.1"}
+  ]
+}
+```
+
+`required` 是最先要求的版本，`scope` 是它所在的作用域（`project`、`session` 或 `global`）。`installed` 表示 `required` 是否已安装，`active` 是 `vfox env` 放到 `PATH` 中的版本，即所要求的版本中第一个已安装的版本。没有添加任何 SDK 时，输出为 `{"sdks": []}`。
+
+指定的 SDK 没有当前版本时，退出状态为 `1`，无论是否使用 `--json`。列出所有 SDK 时退出状态为 `0`。
 
 ## Env
 

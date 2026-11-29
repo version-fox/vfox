@@ -320,9 +320,38 @@ View the current version of the SDK.
 **Usage**
 
 ```shell
-vfox current [<sdk-name>]
+vfox current [options] [<sdk-name>]
 vfox c
 ```
+
+**Options**
+
+- `--json`: Output the versions as JSON, for editors and other tools.
+
+The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is.
+
+When the version asked for is not installed, `vfox current` shows it with its scope:
+
+```shell
+$ vfox current
+ninja -> N/A (1.11.1 in project scope, not installed)
+$ vfox current ninja
+no current version of ninja (1.11.1 in project scope, not installed)
+```
+
+With `--json`, every added SDK is listed, with `null` where there is nothing to report:
+
+```json
+{
+  "sdks": [
+    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "installed": false, "active": "1.12.1"}
+  ]
+}
+```
+
+`required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
+
+The exit status is `1` when the named SDK has no current version, with or without `--json`. Listing every SDK exits with `0`.
 
 ## Env
 

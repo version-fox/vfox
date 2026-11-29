@@ -23,6 +23,8 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/sdk"
 )
 
 var Current = &cli.Command{
@@ -30,8 +32,48 @@ var Current = &cli.Command{
 	Aliases:   []string{"c"},
 	Usage:     "Show current version of the target SDK",
 	UsageText: "Show current version of all SDK's if no parameters are passed",
-	Action:    currentCmd,
-	Category:  CategorySDK,
+	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:  "json",
+			Usage: "Output the versions as JSON",
+		},
+	},
+	Action:   currentCmd,
+	Category: CategorySDK,
+}
+
+// currentVersion is what `vfox current` reports for an SDK: the version the
+// version files ask for first (the selection rule of Sdk.Current) and whether
+// it is installed, next to the version `vfox env` exports.
+type currentVersion struct {
+	SDK       string  `json:"sdk"`
+	Required  *string `json:"required"`
+	Scope     *string `json:"scope"`
+	Installed bool    `json:"installed"`
+	Active    *string `json:"active"`
+}
+
+// currentVersionOf reads the versions the way env does (loadToolChain), so
+// legacy version files count, and checks them with CheckRuntimeExist: a
+// version that only a prefix match would find is not installed, as for env.
+func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
+	name := s.Metadata().Name
+	current := currentVersion{SDK: name}
+	if version, scope, ok := chain.GetToolVersion(name); ok {
+		scopeName := scope.String()
+		current.Required, current.Scope = &version, &scopeName
+		current.Installed = s.CheckRuntimeExist(sdk.Version(version))
+	}
+	if _, _, version, ok := resolveInstalledToolConfig(chain, s, name); ok {
+		active := string(version)
+		current.Active = &active
+	}
+	return current
+}
+
+// notInstalled is the reason a configured version is not current.
+func (c currentVersion) notInstalled() string {
+	return fmt.Sprintf("%s in %s scope, not installed", *c.Required, *c.Scope)
 }
 
 func currentCmd(ctx context.Context, cmd *cli.Command) error {
@@ -40,33 +82,59 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	if err != nil {
+		return err
+	}
 	sdkName := cmd.Args().First()
 	if sdkName == "" {
 		allSdk, err := manager.LoadAllSdk()
 		if err != nil {
 			return err
 		}
-
+		versions := make([]currentVersion, 0, len(allSdk))
 		for _, s := range allSdk {
-			name := s.Metadata().Name
-			current := s.Current()
-			if current == "" {
-				pterm.Printf("%s -> N/A \n", name)
-			} else {
-				pterm.Printf("%s -> %s\n", name, pterm.LightGreen(string(current)))
+			versions = append(versions, currentVersionOf(chain, s))
+		}
+		if cmd.Bool("json") {
+			return writeJSON(cmd, struct {
+				SDKs []currentVersion `json:"sdks"`
+			}{SDKs: versions})
+		}
+		for _, current := range versions {
+			switch {
+			case current.Installed:
+				pterm.Printf("%s -> %s\n", current.SDK, pterm.LightGreen(*current.Required))
+			case current.Required != nil:
+				pterm.Printf("%s -> N/A (%s)\n", current.SDK, current.notInstalled())
+			default:
+				pterm.Printf("%s -> N/A \n", current.SDK)
 			}
 		}
-
 		return nil
 	}
 	source, err := manager.LookupSdk(sdkName)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}
-	current := source.Current()
-	if current == "" {
+	current := currentVersionOf(chain, source)
+	if cmd.Bool("json") {
+		if err := writeJSON(cmd, struct {
+			SDKs []currentVersion `json:"sdks"`
+		}{SDKs: []currentVersion{current}}); err != nil {
+			return err
+		}
+		if !current.Installed {
+			return cli.Exit("", 1)
+		}
+		return nil
+	}
+	if !current.Installed {
+		if current.Required != nil {
+			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled())
+		}
 		return fmt.Errorf("no current version of %s", sdkName)
 	}
-	pterm.Println("->", pterm.LightGreen(string(current)))
+	pterm.Println("->", pterm.LightGreen(*current.Required))
 	return nil
 }
