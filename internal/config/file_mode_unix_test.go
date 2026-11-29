@@ -19,11 +19,74 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
+
+func TestSaveRestoresConfigAfterInPlaceWriteFails(t *testing.T) {
+	const original = "# keep me\npath:\n  mode: legacy\n"
+	const childEnv = "VFOX_TEST_FSIZE_CHILD"
+	const limit = 32 // One byte more than the original config.
+
+	if dir := os.Getenv(childEnv); dir != "" {
+		f, err := LoadFile(filepath.Join(dir, "config.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Set("path.mode", "aggressive"); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: limit, Max: limit}); err != nil {
+			t.Fatal(err)
+		}
+		err = f.Save()
+		if !errors.Is(err, syscall.EFBIG) {
+			t.Fatalf("Save error = %v, want EFBIG", err)
+		}
+		fmt.Printf("Save failed: %v\n", err)
+		return
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can create files in a read-only directory")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Error(err)
+		}
+	})
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSaveRestoresConfigAfterInPlaceWriteFails$")
+	cmd.Env = append(os.Environ(), childEnv+"="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("child test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(strings.ToLower(string(out)), "file too large") {
+		t.Fatalf("child did not report the file size error:\n%s", out)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != original {
+		t.Errorf("config after failed save = %q, want %q", got, original)
+	}
+}
 
 // A config file vfox creates is as private as the umask makes the 0666 it is
 // created with: under umask 077 the new file is 0600, as it was when the file
