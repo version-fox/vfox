@@ -18,6 +18,7 @@ package commands
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -411,4 +412,38 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		assertOrder("preview", preview, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
 		assertOrder("summary", summary, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
 	})
+}
+
+func TestPrintSdkDeterministicOrder(t *testing.T) {
+	sdks := map[string]string{
+		"zeta":    "6.0.0",
+		"delta":   "4.0.0",
+		"beta":    "2.0.0",
+		"epsilon": "5.0.0",
+		"alpha":   "1.0.0",
+		"gamma":   "3.0.0",
+	}
+	want := "SDK:\n  alpha@1.0.0\n  beta@2.0.0\n  delta@4.0.0\n  epsilon@5.0.0\n  gamma@3.0.0\n  zeta@6.0.0\n"
+
+	capture := func() string {
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		must(t, err)
+		os.Stdout = w
+		defer func() { os.Stdout = origStdout }()
+
+		printSdk(sdks, nil)
+		must(t, w.Close())
+		out, err := io.ReadAll(r)
+		must(t, err)
+		must(t, r.Close())
+		return strings.ReplaceAll(string(out), "\r\n", "\n")
+	}
+
+	for i := range 20 {
+		got := capture()
+		if got != want {
+			t.Fatalf("call %d output mismatch:\ngot:\n%s\nwant:\n%s", i, got, want)
+		}
+	}
 }
