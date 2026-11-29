@@ -262,7 +262,7 @@ func resolvePath(path string) (resolved string, existingAncestor string, err err
 	cur := filepath.Clean(path)
 	var tail []string
 	for {
-		if r, evalErr := filepath.EvalSymlinks(cur); evalErr == nil {
+		if r, evalErr := env.EvalDirLinks(cur); evalErr == nil {
 			r = filepath.Clean(r)
 			if len(tail) == 0 {
 				return r, r, nil
