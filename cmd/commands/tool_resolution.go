@@ -27,7 +27,8 @@ import (
 // loadToolChain loads the version files of the scopes, lowest priority first,
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
-// worked out, so `vfox env`, `vfox activate` and `vfox doctor` all use it.
+// worked out, so `vfox env`, `vfox activate`, `vfox doctor` and `vfox current`
+// all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)

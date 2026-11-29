@@ -175,3 +175,43 @@ func mustJSONString(t *testing.T, s string) string {
 	must(t, err)
 	return string(data)
 }
+
+// Version files that cannot be read configure nothing, as before: the listing
+// still shows every SDK and exits with 0.
+func TestCurrentTreatsUnreadableVersionFilesAsNoConfiguration(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha =\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "alpha -> N/A", "plain -> N/A")
+	mustNotContain(t, "current", out, "not installed")
+	out = f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha")
+	mustNotContain(t, "current alpha", out, "not installed", ".vfox.toml")
+
+	entries, code := currentJSON(t, f)
+	if code != 0 {
+		t.Errorf("current --json exited with %d, want 0", code)
+	}
+	mustReport(t, "current --json", entries["alpha"], currentVersion{SDK: "alpha"})
+	if _, code = currentJSON(t, f, "alpha"); code != 1 {
+		t.Errorf("current alpha --json exited with %d, want 1", code)
+	}
+}
+
+// An empty version configures nothing: it is not named as a version that is not
+// installed.
+func TestCurrentTreatsAnEmptyVersionAsNotConfigured(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"\"\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "alpha -> N/A")
+	mustNotContain(t, "current", out, "not installed")
+	out = f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha")
+	mustNotContain(t, "current alpha", out, "not installed")
+
+	entries, _ := currentJSON(t, f, "alpha")
+	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{SDK: "alpha"})
+}

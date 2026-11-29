@@ -328,7 +328,12 @@ vfox c
 
 - `--json`: Output the versions as JSON, for editors and other tools.
 
-The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is.
+The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is. An empty version, and version files that cannot be read, configure nothing.
+
+Earlier versions of `vfox current` did not read legacy version files, which changes two cases:
+
+- A legacy file that asks for an installed version now makes that version current, where `vfox current` used to show the global version.
+- A legacy file that asks for a version that is not installed now gives `N/A` with that version, where `vfox current` used to show the global version.
 
 When the version asked for is not installed, `vfox current` shows it with its scope:
 
@@ -351,7 +356,7 @@ With `--json`, every added SDK is listed, with `null` where there is nothing to 
 
 `required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
 
-The exit status is `1` when the named SDK has no current version, with or without `--json`. Listing every SDK exits with `0`.
+The exit status is `1` when the named SDK has no current version, with or without `--json`. Listing every SDK exits with `0`, also when version files cannot be read.
 
 ## Env
 

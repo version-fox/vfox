@@ -25,6 +25,7 @@ import (
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 var Current = &cli.Command{
@@ -59,7 +60,7 @@ type currentVersion struct {
 func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
 	name := s.Metadata().Name
 	current := currentVersion{SDK: name}
-	if version, scope, ok := chain.GetToolVersion(name); ok {
+	if version, scope, ok := chain.GetToolVersion(name); ok && version != "" {
 		scopeName := scope.String()
 		current.Required, current.Scope = &version, &scopeName
 		current.Installed = s.CheckRuntimeExist(sdk.Version(version))
@@ -84,7 +85,9 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	defer manager.Close()
 	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
-		return err
+		// as Sdk.Current did: version files that cannot be read configure nothing
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		chain = env.NewVfoxTomlChain()
 	}
 	sdkName := cmd.Args().First()
 	if sdkName == "" {
