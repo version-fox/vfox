@@ -119,6 +119,15 @@ func waitForInstallLock(path string, waiting func()) (*os.File, error) {
 // in place after the installation.
 const sdkInstallLockName = ".install.lock"
 
+// SdkRootLockName is the lock file in the installation root itself (what
+// storage.sdkPath says, the directory the SDK directories live in) that an
+// installation, an uninstallation and a migration of that root all take. An
+// installation holds it only while it claims its version, and an uninstallation
+// only while it removes one; a migration holds it for its whole move and the
+// config commit, so an operation that starts while the root is being migrated
+// is refused instead of changing a root that is moving.
+const SdkRootLockName = ".root.lock"
+
 // postInstallLocksEnv lists the version locks of the installations whose
 // PostInstall is running, in this process and in the vfox that started it, as a
 // JSON array. An install that would wait for one of them runs inside that
@@ -132,6 +141,13 @@ const postInstallLocksEnv = "__VFOX_POST_INSTALL_LOCKS"
 // versionLockPath is the lock held while version is being installed.
 func (b *impl) versionLockPath(version Version) string {
 	return filepath.Join(b.InstallPath, ".v-"+string(version)+".lock")
+}
+
+// rootLockPath is the lock of the installation root itself. The root is what
+// storage.sdkPath says, which the legacy cache/<sdk> layout also installs
+// under, so it comes from the path metadata rather than from InstallPath.
+func (b *impl) rootLockPath() string {
+	return filepath.Join(b.envContext.PathMeta.Shared.Installs, SdkRootLockName)
 }
 
 // withPostInstallLock runs postInstall with lockPath added to postInstallLocksEnv,

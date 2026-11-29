@@ -28,6 +28,34 @@ import (
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
+// An installation takes the lock of the installation root while it claims its
+// version, and an uninstallation while it removes one, so one that starts
+// while the root is being migrated is refused instead of writing under a root
+// that is moving.
+func TestInstallAndUninstallRefuseWhileTheRootLockIsHeld(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0")
+
+	held, err := acquireInstallLock(s.rootLockPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	if err := s.Install("2.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Install(2.0) while the root lock is held = %v, want the installation-root refusal", err)
+	}
+	if exists(s.packagePath("2.0")) {
+		t.Error("2.0 was installed while the root lock was held")
+	}
+	if err := s.Uninstall("1.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Uninstall(1.0) while the root lock is held = %v, want the installation-root refusal", err)
+	}
+	if !s.CheckRuntimeExist("1.0") {
+		t.Error("1.0 was removed while the root lock was held")
+	}
+}
+
 // In a VFOX_HOME shared by a group, the lock files another member created may not
 // be writable. They are still opened for reading and locked, as flock and
 // LockFileEx allow, so every version of the SDK can still be installed.

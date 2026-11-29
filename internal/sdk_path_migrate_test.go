@@ -769,6 +769,88 @@ func TestMigrateRefusesWhenInstallLockIsHeld(t *testing.T) {
 	_ = after.Close()
 }
 
+// Regression test for the follow-up review: migrate takes the lock of the
+// installation root, and holds it for the whole move and the config commit, on
+// Windows too, because the lock file sits in the root itself and not inside
+// any entry that moves. An installation or an uninstallation claims that lock
+// to change the root, so one that starts during the move is refused instead of
+// writing under a root that is moving; and a migration whose root lock is
+// already held refuses before it creates or moves anything.
+func TestMigrateHoldsTheRootLockForTheWholeMoveAndTheConfigCommit(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+	rootLockPath := filepath.Join(installs, sdk.SdkRootLockName)
+
+	held, err := sdk.AcquireInstallLock(rootLockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	silenceInstallRootRewrite(t)
+	dest := filepath.Join(root, "moved")
+	m := migrateManager(t, installs)
+	if err := m.MigrateSdkPath(dest); err == nil || !strings.Contains(err.Error(), "cannot migrate while the installation root") {
+		t.Fatalf("MigrateSdkPath with the root lock held = %v, want the root-lock refusal", err)
+	}
+	if _, statErr := os.Lstat(dest); !os.IsNotExist(statErr) {
+		t.Fatalf("dest created despite the held root lock: %v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(installs, "alpha", "v-1.0.0")); statErr != nil {
+		t.Fatalf("source moved despite the held root lock: %v", statErr)
+	}
+
+	// Release the lock and watch the migration hold it again, through the move
+	// (renameEntry) and past the config commit (the registry rewrite runs
+	// after the config is saved).
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+	heldDuringMove := false
+	heldAtTheEnd := false
+	prevRename := renameEntry
+	renameEntry = func(src, dst string) error {
+		if filepath.Base(src) == "alpha" {
+			if f, lerr := sdk.AcquireInstallLock(rootLockPath); lerr == nil {
+				_ = f.Close()
+				t.Errorf("the root lock was not held during the move")
+			} else if sdk.IsInstallLockHeld(lerr) {
+				heldDuringMove = true
+			}
+		}
+		return os.Rename(src, dst)
+	}
+	prevRewrite := env.RewriteInstallRootInRegistry
+	env.RewriteInstallRootInRegistry = func(string, string) error {
+		if f, lerr := sdk.AcquireInstallLock(rootLockPath); lerr == nil {
+			_ = f.Close()
+			t.Errorf("the root lock was not held when the config was committed")
+		} else if sdk.IsInstallLockHeld(lerr) {
+			heldAtTheEnd = true
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		renameEntry = prevRename
+		env.RewriteInstallRootInRegistry = prevRewrite
+	})
+
+	if err := m.MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath after releasing the root lock: %v", err)
+	}
+	if !heldDuringMove {
+		t.Fatal("expected the root lock to be held while moving")
+	}
+	if !heldAtTheEnd {
+		t.Fatal("expected the root lock to be held through the config commit")
+	}
+	// The lock of the old root is free again once the migration has returned.
+	after, err := sdk.AcquireInstallLock(rootLockPath)
+	if err != nil {
+		t.Fatalf("the root lock was still held after the migration: %v", err)
+	}
+	_ = after.Close()
+}
+
 // Regression test for review item 6: copyEntry creates directories with owner
 // write access, copies children, then explicitly chmods to the exact source
 // mode so read-only directories copy cleanly and umask does not narrow modes.

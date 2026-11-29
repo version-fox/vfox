@@ -406,7 +406,7 @@ vfox migrate <path>
 
 The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves only SDK directories managed by `vfox` (directories containing `v-*` version directories or `vfox` install metadata/lock files) and refuses if the root contains any other files or directories. It also refuses while an SDK installation lock is held. Plugins, `config.yaml`, and the `sdks` link directory stay where they are.
 
-`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under `$VFOX_HOME/tmp`, as well as absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted and no redirect is left at the old root; in other projects, rerun `vfox use` to relink. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
+`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under the tmp directory in your vfox home (for example `~/.vfox/tmp`), as well as absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted and no redirect is left at the old root; in other projects, rerun `vfox use` to relink. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
 
 `vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
 

@@ -966,3 +966,46 @@ func assertOnlyEntry(t *testing.T, dir, name string) {
 		t.Errorf("%s holds %v, want only %s", dir, names, name)
 	}
 }
+
+// A symlinked config file keeps receiving changes: the save replaces the file
+// the link points at, not the link, which os.WriteFile did by following it.
+func TestSaveWritesThroughASymlinkedConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real-config.yaml")
+	if err := os.WriteFile(target, []byte("# the managed one\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.Symlink(target, path); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("cannot make a file symlink here: %v", err)
+		}
+		t.Fatal(err)
+	}
+
+	setKey(t, path, "path.mode", "baseline")
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the symlink was replaced by a regular file (mode %v)", info.Mode())
+	}
+	saved := readConfigFile(t, target)
+	if !strings.Contains(saved, "mode: baseline") || !strings.Contains(saved, "# the managed one") {
+		t.Fatalf("the file behind the link:\n%s", saved)
+	}
+	if got := readConfigFile(t, path); got != saved {
+		t.Fatalf("through the link = %q, through the file = %q", got, saved)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Errorf("mode of the file behind the link = %o, want the 0600 it had", info.Mode().Perm())
+		}
+	}
+}

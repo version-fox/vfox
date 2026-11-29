@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
@@ -55,6 +57,10 @@ func (p *installTestPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error {
 func newInstallTestSDK(root string, post func(*plugin.PostInstallHookCtx) error) *impl {
 	return &impl{
 		Name: "test-sdk", InstallPath: root,
+		envContext: &env.RuntimeEnvContext{
+			// The root whose lock an install and a migration take.
+			PathMeta: &pathmeta.PathMeta{Shared: pathmeta.SharedPaths{Installs: filepath.Dir(root)}},
+		},
 		plugin: &plugin.Wrapper{
 			Metadata: &plugin.Metadata{Name: "test-sdk"},
 			Plugin:   &installTestPlugin{postInstall: post},

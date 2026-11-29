@@ -570,14 +570,30 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			}
 			continue
 		}
-		lock, err = acquireInstallLock(b.versionLockPath(key))
+		// The claim also takes the lock of the installation root, which a
+		// migration of the root holds for its whole move: an installation that
+		// starts during a migration is refused here, rather than claiming a
+		// name and writing under a root that is being moved.
+		rootLock, err := acquireInstallLock(b.rootLockPath())
 		if err != nil {
-			return "", fmt.Errorf("cannot install %s: %w", label, err)
+			return "", fmt.Errorf("cannot install %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, err)
+		}
+		lock, err = acquireInstallLock(b.versionLockPath(key))
+		// The version lock is what the installation holds from the claim on,
+		// so the root lock can go: a migration that starts now finds the
+		// version lock, as one that starts later during the download does.
+		rootErr := rootLock.Close()
+		if err != nil {
+			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), rootErr)
+		}
+		if rootErr != nil {
+			return "", fmt.Errorf("close installation root lock: %w", rootErr)
 		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
-		// Uninstall takes neither lock, so a version PreInstall was told is installed
-		// can be gone by now. The plugin may have answered with no more than its name,
-		// so it is asked again rather than installing that answer.
+		// Uninstall takes no SDK or version lock, only the root lock, so a
+		// version PreInstall was told is installed can be gone by now. The
+		// plugin may have answered with no more than its name, so it is asked
+		// again rather than installing that answer.
 		if _, given := installedSdks[string(key)]; listed && given && !keyExists {
 			logger.Debugf("%s was uninstalled during the install of %s; asking again\n", label, requestLabel)
 			if err := lock.Close(); err != nil {
@@ -1048,6 +1064,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 		files := b.leftovers(version)
 		if linksLeft || len(files) > 0 {
+			// The removal takes the lock of the installation root, so it does
+			// not race with a migration that moves the root.
+			rootLock, lockErr := acquireInstallLock(b.rootLockPath())
+			if lockErr != nil {
+				return fmt.Errorf("cannot uninstall %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, lockErr)
+			}
 			if linksLeft {
 				err = b.removeLinksTo(version)
 			}
@@ -1055,6 +1077,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 			if err == nil {
 				pterm.Printf("Removed what was left of %s.\n", label)
 			}
+			err = errors.Join(err, rootLock.Close())
 			return err
 		}
 		logger.Debugf("SDK %s not installed\n", label)
@@ -1140,6 +1163,15 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 		hookRan = ", but its PreUninstall hook has already run"
 	}
+
+	// The removal takes the lock of the installation root, so it does not race
+	// with a migration that moves the root. It is held from the rename on, so
+	// the PreUninstall hook above runs without it.
+	rootLock, err := acquireInstallLock(b.rootLockPath())
+	if err != nil {
+		return undo(fmt.Errorf("cannot uninstall %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, err))
+	}
+	defer func() { err = errors.Join(err, rootLock.Close()) }()
 
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)

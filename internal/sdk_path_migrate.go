@@ -145,6 +145,21 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		}
 	}
 
+	// The lock of the installation root is held from here for the whole move
+	// and the config commit. An installation or an uninstallation takes the
+	// same lock to claim or remove anything in the root, so one that starts
+	// while the root is being moved is refused instead of writing under the
+	// old root, and a second migration of the root cannot start either.
+	rootLock, err := sdk.AcquireInstallLock(filepath.Join(source, sdk.SdkRootLockName))
+	if err != nil {
+		if sdk.IsInstallLockHeld(err) {
+			return fmt.Errorf("cannot migrate while the installation root %s is locked, another installation, uninstall or migration may be running: %w", source, err)
+		}
+		return fmt.Errorf("cannot acquire the lock of the installation root %s: %w", source, err)
+	}
+	// Nothing is written to the lock file; closing only releases the advisory lock.
+	defer func() { _ = rootLock.Close() }()
+
 	locks, err := acquireMigrateInstallLocks(sdkDirs)
 	if err != nil {
 		return err
@@ -154,7 +169,9 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	// Windows refuses to rename or delete a directory while any open handle
 	// exists inside it, including our own lock handle. After verifying no lock
 	// is held, release ours right before moving; any concurrent installer's
-	// open handle will still block the directory move on Windows.
+	// open handle will still block the directory move on Windows. The root
+	// lock above stays held: it is a file in the root itself, not inside any
+	// of the entries that move.
 	if runtime.GOOS == "windows" {
 		closeInstallLocks(locks)
 		locks = nil
@@ -403,6 +420,10 @@ func managedInstallRootEntries(source string) (names []string, sdkDirs []string,
 	var unknown []string
 	for _, entry := range entries {
 		name := entry.Name()
+		if name == sdk.SdkRootLockName {
+			// The lock of the installation root is vfox's own, and stays.
+			continue
+		}
 		full := filepath.Join(source, name)
 		managed, err := isManagedSdkDir(full)
 		if err != nil {
