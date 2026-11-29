@@ -25,6 +25,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -40,6 +41,10 @@ var Doctor = &cli.Command{
 		&cli.BoolFlag{
 			Name:  "adopt",
 			Usage: "Record the current state of versions installed before receipts existed, as the state to compare against later",
+		},
+		&cli.StringSliceFlag{
+			Name:  "ignore",
+			Usage: "Ignore a finding in this run only, as diagnostics.ignore would: <finding-id>[:<sdk>[@<version>]], repeatable",
 		},
 	},
 	Action:   doctorCmd,
@@ -68,6 +73,14 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	ignoredBy := "diagnostics.ignore"
+	if extra := cmd.StringSlice("ignore"); len(extra) > 0 {
+		// Same syntax and matching as diagnostics.ignore, but for this run only, so that a
+		// program without an activated shell can leave out path.not-activated without
+		// silencing it in the user's own terminals.
+		sdk.ApplyIgnore(findings, (&config.Diagnostics{Ignore: extra}).Ignores)
+		ignoredBy = "diagnostics.ignore or --ignore"
+	}
 	if cmd.Bool("json") {
 		if err := writeJSON(cmd, struct {
 			OK       bool          `json:"ok"`
@@ -75,7 +88,7 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		}{OK: !hasErrors(findings), Findings: nonNil(findings)}); err != nil {
 			return err
 		}
-	} else if err := renderFindings(cmd.Writer, findings); err != nil {
+	} else if err := renderFindingsIgnoredBy(cmd.Writer, findings, ignoredBy); err != nil {
 		return err
 	}
 	if hasErrors(findings) {
@@ -110,6 +123,11 @@ func hasErrors(findings []sdk.Finding) bool {
 
 // renderFindings writes the findings for a person to read.
 func renderFindings(w io.Writer, findings []sdk.Finding) error {
+	return renderFindingsIgnoredBy(w, findings, "diagnostics.ignore")
+}
+
+// renderFindingsIgnoredBy is renderFindings, naming what silenced the ignored findings.
+func renderFindingsIgnoredBy(w io.Writer, findings []sdk.Finding, ignoredBy string) error {
 	var errs, warns, infos, ignored int
 	for _, f := range findings {
 		switch {
@@ -134,7 +152,7 @@ func renderFindings(w io.Writer, findings []sdk.Finding) error {
 		}
 	}
 	if ignored > 0 {
-		if _, err := fmt.Fprintf(w, "%s ignored by diagnostics.ignore.\n", plural(ignored, "finding")); err != nil {
+		if _, err := fmt.Fprintf(w, "%s ignored by %s.\n", plural(ignored, "finding"), ignoredBy); err != nil {
 			return err
 		}
 	}

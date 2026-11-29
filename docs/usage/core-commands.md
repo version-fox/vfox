@@ -289,6 +289,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 - `--json`: Output the findings as JSON.
 - `--adopt`: Write a receipt for versions installed before `vfox` kept them, taking their current state as the one to compare against later.
+- `--ignore <finding>`: Ignore a finding in this run only. It takes the syntax of [`diagnostics.ignore`](../guides/configuration.md#diagnostics-settings), `<finding-id>[:<sdk>[@<version>]]`, and can be repeated. An ignored finding is still listed, marked as ignored, but does not count toward `ok` or the exit status. A program that runs `vfox doctor` without a shell of its own, such as an editor extension or a CI step, can pass `--ignore path.not-activated` so that the result describes `vfox` and the SDKs only, without silencing the check in your terminals.
 
 `vfox` writes a small receipt (`.vfox-receipt.json`) into the directory of every version it installs or links. It records where the version came from and, if the plugin implements [`Fingerprint`](../plugins/create/howto.md#fingerprint), the facts that identify it.
 

@@ -290,6 +290,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 - `--json`: 以 JSON 输出检查结果。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
+- `--ignore <finding>`: 只在这一次运行中忽略某个检查结果。写法与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 相同，即 `<finding-id>[:<sdk>[@<version>]]`，可以重复使用。被忽略的结果仍会列出并标记为已忽略，但不计入 `ok` 和退出码。没有自己的 shell 的程序（例如编辑器扩展或 CI 步骤）运行 `vfox doctor` 时，可以传入 `--ignore path.not-activated`，让结果只反映 `vfox` 和 SDK 本身的状态，而不会在你的终端里把这项检查也静音。
 
 `vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
 

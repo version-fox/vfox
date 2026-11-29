@@ -199,6 +199,43 @@ func TestDoctorHonorsTheIgnoreList(t *testing.T) {
 	}
 }
 
+// A program that runs doctor without a shell of its own (an editor extension, a CI
+// step) leaves out the shell check for one run, without editing config.yaml (#848).
+func TestDoctorIgnoreFlagLeavesOutAFindingForOneRun(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.env["__VFOX_SHELL"] = "-"
+
+	report := parseDoctor(t, f.run(t, "doctor", "--json", "--ignore", "path.not-activated").mustSucceed(t, "doctor --json --ignore path.not-activated"))
+	if !report.OK || len(report.Findings) != 1 || report.Findings[0].ID != "path.not-activated" || !report.Findings[0].Ignored {
+		t.Errorf("report = %+v, want ok with path.not-activated kept and marked ignored", report)
+	}
+
+	out := f.run(t, "doctor", "--ignore", "path.not-activated").mustSucceed(t, "doctor --ignore path.not-activated").stdout
+	mustContain(t, "doctor", out, "No problems found.", "1 finding ignored by diagnostics.ignore or --ignore.", "(ignored)")
+
+	// The flag lasts for that run only.
+	if runtime.GOOS != "windows" {
+		f.run(t, "doctor").mustFail(t, "doctor without --ignore")
+	}
+}
+
+func TestDoctorIgnoreFlagTakesTheSyntaxOfTheIgnoreList(t *testing.T) {
+	f := newCLIFixture(t, false)
+	external := f.external(t, "alphatool")
+	f.run(t, "link", "alpha@sys", external).mustSucceed(t, "link")
+	must(t, os.RemoveAll(external))
+
+	// Scoped to another SDK, or to another version, it does not match.
+	f.run(t, "doctor", "--ignore", "sdk.link-dangling:beta").mustFail(t, "doctor --ignore for another SDK")
+	f.run(t, "doctor", "--ignore", "sdk.link-dangling:alpha@1.0.0").mustFail(t, "doctor --ignore for another version")
+
+	// Repeatable, and scoped to the SDK and version it matches.
+	report := parseDoctor(t, f.run(t, "doctor", "--json", "--ignore", "sdk.no-receipt", "--ignore", "sdk.link-dangling:alpha@sys").mustSucceed(t, "doctor --json --ignore sdk.link-dangling:alpha@sys"))
+	if !report.OK || len(report.Findings) != 1 || !report.Findings[0].Ignored {
+		t.Errorf("report = %+v, want the one finding kept and marked", report)
+	}
+}
+
 func TestDoctorHonorsTheIgnoreListForNotices(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool") // no receipt: an info finding
