@@ -380,8 +380,9 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 func (b *impl) install(version, name Version, opts InstallOptions) (installed Version, installErr error) {
 	// The installation writes only under the installation root it resolved, so
 	// a root that a migration has moved away from is refused before anything
-	// is created, naming the root that replaced it. The claim below checks
-	// again, so a migration that finishes while this one runs is caught too.
+	// is created, naming the root the SDKs are in now. The claim in the loop
+	// below checks it again, before the directory of the SDK is created, so a
+	// migration that finishes while this one runs is caught too.
 	if err := b.checkInstallRoot(); err != nil {
 		return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
 	}
@@ -452,6 +453,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, including one that a PostInstall installs, install side by side.
 	var (
 		sdkLock     *os.File
+		rootLock    *os.File
 		installInfo *plugin.PreInstallHookResult
 		mainSdk     *plugin.PreInstallPackageItem
 		sdkVersion  Version
@@ -470,8 +472,25 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 		return nil
 	}
+	// releaseRootLock is releaseSDKLock for the lock of the installation root,
+	// which an iteration of the loop below holds from before it opens the lock
+	// of the SDK until its version lock is taken.
+	releaseRootLock := func() error {
+		if rootLock == nil {
+			return nil
+		}
+		err := rootLock.Close()
+		rootLock = nil
+		if err != nil {
+			return fmt.Errorf("close installation root lock: %w", err)
+		}
+		return nil
+	}
 	defer func() {
 		if err := releaseSDKLock(); err != nil {
+			installErr = errors.Join(installErr, err)
+		}
+		if err := releaseRootLock(); err != nil {
 			installErr = errors.Join(installErr, err)
 		}
 	}()
@@ -533,6 +552,19 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("%s resolves to %s, so a copy of it cannot be named %s: name the copy differently", b.Label(version), sdkVersion, name)
 		}
 
+		// The lock of the installation root is taken before the lock of the
+		// SDK, because opening the latter creates the directory of the SDK
+		// under the root: a migration that finished while PreInstall ran left
+		// its marker, which the claim reads, so the root is refused before
+		// the SDK directory and its lock are created under one that was moved
+		// away from, and a migration that is still running, holding the root
+		// lock exclusively for its whole move, refuses this install instead.
+		// The root lock is held until the version lock is taken below, so a
+		// migration cannot start and move the root in between either.
+		rootLock, err = b.claimRootLock()
+		if err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", label, err)
+		}
 		sdkLock, err = waitForInstallLock(filepath.Join(b.InstallPath, sdkInstallLockName), func() {
 			pterm.Printf("Waiting for another installation of %s to finish...\n", b.Name)
 		})
@@ -548,6 +580,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if now, nowInstalling := b.preInstallList(); !sameVersions(installedSdks, now) || !sameInstalling(installing, nowInstalling) {
 				logger.Debugf("Installed versions changed during PreInstall of %s; asking again\n", requestLabel)
 				if err := releaseSDKLock(); err != nil {
+					return "", err
+				}
+				if err := releaseRootLock(); err != nil {
 					return "", err
 				}
 				continue
@@ -572,31 +607,24 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err := releaseSDKLock(); err != nil {
 				return "", err
 			}
+			if err := releaseRootLock(); err != nil {
+				return "", err
+			}
 			if err := b.waitForInstallation(requestLabel, key); err != nil {
 				return "", err
 			}
 			continue
 		}
-		// The claim also takes the lock of the installation root, shared: a
-		// migration of the root holds it exclusively for its whole move, so
-		// an installation that starts during a migration is refused here,
-		// rather than claiming a name and writing under a root that is being
-		// moved. The marker such a move leaves in the root it moved is read
-		// under the lock, so a root resolved before the move is refused too.
-		rootLock, err := b.claimRootLock()
-		if err != nil {
-			return "", fmt.Errorf("cannot install %s: %w", label, err)
-		}
 		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock)
 		// The version lock is what the installation holds from the claim on,
 		// so the root lock can go: a migration that starts now finds the
 		// version lock, as one that starts later during the download does.
-		rootErr := rootLock.Close()
+		rootErr := releaseRootLock()
 		if err != nil {
 			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), rootErr)
 		}
 		if rootErr != nil {
-			return "", fmt.Errorf("close installation root lock: %w", rootErr)
+			return "", rootErr
 		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
 		// Uninstall takes no SDK or version lock, only the root lock, so a

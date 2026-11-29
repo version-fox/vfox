@@ -109,6 +109,52 @@ func TestTheRootLockKeepsOutOnlyAMigration(t *testing.T) {
 	}
 }
 
+// A migration that finishes while PreInstall runs is caught when the root is
+// claimed again: the claim is taken before the lock of the SDK is opened,
+// which is what creates the directory of the SDK and its `.install.lock`
+// under the root. Nothing but the lock of the root itself is left under the
+// root that was moved away from.
+func TestAnInstallCreatesNothingUnderARootMovedDuringPreInstall(t *testing.T) {
+	p := &testPlugin{}
+	s := newTestSDK(t, p)
+	root := s.envContext.PathMeta.Shared.Installs
+	newRoot := filepath.Join(filepath.Dir(root), "moved")
+	if err := os.MkdirAll(newRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		// The migration has finished and its marker names the new root, as
+		// one that ran while this install was between its checks does.
+		if err := os.WriteFile(filepath.Join(root, SdkRootMigratedName), []byte(newRoot+"\n"), 0666); err != nil {
+			return nil, err
+		}
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version}}, nil
+	}
+	err := s.Install("1.0")
+	if err == nil || !strings.Contains(err.Error(), newRoot) {
+		t.Fatalf("Install(1.0) with the root moved during PreInstall = %v; want the refusal naming %s", err, newRoot)
+	}
+	if exists(s.InstallPath) {
+		t.Errorf("the directory of the SDK was created under the old root at %s", s.InstallPath)
+	}
+	if exists(filepath.Join(s.InstallPath, sdkInstallLockName)) {
+		t.Errorf("the lock of the SDK was created under the old root at %s", filepath.Join(s.InstallPath, sdkInstallLockName))
+	}
+	// The old root holds only what vfox leaves in it: the lock of the root and
+	// the marker the migration wrote.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, []string{SdkRootLockName, SdkRootMigratedName}) {
+		t.Fatalf("the old root holds %v, want only %s and %s", names, SdkRootLockName, SdkRootMigratedName)
+	}
+}
+
 // In a VFOX_HOME shared by a group, the lock files another member created may not
 // be writable. They are still opened for reading and locked, as flock and
 // LockFileEx allow, so every version of the SDK can still be installed.

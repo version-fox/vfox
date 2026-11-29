@@ -407,7 +407,7 @@ vfox migrate <path>
 
 当前安装根目录在设置了 `storage.sdkPath` 时就是该路径，否则是 `$VFOX_HOME/cache`。`vfox migrate` 只搬移由 `vfox` 管理的 SDK 目录（包含 `v-*` 版本目录或 `vfox` 安装元数据/锁文件的目录），如果根目录中存在其他文件或目录则会拒绝执行；在有 SDK 安装锁被持有时也会拒绝执行。插件、`config.yaml` 和 `sdks` 链接目录留在原地。
 
-`vfox migrate` 只会改指全局作用域（`sdks`）、当前执行命令所在项目的 `.vfox/sdks` 以及你的 vfox 主目录下 tmp 目录（例如 `~/.vfox/tmp`）中会话目录里的目录链接，同时重写已搬移 SDK 内部指向旧根目录的绝对符号链接。其他项目中的链接不会被改指；请在其他项目中重新运行 `vfox use` 以重新链接。旧根目录会留下一个标记文件（`.vfox-migrated`），其中记录了新的安装根目录，因此仍解析旧根目录的 vfox 命令（即在迁移前读取过配置的那个）会拒绝在那里安装、卸载或链接，并说明是哪个根目录取代了它。用 [`vfox link`](#link) 登记的版本仍然是指向原来那个目录的链接。
+`vfox migrate` 只会改指全局作用域（`sdks`）、当前执行命令所在项目的 `.vfox/sdks` 以及你的 vfox 主目录下 tmp 目录（例如 `~/.vfox/tmp`）中会话目录里的目录链接，同时重写已搬移 SDK 内部指向旧根目录的绝对符号链接。其他项目中的链接不会被改指；请在其他项目中重新运行 `vfox use` 以重新链接。旧根目录会留下一个标记文件（`.vfox-migrated`），其中记录了它被搬移到的安装根目录。根目录可能被多次搬移，因此这些标记构成一条链，vfox 会沿着这条链找到链的末端。仍解析被搬移根目录的 vfox 命令（即在迁移前读取过配置的那个，或 `storage.sdkPath` 指向被搬移根目录的配置）会拒绝在那里安装、卸载或链接，并说明 `storage.sdkPath` 指向哪个根目录、必须改为指向链末端的最终根目录。用 [`vfox link`](#link) 登记的版本仍然是指向原来那个目录的链接。
 
 `vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
 

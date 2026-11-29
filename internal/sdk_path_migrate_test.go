@@ -1076,6 +1076,128 @@ func TestInstallAndLinkRefuseUnderARootThatWasMigrated(t *testing.T) {
 	}
 }
 
+// The markers the migrations leave behind form a chain when a root is moved
+// more than once: each names the root that replaced the one it is in, and
+// MigratedSdkRoot follows the chain to the final root, the first one with no
+// marker of its own. A chain that loops back on itself, which no migration
+// writes, is refused rather than followed forever.
+func TestMigratedSdkRootFollowsTheChainOfMarkers(t *testing.T) {
+	root := t.TempDir()
+	a := filepath.Join(root, "a")
+	b := filepath.Join(root, "b")
+	c := filepath.Join(root, "c")
+	for _, dir := range []string{a, b, c} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaveMarker := func(from, to string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(from, sdk.SdkRootMigratedName), []byte(to+"\n"), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if migrated, err := sdk.MigratedSdkRoot(a); err != nil || migrated != "" {
+		t.Fatalf("MigratedSdkRoot(%s) = %q, %v; want no marker", a, migrated, err)
+	}
+	// One migration: the marker names the root that replaced the first one.
+	leaveMarker(a, b)
+	if migrated, err := sdk.MigratedSdkRoot(a); err != nil || migrated != b {
+		t.Fatalf("MigratedSdkRoot(%s) = %q, %v; want %q", a, migrated, err, b)
+	}
+	// A second migration moves that root on: the chain is followed to the
+	// final root, not the root that replaced the first one directly.
+	leaveMarker(b, c)
+	if migrated, err := sdk.MigratedSdkRoot(a); err != nil || migrated != c {
+		t.Fatalf("MigratedSdkRoot(%s) = %q, %v; want the final root %q", a, migrated, err, c)
+	}
+	leaveMarker(c, a)
+	if _, err := sdk.MigratedSdkRoot(a); err == nil || !strings.Contains(err.Error(), "loop") {
+		t.Fatalf("MigratedSdkRoot(%s) around a loop = %v; want the loop refusal", a, err)
+	}
+}
+
+// Regression test for the follow-up review: a root can be moved on after it
+// replaced an older one, and the markers the migrations leave behind form a
+// chain. An installation that still resolves the first root is refused
+// naming the root at the end of the chain, the last root, not the one that
+// replaced it directly.
+func TestAnInstallOfATwiceMovedRootRefusesNamingTheLastRoot(t *testing.T) {
+	f := newManagerFixture(t)
+	installs := f.meta.Shared.Installs
+	// The fixture's VFOX_HOME is not the user's home, so the migration needs
+	// the user config to name the install root it moves.
+	if err := os.WriteFile(f.meta.User.Config, []byte("storage:\n  sdkPath: "+installs+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.install(t, "alpha", "1.0.0")
+	s := f.addSDK(t, "alpha")
+	silenceInstallRootRewrite(t)
+
+	second := filepath.Join(filepath.Dir(installs), "second")
+	third := filepath.Join(filepath.Dir(installs), "third")
+	if err := f.MigrateSdkPath(second); err != nil {
+		t.Fatal(err)
+	}
+	// A second migration moves the new root on; it is the root the config
+	// names now, so it is the one a migration may move.
+	if err := migrateManager(t, second).MigrateSdkPath(third); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(third, "alpha", "v-1.0.0")); err != nil {
+		t.Fatalf("the version did not reach %s: %v", third, err)
+	}
+
+	// The SDK was resolved before either migration, so it would write under
+	// the first root only; the refusal has to name the last one.
+	err := s.Install("2.0.0")
+	if err == nil || !strings.Contains(err.Error(), third) {
+		t.Fatalf("Install after two migrations = %v; want a refusal naming %s", err, third)
+	}
+	if strings.Contains(err.Error(), second) {
+		t.Errorf("the refusal names the intermediate root %s instead of the last one: %v", second, err)
+	}
+}
+
+// Regression test for the follow-up review: a config can still name a root
+// that a migration moved away from, as one a migration does not update does
+// (a user config of a VFOX_HOME shared by a group), so running vfox again
+// resolves the same moved root and does not help. The refusal names the root
+// storage.sdkPath points to and says storage.sdkPath has to name the root at
+// the end of the chain, the final root.
+func TestInstallRefusesWhenTheConfigNamesAMovedRoot(t *testing.T) {
+	f := newManagerFixture(t)
+	installs := f.meta.Shared.Installs
+	// The fixture's VFOX_HOME is not the user's home, so the migration needs
+	// the user config to name the install root it moves.
+	if err := os.WriteFile(f.meta.User.Config, []byte("storage:\n  sdkPath: "+installs+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	silenceInstallRootRewrite(t)
+	dest := filepath.Join(filepath.Dir(installs), "moved")
+	if err := f.MigrateSdkPath(dest); err != nil {
+		t.Fatal(err)
+	}
+	// The config still names the moved root, as one vfox does not update: a
+	// new run of vfox resolves it again.
+	if err := os.WriteFile(f.meta.User.Config, []byte("storage:\n  sdkPath: "+installs+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := f.addSDK(t, "alpha")
+	err := s.Install("2.0.0")
+	if err == nil {
+		t.Fatal("Install with the config naming a moved root = nil; want the refusal")
+	}
+	for _, want := range []string{installs, dest, "storage.sdkPath"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not name %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "run vfox again") {
+		t.Errorf("the refusal tells the user to run vfox again, which resolves the same moved root: %v", err)
+	}
+}
+
 // Regression test for review item 1, the uninstall half: an SDK resolved
 // before the migration refuses to remove from under the old root too. The
 // version here is laid out by hand, as whatever is still under the old root:

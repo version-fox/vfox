@@ -158,20 +158,44 @@ const SdkRootLockName = ".root.lock"
 // the old root.
 const SdkRootMigratedName = ".vfox-migrated"
 
-// MigratedSdkRoot returns the installation root that replaced installRoot, or
-// "" when installRoot carries no marker. A migration writes the marker while
-// it holds the root lock exclusively, so a caller holding that lock, even
-// shared, reads one that is complete.
+// MigratedSdkRoot returns the installation root that the markers of the
+// migrations of installRoot lead to, or "" when installRoot carries no
+// marker. A root can be moved more than once (A to B, B to C), so the marker
+// a migration leaves in the root it moved away from names the next root, not
+// the last one: the chain of markers is followed until a root with no marker
+// of its own, the final root the SDKs are in. A migration writes each marker
+// while it holds the root lock exclusively, so a caller holding that lock,
+// even shared, reads one that is complete. A chain that loops back on itself,
+// which no migration writes, is refused rather than followed forever.
 func MigratedSdkRoot(installRoot string) (string, error) {
-	marker := filepath.Join(installRoot, SdkRootMigratedName)
-	data, err := os.ReadFile(marker)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", nil
+	root := filepath.Clean(installRoot)
+	first := root
+	seen := map[string]bool{root: true}
+	for {
+		marker := filepath.Join(root, SdkRootMigratedName)
+		data, err := os.ReadFile(marker)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				if root == first {
+					// The root itself carries no marker: no migration moved it.
+					return "", nil
+				}
+				// The chain ends at the first root that was not moved on.
+				return root, nil
+			}
+			return "", fmt.Errorf("cannot read %s: %w", marker, err)
 		}
-		return "", fmt.Errorf("cannot read %s: %w", marker, err)
+		named := strings.TrimSpace(string(data))
+		if named == "" {
+			return "", fmt.Errorf("%s names no root", marker)
+		}
+		next := filepath.Clean(named)
+		if seen[next] {
+			return "", fmt.Errorf("the %s markers form a loop at %s", SdkRootMigratedName, next)
+		}
+		seen[next] = true
+		root = next
 	}
-	return strings.TrimSpace(string(data)), nil
 }
 
 // postInstallLocksEnv lists the version locks of the installations whose
@@ -200,9 +224,10 @@ func (b *impl) rootLockPath() string {
 // when the root has been moved elsewhere. Installations and uninstallations
 // share the lock, so they keep each other out of nothing; a migration holds it
 // exclusively for its whole move, and it leaves a marker in the root it moved
-// that names the root that replaced it, which an SDK resolved before the move
-// still points at. Both are refused here rather than writing under the old
-// root.
+// away from that names the root that replaced it, which an SDK resolved before
+// the move still points at. A root can be moved on again, so the markers form
+// a chain, which is followed to the final root. Both are refused here rather
+// than writing under the old root.
 func (b *impl) claimRootLock() (*os.File, error) {
 	root := b.envContext.PathMeta.Shared.Installs
 	lock, err := acquireInstallLock(b.rootLockPath(), sharedLock)
@@ -216,15 +241,21 @@ func (b *impl) claimRootLock() (*os.File, error) {
 	}
 	if migrated != "" {
 		_ = lock.Close() // Nothing was claimed; the root is not to be written.
-		return nil, fmt.Errorf("the installation root %s was moved to %s by an earlier `vfox migrate`; run vfox again, which resolves the new root from the config", root, migrated)
+		// The config can still name the moved root (a migration updates only
+		// its own user config, not one of a shared VFOX_HOME), so a run of
+		// vfox can resolve the same root again: the refusal says what the
+		// config has to name rather than telling the user to run again.
+		return nil, fmt.Errorf("the installation root %s that storage.sdkPath points to was moved elsewhere by earlier `vfox migrate` runs; storage.sdkPath has to name the root at the end of the chain, %s", root, migrated)
 	}
 	return lock, nil
 }
 
 // checkInstallRoot refuses when the installation root this SDK resolves was
-// moved elsewhere. An installation creates the directory of its SDK before it
-// claims the root, so the root is checked first and nothing is created under
-// one that was moved; the claim checks it again while holding the lock.
+// moved elsewhere. The root is checked before PreInstall runs, so a request
+// whose root was moved fails without the plugin doing its work first; the
+// install claims the root again before it creates the directory of its SDK,
+// so a migration that finishes meanwhile is caught too, and nothing but the
+// lock of the root itself is created under the root that was moved.
 func (b *impl) checkInstallRoot() error {
 	lock, err := b.claimRootLock()
 	if err != nil {
