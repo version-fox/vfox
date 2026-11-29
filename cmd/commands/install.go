@@ -369,14 +369,14 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	for _, rawName := range names {
 		version := allTools[rawName]
 		name := strings.ToLower(rawName)
-		for _, entry := range pluginEntries {
-			if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
-				return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
-			}
-		}
 
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
+			for _, entry := range pluginEntries {
+				if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
+					return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
+				}
+			}
 			// Plugin not installed: queue both the plugin and its SDK version so
 			// installAll installs the version once the plugin has been added.
 			if _, exists := sdks[name]; !exists {
