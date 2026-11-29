@@ -17,9 +17,15 @@
 package commands
 
 import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -195,4 +201,280 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 			t.Errorf("PATH = %v, want entry %q", envs.Paths.Slice(), wantBin)
 		}
 	})
+}
+
+func TestInstallAllAddsMissingPluginAndInstallsSDK(t *testing.T) {
+	const pluginTpl = `PLUGIN = {name=%q, version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/beta.json", "/ninja.json", "/zeta.json":
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".json")
+			fmt.Fprintf(w, `{"name":%q,"downloadUrl":%q}`, name, srv.URL+"/plugins/"+name+".lua")
+		case "/plugins/beta.lua", "/plugins/ninja.lua", "/plugins/zeta.lua":
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/plugins/"), ".lua")
+			fmt.Fprintf(w, pluginTpl, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Run("adds missing plugin and installs recorded SDK version", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes").output()
+		mustContain(t, "install --all output", out, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+
+		if !exists(filepath.Join(f.shared, "plugin", "ninja", "main.lua")) {
+			t.Fatalf("expected ninja plugin to be installed")
+		}
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatalf("expected ninja@1.12.1 SDK directory to be installed")
+		}
+		listOut := f.run(t, "list", "ninja").mustSucceed(t, "vfox list ninja").output()
+		mustContain(t, "vfox list ninja", listOut, "1.12.1")
+	})
+
+	t.Run("exits non-zero when missing plugin cannot be added", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nmissing = \"1.0.0\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes missing plugin")
+		mustContain(t, "install --all failure output", res.output(), "Plugin:", "missing", "SDK:", "missing@1.0.0", "not found in remote registry")
+	})
+
+	t.Run("normalizes mixed-case tool keys when adding missing plugins", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes mixed-case").output()
+		mustContain(t, "install --all mixed-case output", out, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+
+		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+		must(t, err)
+		var pluginDirs []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				pluginDirs = append(pluginDirs, entry.Name())
+			}
+		}
+		if !slices.Contains(pluginDirs, "ninja") {
+			t.Fatalf("plugin directory names = %v, want exact lowercase \"ninja\"", pluginDirs)
+		}
+		listOut := f.run(t, "list", "ninja").mustSucceed(t, "vfox list ninja").output()
+		mustContain(t, "vfox list ninja", listOut, "1.12.1")
+	})
+
+	t.Run("exits non-zero when config cannot be loaded", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, ":\n  - [\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		f.run(t, "install", "--all", "--yes").mustFail(t, "install --all with malformed config.yaml")
+		f.run(t, "install", "ninja@1.12.1", "--yes").mustFail(t, "install single sdk with malformed config.yaml")
+	})
+
+	t.Run("fails deterministically on conflicting case-variant tool keys", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\nninja = \"1.11.1\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes conflicting case keys")
+		mustContain(t, "conflicting case keys error", res.output(), "Ninja", "ninja")
+
+		if exists(filepath.Join(f.shared, "plugin", "ninja")) {
+			t.Fatalf("expected no plugin directory to be created on conflicting tool keys")
+		}
+	})
+
+	t.Run("treats case-variant tool keys with matching versions as one tool", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\nninja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes matching case-variant keys").output()
+		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
+	})
+
+	t.Run("succeeds when SDK is already installed even if plugins directory cannot be listed", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		pluginDir := filepath.Join(f.shared, "plugin")
+		must(t, os.Chmod(pluginDir, 0o311))
+		t.Cleanup(func() {
+			_ = os.Chmod(pluginDir, 0o755)
+		})
+		if _, err := os.ReadDir(pluginDir); err == nil {
+			t.Skip("skipping unreadable plugins directory test when mode 0311 still permits listing")
+		}
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes with unreadable plugins dir").output()
+		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
+	})
+
+	requiresCaseSensitivePluginFS := func(t *testing.T, f *cliFixture) bool {
+		t.Helper()
+		pluginDir := filepath.Join(f.shared, "plugin")
+		must(t, os.MkdirAll(pluginDir, 0o755))
+		must(t, os.Mkdir(filepath.Join(pluginDir, "CaseProbe"), 0o755))
+		defer func() {
+			_ = os.Remove(filepath.Join(pluginDir, "CaseProbe"))
+			_ = os.Remove(filepath.Join(pluginDir, "caseprobe"))
+		}()
+		return os.Mkdir(filepath.Join(pluginDir, "caseprobe"), 0o755) == nil
+	}
+
+	t.Run("fails when a case-variant plugin directory already exists", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		if !requiresCaseSensitivePluginFS(t, f) {
+			t.Skip("skipping case-variant refusal test on case-insensitive filesystem")
+		}
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes existing case-variant plugin")
+		mustContain(t, "case-variant plugin error", res.output(), "Ninja")
+
+		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+		must(t, err)
+		var pluginDirs []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				pluginDirs = append(pluginDirs, entry.Name())
+			}
+		}
+		if !slices.Contains(pluginDirs, "Ninja") || slices.Contains(pluginDirs, "ninja") {
+			t.Fatalf("plugin directory names = %v, want only existing \"Ninja\"", pluginDirs)
+		}
+		if exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1")) {
+			t.Fatalf("expected no SDK version directory to be created when plugin directory name differs in case")
+		}
+	})
+
+	t.Run("succeeds when both lowercase and case-variant plugin directories exist", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		if !requiresCaseSensitivePluginFS(t, f) {
+			t.Skip("skipping distinct case-variant directories test on case-insensitive filesystem")
+		}
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
+		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		readPluginDirs := func() []string {
+			entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+			must(t, err)
+			var dirs []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					dirs = append(dirs, entry.Name())
+				}
+			}
+			slices.Sort(dirs)
+			return dirs
+		}
+		beforeDirs := readPluginDirs()
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes when both ninja and Ninja exist").output()
+		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
+
+		afterDirs := readPluginDirs()
+		if !slices.Equal(afterDirs, beforeDirs) {
+			t.Fatalf("plugin directory names = %v, want unchanged %v", afterDirs, beforeDirs)
+		}
+	})
+
+	t.Run("succeeds on case-insensitive filesystem when case-variant plugin resolves", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		if requiresCaseSensitivePluginFS(t, f) {
+			t.Skip("skipping case-insensitive plugin resolution test on case-sensitive filesystem")
+		}
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes when case-variant plugin resolves")
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatalf("expected ninja@1.12.1 SDK directory to be installed via case-insensitive plugin lookup")
+		}
+	})
+
+	t.Run("prints plugins and SDKs in sorted order in preview and summary", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nzeta = \"3.0.0\"\nninja = \"1.12.1\"\nbeta = \"2.0.0\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes multiple sdks").output()
+		preview, summary, found := strings.Cut(out, "indicates successful installation")
+		if !found {
+			t.Fatalf("missing summary section in output:\n%s", out)
+		}
+		assertOrder := func(sectionName, section string, items ...string) {
+			t.Helper()
+			prev := -1
+			for _, item := range items {
+				idx := strings.Index(section, item)
+				if idx == -1 {
+					t.Fatalf("%s missing %q:\n%s", sectionName, item, section)
+				}
+				if idx <= prev {
+					t.Fatalf("%s out of order for %q (idx=%d <= prev=%d):\n%s", sectionName, item, idx, prev, section)
+				}
+				prev = idx
+			}
+		}
+		assertOrder("preview", preview, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
+		assertOrder("summary", summary, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
+	})
+}
+
+func TestPrintSdkDeterministicOrder(t *testing.T) {
+	sdks := map[string]string{
+		"zeta":    "6.0.0",
+		"delta":   "4.0.0",
+		"beta":    "2.0.0",
+		"epsilon": "5.0.0",
+		"alpha":   "1.0.0",
+		"gamma":   "3.0.0",
+	}
+	want := "SDK:\n  alpha@1.0.0\n  beta@2.0.0\n  delta@4.0.0\n  epsilon@5.0.0\n  gamma@3.0.0\n  zeta@6.0.0\n"
+
+	capture := func() string {
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		must(t, err)
+		os.Stdout = w
+		defer func() { os.Stdout = origStdout }()
+
+		printSdk(sdks, nil)
+		must(t, w.Close())
+		out, err := io.ReadAll(r)
+		must(t, err)
+		must(t, r.Close())
+		return strings.ReplaceAll(string(out), "\r\n", "\n")
+	}
+
+	for i := range 20 {
+		got := capture()
+		if got != want {
+			t.Fatalf("call %d output mismatch:\ngot:\n%s\nwant:\n%s", i, got, want)
+		}
+	}
 }
