@@ -334,7 +334,7 @@ Earlier versions of `vfox current` did not read legacy version files and stopped
 
 - A legacy file that asks for an installed version now makes that version current, where `vfox current` used to show the global version.
 - A legacy file that asks for a version that is not installed now gives `N/A` with that version, where `vfox current` used to show the global version.
-- A blank version above a configured one now leaves that version current, where `vfox current` used to show `N/A`.
+- A blank version above a configured one now passes on to that version, where `vfox current` used to show `N/A`: when that version is installed it is current, and when it is not, `vfox current` shows `N/A` with that version and its scope, such as `alpha -> N/A (2.0.0 in global scope, not installed)`.
 
 When the version asked for is not installed, `vfox current` shows it with its scope:
 
