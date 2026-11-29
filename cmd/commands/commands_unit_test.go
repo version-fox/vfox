@@ -204,7 +204,7 @@ func TestRenderFindings(t *testing.T) {
 	got := out.String()
 	for _, want := range []string{
 		"Found 2 errors, 1 warning and 1 notice.",
-		"1 finding ignored by diagnostics.ignore.",
+		"1 finding ignored by diagnostics.ignore or --ignore.",
 		"error  sdk.link-dangling  java@17",
 		"       java@17 is broken.",
 		"       fix: vfox uninstall java@17",
