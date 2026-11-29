@@ -111,7 +111,7 @@ func load(path string) (map[string]cache.Item, error) {
 		}
 		return nil, fmt.Errorf("read cache %q: %w", path, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	if err := gob.NewDecoder(file).Decode(&items); err != nil {
 		return nil, fmt.Errorf("read cache %q: %w", path, err)
 	}
@@ -132,13 +132,13 @@ func save(path string, items map[string]cache.Item) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	if err := gob.NewEncoder(tmp).Encode(items); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
