@@ -17,8 +17,12 @@
 package commands
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -88,4 +92,68 @@ func TestLoadToolChainLetsLegacyFilesFillGapsOnly(t *testing.T) {
 	if v, ok := version(env.Global, env.Session, env.Project); !ok || v != "3.0.0" {
 		t.Errorf("legacy = %q (%v), want .vfox.toml to win over the legacy file", v, ok)
 	}
+}
+
+// env --json and env -s resolve the versions the same way: a version that is not
+// installed falls back to the next configured one, and a legacy version file
+// counts. They differ only in where the paths lead: env -s points at the scope
+// links it makes, env --json at the installed directories behind them.
+func TestEnvJSONResolvesVersionsLikeTheShellExport(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "legacy", legacyPlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	alpha := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	legacy := f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644)) // not installed
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
+
+	var data struct {
+		IsHookEnv *bool                         `json:"is_hook_env"`
+		Paths     []string                      `json:"paths"`
+		SDKs      map[string]map[string]*string `json:"sdks"`
+	}
+	out := f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout
+	if err := json.Unmarshal([]byte(out), &data); err != nil || data.IsHookEnv == nil || data.Paths == nil || data.SDKs == nil {
+		t.Fatalf("env --json = %s (%v), want the keys is_hook_env, paths and sdks", out, err)
+	}
+	names := make([]string, 0, len(data.SDKs))
+	for name := range data.SDKs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "alpha,legacy" {
+		t.Errorf("sdks = %v, want alpha (from the global scope) and legacy (from its legacy file)", names)
+	}
+	want := []string{filepath.Join(alpha, "bin"), filepath.Join(legacy, "bin")}
+	if strings.Join(data.Paths, "|") != strings.Join(want, "|") {
+		t.Errorf("paths = %v, want the installed directories %v", data.Paths, want)
+	}
+
+	// Each directory env --json reports is where a link that env -s exports leads.
+	exported := pathOf(t, f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash"))
+	for _, dir := range data.Paths {
+		info, err := os.Stat(dir)
+		must(t, err)
+		found := false
+		for _, entry := range exported {
+			if linked, err := os.Stat(fromShellPath(entry)); err == nil && os.SameFile(info, linked) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("env -s bash exports no link to %s: PATH = %v", dir, exported)
+		}
+	}
+}
+
+// fromShellPath undoes shellPath: /c/a/b in the PATH bash gets is C:\a\b on Windows.
+func fromShellPath(entry string) string {
+	if runtime.GOOS != "windows" {
+		return entry
+	}
+	if len(entry) > 2 && entry[0] == '/' && entry[2] == '/' {
+		entry = strings.ToUpper(entry[1:2]) + ":" + entry[2:]
+	}
+	return filepath.FromSlash(entry)
 }
