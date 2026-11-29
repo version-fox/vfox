@@ -343,20 +343,26 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
 
+		readPluginDirs := func() []string {
+			entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+			must(t, err)
+			var dirs []string
+			for _, entry := range entries {
+				if entry.IsDir() {
+					dirs = append(dirs, entry.Name())
+				}
+			}
+			slices.Sort(dirs)
+			return dirs
+		}
+		beforeDirs := readPluginDirs()
+
 		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes when both ninja and Ninja exist").output()
 		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
 
-		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
-		must(t, err)
-		var pluginDirs []string
-		for _, entry := range entries {
-			if entry.IsDir() {
-				pluginDirs = append(pluginDirs, entry.Name())
-			}
-		}
-		slices.Sort(pluginDirs)
-		if !slices.Equal(pluginDirs, []string{"Ninja", "ninja"}) {
-			t.Fatalf("plugin directory names = %v, want [Ninja ninja]", pluginDirs)
+		afterDirs := readPluginDirs()
+		if !slices.Equal(afterDirs, beforeDirs) {
+			t.Fatalf("plugin directory names = %v, want unchanged %v", afterDirs, beforeDirs)
 		}
 	})
 
