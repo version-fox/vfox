@@ -967,6 +967,45 @@ func assertOnlyEntry(t *testing.T, dir, name string) {
 	}
 }
 
+// A config file the owner can edit in a directory they cannot write (chmod
+// 0555 on the vfox home) is written in place: the atomic write's temporary
+// file cannot be created there, and refusing would make a writable config
+// unchangeable.
+func TestSaveWritesTheFileInPlaceWhenTheDirectoryCannotTakeATempFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("# keep me\npath:\n  mode: legacy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+	setKey(t, path, "path.mode", "baseline")
+
+	if got := readConfigFile(t, path); !strings.Contains(got, "mode: baseline") || !strings.Contains(got, "# keep me") {
+		t.Fatalf("saved config = %q", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0644 {
+		t.Fatalf("mode = %o, want the 0644 the file had", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.yaml" {
+		t.Fatalf("the directory holds more than the config: %v", entries)
+	}
+}
+
 // A symlinked config file keeps receiving changes: the save replaces the file
 // the link points at, not the link, which os.WriteFile did by following it.
 func TestSaveWritesThroughASymlinkedConfigFile(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/version-fox/vfox/internal/env"
 )
@@ -219,6 +220,88 @@ func TestMigrateRetargetsScopeLinks(t *testing.T) {
 	}
 	if env.IsDirSymlink(filepath.Join(f.shared, "cache")) {
 		t.Fatal("old install root must not be replaced by a redirect symlink")
+	}
+}
+
+// A session directory that `__VFOX_CURTMPPATH` names outside the tmp directory
+// of the vfox home holds the current session's links too; they are retargeted
+// with the others, as the success message says they were, and the links that
+// point elsewhere are left alone.
+func TestMigrateRetargetsSessionOutsideTheTempDir(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	runtime := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	session := filepath.Join(f.root, "elsewhere", "session")
+	must(t, os.MkdirAll(session, 0755))
+	f.env["__VFOX_CURTMPPATH"] = session
+	inside := filepath.Join(session, "alpha")
+	linkDirectory(t, runtime, inside)
+	unrelatedDir := filepath.Join(f.root, "unrelated")
+	must(t, os.MkdirAll(unrelatedDir, 0755))
+	unrelated := filepath.Join(session, "other")
+	linkDirectory(t, unrelatedDir, unrelated)
+	unrelatedBefore := linkTarget(t, unrelated)
+
+	dest := filepath.Join(f.root, "session-store")
+	res := f.run(t, "migrate", dest).mustSucceed(t, "migrate with the session outside the tmp directory")
+	mustContain(t, "migrate output", res.output(), "Retargeted global, current project, and session links.")
+
+	moved := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+	if got := linkTarget(t, inside); !sameLinkTarget(got, moved) {
+		t.Fatalf("session link -> %q, want %q", got, moved)
+	}
+	if got := linkTarget(t, unrelated); got != unrelatedBefore {
+		t.Fatalf("unrelated session link -> %q, want it left as %q", got, unrelatedBefore)
+	}
+}
+
+// Moving the install root changes nothing the cached `vfox env` output of
+// another project is keyed on: a moved directory keeps its modification time,
+// the config files of that project stay as they were, and its link still
+// exists, pointing at the old root. The key names the install root as well, so
+// the next `vfox env` there drops the cached output and relinks.
+func TestMigrateInvalidatesTheEnvCacheOfOtherProjects(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	runtime := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	projectA := f.work
+	projectB := filepath.Join(f.root, "project-b")
+	must(t, os.MkdirAll(projectB, 0755))
+	for _, dir := range []string{projectA, projectB} {
+		must(t, os.WriteFile(filepath.Join(dir, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	}
+
+	// Cache the env output for project B; the run makes its project link.
+	f.work = projectB
+	f.runProcess(t, "env", "-s", "bash").mustSucceed(t, "env in project B")
+	link := filepath.Join(projectB, ".vfox", "sdks", "alpha")
+	if got := linkTarget(t, link); !sameLinkTarget(got, runtime) {
+		t.Fatalf("project link of B -> %q, want %q", got, runtime)
+	}
+
+	// The next run in B hits the cache, so the state file is not rewritten.
+	state := filepath.Join(f.userHome, "tmp", "test-session", "env-state.json")
+	stamp := time.Unix(1234567890, 0)
+	must(t, os.Chtimes(state, stamp, stamp))
+	f.runProcess(t, "env", "-s", "bash").mustSucceed(t, "second env in project B")
+	info, err := os.Stat(state)
+	if err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("the second run in B was not a cache hit: mtime %v, err %v", info.ModTime(), err)
+	}
+
+	// A migration invoked from project A moves the root. It retargets the
+	// links of the invoking project, so B's keeps pointing at the old root.
+	f.work = projectA
+	dest := filepath.Join(f.root, "moved-store")
+	f.run(t, "migrate", dest).mustSucceed(t, "migrate from project A")
+
+	// env in B runs against the cached state and relinks to the new root.
+	f.work = projectB
+	f.runProcess(t, "env", "-s", "bash").mustSucceed(t, "env in B after the migration")
+	moved := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+	if got := linkTarget(t, link); !sameLinkTarget(got, moved) {
+		t.Fatalf("project link of B -> %q, want %q", got, moved)
 	}
 }
 

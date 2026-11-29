@@ -943,8 +943,11 @@ func withWritableDir(dir string, fn func() error) error {
 
 // retargetInstallLinks points directory symlinks at newRoot when they point
 // into oldRoots: one level of the global and invoking-project link directories,
-// and two levels of the user temp directory (a session directory, then its
-// links). Links in other projects are not scanned or modified.
+// two levels of the user temp directory (a session directory, then its links),
+// and, when `__VFOX_CURTMPPATH` names the current session directory outside
+// that temp directory, one level of it too, so that the current session's
+// links are retargeted wherever the session keeps them. Links in other
+// projects are not scanned or modified.
 func retargetInstallLinks(meta *pathmeta.PathMeta, oldRoots []string, newRoot string) ([]linkChange, error) {
 	var changes []linkChange
 	for _, dir := range []string{meta.Working.GlobalSdkDir, meta.Working.ProjectSdkDir} {
@@ -956,7 +959,21 @@ func retargetInstallLinks(meta *pathmeta.PathMeta, oldRoots []string, newRoot st
 	}
 	got, err := retargetLinks(meta.User.Temp, oldRoots, newRoot, 2)
 	changes = append(changes, got...)
-	return changes, err
+	if err != nil {
+		return changes, err
+	}
+	// The current session's links are the message's "session links"; the scan
+	// above misses them when the session directory is not under the temp
+	// directory of the vfox home, so read that directory itself. Under it the
+	// scan already retargeted them, and going in again is skipped.
+	if meta.Working.SessionSdkDir != "" && !pathInside(meta.User.Temp, meta.Working.SessionSdkDir) {
+		got, err = retargetLinks(meta.Working.SessionSdkDir, oldRoots, newRoot, 1)
+		changes = append(changes, got...)
+		if err != nil {
+			return changes, err
+		}
+	}
+	return changes, nil
 }
 
 func retargetLinks(dir string, oldRoots []string, newRoot string, levels int) ([]linkChange, error) {
