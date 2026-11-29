@@ -278,11 +278,7 @@ func installAll(autoConfirm bool) error {
 	os.Stderr = nil
 	pterm.SetDefaultOutput(os.Stdout)
 
-	spinnerInfo, _ := pterm.DefaultSpinner.
-		WithSequence([]string{"⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ "}...).
-		WithText("Installing...").
-		WithWriter(stdout).
-		Start()
+	spinnerInfo := printer.StartSpinner(stdout, "Installing...", "⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ ")
 	for _, plugin := range plugins {
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s installing...\033[K", index, count, "Plugin", plugin))
@@ -319,7 +315,7 @@ func installAll(autoConfirm bool) error {
 		sdksResult[sdkVersion] = true
 	}
 	spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] Installation completed.\033[K", count, count))
-	_ = spinnerInfo.Stop()
+	spinnerInfo.Stop()
 	os.Stdout = stdout
 	os.Stderr = stderr
 	pterm.SetDefaultOutput(os.Stdout)
