@@ -25,6 +25,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -36,6 +37,10 @@ var Doctor = &cli.Command{
 		&cli.BoolFlag{
 			Name:  "json",
 			Usage: "Output the findings as JSON",
+		},
+		&cli.StringSliceFlag{
+			Name:  "ignore",
+			Usage: "Ignore a finding for this run, written like an entry of diagnostics.ignore: <finding-id>[:<sdk>[@<version>]] (repeatable)",
 		},
 		&cli.BoolFlag{
 			Name:  "adopt",
@@ -68,6 +73,8 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
+	sdk.ApplyIgnore(findings, ignore.Ignores)
 	if cmd.Bool("json") {
 		if err := writeJSON(cmd, struct {
 			OK       bool          `json:"ok"`
@@ -134,7 +141,7 @@ func renderFindings(w io.Writer, findings []sdk.Finding) error {
 		}
 	}
 	if ignored > 0 {
-		if _, err := fmt.Fprintf(w, "%s ignored by diagnostics.ignore.\n", plural(ignored, "finding")); err != nil {
+		if _, err := fmt.Fprintf(w, "%s ignored by diagnostics.ignore or --ignore.\n", plural(ignored, "finding")); err != nil {
 			return err
 		}
 	}
@@ -206,14 +213,14 @@ func doctorAdopt(cmd *cli.Command, manager *internal.Manager, name string, versi
 			switch {
 			case err != nil:
 				failed++
-				fmt.Fprintf(cmd.ErrWriter, "Could not adopt %s: %v\n", label, err)
+				_, _ = fmt.Fprintf(cmd.ErrWriter, "Could not adopt %s: %v\n", label, err)
 			case adopted:
 				written++
-				fmt.Fprintf(cmd.Writer, "Adopted %s\n", label)
+				_, _ = fmt.Fprintf(cmd.Writer, "Adopted %s\n", label)
 			}
 		}
 	}
-	fmt.Fprintf(cmd.Writer, "%s written.\n", plural(written, "receipt"))
+	_, _ = fmt.Fprintf(cmd.Writer, "%s written.\n", plural(written, "receipt"))
 	if failed > 0 {
 		return cli.Exit("", 1)
 	}

@@ -191,12 +191,52 @@ func TestDoctorHonorsTheIgnoreList(t *testing.T) {
 	// An ignored error does not fail the check either.
 	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.link-dangling\n")
 	out := f.run(t, "doctor").mustSucceed(t, "doctor with the broken link ignored").stdout
-	mustContain(t, "doctor", out, "No problems found.", "1 finding ignored by diagnostics.ignore.", "(ignored)")
+	mustContain(t, "doctor", out, "No problems found.", "1 finding ignored by diagnostics.ignore or --ignore.", "(ignored)")
 
 	report := parseDoctor(t, f.run(t, "doctor", "--json").mustSucceed(t, "doctor --json"))
 	if len(report.Findings) != 1 || !report.Findings[0].Ignored || !report.OK {
 		t.Errorf("report = %+v, want the one finding kept and marked", report)
 	}
+}
+
+func TestDoctorIgnoresFindingsForOneRun(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.env["__VFOX_SHELL"] = "-"
+
+	ignoreShell := []string{"doctor", "--json", "--ignore", "path.not-activated"}
+	report := parseDoctor(t, f.run(t, ignoreShell...).mustSucceed(t, "doctor --json --ignore"))
+	if len(report.Findings) != 1 || report.Findings[0].ID != "path.not-activated" || !report.Findings[0].Ignored || !report.OK {
+		t.Errorf("report = %+v, want the one finding kept and marked", report)
+	}
+	out := f.run(t, "doctor", "--ignore", "path.not-activated").mustSucceed(t, "doctor --ignore").stdout
+	mustContain(t, "doctor --ignore", out, "No problems found.", "1 finding ignored by diagnostics.ignore or --ignore.")
+
+	// Only for that run.
+	report = parseDoctor(t, f.run(t, "doctor", "--json"))
+	if len(report.Findings) != 1 || report.Findings[0].Ignored {
+		t.Errorf("report = %+v, want the finding not to be ignored without --ignore", report)
+	}
+
+	// The other findings still count.
+	external := f.external(t, "alphatool")
+	f.run(t, "link", "alpha@sys", external).mustSucceed(t, "link")
+	must(t, os.RemoveAll(external))
+	report = parseDoctor(t, f.run(t, ignoreShell...).mustFail(t, "doctor --ignore with a broken link"))
+	for _, finding := range report.Findings {
+		if finding.Ignored != (finding.ID == "path.not-activated") {
+			t.Errorf("finding = %+v, want only path.not-activated ignored", finding)
+		}
+	}
+	if _, ok := report.find("sdk.link-dangling"); !ok || report.OK {
+		t.Errorf("report = %+v, want the broken link to fail the check", report)
+	}
+
+	// It can be repeated, narrowed down like an entry of diagnostics.ignore, and
+	// adds to that list.
+	f.run(t, append(ignoreShell, "--ignore", "sdk.link-dangling:plain")...).mustFail(t, "doctor --ignore for another SDK")
+	f.run(t, append(ignoreShell, "--ignore", "sdk.link-dangling:alpha@sys")...).mustSucceed(t, "doctor with two --ignore")
+	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.link-dangling\n")
+	f.run(t, ignoreShell...).mustSucceed(t, "doctor --ignore with diagnostics.ignore")
 }
 
 func TestDoctorHonorsTheIgnoreListForNotices(t *testing.T) {
@@ -205,7 +245,7 @@ func TestDoctorHonorsTheIgnoreListForNotices(t *testing.T) {
 	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.no-receipt:alpha\n")
 
 	out := f.run(t, "doctor").mustSucceed(t, "doctor").stdout
-	mustContain(t, "doctor", out, "No problems found.", "1 finding ignored by diagnostics.ignore.", "(ignored)")
+	mustContain(t, "doctor", out, "No problems found.", "1 finding ignored by diagnostics.ignore or --ignore.", "(ignored)")
 
 	report := parseDoctor(t, f.run(t, "doctor", "--json").mustSucceed(t, "doctor --json"))
 	if len(report.Findings) != 1 || !report.Findings[0].Ignored {

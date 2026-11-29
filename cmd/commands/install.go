@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -116,7 +118,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -235,7 +237,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -276,17 +278,13 @@ func installAll(autoConfirm bool) error {
 	os.Stderr = nil
 	pterm.SetDefaultOutput(os.Stdout)
 
-	spinnerInfo, _ := pterm.DefaultSpinner.
-		WithSequence([]string{"⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ "}...).
-		WithText("Installing...").
-		WithWriter(stdout).
-		Start()
+	spinnerInfo := printer.StartSpinner(stdout, "Installing...", "⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ ")
 	for _, plugin := range plugins {
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s installing...\033[K", index, count, "Plugin", plugin))
 		pluginsResult[plugin] = false
 		if err := manager.Add(plugin, "", ""); err != nil {
-			if errors.Is(err, internal.ManifestNotFound) {
+			if errors.Is(err, internal.ErrManifestNotFound) {
 				errorStr = fmt.Sprintf("%s\n[%s] not found in remote registry, please check the name", errorStr, plugin)
 			} else {
 				errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
@@ -295,11 +293,15 @@ func installAll(autoConfirm bool) error {
 		}
 		pluginsResult[plugin] = true
 	}
-	for sdkName, version := range sdks {
+	for _, sdkName := range slices.Sorted(maps.Keys(sdks)) {
+		version := sdks[sdkName]
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s@%s installing...\033[K", index, count, "SDK", sdkName, version))
 		sdkVersion := fmt.Sprintf("%s@%s", sdkName, version)
 		sdksResult[sdkVersion] = false
+		if added, attempted := pluginsResult[sdkName]; attempted && !added {
+			continue
+		}
 		lookupSdk, err := manager.LookupSdk(sdkName)
 		if err != nil {
 			errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
@@ -313,7 +315,7 @@ func installAll(autoConfirm bool) error {
 		sdksResult[sdkVersion] = true
 	}
 	spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] Installation completed.\033[K", count, count))
-	_ = spinnerInfo.Stop()
+	spinnerInfo.Stop()
 	os.Stdout = stdout
 	os.Stderr = stderr
 	pterm.SetDefaultOutput(os.Stdout)
@@ -324,6 +326,7 @@ func installAll(autoConfirm bool) error {
 
 	if len(errorStr) > 0 {
 		fmt.Println(errorStr)
+		return cli.Exit("", 1)
 	}
 	return nil
 }
@@ -341,11 +344,48 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	allTools := chain.GetAllTools()
 	sdks = make(map[string]string)
 
-	for name, version := range allTools {
+	names := slices.Sorted(maps.Keys(allTools))
+	caseKeys := make(map[string][]string, len(names))
+	caseVersions := make(map[string]map[string]struct{}, len(names))
+	dedupedNames := make([]string, 0, len(names))
+	for _, rawName := range names {
+		lower := strings.ToLower(rawName)
+		if _, seen := caseKeys[lower]; !seen {
+			dedupedNames = append(dedupedNames, lower)
+			caseVersions[lower] = make(map[string]struct{}, 1)
+		}
+		caseKeys[lower] = append(caseKeys[lower], rawName)
+		caseVersions[lower][allTools[rawName]] = struct{}{}
+	}
+	slices.Sort(dedupedNames)
+	for _, lower := range dedupedNames {
+		if len(caseVersions[lower]) > 1 {
+			return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(caseKeys[lower], ", ")), 1)
+		}
+	}
+
+	var (
+		pluginEntries  []os.DirEntry
+		pluginReadDone bool
+	)
+	for _, name := range dedupedNames {
+		version := allTools[caseKeys[name][0]]
+
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
-			// Plugin not installed
+			if !pluginReadDone {
+				pluginEntries, _ = os.ReadDir(envContext.PathMeta.Shared.Plugins)
+				pluginReadDone = true
+			}
+			for _, entry := range pluginEntries {
+				if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
+					return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
+				}
+			}
+			// Plugin not installed: queue both the plugin and its SDK version so
+			// installAll installs the version once the plugin has been added.
 			plugins = append(plugins, name)
+			sdks[name] = version
 		} else if !lookupSdk.CheckRuntimeExist(sdk.Version(version)) {
 			// SDK not installed
 			sdks[name] = version
@@ -373,7 +413,8 @@ func printPlugin(plugins []string, result map[string]bool) {
 
 func printSdk(sdks map[string]string, result map[string]bool) {
 	fmt.Println("SDK:")
-	for sdk, version := range sdks {
+	for _, sdk := range slices.Sorted(maps.Keys(sdks)) {
+		version := sdks[sdk]
 		sdkVersion := fmt.Sprintf("%s@%s", sdk, version)
 		if result != nil {
 			if result[sdkVersion] {

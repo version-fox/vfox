@@ -43,7 +43,7 @@ func TestReportedPathOfAnInstalledVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{"include", "lib"} {
-		if err := os.MkdirAll(filepath.Join(inst.Runtime.Path, dir), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Join(inst.Path, dir), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -52,10 +52,10 @@ func TestReportedPathOfAnInstalledVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := filepath.Join(inst.Runtime.Path, "include"); got != want {
+	if want := filepath.Join(inst.Path, "include"); got != want {
 		t.Errorf("ReportedPath = %q, want %q", got, want)
 	}
-	if seen == nil || seen.Path != inst.Runtime.Path || seen.Version != "1.0.0" {
+	if seen == nil || seen.Path != inst.Path || seen.Version != "1.0.0" {
 		t.Errorf("hook context = %+v, want the main runtime directory of 1.0.0", seen)
 	}
 	// A name the plugin does not report is no error, just nothing.
@@ -93,7 +93,7 @@ func TestReportedPathRejectsAFileThatIsNotADirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The name the plugin reports exists, but it is a file.
-	if err := os.WriteFile(filepath.Join(inst.Runtime.Path, "include"), []byte("x"), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(inst.Path, "include"), []byte("x"), 0644); err != nil {
 		t.Fatal(err)
 	}
 

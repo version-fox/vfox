@@ -288,6 +288,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **Options**
 
 - `--json`: Output the findings as JSON.
+- `--ignore <finding-id>[:<sdk>[@<version>]]`: Ignore a finding for this run, in addition to [`diagnostics.ignore`](../guides/configuration.md#diagnostics-settings). Can be repeated. A program that runs `vfox` without an activated shell can use `vfox doctor --json --ignore path.not-activated`.
 - `--adopt`: Write a receipt for versions installed before `vfox` kept them, taking their current state as the one to compare against later.
 
 `vfox` writes a small receipt (`.vfox-receipt.json`) into the directory of every version it installs or links. It records where the version came from and, if the plugin implements [`Fingerprint`](../plugins/create/howto.md#fingerprint), the facts that identify it.
@@ -309,7 +310,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 `path.shadowed` is checked for the version your shell uses, which is the one `vfox env` puts on `PATH`: the first installed version among those your project, session and global settings ask for. Name a version, as in `vfox doctor java@17`, to check that one instead. A command that is the very file the SDK provides, such as a symlink to a [linked](#link) installation, is not a shadow.
 
-The exit status is `1` when an error was found.
+The exit status is `1` when an error was found that is not ignored.
 
 After `vfox use`, `vfox` runs the fast checks for the version it just selected by itself and prints the warnings. See [Diagnostics Settings](../guides/configuration.md#diagnostics-settings) to switch that off or to silence single findings.
 
@@ -320,9 +321,60 @@ View the current version of the SDK.
 **Usage**
 
 ```shell
-vfox current [<sdk-name>]
+vfox current [options] [<sdk-name>]
 vfox c
 ```
+
+**Options**
+
+- `--json`: Output the versions as JSON, for editors and other tools.
+
+The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is. A blank version (empty, or only spaces) configures nothing, so the scope below it decides. Version files that cannot be read configure nothing either.
+
+Earlier versions of `vfox current` did not read legacy version files and stopped at a blank version, which changes three cases:
+
+- A legacy file that asks for an installed version now makes that version current, where `vfox current` used to show the global version.
+- A legacy file that asks for a version that is not installed now gives `N/A` with that version, where `vfox current` used to show the global version.
+- A blank version above a configured one now passes on to that version, where `vfox current` used to show `N/A`: when that version is installed it is current, and when it is not, `vfox current` shows `N/A` with that version and its scope, such as `alpha -> N/A (2.0.0 in global scope, not installed)`.
+
+When the version asked for is not installed, `vfox current` shows it with its scope:
+
+```shell
+$ vfox current
+ninja -> N/A (1.11.1 in project scope, not installed)
+$ vfox current ninja
+no current version of ninja (1.11.1 in project scope, not installed)
+```
+
+With `--json`, every added SDK is listed, with `null` where there is nothing to report:
+
+```json
+{
+  "sdks": [
+    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "installed": false, "active": "1.12.1"}
+  ]
+}
+```
+
+`required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
+
+The exit status is `1` when the named SDK has no current version, with or without `--json`. Listing every SDK exits with `0`, also when version files cannot be read.
+
+## Env
+
+Print the environment of the SDKs in use. `vfox activate` sets up your shell to call it, so you rarely run it yourself.
+
+**Usage**
+
+```shell
+vfox env --json
+```
+
+**Options**
+
+- `--json`: Output the environment as JSON, for editors and other tools: `paths` lists the directories the SDKs put on `PATH`, and `sdks` the variables of each SDK.
+
+For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, each path is inside the installation directory of its version, such as the `bin` directory under it.
 
 ## Include and lib paths
 
