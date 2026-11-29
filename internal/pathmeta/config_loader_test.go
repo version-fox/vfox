@@ -170,7 +170,7 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("read .tool-versions lines the way asdf writes them", func(t *testing.T) {
+	t.Run("read .tool-versions lines with tabs, extra spaces and comments", func(t *testing.T) {
 		testDir := t.TempDir()
 		content := "# managed by asdf\n" +
 			"nodejs 21.5.0\n" +
@@ -192,7 +192,6 @@ func TestLoadConfig(t *testing.T) {
 			"java":   "21",
 			"erlang": "26.2.1",
 			"elixir": "1.16.0",
-			"python": "3.11.0",
 		}
 		for name, want := range expected {
 			version, ok := config.Tools.GetVersion(name)

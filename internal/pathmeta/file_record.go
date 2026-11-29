@@ -65,11 +65,13 @@ func NewFileRecord(path string) (*FileRecord, error) {
 		defer file.Close()
 		scanner := bufio.NewScanner(file)
 		for scanner.Scan() {
-			// As in asdf's .tool-versions: a '#' starts a comment, fields are
-			// separated by any whitespace, and the first of several versions wins.
+			// A '#' starts a comment and fields may be separated by any run of
+			// spaces or tabs. A line with several versions is skipped: asdf
+			// runs the first of them that is installed, which can't be known
+			// here, and saving the wrong one would pin it in .vfox.toml.
 			line, _, _ := strings.Cut(scanner.Text(), "#")
 			parts := strings.Fields(line)
-			if len(parts) >= 2 {
+			if len(parts) == 2 {
 				versionsMap[parts[0]] = parts[1]
 			}
 		}
