@@ -267,7 +267,7 @@ func installAll(autoConfirm bool) error {
 		count         = len(plugins) + len(sdks)
 		index         = 0
 		errs          []error
-		stdout       = os.Stdout
+		stdout        = os.Stdout
 		stderr        = os.Stderr
 		pluginsResult = make(map[string]bool)
 		sdksResult    = make(map[string]bool)
