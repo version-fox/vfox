@@ -19,6 +19,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -57,13 +58,19 @@ type currentVersion struct {
 // currentVersionOf reads the versions the way env does (loadToolChain), so
 // legacy version files count, and checks them with CheckRuntimeExist: a
 // version that only a prefix match would find is not installed, as for env.
+// A blank version configures nothing, so the next scope down decides.
 func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
 	name := s.Metadata().Name
 	current := currentVersion{SDK: name}
-	if version, scope, ok := chain.GetToolVersion(name); ok && version != "" {
-		scopeName := scope.String()
+	for _, toolConfig := range chain.GetToolConfigsByPriority(name) {
+		version := toolConfig.Config.Version
+		if strings.TrimSpace(version) == "" {
+			continue
+		}
+		scopeName := toolConfig.Scope.String()
 		current.Required, current.Scope = &version, &scopeName
 		current.Installed = s.CheckRuntimeExist(sdk.Version(version))
+		break
 	}
 	if _, _, version, ok := resolveInstalledToolConfig(chain, s, name); ok {
 		active := string(version)

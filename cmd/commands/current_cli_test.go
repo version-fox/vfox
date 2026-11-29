@@ -215,3 +215,31 @@ func TestCurrentTreatsAnEmptyVersionAsNotConfigured(t *testing.T) {
 	entries, _ := currentJSON(t, f, "alpha")
 	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{SDK: "alpha"})
 }
+
+// A blank version in a higher scope configures nothing, so the version below it
+// is the one asked for, as env sees it too.
+func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
+	for name, blank := range map[string]string{"empty": `""`, "whitespace": `" "`} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			alpha := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+blank+"\n"), 0644))
+
+			out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+			mustContain(t, "current", out, "alpha -> 1.0.0")
+			out = colorSequence.ReplaceAllString(f.run(t, "current", "alpha").mustSucceed(t, "current alpha").output(), "")
+			mustContain(t, "current alpha", out, "-> 1.0.0")
+
+			entries, code := currentJSON(t, f, "alpha")
+			if code != 0 {
+				t.Errorf("current alpha --json exited with %d, want 0", code)
+			}
+			mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
+				SDK: "alpha", Required: stringPointer("1.0.0"), Scope: stringPointer("global"), Installed: true, Active: stringPointer("1.0.0"),
+			})
+			mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
+				mustJSONString(t, filepath.Join(alpha, "bin")))
+		})
+	}
+}

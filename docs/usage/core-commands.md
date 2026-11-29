@@ -328,12 +328,13 @@ vfox c
 
 - `--json`: Output the versions as JSON, for editors and other tools.
 
-The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is. An empty version, and version files that cannot be read, configure nothing.
+The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is. A blank version (empty, or only spaces) configures nothing, so the scope below it decides. Version files that cannot be read configure nothing either.
 
-Earlier versions of `vfox current` did not read legacy version files, which changes two cases:
+Earlier versions of `vfox current` did not read legacy version files and stopped at a blank version, which changes three cases:
 
 - A legacy file that asks for an installed version now makes that version current, where `vfox current` used to show the global version.
 - A legacy file that asks for a version that is not installed now gives `N/A` with that version, where `vfox current` used to show the global version.
+- A blank version above a configured one now leaves that version current, where `vfox current` used to show `N/A`.
 
 When the version asked for is not installed, `vfox current` shows it with its scope:
 
