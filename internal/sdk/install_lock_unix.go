@@ -25,8 +25,14 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func lockInstallFile(file *os.File) error {
-	return unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+func lockInstallFile(file *os.File, mode installLockMode) error {
+	how := unix.LOCK_NB
+	if mode == sharedLock {
+		how |= unix.LOCK_SH
+	} else {
+		how |= unix.LOCK_EX
+	}
+	return unix.Flock(int(file.Fd()), how)
 }
 
 // installLockHeld reports whether lockInstallFile failed because another

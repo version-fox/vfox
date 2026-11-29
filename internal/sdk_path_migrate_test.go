@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -1010,4 +1011,169 @@ func TestMigrateRefusesUnknownEntriesInInstallRoot(t *testing.T) {
 			t.Fatalf("lock-only sdk dir not moved: %v", err)
 		}
 	})
+}
+
+// Regression test for review item 1: a migration leaves a marker in the root
+// it moved naming the root that replaced it. An SDK that resolved the old root
+// before the move (a process that read the config before the migration)
+// refuses to install or link under the old root, naming the new root, and
+// creates nothing there.
+func TestInstallAndLinkRefuseUnderARootThatWasMigrated(t *testing.T) {
+	f := newManagerFixture(t)
+	installs := f.meta.Shared.Installs
+	// The fixture's VFOX_HOME is not the user's home, so the migration needs
+	// the user config to name the install root it moves.
+	if err := os.WriteFile(f.meta.User.Config, []byte("storage:\n  sdkPath: "+installs+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// The SDK is resolved before the root moves, with the install root a
+	// process that read the config before the migration resolves.
+	s := f.addSDK(t, "alpha")
+	silenceInstallRootRewrite(t)
+
+	dest := filepath.Join(filepath.Dir(installs), "moved")
+	if err := f.MigrateSdkPath(dest); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := os.ReadFile(filepath.Join(installs, sdk.SdkRootMigratedName))
+	if err != nil {
+		t.Fatalf("the old root has no marker: %v", err)
+	}
+	if got := strings.TrimSpace(string(marker)); got != dest {
+		t.Fatalf("the marker names %q, want %q", got, dest)
+	}
+
+	if err := s.Install("2.0.0"); err == nil || !strings.Contains(err.Error(), dest) {
+		t.Fatalf("Install after the migration = %v, want a refusal naming %s", err, dest)
+	}
+	target := filepath.Join(f.meta.User.Home, "elsewhere")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	command := "demo"
+	if runtime.GOOS == "windows" {
+		command += ".cmd"
+	}
+	if err := os.WriteFile(filepath.Join(target, "bin", command), []byte("echo"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Link("3.0.0", target, sdk.LinkOptions{}); err == nil || !strings.Contains(err.Error(), dest) {
+		t.Fatalf("Link after the migration = %v, want a refusal naming %s", err, dest)
+	}
+
+	// Nothing was created under the old root: it holds only its lock and the
+	// marker naming the new root.
+	entries, err := os.ReadDir(installs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	if !slices.Equal(got, []string{sdk.SdkRootLockName, sdk.SdkRootMigratedName}) {
+		t.Fatalf("the old root holds %v, want only %s and %s", got, sdk.SdkRootLockName, sdk.SdkRootMigratedName)
+	}
+}
+
+// Regression test for review item 1, the uninstall half: an SDK resolved
+// before the migration refuses to remove from under the old root too. The
+// version here is laid out by hand, as whatever is still under the old root:
+// Uninstall takes the root lock, reads the marker there and refuses naming
+// the new root, so the version stays.
+func TestUninstallRefusesUnderARootThatWasMigrated(t *testing.T) {
+	f := newManagerFixture(t)
+	installs := f.meta.Shared.Installs
+	// The fixture's VFOX_HOME is not the user's home, so the migration needs
+	// the user config to name the install root it moves.
+	if err := os.WriteFile(f.meta.User.Config, []byte("storage:\n  sdkPath: "+installs+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := f.addSDK(t, "alpha")
+	silenceInstallRootRewrite(t)
+
+	dest := filepath.Join(filepath.Dir(installs), "moved")
+	if err := f.MigrateSdkPath(dest); err != nil {
+		t.Fatal(err)
+	}
+	main := f.install(t, "alpha", "1.0.0")
+	if err := s.Uninstall("1.0.0"); err == nil || !strings.Contains(err.Error(), dest) {
+		t.Fatalf("Uninstall after the migration = %v, want a refusal naming %s", err, dest)
+	}
+	if _, err := os.Stat(main); err != nil {
+		t.Fatalf("the version was removed from the old root: %v", err)
+	}
+}
+
+// Regression test for review item 1: the marker a migration leaves names the
+// root that replaced the one it moved, and moving back into a root that a
+// migration moved away from earlier drops the stale marker the destination
+// still carries, so installs into the restored root are not refused by it.
+func TestMigrateIntoARootItWasMigratedFrom(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first")
+	second := filepath.Join(root, "second")
+	writeFakeSdkVersion(t, first, "alpha", "1.0.0", "alpha")
+	silenceInstallRootRewrite(t)
+
+	if err := migrateManager(t, first).MigrateSdkPath(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateManager(t, second).MigrateSdkPath(first); err != nil {
+		t.Fatalf("migrate back into %s: %v", first, err)
+	}
+	if _, err := os.Stat(filepath.Join(first, "alpha", "v-1.0.0")); err != nil {
+		t.Fatalf("the version was not moved back: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(first, sdk.SdkRootMigratedName)); !os.IsNotExist(err) {
+		t.Fatalf("the restored root still carries a marker: %v", err)
+	}
+	migrated, err := sdk.MigratedSdkRoot(first)
+	if err != nil || migrated != "" {
+		t.Fatalf("the restored root reports it was moved to %q, %v; want no marker", migrated, err)
+	}
+	got, err := os.ReadFile(filepath.Join(second, sdk.SdkRootMigratedName))
+	if err != nil || strings.TrimSpace(string(got)) != first {
+		t.Fatalf("the marker of %s = %q, %v; want %q", second, got, err, first)
+	}
+}
+
+// Regression test for review item 2: the lock of the installation root is
+// taken before the root is listed. A claim that takes the lock shared, as the
+// claim of an installation does, cannot land while the migration holds it,
+// and an SDK directory claimed in the root before the lock is taken is listed
+// and moved, not left behind with its lock untaken.
+func TestMigrateListsTheRootUnderItsLock(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha")
+	silenceInstallRootRewrite(t)
+
+	previous := afterMigrateRootLock
+	afterMigrateRootLock = func() {
+		if f, err := sdk.AcquireInstallLockShared(filepath.Join(installs, sdk.SdkRootLockName)); err == nil {
+			_ = f.Close()
+			t.Error("a claim of the root succeeded while the migration held its lock")
+		} else if !sdk.IsInstallLockHeld(err) {
+			t.Errorf("a claim of the root while the migration holds it: %v", err)
+		}
+		// A directory claimed in the root at this point, where the listing
+		// ran before the lock was taken, is still listed under the lock.
+		writeFakeSdkVersion(t, installs, "late", "1.0.0", "late")
+	}
+	t.Cleanup(func() { afterMigrateRootLock = previous })
+
+	dest := filepath.Join(root, "moved")
+	if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alpha", "late"} {
+		content, err := os.ReadFile(filepath.Join(dest, name, "v-1.0.0", name+"-1.0.0", "keep.txt"))
+		if err != nil || string(content) != name {
+			t.Fatalf("%s under the new root: %q, %v", name, content, err)
+		}
+		if _, err := os.Lstat(filepath.Join(installs, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s is still under the old root: %v", name, err)
+		}
+	}
 }

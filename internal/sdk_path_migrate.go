@@ -51,6 +51,11 @@ var createDirSymlink = env.CreateDirSymlink
 // replace it to simulate a failure while rewriting payload symlinks.
 var replacePayloadSymlink = replaceSymlink
 
+// afterMigrateRootLock runs while a migration holds the lock of the
+// installation root, before the root is listed. Tests replace it to claim an
+// entry in the root at that point.
+var afterMigrateRootLock func()
+
 // linkChange is a directory symlink retargeted during a migration, remembered
 // so it can be pointed back at its old target when a later step fails.
 type linkChange struct {
@@ -73,9 +78,13 @@ type payloadLinkChange struct {
 // it looks like a vfox SDK directory. Absolute symlinks inside the moved
 // payload that point into the old root, as well as global, invoking-project,
 // and session directory links pointing into the old root, are retargeted to
-// dest. Links in other projects are not touched. On failure before the config
-// is saved, rewritten links and moved entries are put back and the config is
-// left unchanged.
+// dest. Links in other projects are not touched. The root is locked
+// exclusively from before it is listed until the config is committed, so a
+// claim made in it before the lock is taken is moved too, and the old root is
+// left with a marker naming dest, which an install, an uninstall or a link
+// that still resolves the old root reads to refuse. On failure before the
+// config is saved, rewritten links and moved entries are put back and the
+// config is left unchanged.
 func (m *Manager) MigrateSdkPath(dest string) error {
 	meta := m.RuntimeEnvContext.PathMeta
 	source, err := absolutePath(meta.Shared.Installs)
@@ -92,6 +101,38 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return fmt.Errorf("refusing to migrate %s: VFOX_HOME (%s) is not your user home (%s) and %s does not set storage.sdkPath; "+
 			"vfox migrate only updates %s, so move the install root manually and update storage.sdkPath in %s",
 			source, meta.Shared.Root, meta.User.Home, meta.User.Config, meta.User.Config, meta.Shared.Config)
+	}
+
+	// The lock of the installation root is taken first, before anything is
+	// listed or moved, and held for the whole move and the config commit. An
+	// installation or an uninstallation takes the same lock shared to claim or
+	// remove anything in the root, so one that starts after this point is
+	// refused instead of writing under the old root, and a second migration of
+	// the root cannot start either. The entries are listed under the lock, so
+	// an SDK directory claimed in the root before the lock is taken is
+	// included and moved, not left behind with its lock untaken.
+	rootLock, err := sdk.AcquireInstallLock(filepath.Join(source, sdk.SdkRootLockName))
+	if err != nil {
+		if sdk.IsInstallLockHeld(err) {
+			return fmt.Errorf("cannot migrate while the installation root %s is locked, another installation, uninstall or migration may be running: %w", source, err)
+		}
+		return fmt.Errorf("cannot acquire the lock of the installation root %s: %w", source, err)
+	}
+	// Nothing is written to the lock file; closing only releases the advisory lock.
+	defer func() { _ = rootLock.Close() }()
+
+	// Runs while the migration holds the lock of the root, before the root is
+	// listed. Tests replace it to claim an entry in the root at this point.
+	if afterMigrateRootLock != nil {
+		afterMigrateRootLock()
+	}
+
+	// A root that a migration moved away from is not moved again: the marker
+	// it left behind names the root that replaced it.
+	if newRoot, err := sdk.MigratedSdkRoot(source); err != nil {
+		return err
+	} else if newRoot != "" {
+		return fmt.Errorf("cannot migrate %s: it was moved to %s by an earlier `vfox migrate`", source, newRoot)
 	}
 
 	// Run every validation check before creating dest or modifying anything on disk.
@@ -144,21 +185,6 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			return err
 		}
 	}
-
-	// The lock of the installation root is held from here for the whole move
-	// and the config commit. An installation or an uninstallation takes the
-	// same lock to claim or remove anything in the root, so one that starts
-	// while the root is being moved is refused instead of writing under the
-	// old root, and a second migration of the root cannot start either.
-	rootLock, err := sdk.AcquireInstallLock(filepath.Join(source, sdk.SdkRootLockName))
-	if err != nil {
-		if sdk.IsInstallLockHeld(err) {
-			return fmt.Errorf("cannot migrate while the installation root %s is locked, another installation, uninstall or migration may be running: %w", source, err)
-		}
-		return fmt.Errorf("cannot acquire the lock of the installation root %s: %w", source, err)
-	}
-	// Nothing is written to the lock file; closing only releases the advisory lock.
-	defer func() { _ = rootLock.Close() }()
 
 	locks, err := acquireMigrateInstallLocks(sdkDirs)
 	if err != nil {
@@ -218,6 +244,26 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	}
 	if err := file.Save(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, source, dest, err)
+	}
+
+	// The old root keeps a marker naming the root that replaced it, so an
+	// installation, an uninstallation or a link that still resolves the old
+	// root refuses instead of writing under it. The config is committed now,
+	// so a root whose marker cannot be written is reported, like the registry,
+	// without undoing the move. The marker is written while the root lock is
+	// still held, so a reader never sees a partial path; one a failed write
+	// may have left half-written goes, because it would refuse installs
+	// naming a root that is not the new one.
+	marker := filepath.Join(source, sdk.SdkRootMigratedName)
+	if err := os.WriteFile(marker, []byte(dest+"\n"), 0666); err != nil {
+		_ = os.Remove(marker)
+		pterm.Warning.Printf("Failed to leave the marker that names %s in %s: %v\n", dest, source, err)
+	}
+	// The destination is the root the config names now, however many times the
+	// roots have swapped places: a marker it still carries from a migration
+	// that once moved it away would refuse every install into it, so it goes.
+	if err := os.Remove(filepath.Join(dest, sdk.SdkRootMigratedName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		pterm.Warning.Printf("Failed to remove the stale marker of %s: %v\n", dest, err)
 	}
 
 	// The files, links, and config are the source of truth. A registry that

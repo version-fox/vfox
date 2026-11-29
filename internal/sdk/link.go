@@ -101,9 +101,25 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 		return err
 	}
 
-	lock, err := acquireInstallLock(b.versionLockPath(version))
+	// The link is made under the installation root, so the root is claimed
+	// like an installation claims it: the shared lock keeps a migration of
+	// the root out, and the marker such a migration leaves in the root it
+	// moved names the root that replaced this one, which an SDK resolved
+	// before the move still points at.
+	rootLock, err := b.claimRootLock()
 	if err != nil {
 		return fmt.Errorf("cannot link %s: %w", label, err)
+	}
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	// The version lock is what the link holds from the claim on, so the root
+	// lock can go: a migration that starts now finds the version lock, as one
+	// that starts later during the link does.
+	rootErr := rootLock.Close()
+	if err != nil {
+		return fmt.Errorf("cannot link %s: %w", label, errors.Join(err, rootErr))
+	}
+	if rootErr != nil {
+		return fmt.Errorf("close installation root lock: %w", rootErr)
 	}
 	defer func() {
 		if err := lock.Close(); err != nil {

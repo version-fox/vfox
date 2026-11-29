@@ -378,6 +378,13 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // under the version PreInstall resolves the request to; with one, under name, and the
 // version it resolves to is recorded in the receipt.
 func (b *impl) install(version, name Version, opts InstallOptions) (installed Version, installErr error) {
+	// The installation writes only under the installation root it resolved, so
+	// a root that a migration has moved away from is refused before anything
+	// is created, naming the root that replaced it. The claim below checks
+	// again, so a migration that finishes while this one runs is caught too.
+	if err := b.checkInstallRoot(); err != nil {
+		return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
+	}
 	reinstall := opts.Reinstall
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
@@ -426,7 +433,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		typed = name
 	}
 	if b.hasPendingInstall(typed) {
-		lock, err := acquireInstallLock(b.versionLockPath(typed))
+		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock)
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
@@ -570,15 +577,17 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			}
 			continue
 		}
-		// The claim also takes the lock of the installation root, which a
-		// migration of the root holds for its whole move: an installation that
-		// starts during a migration is refused here, rather than claiming a
-		// name and writing under a root that is being moved.
-		rootLock, err := acquireInstallLock(b.rootLockPath())
+		// The claim also takes the lock of the installation root, shared: a
+		// migration of the root holds it exclusively for its whole move, so
+		// an installation that starts during a migration is refused here,
+		// rather than claiming a name and writing under a root that is being
+		// moved. The marker such a move leaves in the root it moved is read
+		// under the lock, so a root resolved before the move is refused too.
+		rootLock, err := b.claimRootLock()
 		if err != nil {
-			return "", fmt.Errorf("cannot install %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, err)
+			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
-		lock, err = acquireInstallLock(b.versionLockPath(key))
+		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock)
 		// The version lock is what the installation holds from the claim on,
 		// so the root lock can go: a migration that starts now finds the
 		// version lock, as one that starts later during the download does.
@@ -851,7 +860,7 @@ func (b *impl) installationRunning(version Version) bool {
 		return false
 	}
 	defer func() { _ = file.Close() }() // Closing releases the lock if it was taken here.
-	err = lockInstallFile(file)
+	err = lockInstallFile(file, exclusiveLock)
 	return err != nil && installLockHeld(err)
 }
 
@@ -1066,9 +1075,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		if linksLeft || len(files) > 0 {
 			// The removal takes the lock of the installation root, so it does
 			// not race with a migration that moves the root.
-			rootLock, lockErr := acquireInstallLock(b.rootLockPath())
+			rootLock, lockErr := b.claimRootLock()
 			if lockErr != nil {
-				return fmt.Errorf("cannot uninstall %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, lockErr)
+				return fmt.Errorf("cannot uninstall %s: %w", label, lockErr)
 			}
 			if linksLeft {
 				err = b.removeLinksTo(version)
@@ -1164,12 +1173,13 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		hookRan = ", but its PreUninstall hook has already run"
 	}
 
-	// The removal takes the lock of the installation root, so it does not race
-	// with a migration that moves the root. It is held from the rename on, so
-	// the PreUninstall hook above runs without it.
-	rootLock, err := acquireInstallLock(b.rootLockPath())
+	// The removal takes the lock of the installation root, shared as an
+	// installation takes it, so it excludes only a migration of the root and
+	// not another removal or claim. It is held from the rename on, so the
+	// PreUninstall hook above runs without it.
+	rootLock, err := b.claimRootLock()
 	if err != nil {
-		return undo(fmt.Errorf("cannot uninstall %s: the installation root is locked, another installation, uninstall or migration may be running: %w", label, err))
+		return undo(fmt.Errorf("cannot uninstall %s: %w", label, err))
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
 

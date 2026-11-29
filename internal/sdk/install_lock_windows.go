@@ -25,8 +25,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func lockInstallFile(file *os.File) error {
-	return windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+func lockInstallFile(file *os.File, mode installLockMode) error {
+	// Without LOCKFILE_EXCLUSIVE_LOCK the range is locked shared, as flock's
+	// LOCK_SH locks it on Unix.
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if mode == exclusiveLock {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+	return windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, &windows.Overlapped{})
 }
 
 // installLockHeld reports whether lockInstallFile failed because another

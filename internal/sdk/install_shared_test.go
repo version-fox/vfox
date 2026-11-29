@@ -28,15 +28,15 @@ import (
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
-// An installation takes the lock of the installation root while it claims its
-// version, and an uninstallation while it removes one, so one that starts
-// while the root is being migrated is refused instead of writing under a root
-// that is moving.
+// A migration holds the lock of the installation root exclusively for its
+// whole move. An installation holds it only while it claims its version and an
+// uninstallation while it removes one, so one that starts while the root is
+// being migrated is refused instead of writing under a root that is moving.
 func TestInstallAndUninstallRefuseWhileTheRootLockIsHeld(t *testing.T) {
 	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
 	mustInstall(t, s, "1.0")
 
-	held, err := acquireInstallLock(s.rootLockPath())
+	held, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +53,59 @@ func TestInstallAndUninstallRefuseWhileTheRootLockIsHeld(t *testing.T) {
 	}
 	if !s.CheckRuntimeExist("1.0") {
 		t.Error("1.0 was removed while the root lock was held")
+	}
+}
+
+// The lock of the installation root is shared by the installations and the
+// uninstallations, as it was before the root had a lock: a claim of another
+// SDK in the same root holds it shared, so installs and uninstalls of
+// different SDKs run side by side, and only a migration, which holds it
+// exclusively, keeps them out.
+func TestTheRootLockKeepsOutOnlyAMigration(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0")
+
+	// Another SDK that lives in the same installation root.
+	other := &impl{
+		Name:        "other-sdk",
+		InstallPath: filepath.Join(filepath.Dir(s.InstallPath), "other-sdk"),
+		envContext:  s.envContext,
+		plugin: &plugin.Wrapper{
+			Metadata: &plugin.Metadata{Name: "other-sdk"},
+			Plugin:   &testPlugin{},
+		},
+	}
+
+	// The claim of another installation or uninstallation in the root holds
+	// the lock shared: installs and uninstalls go ahead.
+	held, err := acquireInstallLock(s.rootLockPath(), sharedLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Install("2.0"); err != nil {
+		t.Errorf("Install of another SDK while the root lock is held shared: %v", err)
+	}
+	if !other.CheckRuntimeExist("2.0") {
+		t.Error("2.0 of the other SDK is not installed")
+	}
+	if err := s.Uninstall("1.0"); err != nil {
+		t.Errorf("Uninstall while the root lock is held shared: %v", err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A migration holds the lock exclusively: an install is refused.
+	migrating, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrating.Close()
+	if err := other.Install("3.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Install while the root lock is held exclusively = %v, want the installation-root refusal", err)
+	}
+	if exists(other.packagePath("3.0")) {
+		t.Error("3.0 was installed under a root a migration holds")
 	}
 }
 
@@ -83,12 +136,12 @@ func TestLockFilesThatCannotBeWrittenStillLock(t *testing.T) {
 		t.Fatalf("reinstall of 1.0 with read-only locks: %v", err)
 	}
 	// A read-only lock still keeps a second installation out.
-	held, err := acquireInstallLock(locks[0])
+	held, err := acquireInstallLock(locks[0], exclusiveLock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if second, err := acquireInstallLock(locks[0]); err == nil {
+	if second, err := acquireInstallLock(locks[0], exclusiveLock); err == nil {
 		_ = second.Close()
 		t.Fatal("a read-only lock was taken twice")
 	}

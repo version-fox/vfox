@@ -23,13 +23,21 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // AcquireInstallLock takes a non-blocking exclusive lock on path.
 // Closing the returned file releases the lock.
 func AcquireInstallLock(path string) (*os.File, error) {
-	return acquireInstallLock(path)
+	return acquireInstallLock(path, exclusiveLock)
+}
+
+// AcquireInstallLockShared takes a non-blocking shared lock on path, which
+// another shared holder can take at the same time and only an exclusive one
+// keeps out. Closing the returned file releases it.
+func AcquireInstallLockShared(path string) (*os.File, error) {
+	return acquireInstallLock(path, sharedLock)
 }
 
 // IsInstallLockHeld reports whether an error from AcquireInstallLock means
@@ -38,15 +46,28 @@ func IsInstallLockHeld(err error) bool {
 	return installLockHeld(err)
 }
 
+// installLockMode says which holders of a lock file keep each other out.
+type installLockMode int
+
+const (
+	// exclusiveLock keeps every other holder out: the lock of a version, of
+	// an SDK directory, and of the installation root while it is migrated.
+	exclusiveLock installLockMode = iota
+	// sharedLock keeps out only an exclusive holder. The installation and the
+	// uninstallation take the lock of the installation root shared, so they
+	// exclude a migration of the root and not each other.
+	sharedLock
+)
+
 // acquireInstallLock serializes attempts across SDK instances and processes.
 // The file is kept after Close: unlinking it could let another process lock a
 // different inode. Closing the descriptor (including process exit) releases it.
-func acquireInstallLock(path string) (*os.File, error) {
+func acquireInstallLock(path string, mode installLockMode) (*os.File, error) {
 	file, err := openInstallLock(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockInstallFile(file); err != nil {
+	if err := lockInstallFile(file, mode); err != nil {
 		_ = file.Close() // No lock was acquired; preserve the locking error.
 		return nil, fmt.Errorf("installation is in progress or cannot be locked: %w", err)
 	}
@@ -94,7 +115,7 @@ func waitForInstallLock(path string, waiting func()) (*os.File, error) {
 	}
 	deadline := time.Now().Add(installLockWait)
 	for {
-		err := lockInstallFile(file)
+		err := lockInstallFile(file, exclusiveLock)
 		if err == nil {
 			return file, nil
 		}
@@ -123,10 +144,35 @@ const sdkInstallLockName = ".install.lock"
 // storage.sdkPath says, the directory the SDK directories live in) that an
 // installation, an uninstallation and a migration of that root all take. An
 // installation holds it only while it claims its version, and an uninstallation
-// only while it removes one; a migration holds it for its whole move and the
-// config commit, so an operation that starts while the root is being migrated
-// is refused instead of changing a root that is moving.
+// only while it removes one, and both hold it shared, so they keep each other
+// out of nothing: only a migration, which holds it exclusively for its whole
+// move and the config commit, refuses them, instead of letting them write
+// under a root that is moving.
 const SdkRootLockName = ".root.lock"
+
+// SdkRootMigratedName is the marker file a migration leaves in the
+// installation root it moved away from. It holds the path of the root that
+// replaced it, so an installation, an uninstallation or a link that still
+// resolves the old root (one whose process read the config before the
+// migration) can refuse naming where the SDKs went, instead of writing under
+// the old root.
+const SdkRootMigratedName = ".vfox-migrated"
+
+// MigratedSdkRoot returns the installation root that replaced installRoot, or
+// "" when installRoot carries no marker. A migration writes the marker while
+// it holds the root lock exclusively, so a caller holding that lock, even
+// shared, reads one that is complete.
+func MigratedSdkRoot(installRoot string) (string, error) {
+	marker := filepath.Join(installRoot, SdkRootMigratedName)
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("cannot read %s: %w", marker, err)
+	}
+	return strings.TrimSpace(string(data)), nil
+}
 
 // postInstallLocksEnv lists the version locks of the installations whose
 // PostInstall is running, in this process and in the vfox that started it, as a
@@ -148,6 +194,43 @@ func (b *impl) versionLockPath(version Version) string {
 // under, so it comes from the path metadata rather than from InstallPath.
 func (b *impl) rootLockPath() string {
 	return filepath.Join(b.envContext.PathMeta.Shared.Installs, SdkRootLockName)
+}
+
+// claimRootLock takes the shared lock of the installation root and refuses
+// when the root has been moved elsewhere. Installations and uninstallations
+// share the lock, so they keep each other out of nothing; a migration holds it
+// exclusively for its whole move, and it leaves a marker in the root it moved
+// that names the root that replaced it, which an SDK resolved before the move
+// still points at. Both are refused here rather than writing under the old
+// root.
+func (b *impl) claimRootLock() (*os.File, error) {
+	root := b.envContext.PathMeta.Shared.Installs
+	lock, err := acquireInstallLock(b.rootLockPath(), sharedLock)
+	if err != nil {
+		return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", err)
+	}
+	migrated, err := MigratedSdkRoot(root)
+	if err != nil {
+		_ = lock.Close() // Nothing was claimed; preserve the marker error.
+		return nil, err
+	}
+	if migrated != "" {
+		_ = lock.Close() // Nothing was claimed; the root is not to be written.
+		return nil, fmt.Errorf("the installation root %s was moved to %s by an earlier `vfox migrate`; run vfox again, which resolves the new root from the config", root, migrated)
+	}
+	return lock, nil
+}
+
+// checkInstallRoot refuses when the installation root this SDK resolves was
+// moved elsewhere. An installation creates the directory of its SDK before it
+// claims the root, so the root is checked first and nothing is created under
+// one that was moved; the claim checks it again while holding the lock.
+func (b *impl) checkInstallRoot() error {
+	lock, err := b.claimRootLock()
+	if err != nil {
+		return err
+	}
+	return lock.Close()
 }
 
 // withPostInstallLock runs postInstall with lockPath added to postInstallLocksEnv,

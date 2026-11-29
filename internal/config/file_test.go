@@ -1009,3 +1009,80 @@ func TestSaveWritesThroughASymlinkedConfigFile(t *testing.T) {
 		}
 	}
 }
+
+// A symlinked config file whose target does not exist yet keeps receiving
+// changes too: the link is kept and the file it names is created, rather than
+// the link being replaced by the file, which a dangling link made EvalSymlinks
+// treat as a path with nothing at it. A relative target is resolved against
+// the directory of the link that names it, and a chain of links is followed
+// whole.
+func TestSaveCreatesTheTargetOfADanglingSymlinkedConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	other := filepath.Join(dir, "elsewhere")
+	if err := os.MkdirAll(other, 0755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(dir, "linked")
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Points at a file that is not there yet, in another directory.
+	absoluteTarget := filepath.Join(other, "real-config.yaml")
+	absoluteLink := filepath.Join(dir, "config.yaml")
+	// A relative target, which names a file beside the directory of the link.
+	relativeTarget := filepath.Join("..", "elsewhere", "moved-config.yaml")
+	relativeLink := filepath.Join(linkDir, "config.yaml")
+	// A chain: the config path links to a link that points at a file that is
+	// not there yet.
+	chainTarget := filepath.Join(other, "chained-config.yaml")
+	chainMid := filepath.Join(dir, "mid.yaml")
+	chainLink := filepath.Join(dir, "chained.yaml")
+
+	makeLink := func(target, link string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("cannot make a file symlink here: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	makeLink(absoluteTarget, absoluteLink)
+	makeLink(relativeTarget, relativeLink)
+	makeLink(chainTarget, chainMid)
+	makeLink(chainMid, chainLink)
+
+	for _, path := range []string{absoluteLink, relativeLink, chainLink} {
+		setKey(t, path, "path.mode", "baseline")
+	}
+
+	for _, tc := range []struct{ link, target string }{
+		{absoluteLink, absoluteTarget},
+		{relativeLink, filepath.Join(other, "moved-config.yaml")},
+		{chainLink, chainTarget},
+	} {
+		info, err := os.Lstat(tc.link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s was replaced by a regular file (mode %v)", tc.link, info.Mode())
+		}
+		saved := readConfigFile(t, tc.target)
+		if !strings.Contains(saved, "mode: baseline") {
+			t.Errorf("the file behind %s:\n%s", tc.link, saved)
+		}
+		if got := readConfigFile(t, tc.link); got != saved {
+			t.Errorf("through %s = %q, through the file = %q", tc.link, got, saved)
+		}
+	}
+	// The middle of the chain is a link too, not a copy of the config.
+	info, err := os.Lstat(chainMid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s was replaced by a regular file (mode %v)", chainMid, info.Mode())
+	}
+}
