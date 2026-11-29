@@ -90,22 +90,33 @@ func outputJSON() error {
 	}
 	defer manager.Close()
 
-	// Load all scope configs with priority: Global < Session < Project
-	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	// Resolve the versions the way `env -s <shell>` does: the version files of
+	// all scopes and the project's legacy files, and for each tool the
+	// highest-priority configured version that is installed.
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
 		return err
 	}
 
-	// Filter tools to only include those that are installed
-	allTools := chain.GetAllTools()
-	for name, version := range allTools {
-		if lookupSdk, err := manager.LookupSdk(name); err == nil {
-			if runtimePackage, err := lookupSdk.GetRuntimePackage(sdk.Version(version)); err == nil {
-				if keys, err := lookupSdk.EnvKeys(runtimePackage); err == nil {
-					metadata := lookupSdk.Metadata()
-					data.SDKs[metadata.Name] = keys.Variables
-					data.Paths = append(data.Paths, keys.Paths.Slice()...)
-				}
+	names := make([]string, 0)
+	for name := range chain.GetAllTools() {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		lookupSdk, err := manager.LookupSdk(name)
+		if err != nil {
+			continue
+		}
+		_, _, version, ok := resolveInstalledToolConfig(chain, lookupSdk, name)
+		if !ok {
+			continue
+		}
+		if runtimePackage, err := lookupSdk.GetRuntimePackage(version); err == nil {
+			if keys, err := lookupSdk.EnvKeys(runtimePackage); err == nil {
+				metadata := lookupSdk.Metadata()
+				data.SDKs[metadata.Name] = keys.Variables
+				data.Paths = append(data.Paths, keys.Paths.Slice()...)
 			}
 		}
 	}

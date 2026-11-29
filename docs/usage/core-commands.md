@@ -324,6 +324,22 @@ vfox current [<sdk-name>]
 vfox c
 ```
 
+## Env
+
+Print the environment of the SDKs in use. `vfox activate` sets up your shell to call it, so you rarely run it yourself.
+
+**Usage**
+
+```shell
+vfox env --json
+```
+
+**Options**
+
+- `--json`: Output the environment as JSON, for editors and other tools: `paths` lists the directories the SDKs put on `PATH`, and `sdks` the variables of each SDK.
+
+For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, the paths are the installation directories of those versions.
+
 ## Cd 
 
 Launch a shell in the `VFOX_HOME` or SDK directory.
