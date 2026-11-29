@@ -1,0 +1,245 @@
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package commands
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// newLegacyCurrentFixture adds the legacy plugin, with its legacy file switched
+// on, and sets the global version of it.
+func newLegacyCurrentFixture(t *testing.T, global string) *cliFixture {
+	t.Helper()
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "legacy", legacyPlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nlegacy = \""+global+"\"\n"), 0644))
+	return f
+}
+
+func stringPointer(s string) *string { return &s }
+
+// currentJSON runs `vfox current [<sdk>] --json` and returns its entries by SDK
+// name, with the exit status.
+func currentJSON(t *testing.T, f *cliFixture, args ...string) (map[string]currentVersion, int) {
+	t.Helper()
+	r := f.run(t, append(append([]string{"current"}, args...), "--json")...)
+	var data struct {
+		SDKs []currentVersion `json:"sdks"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &data); err != nil || data.SDKs == nil {
+		t.Fatalf("current %v --json = %q (%v), want an sdks list\nstderr: %s", args, r.stdout, err, r.stderr)
+	}
+	entries := map[string]currentVersion{}
+	for _, entry := range data.SDKs {
+		entries[entry.SDK] = entry
+	}
+	return entries, r.code
+}
+
+func mustReport(t *testing.T, what string, got currentVersion, want currentVersion) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Errorf("%s: %s, want %s", what, gotJSON, wantJSON)
+	}
+}
+
+// A legacy version file that asks for an installed version wins over the global
+// version, in the text, in the JSON and in env, which all read it the same way.
+func TestCurrentFollowsAnInstalledLegacyVersion(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	legacy := f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current", "legacy").mustSucceed(t, "current legacy").output(), "")
+	mustContain(t, "current legacy", out, "-> 1.0.0")
+	out = colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "legacy -> 1.0.0")
+
+	entries, code := currentJSON(t, f, "legacy")
+	if code != 0 {
+		t.Errorf("current legacy --json exited with %d, want 0", code)
+	}
+	mustReport(t, "current legacy --json", entries["legacy"], currentVersion{
+		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"), Installed: true, Active: stringPointer("1.0.0"),
+	})
+	mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
+		mustJSONString(t, filepath.Join(legacy, "bin")))
+}
+
+// A legacy version file that asks for a version that is not installed makes the
+// SDK not current, with the reason, while env falls back to the global version.
+func TestCurrentNamesALegacyVersionThatIsNotInstalled(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "legacy -> N/A (3.0.0 in project scope, not installed)")
+	out = f.run(t, "current", "legacy").mustFail(t, "current legacy").output()
+	mustContain(t, "current legacy", out, "no current version of legacy (3.0.0 in project scope, not installed)")
+
+	entries, code := currentJSON(t, f, "legacy")
+	if code != 1 {
+		t.Errorf("current legacy --json exited with %d, want 1: the required version is not installed", code)
+	}
+	want := currentVersion{
+		SDK: "legacy", Required: stringPointer("3.0.0"), Scope: stringPointer("project"), Installed: false, Active: stringPointer("2.0.0"),
+	}
+	mustReport(t, "current legacy --json", entries["legacy"], want)
+
+	entries, code = currentJSON(t, f)
+	if code != 0 {
+		t.Errorf("current --json exited with %d, want 0: listing every SDK does not fail", code)
+	}
+	mustReport(t, "current --json", entries["legacy"], want)
+}
+
+// A version is installed only under its own name: "1" is not 1.0.0, for current
+// as for env, which puts no path of the SDK on PATH for it.
+func TestCurrentDoesNotTakeAPrefixForAnInstalledVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1\"\n"), 0644))
+
+	out := f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha (1 in project scope, not installed)")
+	entries, code := currentJSON(t, f, "alpha")
+	if code != 1 {
+		t.Errorf("current alpha --json exited with %d, want 1", code)
+	}
+	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
+		SDK: "alpha", Required: stringPointer("1"), Scope: stringPointer("project"), Installed: false,
+	})
+	mustNotContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout, `"alpha"`)
+}
+
+// Every key is there, null when there is nothing to report, and an empty list
+// when no SDK is added.
+func TestCurrentJSONSchema(t *testing.T) {
+	f := newCLIFixture(t, false)
+	r := f.run(t, "current", "--json").mustSucceed(t, "current --json")
+	var data map[string][]map[string]any
+	must(t, json.Unmarshal([]byte(r.stdout), &data))
+	want := map[string]any{"sdk": "alpha", "required": nil, "scope": nil, "installed": false, "active": nil}
+	found := false
+	for _, entry := range data["sdks"] {
+		if entry["sdk"] == "alpha" {
+			found = true
+			if !reflect.DeepEqual(entry, want) {
+				t.Errorf("alpha, which nothing configures: %v, want %v", entry, want)
+			}
+		}
+	}
+	if !found {
+		t.Errorf("current --json = %s, want an entry for every added SDK", r.stdout)
+	}
+	out := f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha")
+	mustNotContain(t, "current alpha", out, "not installed")
+
+	must(t, os.RemoveAll(filepath.Join(f.shared, "plugin")))
+	r = f.run(t, "current", "--json").mustSucceed(t, "current --json without SDKs")
+	var empty map[string]any
+	must(t, json.Unmarshal([]byte(r.stdout), &empty))
+	if !reflect.DeepEqual(empty, map[string]any{"sdks": []any{}}) {
+		t.Errorf("current --json without SDKs = %s, want {\"sdks\": []}", r.stdout)
+	}
+}
+
+// mustJSONString is how a path appears inside a JSON document.
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	data, err := json.Marshal(s)
+	must(t, err)
+	return string(data)
+}
+
+// Version files that cannot be read configure nothing, as before: the listing
+// still shows every SDK and exits with 0.
+func TestCurrentTreatsUnreadableVersionFilesAsNoConfiguration(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha =\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "alpha -> N/A", "plain -> N/A")
+	mustNotContain(t, "current", out, "not installed")
+	out = f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha")
+	mustNotContain(t, "current alpha", out, "not installed", ".vfox.toml")
+
+	entries, code := currentJSON(t, f)
+	if code != 0 {
+		t.Errorf("current --json exited with %d, want 0", code)
+	}
+	mustReport(t, "current --json", entries["alpha"], currentVersion{SDK: "alpha"})
+	if _, code = currentJSON(t, f, "alpha"); code != 1 {
+		t.Errorf("current alpha --json exited with %d, want 1", code)
+	}
+}
+
+// An empty version configures nothing: it is not named as a version that is not
+// installed.
+func TestCurrentTreatsAnEmptyVersionAsNotConfigured(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"\"\n"), 0644))
+
+	out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+	mustContain(t, "current", out, "alpha -> N/A")
+	mustNotContain(t, "current", out, "not installed")
+	out = f.run(t, "current", "alpha").mustFail(t, "current alpha").output()
+	mustContain(t, "current alpha", out, "no current version of alpha")
+	mustNotContain(t, "current alpha", out, "not installed")
+
+	entries, _ := currentJSON(t, f, "alpha")
+	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{SDK: "alpha"})
+}
+
+// A blank version in a higher scope configures nothing, so the version below it
+// is the one asked for, as env sees it too.
+func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
+	for name, blank := range map[string]string{"empty": `""`, "whitespace": `" "`} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			alpha := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+blank+"\n"), 0644))
+
+			out := colorSequence.ReplaceAllString(f.run(t, "current").mustSucceed(t, "current").output(), "")
+			mustContain(t, "current", out, "alpha -> 1.0.0")
+			out = colorSequence.ReplaceAllString(f.run(t, "current", "alpha").mustSucceed(t, "current alpha").output(), "")
+			mustContain(t, "current alpha", out, "-> 1.0.0")
+
+			entries, code := currentJSON(t, f, "alpha")
+			if code != 0 {
+				t.Errorf("current alpha --json exited with %d, want 0", code)
+			}
+			mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
+				SDK: "alpha", Required: stringPointer("1.0.0"), Scope: stringPointer("global"), Installed: true, Active: stringPointer("1.0.0"),
+			})
+			mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
+				mustJSONString(t, filepath.Join(alpha, "bin")))
+		})
+	}
+}
