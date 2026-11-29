@@ -288,6 +288,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **Options**
 
 - `--json`: Output the findings as JSON.
+- `--ignore <finding-id>[:<sdk>[@<version>]]`: Ignore a finding for this run, in addition to [`diagnostics.ignore`](../guides/configuration.md#diagnostics-settings). Can be repeated. A program that runs `vfox` without an activated shell can use `vfox doctor --json --ignore path.not-activated`.
 - `--adopt`: Write a receipt for versions installed before `vfox` kept them, taking their current state as the one to compare against later.
 
 `vfox` writes a small receipt (`.vfox-receipt.json`) into the directory of every version it installs or links. It records where the version came from and, if the plugin implements [`Fingerprint`](../plugins/create/howto.md#fingerprint), the facts that identify it.
@@ -309,7 +310,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 `path.shadowed` is checked for the version your shell uses, which is the one `vfox env` puts on `PATH`: the first installed version among those your project, session and global settings ask for. Name a version, as in `vfox doctor java@17`, to check that one instead. A command that is the very file the SDK provides, such as a symlink to a [linked](#link) installation, is not a shadow.
 
-The exit status is `1` when an error was found.
+The exit status is `1` when an error was found that is not ignored.
 
 After `vfox use`, `vfox` runs the fast checks for the version it just selected by itself and prints the warnings. See [Diagnostics Settings](../guides/configuration.md#diagnostics-settings) to switch that off or to silence single findings.
 

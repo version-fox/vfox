@@ -289,6 +289,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **选项**
 
 - `--json`: 以 JSON 输出检查结果。
+- `--ignore <finding-id>[:<sdk>[@<version>]]`: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
 
 `vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
@@ -310,7 +311,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 `path.shadowed` 检查的是你的 shell 正在使用的版本，也就是 `vfox env` 放进 `PATH` 的那个：项目、会话和全局设置所要求的版本里，第一个已安装的。指定版本（例如 `vfox doctor java@17`）则改为检查那个版本。如果那个命令其实就是 SDK 自己提供的同一个文件（例如指向 [`vfox link`](#link) 登记的安装的符号链接），就不算遮蔽。
 
-发现错误时退出码为 `1`。
+发现未被忽略的错误时退出码为 `1`。
 
 执行 `vfox use` 之后，`vfox` 会自动对刚选中的版本运行快速检查并打印警告。如何关闭它，或只静音个别结果，见 [诊断设置](../guides/configuration.md#诊断设置)。
 
