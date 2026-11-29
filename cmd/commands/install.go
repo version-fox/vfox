@@ -297,7 +297,8 @@ func installAll(autoConfirm bool) error {
 		}
 		pluginsResult[plugin] = true
 	}
-	for sdkName, version := range sdks {
+	for _, sdkName := range slices.Sorted(maps.Keys(sdks)) {
+		version := sdks[sdkName]
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s@%s installing...\033[K", index, count, "SDK", sdkName, version))
 		sdkVersion := fmt.Sprintf("%s@%s", sdkName, version)
@@ -410,7 +411,8 @@ func printPlugin(plugins []string, result map[string]bool) {
 
 func printSdk(sdks map[string]string, result map[string]bool) {
 	fmt.Println("SDK:")
-	for sdk, version := range sdks {
+	for _, sdk := range slices.Sorted(maps.Keys(sdks)) {
+		version := sdks[sdk]
 		sdkVersion := fmt.Sprintf("%s@%s", sdk, version)
 		if result != nil {
 			if result[sdkVersion] {

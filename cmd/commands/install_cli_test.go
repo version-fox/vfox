@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -210,10 +211,12 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/ninja.json":
-			fmt.Fprintf(w, `{"name":"ninja","downloadUrl":%q}`, srv.URL+"/plugins/ninja.lua")
-		case "/plugins/ninja.lua":
-			fmt.Fprintf(w, pluginTpl, "ninja")
+		case "/beta.json", "/ninja.json", "/zeta.json":
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/"), ".json")
+			fmt.Fprintf(w, `{"name":%q,"downloadUrl":%q}`, name, srv.URL+"/plugins/"+name+".lua")
+		case "/plugins/beta.lua", "/plugins/ninja.lua", "/plugins/zeta.lua":
+			name := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/plugins/"), ".lua")
+			fmt.Fprintf(w, pluginTpl, name)
 		default:
 			http.NotFound(w, r)
 		}
@@ -379,5 +382,33 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
 			t.Fatalf("expected ninja@1.12.1 SDK directory to be installed via case-insensitive plugin lookup")
 		}
+	})
+
+	t.Run("prints plugins and SDKs in sorted order in preview and summary", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nzeta = \"3.0.0\"\nninja = \"1.12.1\"\nbeta = \"2.0.0\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes multiple sdks").output()
+		preview, summary, found := strings.Cut(out, "indicates successful installation")
+		if !found {
+			t.Fatalf("missing summary section in output:\n%s", out)
+		}
+		assertOrder := func(sectionName, section string, items ...string) {
+			t.Helper()
+			prev := -1
+			for _, item := range items {
+				idx := strings.Index(section, item)
+				if idx == -1 {
+					t.Fatalf("%s missing %q:\n%s", sectionName, item, section)
+				}
+				if idx <= prev {
+					t.Fatalf("%s out of order for %q (idx=%d <= prev=%d):\n%s", sectionName, item, idx, prev, section)
+				}
+				prev = idx
+			}
+		}
+		assertOrder("preview", preview, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
+		assertOrder("summary", summary, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
 	})
 }
