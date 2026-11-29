@@ -116,7 +116,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -235,7 +235,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return nil
+		return err
 	}
 	defer manager.Close()
 
@@ -346,11 +346,14 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	sdks = make(map[string]string)
 
 	for name, version := range allTools {
+		name = strings.ToLower(name)
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
 			// Plugin not installed: queue both the plugin and its SDK version so
 			// installAll installs the version once the plugin has been added.
-			plugins = append(plugins, name)
+			if _, exists := sdks[name]; !exists {
+				plugins = append(plugins, name)
+			}
 			sdks[name] = version
 		} else if !lookupSdk.CheckRuntimeExist(sdk.Version(version)) {
 			// SDK not installed

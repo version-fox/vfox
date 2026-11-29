@@ -246,4 +246,36 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes missing plugin")
 		mustContain(t, "install --all failure output", res.output(), "Plugin:", "missing", "SDK:", "missing@1.0.0", "not found in remote registry")
 	})
+
+	t.Run("normalizes mixed-case tool keys when adding missing plugins", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes mixed-case").output()
+		mustContain(t, "install --all mixed-case output", out, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+
+		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+		must(t, err)
+		var pluginDirs []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				pluginDirs = append(pluginDirs, entry.Name())
+			}
+		}
+		if !slices.Contains(pluginDirs, "ninja") {
+			t.Fatalf("plugin directory names = %v, want exact lowercase \"ninja\"", pluginDirs)
+		}
+		listOut := f.run(t, "list", "ninja").mustSucceed(t, "vfox list ninja").output()
+		mustContain(t, "vfox list ninja", listOut, "1.12.1")
+	})
+
+	t.Run("exits non-zero when config cannot be loaded", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, ":\n  - [\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		f.run(t, "install", "--all", "--yes").mustFail(t, "install --all with malformed config.yaml")
+		f.run(t, "install", "ninja@1.12.1", "--yes").mustFail(t, "install single sdk with malformed config.yaml")
+	})
 }
