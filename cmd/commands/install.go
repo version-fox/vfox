@@ -350,29 +350,37 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 
 	names := slices.Sorted(maps.Keys(allTools))
 	caseKeys := make(map[string][]string, len(names))
+	caseVersions := make(map[string]map[string]struct{}, len(names))
+	dedupedNames := make([]string, 0, len(names))
 	for _, rawName := range names {
 		lower := strings.ToLower(rawName)
+		if _, seen := caseKeys[lower]; !seen {
+			dedupedNames = append(dedupedNames, lower)
+			caseVersions[lower] = make(map[string]struct{}, 1)
+		}
 		caseKeys[lower] = append(caseKeys[lower], rawName)
+		caseVersions[lower][allTools[rawName]] = struct{}{}
 	}
-	for _, rawName := range names {
-		if keys := caseKeys[strings.ToLower(rawName)]; len(keys) > 1 {
-			return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(keys, ", ")), 1)
+	slices.Sort(dedupedNames)
+	for _, lower := range dedupedNames {
+		if len(caseVersions[lower]) > 1 {
+			return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(caseKeys[lower], ", ")), 1)
 		}
 	}
 
-	var pluginEntries []os.DirEntry
-	pluginEntries, err = os.ReadDir(envContext.PathMeta.Shared.Plugins)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, nil, err
-	}
-	err = nil
-
-	for _, rawName := range names {
-		version := allTools[rawName]
-		name := strings.ToLower(rawName)
+	var (
+		pluginEntries  []os.DirEntry
+		pluginReadDone bool
+	)
+	for _, name := range dedupedNames {
+		version := allTools[caseKeys[name][0]]
 
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
+			if !pluginReadDone {
+				pluginEntries, _ = os.ReadDir(envContext.PathMeta.Shared.Plugins)
+				pluginReadDone = true
+			}
 			for _, entry := range pluginEntries {
 				if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
 					return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
@@ -380,9 +388,7 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 			}
 			// Plugin not installed: queue both the plugin and its SDK version so
 			// installAll installs the version once the plugin has been added.
-			if _, exists := sdks[name]; !exists {
-				plugins = append(plugins, name)
-			}
+			plugins = append(plugins, name)
 			sdks[name] = version
 		} else if !lookupSdk.CheckRuntimeExist(sdk.Version(version)) {
 			// SDK not installed

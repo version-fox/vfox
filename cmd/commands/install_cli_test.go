@@ -296,6 +296,37 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		}
 	})
 
+	t.Run("treats case-variant tool keys with matching versions as one tool", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\nninja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes matching case-variant keys").output()
+		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
+	})
+
+	t.Run("succeeds when SDK is already installed even if plugins directory cannot be listed", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		f.run(t, "install", "ninja@1.12.1").mustSucceed(t, "install ninja@1.12.1")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		pluginDir := filepath.Join(f.shared, "plugin")
+		must(t, os.Chmod(pluginDir, 0o311))
+		t.Cleanup(func() {
+			_ = os.Chmod(pluginDir, 0o755)
+		})
+		if _, err := os.ReadDir(pluginDir); err == nil {
+			t.Skip("skipping unreadable plugins directory test when mode 0311 still permits listing")
+		}
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes with unreadable plugins dir").output()
+		mustContain(t, "already installed output", out, "All plugins and SDKs are already installed")
+	})
+
 	requiresCaseSensitivePluginFS := func(t *testing.T, f *cliFixture) bool {
 		t.Helper()
 		pluginDir := filepath.Join(f.shared, "plugin")
