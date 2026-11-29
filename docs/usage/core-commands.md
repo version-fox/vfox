@@ -338,7 +338,7 @@ vfox env --json
 
 - `--json`: Output the environment as JSON, for editors and other tools: `paths` lists the directories the SDKs put on `PATH`, and `sdks` the variables of each SDK.
 
-For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, the paths are the installation directories of those versions.
+For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, each path is inside the installation directory of its version, such as the `bin` directory under it.
 
 ## Cd 
 
