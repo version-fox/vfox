@@ -278,4 +278,42 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		f.run(t, "install", "--all", "--yes").mustFail(t, "install --all with malformed config.yaml")
 		f.run(t, "install", "ninja@1.12.1", "--yes").mustFail(t, "install single sdk with malformed config.yaml")
 	})
+
+	t.Run("fails deterministically on conflicting case-variant tool keys", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\nninja = \"1.11.1\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes conflicting case keys")
+		mustContain(t, "conflicting case keys error", res.output(), "Ninja", "ninja")
+
+		if exists(filepath.Join(f.shared, "plugin", "ninja")) {
+			t.Fatalf("expected no plugin directory to be created on conflicting tool keys")
+		}
+	})
+
+	t.Run("fails when a case-variant plugin directory already exists", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes existing case-variant plugin")
+		mustContain(t, "case-variant plugin error", res.output(), "Ninja")
+
+		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
+		must(t, err)
+		var pluginDirs []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				pluginDirs = append(pluginDirs, entry.Name())
+			}
+		}
+		if !slices.Contains(pluginDirs, "Ninja") || slices.Contains(pluginDirs, "ninja") {
+			t.Fatalf("plugin directory names = %v, want only existing \"Ninja\"", pluginDirs)
+		}
+		if exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1")) {
+			t.Fatalf("expected no SDK version directory to be created when plugin directory name differs in case")
+		}
+	})
 }

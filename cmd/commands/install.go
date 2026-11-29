@@ -20,7 +20,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -345,8 +347,34 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	allTools := chain.GetAllTools()
 	sdks = make(map[string]string)
 
-	for name, version := range allTools {
-		name = strings.ToLower(name)
+	names := slices.Sorted(maps.Keys(allTools))
+	caseKeys := make(map[string][]string, len(names))
+	for _, rawName := range names {
+		lower := strings.ToLower(rawName)
+		caseKeys[lower] = append(caseKeys[lower], rawName)
+	}
+	for _, rawName := range names {
+		if keys := caseKeys[strings.ToLower(rawName)]; len(keys) > 1 {
+			return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(keys, ", ")), 1)
+		}
+	}
+
+	var pluginEntries []os.DirEntry
+	pluginEntries, err = os.ReadDir(envContext.PathMeta.Shared.Plugins)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, nil, err
+	}
+	err = nil
+
+	for _, rawName := range names {
+		version := allTools[rawName]
+		name := strings.ToLower(rawName)
+		for _, entry := range pluginEntries {
+			if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
+				return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
+			}
+		}
+
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
 			// Plugin not installed: queue both the plugin and its SDK version so
