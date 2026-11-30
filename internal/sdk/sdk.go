@@ -2421,8 +2421,14 @@ func (b *impl) unuse(scopes ...env.UseScope) error {
 	if err != nil {
 		return err
 	}
+	// Save the config before touching the links: a failed save must leave both
+	// the links and the config intact, otherwise `current` and `env` keep
+	// pointing at a version whose link no longer exists.
+	if err := prepared.ClearConfig(); err != nil {
+		return err
+	}
 	prepared.CleanLinks()
-	return prepared.ClearConfig()
+	return nil
 }
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
