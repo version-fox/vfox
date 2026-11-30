@@ -256,7 +256,7 @@ func (m *Manager) Remove(pluginName string) error {
 		return err
 	}
 
-	commitUnuse, err := source.PrepareUnuse(env.Global)
+	preparedUnuse, err := source.PrepareUnuse(env.Global)
 	if err != nil {
 		logger.Debugf("Failed to prepare unuse for plugin %s: %v\n", pluginName, err)
 		return err
@@ -268,24 +268,31 @@ func (m *Manager) Remove(pluginName string) error {
 	m.mu.Unlock()
 	source.Close()
 
+	// Clear the global config entry before deleting anything so a config save failure loses neither plugin nor SDK.
+	if err = preparedUnuse.ClearConfig(); err != nil {
+		logger.Debugf("Failed to unuse plugin %s: %v\n", pluginName, err)
+		return err
+	}
+
 	pterm.Printf("Removing %s plugin...\n", sdkMetadata.PluginInstalledPath)
 	logger.Debugf("Removing plugin directory: %s\n", sdkMetadata.PluginInstalledPath)
 	err = os.RemoveAll(sdkMetadata.PluginInstalledPath)
 	if err != nil {
 		logger.Debugf("Failed to remove plugin directory: %v\n", err)
+		if restoreErr := preparedUnuse.RestoreConfig(); restoreErr != nil {
+			return fmt.Errorf("remove failed, err: %w (failed to restore global config; the global version was cleared: %v)", err, restoreErr)
+		}
 		return fmt.Errorf("remove failed, err: %w", err)
 	}
+	preparedUnuse.CleanLinks()
+	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(sdkMetadata.Name))
+
 	pterm.Printf("Removing %s sdk...\n", sdkMetadata.SdkInstalledPath)
 	logger.Debugf("Removing SDK directory: %s\n", sdkMetadata.SdkInstalledPath)
 	if err = os.RemoveAll(sdkMetadata.SdkInstalledPath); err != nil {
 		logger.Debugf("Failed to remove SDK directory: %v\n", err)
 		return err
 	}
-	if err = commitUnuse(); err != nil {
-		logger.Debugf("Failed to unuse plugin %s: %v\n", pluginName, err)
-		return err
-	}
-	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(sdkMetadata.Name))
 	// clear legacy filenames
 	if len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)

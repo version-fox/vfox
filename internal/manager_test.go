@@ -1099,3 +1099,87 @@ func TestRemoveUnsetsGlobalVersionAndCleansLinksWhenRemoved(t *testing.T) {
 		t.Fatalf("global symlink %q still exists after Remove", globalLink)
 	}
 }
+
+func TestRemoveKeepsPluginAndSdkWhenConfigSaveFails(t *testing.T) {
+	f, s := setupGlobalAlphaForRemove(t)
+	meta := s.Metadata()
+
+	toml, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatalf("LoadVfoxTomlByScope: %v", err)
+	}
+	if err := os.Chmod(toml.Path, 0o444); err != nil {
+		t.Fatalf("Chmod global vfox.toml: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(toml.Path, 0o644)
+	})
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("root bypasses read-only file permissions")
+	}
+
+	if err := f.Remove("alpha"); err == nil {
+		t.Fatal("Remove(\"alpha\") succeeded, want error when global config save fails")
+	}
+
+	if _, err := os.Stat(meta.PluginInstalledPath); err != nil {
+		t.Fatalf("plugin directory should remain after failed config save: %v", err)
+	}
+	if _, err := os.Stat(meta.SdkInstalledPath); err != nil {
+		t.Fatalf("SDK directory should remain after failed config save: %v", err)
+	}
+	tomlAfter, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatalf("LoadVfoxTomlByScope after failed Remove: %v", err)
+	}
+	if ver, ok := tomlAfter.GetToolVersion("alpha"); !ok || ver != "1.0.0" {
+		t.Fatalf("global version after failed config save = (%q, %v), want (\"1.0.0\", true)", ver, ok)
+	}
+	globalLink := filepath.Join(f.meta.Working.GlobalSdkDir, "alpha")
+	if !env.IsDirSymlink(globalLink) {
+		t.Fatalf("global symlink %q was removed despite failed config save", globalLink)
+	}
+}
+
+func TestRemoveUnsetsGlobalVersionWhenSdkRemovalFails(t *testing.T) {
+	f, s := setupGlobalAlphaForRemove(t)
+	meta := s.Metadata()
+
+	if runtime.GOOS == "windows" {
+		// Hold the working directory inside SdkInstalledPath so RemoveAll fails on Windows.
+		t.Chdir(meta.SdkInstalledPath)
+	} else {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod permission checks")
+		}
+		sdkParent := filepath.Dir(meta.SdkInstalledPath)
+		if err := os.Chmod(sdkParent, 0o311); err != nil {
+			t.Fatalf("Chmod sdk cache dir: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(sdkParent, 0o755)
+		})
+	}
+
+	if err := f.Remove("alpha"); err == nil {
+		t.Fatal("Remove(\"alpha\") succeeded, want error when SDK directory cannot be removed")
+	}
+
+	if _, err := os.Stat(meta.PluginInstalledPath); !os.IsNotExist(err) {
+		t.Fatalf("plugin directory should be removed before SDK removal fails: %v", err)
+	}
+	if _, err := os.Stat(meta.SdkInstalledPath); err != nil {
+		t.Fatalf("SDK directory should remain after failed SDK removal: %v", err)
+	}
+	toml, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatalf("LoadVfoxTomlByScope: %v", err)
+	}
+	if ver, ok := toml.GetToolVersion("alpha"); ok {
+		t.Fatalf("global version still set after plugin removal + failed SDK removal: (%q, %v)", ver, ok)
+	}
+	globalLink := filepath.Join(f.meta.Working.GlobalSdkDir, "alpha")
+	if env.IsDirSymlink(globalLink) {
+		t.Fatalf("global symlink %q still exists after failed SDK removal", globalLink)
+	}
+}
