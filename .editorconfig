@@ -23,3 +23,7 @@ indent_size = 2
 [completions/vfox.fish]
 indent_style = space
 indent_size = 4
+
+# shuck (the CI check) indents with tabs by default; this section is for editors.
+[completions/zsh_autocomplete]
+indent_style = tab
