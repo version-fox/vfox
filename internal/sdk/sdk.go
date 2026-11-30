@@ -2362,7 +2362,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (func() error, error) {
 	return func() error {
 		for _, entry := range pending {
 			if entry.symlinkPkg != nil {
-				_ = env.RemoveDirSymlink(entry.symlinkPkg.Runtime.Path)
+				_ = env.RemoveDirSymlink(entry.symlinkPkg.Path)
 				for _, addition := range entry.symlinkPkg.Additions {
 					_ = env.RemoveDirSymlink(addition.Path)
 				}
