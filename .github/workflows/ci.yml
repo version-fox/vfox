@@ -26,6 +26,11 @@ jobs:
       - name: Build
         run: |
           go build .
+      - name: Install zsh
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y zsh
       - name: Test and coverage
         env:
           # The CLI tests in cmd/commands run on Windows as well. There, selecting
@@ -235,6 +240,9 @@ jobs:
       SHFMT_SHA256: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
       FISH_VERSION: 4.9.3
       FISH_SHA256: 8f643d10ad1abb0ef7072764c01ceb5cf61b2d373fda400cf60f0bad69b7e095
+      # shuck is 0.x; review each upgrade and run it only on completions/zsh_autocomplete.
+      SHUCK_VERSION: 0.2.11
+      SHUCK_SHA256: 7cf0a7811bae7c33dad70c0affa4f766c413766782090c9d37197d853bc7c5da
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -248,7 +256,7 @@ jobs:
             echo "${unformatted}"
             exit 1
           fi
-      - name: Install StyLua, shfmt and fish_indent
+      - name: Install StyLua, shfmt, fish_indent and shuck
         run: |
           mkdir "${RUNNER_TEMP}/bin"
           curl --fail --silent --show-error --location --retry 3 \
@@ -268,7 +276,17 @@ jobs:
           tar --extract --xz --file "${RUNNER_TEMP}/fish.tar.xz" --directory "${RUNNER_TEMP}/bin" fish
           # The release only ships fish, which runs as fish_indent when it is called by that name.
           ln -s fish "${RUNNER_TEMP}/bin/fish_indent"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/shuck.tar.xz" \
+            "https://github.com/ewhauser/shuck/releases/download/v${SHUCK_VERSION}/shuck-cli-x86_64-unknown-linux-gnu.tar.xz"
+          echo "${SHUCK_SHA256}  ${RUNNER_TEMP}/shuck.tar.xz" | sha256sum --check --strict -
+          tar --extract --xz --file "${RUNNER_TEMP}/shuck.tar.xz" --directory "${RUNNER_TEMP}/bin" \
+            --strip-components 1 shuck-cli-x86_64-unknown-linux-gnu/shuck
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+      - name: Install zsh
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y zsh
       - name: Check Lua formatting
         run: |
           stylua --version
@@ -281,3 +299,9 @@ jobs:
         run: |
           fish_indent --version
           fish_indent --check completions/vfox.fish
+      - name: Check Zsh formatting and syntax
+        run: |
+          shuck --version
+          shuck format --check --dialect zsh completions/zsh_autocomplete
+          zsh --version
+          zsh -n completions/zsh_autocomplete
