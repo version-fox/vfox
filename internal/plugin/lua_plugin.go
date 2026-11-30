@@ -21,6 +21,7 @@ package plugin
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 
 	lua "github.com/yuin/gopher-lua"
 
@@ -33,9 +34,16 @@ import (
 )
 
 type LuaPlugin struct {
-	vm          *luai.LuaVM
-	pluginObj   *lua.LTable
-	development bool
+	vm           *luai.LuaVM
+	pluginObj    *lua.LTable
+	development  bool
+	availableEnv []string
+	// loadEnv is every os.getenv name read while the plugin chunk loads.
+	// callEnv is the recorder for the Available call in progress; nil otherwise.
+	// recordLoad is set only until that chunk returns.
+	loadEnv    map[string]struct{}
+	callEnv    map[string]struct{}
+	recordLoad bool
 }
 
 func (l *LuaPlugin) HasFunction(name string) bool {
@@ -53,6 +61,8 @@ func (l *LuaPlugin) Available(ctx *AvailableHookCtx) ([]*AvailableHookResultItem
 	if err != nil {
 		return nil, err
 	}
+	l.beginCallTrace()
+	defer l.endCallTrace()
 	table, err := l.CallFunction("Available", ctxTable)
 	if err != nil {
 		return nil, err
@@ -69,6 +79,77 @@ func (l *LuaPlugin) Available(ctx *AvailableHookCtx) ([]*AvailableHookResultItem
 
 	return hookResult, nil
 }
+
+// AvailableEnv returns the environment variables the last Available hook read.
+// The cache key includes their values so one environment cannot reuse a result
+// produced under another. Names read while the plugin loads are included in
+// every result, and so are reads through a local kept from os.getenv. The
+// slice is a copy.
+func (l *LuaPlugin) AvailableEnv() []string {
+	return append([]string(nil), l.availableEnv...)
+}
+
+// installGetenvTrace replaces os.getenv before the plugin chunk runs and
+// leaves that function in place for the life of the VM. Rebinding it per
+// call misses a load-time read, a reference captured at load, and a module
+// that captures the function the first time it is required.
+func (l *LuaPlugin) installGetenvTrace(L *lua.LState) {
+	osTable, ok := L.GetGlobal("os").(*lua.LTable)
+	if !ok {
+		return
+	}
+	original := osTable.RawGetString("getenv")
+	if original.Type() != lua.LTFunction {
+		return
+	}
+	l.loadEnv = map[string]struct{}{}
+	l.recordLoad = true
+	osTable.RawSetString("getenv", L.NewFunction(func(state *lua.LState) int {
+		key := state.CheckString(1)
+		l.recordEnv(key)
+		state.Push(original)
+		state.Push(lua.LString(key))
+		state.Call(1, 1)
+		return 1
+	}))
+}
+
+func (l *LuaPlugin) recordEnv(name string) {
+	if l.callEnv != nil {
+		l.callEnv[name] = struct{}{}
+		return
+	}
+	if l.recordLoad && l.loadEnv != nil {
+		l.loadEnv[name] = struct{}{}
+	}
+}
+
+func (l *LuaPlugin) finishLoadTrace() {
+	// Reads after the chunk has loaded belong to a call recorder or to nobody.
+	l.recordLoad = false
+}
+
+func (l *LuaPlugin) beginCallTrace() {
+	l.callEnv = map[string]struct{}{}
+}
+
+func (l *LuaPlugin) endCallTrace() {
+	merged := make(map[string]struct{}, len(l.loadEnv)+len(l.callEnv))
+	for name := range l.loadEnv {
+		merged[name] = struct{}{}
+	}
+	for name := range l.callEnv {
+		merged[name] = struct{}{}
+	}
+	names := make([]string, 0, len(merged))
+	for name := range merged {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	l.availableEnv = names
+	l.callEnv = nil
+}
+
 func (l *LuaPlugin) PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, error) {
 	L := l.vm.Instance
 	ctxTable, err := codec.Marshal(L, ctx)
@@ -255,6 +336,12 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 
 // loadLuaPlugin loads into a prepared VM. Its caller owns the VM on failure.
 func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*LuaPlugin, *Metadata, error) {
+	source := &LuaPlugin{vm: vm}
+	// The wrapper has to be in place before the chunk runs, or a local copy
+	// of os.getenv and a read at file scope never reach the cache key.
+	source.installGetenvTrace(vm.Instance)
+	defer source.finishLoadTrace()
+
 	mainPath := filepath.Join(pluginDirPath, "main.lua")
 	// main.lua first
 	if util.FileExists(mainPath) {
@@ -327,10 +414,7 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	}
 	vm.Instance.SetGlobal(codec.NavigatorObjKey, navigator)
 
-	source := &LuaPlugin{
-		vm:        vm,
-		pluginObj: PLUGIN,
-	}
+	source.pluginObj = PLUGIN
 
 	return source, pluginInfo, nil
 }

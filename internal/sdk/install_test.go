@@ -41,6 +41,8 @@ func (p *installTestPlugin) PreInstall(ctx *plugin.PreInstallHookCtx) (*plugin.P
 	return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version}}, nil
 }
 
+func (p *installTestPlugin) AvailableEnv() []string { return nil }
+
 func (p *installTestPlugin) HasFunction(name string) bool { return name == "PostInstall" }
 
 func (p *installTestPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error {
