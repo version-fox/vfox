@@ -1554,3 +1554,62 @@ func TestMigrateRollsBackWhenConfigSaveFails(t *testing.T) {
 		}
 	})
 }
+
+func TestMigrateKeepsConfigChangesMadeDuringTheMove(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+	m := migrateManager(t, installs)
+	configPath := m.RuntimeEnvContext.PathMeta.User.Config
+	if err := os.WriteFile(configPath, []byte("path:\n  mode: baseline\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	wroteDuringMove := false
+	prevRename := renameEntry
+	renameEntry = func(src, dst string) error {
+		if !wroteDuringMove {
+			f, err := config.LoadFile(configPath)
+			if err != nil {
+				return err
+			}
+			if err := f.Set("path.mode", config.PathModeLegacy); err != nil {
+				return err
+			}
+			if err := f.Save(); err != nil {
+				return err
+			}
+			wroteDuringMove = true
+		}
+		return prevRename(src, dst)
+	}
+	t.Cleanup(func() { renameEntry = prevRename })
+	silenceInstallRootRewrite(t)
+
+	dest := filepath.Join(root, "moved")
+	if err := m.MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath: %v", err)
+	}
+	if !wroteDuringMove {
+		t.Fatal("renameEntry hook did not run during migration")
+	}
+
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	if err := yaml.Unmarshal(content, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Path == nil || cfg.Path.Mode != config.PathModeLegacy {
+		t.Fatalf("path.mode = %+v, want %q", cfg.Path, config.PathModeLegacy)
+	}
+	wantDest, err := filepath.Abs(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage == nil || cfg.Storage.SdkPath != wantDest {
+		t.Fatalf("storage.sdkPath = %+v, want %q", cfg.Storage, wantDest)
+	}
+}

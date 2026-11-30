@@ -190,8 +190,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		}
 	}
 
-	file, err := prepareUserConfig(meta.User.Config, dest)
-	if err != nil {
+	if err := prepareUserConfig(meta.User.Config, dest); err != nil {
 		return err
 	}
 
@@ -251,6 +250,13 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 
+	file, err := config.LoadFile(meta.User.Config)
+	if err != nil {
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+	}
+	if err := file.Set("storage.sdkPath", dest); err != nil {
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+	}
 	if err := saveConfigFile(file); err != nil {
 		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
@@ -283,15 +289,15 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	return nil
 }
 
-// prepareUserConfig loads the user config, sets storage.sdkPath, and confirms
-// that its directory is writable before any move runs.
-func prepareUserConfig(configPath, dest string) (*config.File, error) {
+// prepareUserConfig only checks before any move runs that the user config can
+// be loaded, accepts storage.sdkPath, and lives in a writable directory.
+func prepareUserConfig(configPath, dest string) error {
 	file, err := config.LoadFile(configPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return nil, err
+		return err
 	}
 	dir := filepath.Dir(configPath)
 	if resolved, err := filepath.EvalSymlinks(configPath); err == nil {
@@ -299,16 +305,16 @@ func prepareUserConfig(configPath, dest string) (*config.File, error) {
 	}
 	probe, err := os.CreateTemp(dir, ".vfox-config-check-*")
 	if err != nil {
-		return nil, fmt.Errorf("cannot write user config %s: %w", configPath, err)
+		return fmt.Errorf("cannot write user config %s: %w", configPath, err)
 	}
 	probeName := probe.Name()
 	closeErr := probe.Close()
 	// Best effort: the file only probes that the directory is writable.
 	_ = os.Remove(probeName)
 	if closeErr != nil {
-		return nil, fmt.Errorf("cannot write user config %s: %w", configPath, closeErr)
+		return fmt.Errorf("cannot write user config %s: %w", configPath, closeErr)
 	}
-	return file, nil
+	return nil
 }
 
 // usesExternalVfoxHomeRoot reports whether VFOX_HOME points to a directory
