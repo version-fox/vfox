@@ -19,6 +19,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -57,6 +58,31 @@ func TestSaveKeepsTheOwnerOfTheFile(t *testing.T) {
 
 	if uid, gid := ownerOf(t, path); uid != owner || gid != group {
 		t.Errorf("owner = %d:%d, want %d:%d", uid, gid, owner, group)
+	}
+}
+
+// checkOwnership decides whether a save may replace the config. These cases
+// need a file owned by another account or a group the user is not in, so they
+// use made-up IDs instead of real files.
+func TestCheckOwnershipRefusesAnotherOwnerOrGroup(t *testing.T) {
+	config := ownership{uid: 4242, gid: 4343}
+	if err := checkOwnership(config, config); err != nil {
+		t.Errorf("same owner and group: %v", err)
+	}
+	for _, tc := range []struct {
+		name        string
+		config, got ownership
+		want        string
+	}{
+		{"another owner", config, ownership{uid: 1000, gid: 4343}, "the file is owned by uid 4242, and this user cannot give the new file to another owner: run vfox as uid 4242 or as root"},
+		{"another group", config, ownership{uid: 4242, gid: 1000}, "the file belongs to group gid 4343, and this user cannot give the new file that group: run vfox as a member of gid 4343 or as root"},
+		{"another owner and group", config, ownership{uid: 1000, gid: 1000}, "the file is owned by uid 4242"},
+		{"owned by root", ownership{uid: 0, gid: 4343}, ownership{uid: 1000, gid: 4343}, "this user cannot give the new file to another owner: run vfox as root"},
+	} {
+		err := checkOwnership(tc.config, tc.got)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want it to say %q", tc.name, err, tc.want)
+		}
 	}
 }
 

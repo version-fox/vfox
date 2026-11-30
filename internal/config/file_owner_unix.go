@@ -18,24 +18,88 @@
 package config
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
+	"strconv"
 	"syscall"
 )
 
-// copyOwner gives the temporary file the owner and group of the config it
-// replaces, which writing the config in place kept. Only root can give a file
-// to another user, and a user can give a file only to a group they belong to,
-// so this is best effort: when the owner is refused, the group is tried alone,
-// and when that is refused too, the file keeps the owner and group of the user
-// who saves it.
-func copyOwner(name string, info fs.FileInfo) {
+// ownership is the owner and group of a file.
+type ownership struct {
+	uid, gid int
+}
+
+func ownershipOf(info fs.FileInfo) (ownership, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return
+		return ownership{}, false
 	}
-	if os.Chown(name, int(stat.Uid), int(stat.Gid)) == nil {
-		return
+	return ownership{uid: int(stat.Uid), gid: int(stat.Gid)}, true
+}
+
+// linkCount returns the number of names (hard links) the file has.
+func linkCount(_ string, info fs.FileInfo) (uint64, error) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 1, nil
 	}
-	_ = os.Chown(name, -1, int(stat.Gid)) // Best effort, as described above.
+	return uint64(stat.Nlink), nil
+}
+
+// keepOwner gives the temporary file the owner and group of the config it
+// replaces, which writing the config in place kept, and refuses when the
+// system does not allow it: only root can give a file to another user, and a
+// user can give a file only to a group they belong to.
+func keepOwner(tmpName, _ string, info fs.FileInfo) error {
+	want, ok := ownershipOf(info)
+	if !ok {
+		return nil
+	}
+	tmpInfo, err := os.Stat(tmpName)
+	if err != nil {
+		return err
+	}
+	got, _ := ownershipOf(tmpInfo)
+	if got == want {
+		return nil
+	}
+	if os.Chown(tmpName, want.uid, want.gid) == nil {
+		return nil
+	}
+	// Chown sets both or neither, so got is still what the file was created
+	// with; checkOwnership says which of the two cannot be kept.
+	return checkOwnership(want, got)
+}
+
+// checkOwnership refuses a new file whose owner or group is not the config's,
+// and says how to save the config while keeping them.
+func checkOwnership(want, got ownership) error {
+	if got.uid != want.uid {
+		owner := userName(want.uid)
+		if want.uid == 0 {
+			return fmt.Errorf("the file is owned by %s, and this user cannot give the new file to another owner: run vfox as root", owner)
+		}
+		return fmt.Errorf("the file is owned by %s, and this user cannot give the new file to another owner: run vfox as %s or as root", owner, owner)
+	}
+	if got.gid != want.gid {
+		group := groupName(want.gid)
+		return fmt.Errorf("the file belongs to group %s, and this user cannot give the new file that group: run vfox as a member of %s or as root", group, group)
+	}
+	return nil
+}
+
+func userName(uid int) string {
+	if u, err := user.LookupId(strconv.Itoa(uid)); err == nil {
+		return fmt.Sprintf("%s (uid %d)", u.Username, uid)
+	}
+	return fmt.Sprintf("uid %d", uid)
+}
+
+func groupName(gid int) string {
+	if g, err := user.LookupGroupId(strconv.Itoa(gid)); err == nil {
+		return fmt.Sprintf("%s (gid %d)", g.Name, gid)
+	}
+	return fmt.Sprintf("gid %d", gid)
 }

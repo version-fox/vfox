@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -125,7 +126,8 @@ func copyWithoutAliases(node *yaml.Node, visiting map[*yaml.Node]bool, remaining
 
 // Save writes the file. A file that vfox could not load is not written: it
 // stays as it was and the error says why. A write that fails, on a full disk
-// for example, also leaves the file as it was.
+// for example, also leaves the file as it was, and so does a file that the save
+// cannot replace while keeping what it is (see writeFileAtomic).
 func (f *File) Save() error {
 	content, err := yaml.Marshal(&f.doc)
 	if err != nil {
@@ -154,10 +156,13 @@ var renameConfigFile = os.Rename
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write that
 // fails leaves the old file as it was. A symlink at path is kept: the file it
-// points to is the one replaced. The file keeps its mode, and its owner and
-// group where the system allows (see copyOwner). A file the user cannot write
-// is refused as writing it in place refused it. A directory that cannot take
-// the temporary file makes Save fail, and the file stays as it was.
+// points to is the one replaced.
+//
+// The file is replaced only when the new file keeps what the old one is: its
+// mode, its owner and group, and its only name. When that cannot be kept, or
+// the file cannot be replaced at all, the save fails before it touches the file
+// and the error says why. There is no fallback to writing in place, because
+// that is the path that truncates the file (#854).
 func writeFileAtomic(path string, data []byte) error {
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -179,8 +184,19 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	_ = probe.Close() // Opened only to check access; nothing was written.
+	links, err := linkCount(target, info)
+	if err != nil {
+		return err
+	}
+	if links > 1 {
+		return fmt.Errorf("the file has %d links, and replacing it would leave the old content under the other names: remove the other links, then save again", links)
+	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("the config is unchanged, because %s does not allow creating the temporary file that the save writes first: %w", dir, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -200,15 +216,22 @@ func writeFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	// Copy the owner before the mode: a change of owner can clear the setuid
+	// Keep the owner before the mode: a change of owner can clear the setuid
 	// and setgid bits.
-	copyOwner(tmpName, info)
+	if err := keepOwner(tmpName, target, info); err != nil {
+		cleanup()
+		return err
+	}
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		cleanup()
 		return err
 	}
 	if err := renameConfigFile(tmpName, target); err != nil {
 		cleanup()
+		if errors.Is(err, syscall.EBUSY) {
+			// A single file bind-mounted into a container cannot be renamed over.
+			return fmt.Errorf("the file is a mount point, which the save cannot replace: edit it on the host, or mount its directory instead: %w", err)
+		}
 		return err
 	}
 	return nil

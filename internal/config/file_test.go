@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -880,12 +881,74 @@ func TestSaveInADirectoryThatTakesNoNewFiles(t *testing.T) {
 	if err := file.Set("path.mode", "baseline"); err != nil {
 		t.Fatal(err)
 	}
-	if err := file.Save(); !errors.Is(err, fs.ErrPermission) {
+	err = file.Save()
+	if !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("Save = %v, want a permission error", err)
+	}
+	for _, want := range []string{"the config is unchanged", "does not allow creating the temporary file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Save = %q, want it to say %q", err, want)
+		}
 	}
 	if got := readConfigFile(t, path); got != content {
 		t.Errorf("the file was changed: %q", got)
 	}
+}
+
+// Replacing a config that has another name would leave the old content under
+// that name, so the save is refused.
+func TestSaveRefusesAConfigWithOtherLinks(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	other := filepath.Join(t.TempDir(), "other-name.yaml")
+	if err := os.Link(path, other); err != nil {
+		t.Skipf("cannot create a hard link here: %v", err)
+	}
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	err = file.Save()
+	if err == nil || !strings.Contains(err.Error(), "the file has 2 links") || !strings.Contains(err.Error(), "remove the other links") {
+		t.Fatalf("Save = %v, want a refusal that gives the link count and says to remove the other links", err)
+	}
+	for _, name := range []string{path, other} {
+		if got := readConfigFile(t, name); got != content {
+			t.Errorf("%s was changed: %q", name, got)
+		}
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
+}
+
+// A config.yaml that is a bind mount, common for single files in containers,
+// cannot be renamed over: rename fails with EBUSY.
+func TestSaveRefusesAMountPoint(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	renameConfigFile = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EBUSY}
+	}
+	t.Cleanup(func() { renameConfigFile = os.Rename })
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	err = file.Save()
+	if !errors.Is(err, syscall.EBUSY) || !strings.Contains(err.Error(), "is a mount point") || !strings.Contains(err.Error(), "edit it on the host, or mount its directory instead") {
+		t.Fatalf("Save = %v, want a mount point refusal", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
 }
 
 // assertOnlyEntry fails unless dir holds exactly the entry name.
