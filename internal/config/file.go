@@ -154,9 +154,10 @@ var renameConfigFile = os.Rename
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write that
 // fails leaves the old file as it was. A symlink at path is kept: the file it
-// points to is the one replaced. The file keeps its mode, and a file the user
-// cannot write is refused as writing it in place refused it. A directory that
-// cannot take the temporary file makes Save fail, and the file stays as it was.
+// points to is the one replaced. The file keeps its mode, and its owner and
+// group where the system allows (see copyOwner). A file the user cannot write
+// is refused as writing it in place refused it. A directory that cannot take
+// the temporary file makes Save fail, and the file stays as it was.
 func writeFileAtomic(path string, data []byte) error {
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -199,6 +200,9 @@ func writeFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
+	// Copy the owner before the mode: a change of owner can clear the setuid
+	// and setgid bits.
+	copyOwner(tmpName, info)
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		cleanup()
 		return err

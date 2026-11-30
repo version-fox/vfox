@@ -1,0 +1,91 @@
+//go:build !windows
+
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+package config
+
+import (
+	"os"
+	"syscall"
+	"testing"
+)
+
+// Saving replaces config.yaml with a new file, which gets the owner and group
+// of the user who saves it. Writing it in place kept them.
+func TestSaveKeepsTheGroupOfTheFile(t *testing.T) {
+	path := writeConfigFile(t, "path:\n  mode: legacy\n")
+	_, gid := ownerOf(t, path)
+	group, ok := otherGroup(t, gid)
+	if !ok {
+		t.Skip("the test user belongs to no group other than the one config.yaml has")
+	}
+	if err := os.Chown(path, -1, group); err != nil {
+		t.Fatal(err)
+	}
+
+	setKey(t, path, "path.mode", "baseline")
+
+	if _, got := ownerOf(t, path); got != group {
+		t.Errorf("group = %d, want %d", got, group)
+	}
+}
+
+func TestSaveKeepsTheOwnerOfTheFile(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a file to another user")
+	}
+	path := writeConfigFile(t, "path:\n  mode: legacy\n")
+	const owner, group = 1, 1 // daemon on Linux and macOS; any other user will do.
+	if err := os.Chown(path, owner, group); err != nil {
+		t.Fatal(err)
+	}
+
+	setKey(t, path, "path.mode", "baseline")
+
+	if uid, gid := ownerOf(t, path); uid != owner || gid != group {
+		t.Errorf("owner = %d:%d, want %d:%d", uid, gid, owner, group)
+	}
+}
+
+// ownerOf returns the user and group IDs of the file at path.
+func ownerOf(t *testing.T, path string) (uid, gid int) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	return int(stat.Uid), int(stat.Gid)
+}
+
+// otherGroup returns a group other than gid that the test user can give a
+// file to: one they belong to, or any group for root.
+func otherGroup(t *testing.T, gid int) (int, bool) {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		groups = append(groups, 1)
+	}
+	for _, group := range groups {
+		if group != gid {
+			return group, true
+		}
+	}
+	return 0, false
+}
