@@ -177,8 +177,8 @@ func TestSaveKeepsConfigWhenTheBackupCopyCannotBeWritten(t *testing.T) {
 
 // When the in-place write fails and the restore of the original bytes fails
 // too, the backup copy is kept and the error names it, and the copy holds
-// the original config exactly. openConfigFile makes the write fail, by
-// opening the config read-only, and the restore fail, by refusing its open.
+// the original config exactly. The write fails after truncation, and
+// openConfigFile refuses to open the config again for the restore.
 func TestSaveKeepsTheBackupCopyWhenTheRestoreFails(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can create files in a read-only directory")
@@ -189,6 +189,10 @@ func TestSaveKeepsTheBackupCopyWhenTheRestoreFails(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	backupDir := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -197,17 +201,21 @@ func TestSaveKeepsTheBackupCopyWhenTheRestoreFails(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// The copy goes where the test can find it; TMPDIR is replaced only
-	// after every directory the test needs has been made.
-	backupDir := t.TempDir()
-	t.Setenv("TMPDIR", backupDir)
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "not-there"))
 
 	prevOpen := openConfigFile
 	openConfigFile = func(name string, flag int, perm fs.FileMode) (*os.File, error) {
 		if flag == os.O_WRONLY|os.O_TRUNC {
 			return nil, errors.New("simulated restore open failure")
 		}
-		// Read-only, so the in-place write fails after the copy was made.
+		// Truncate with the real flags, then force the write to fail.
+		truncated, err := prevOpen(name, flag, perm)
+		if err != nil {
+			return nil, err
+		}
+		if err := truncated.Close(); err != nil {
+			return nil, err
+		}
 		return prevOpen(name, os.O_RDONLY, perm)
 	}
 	t.Cleanup(func() { openConfigFile = prevOpen })
@@ -222,6 +230,9 @@ func TestSaveKeepsTheBackupCopyWhenTheRestoreFails(t *testing.T) {
 	saveErr := file.Save()
 	if saveErr == nil {
 		t.Fatal("Save succeeded with the write and the restore both failing")
+	}
+	if got := readConfigFile(t, path); got != "" {
+		t.Fatalf("config after truncation = %q, want empty", got)
 	}
 	backups, err := filepath.Glob(filepath.Join(backupDir, "vfox-config-backup-*"))
 	if err != nil {
@@ -243,11 +254,8 @@ func TestSaveKeepsTheBackupCopyWhenTheRestoreFails(t *testing.T) {
 	}
 }
 
-// A temp directory that cannot take the backup copy must not make a
-// writable config unchangeable: the save goes ahead with no copy, and the
-// original is restored from memory if the write fails. A read-only temp
-// directory and one that does not exist both refuse the copy, and neither
-// leaves a vfox-config-backup-* file behind.
+// A read-only or missing system temp directory sends the backup to the
+// vfox temp directory, where it is removed after the save.
 func TestSaveSucceedsWhenTheTempDirectoryCannotTakeABackupCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can create files in a read-only directory")
@@ -255,6 +263,10 @@ func TestSaveSucceedsWhenTheTempDirectoryCannotTakeABackupCopy(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(path, []byte("# keep me\npath:\n  mode: legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(dir, "tmp")
+	if err := os.Mkdir(backupDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(dir, 0o555); err != nil {
@@ -289,7 +301,7 @@ func TestSaveSucceedsWhenTheTempDirectoryCannotTakeABackupCopy(t *testing.T) {
 			if !strings.Contains(got, "mode: "+c.value) || !strings.Contains(got, "# keep me") {
 				t.Fatalf("saved config = %q, want mode %s and the comment kept", got, c.value)
 			}
-			backups, err := filepath.Glob(filepath.Join(c.tmpdir, "vfox-config-backup-*"))
+			backups, err := filepath.Glob(filepath.Join(backupDir, "vfox-config-backup-*"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,10 +312,7 @@ func TestSaveSucceedsWhenTheTempDirectoryCannotTakeABackupCopy(t *testing.T) {
 	}
 }
 
-// When no copy of the original could be saved and the restore fails too,
-// the error says that no copy could be saved, rather than naming a backup
-// path that does not exist.
-func TestSaveSaysNoCopyCouldBeSavedWhenTheRestoreFailsWithoutOne(t *testing.T) {
+func TestSaveKeepsConfigWhenNeitherTempDirCanTakeABackupCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can create files in a read-only directory")
 	}
@@ -321,37 +330,38 @@ func TestSaveSaysNoCopyCouldBeSavedWhenTheRestoreFailsWithoutOne(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	// A temp directory with nothing at it leaves the save no copy to keep;
-	// TMPDIR is replaced after the directory the test needs has been made.
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "not-there"))
-
-	prevOpen := openConfigFile
-	openConfigFile = func(name string, flag int, perm fs.FileMode) (*os.File, error) {
-		if flag == os.O_WRONLY|os.O_TRUNC {
-			return nil, errors.New("simulated restore open failure")
+	// The vfox tmp directory is absent under the read-only home.
+	readOnly := t.TempDir()
+	if err := os.Chmod(readOnly, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(readOnly, 0o755); err != nil {
+			t.Error(err)
 		}
-		// Read-only, so the in-place write fails with no copy to fall
-		// back on.
-		return prevOpen(name, os.O_RDONLY, perm)
-	}
-	t.Cleanup(func() { openConfigFile = prevOpen })
+	})
+	missing := filepath.Join(t.TempDir(), "not-there")
 
-	file, err := LoadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Set("path.mode", "aggressive"); err != nil {
-		t.Fatal(err)
-	}
-	saveErr := file.Save()
-	if saveErr == nil {
-		t.Fatal("Save succeeded with the write and the restore both failing")
-	}
-	if !strings.Contains(saveErr.Error(), "no copy of the original could be saved") {
-		t.Errorf("Save error = %v, want it to say no copy could be saved", saveErr)
-	}
-	if strings.Contains(saveErr.Error(), "original saved at") {
-		t.Errorf("Save error = %v, names a backup copy that was never made", saveErr)
+	for _, c := range []struct{ name, tmpdir string }{
+		{"read-only temp directory", readOnly},
+		{"missing temp directory", missing},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", c.tmpdir)
+			file, err := LoadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Set("path.mode", "aggressive"); err != nil {
+				t.Fatal(err)
+			}
+			if err := file.Save(); err == nil {
+				t.Error("Save succeeded with neither backup directory writable")
+			}
+			if got := readConfigFile(t, path); got != original {
+				t.Errorf("config after failed save = %q, want %q", got, original)
+			}
+		})
 	}
 }
 
