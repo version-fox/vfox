@@ -256,11 +256,18 @@ func (m *Manager) Remove(pluginName string) error {
 		return err
 	}
 
-	if err = source.Unuse(env.Global); err != nil {
-		logger.Debugf("Failed to unuse plugin %s: %v\n", pluginName, err)
+	commitUnuse, err := source.PrepareUnuse(env.Global)
+	if err != nil {
+		logger.Debugf("Failed to prepare unuse for plugin %s: %v\n", pluginName, err)
 		return err
 	}
+
 	sdkMetadata := source.Metadata()
+	m.mu.Lock()
+	delete(m.openSdks, strings.ToLower(pluginName))
+	m.mu.Unlock()
+	source.Close()
+
 	pterm.Printf("Removing %s plugin...\n", sdkMetadata.PluginInstalledPath)
 	logger.Debugf("Removing plugin directory: %s\n", sdkMetadata.PluginInstalledPath)
 	err = os.RemoveAll(sdkMetadata.PluginInstalledPath)
@@ -274,6 +281,11 @@ func (m *Manager) Remove(pluginName string) error {
 		logger.Debugf("Failed to remove SDK directory: %v\n", err)
 		return err
 	}
+	if err = commitUnuse(); err != nil {
+		logger.Debugf("Failed to unuse plugin %s: %v\n", pluginName, err)
+		return err
+	}
+	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(sdkMetadata.Name))
 	// clear legacy filenames
 	if len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)

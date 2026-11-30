@@ -70,6 +70,7 @@ type Sdk interface {
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
 	UseWithConfig(version Version, scope env.UseScope, unlink bool) error             // Use with link configuration
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
+	PrepareUnuse(scopes ...env.UseScope) (func() error, error)                        // Prepare Unuse without mutating state until committed
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
 	CheckRuntimeExist(version Version) bool                                           // Check if a specific runtime version is installed
 	ResolveInstalledVersion(version Version) (Version, error)                         // The installed version a typed one stands for, as `vfox use` selects it
@@ -2028,24 +2029,6 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	return b.EnvKeys(symlinkPackage)
 }
 
-// removeSymlinksForScope removes symlinks for the specified scope and version
-func (b *impl) removeSymlinksForScope(version Version, scope env.UseScope) error {
-	// Determine target SDK directory based on scope
-	sdkDir := b.envContext.GetLinkDirPathByScope(scope)
-	runtimePackage, err := b.GetRuntimePackage(version)
-	if err != nil {
-		return err
-	}
-	symlinkRuntimePackage := runtimePackage.ReplacePath(sdkDir)
-
-	mainRuntime := symlinkRuntimePackage.Runtime
-	_ = env.RemoveDirSymlink(mainRuntime.Path)
-	for _, addition := range symlinkRuntimePackage.Additions {
-		_ = env.RemoveDirSymlink(addition.Path)
-	}
-	return nil
-}
-
 // linksInto returns the links of scope that point into dir.
 func (b *impl) linksInto(dir string, scope env.UseScope) ([]string, error) {
 	targets, err := b.linksOfScope(scope)
@@ -2343,36 +2326,71 @@ func (b *impl) printUnset() {
 	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(b.Name))
 }
 
-// unuse is Unuse without the message.
-func (b *impl) unuse(scopes ...env.UseScope) error {
+type pendingUnuseScope struct {
+	vfoxtoml    *pathmeta.VfoxToml
+	symlinkPkg  *RuntimePackage
+	symlinkErr  error
+	registryEnv *env.Envs
+}
+
+// PrepareUnuse captures the symlink and Windows registry entries to clean up when
+// unusing scopes without modifying configuration, links, or registry state until the
+// returned commit function is called.
+func (b *impl) PrepareUnuse(scopes ...env.UseScope) (func() error, error) {
+	pending := make([]pendingUnuseScope, 0, len(scopes))
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
-			return fmt.Errorf("failed to read %s config: %w", scope, err)
+			return nil, fmt.Errorf("failed to read %s config: %w", scope, err)
 		}
-		// Check if the SDK is currently set globally
+		entry := pendingUnuseScope{vfoxtoml: vfoxtoml}
+		// Check if the SDK is currently set in this scope
 		if version, ok := vfoxtoml.GetToolVersion(b.Name); ok {
-			var registryEnv *env.Envs
 			if runtime.GOOS == "windows" && scope == env.Global {
-				registryEnv, _ = b.EnvKeysForScope(Version(version), scope)
+				entry.registryEnv, _ = b.EnvKeysForScope(Version(version), scope)
 			}
-			// Remove shims for the current version
-			if err := b.removeSymlinksForScope(Version(version), scope); err != nil {
-				logger.Debugf("Failed to remove global symlinks: %v\n", err)
+			sdkDir := b.envContext.GetLinkDirPathByScope(scope)
+			if pkg, err := b.GetRuntimePackage(Version(version)); err == nil {
+				entry.symlinkPkg = pkg.ReplacePath(sdkDir)
+			} else {
+				entry.symlinkErr = err
 			}
-			if registryEnv != nil {
-				if err := env.RemoveEnvsFromRegistry(registryEnv); err != nil {
+		}
+		pending = append(pending, entry)
+	}
+
+	return func() error {
+		for _, entry := range pending {
+			if entry.symlinkPkg != nil {
+				_ = env.RemoveDirSymlink(entry.symlinkPkg.Runtime.Path)
+				for _, addition := range entry.symlinkPkg.Additions {
+					_ = env.RemoveDirSymlink(addition.Path)
+				}
+			} else if entry.symlinkErr != nil {
+				logger.Debugf("Failed to remove global symlinks: %v\n", entry.symlinkErr)
+			}
+			if entry.registryEnv != nil {
+				if err := env.RemoveEnvsFromRegistry(entry.registryEnv); err != nil {
 					logger.Debugf("Failed to remove registry envs: %v\n", err)
 				}
 			}
+			entry.vfoxtoml.RemoveTool(b.Name)
+			// Save all modified configs
+			if err := entry.vfoxtoml.Save(); err != nil {
+				return fmt.Errorf("failed to save configs: %w", err)
+			}
 		}
-		vfoxtoml.RemoveTool(b.Name)
-		// Save all modified configs
-		if err = vfoxtoml.Save(); err != nil {
-			return fmt.Errorf("failed to save configs: %w", err)
-		}
+		return nil
+	}, nil
+}
+
+// unuse is Unuse without the message.
+func (b *impl) unuse(scopes ...env.UseScope) error {
+	commit, err := b.PrepareUnuse(scopes...)
+	if err != nil {
+		return err
 	}
-	return nil
+	return commit()
 }
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
