@@ -83,8 +83,8 @@ type payloadLinkChange struct {
 // claim made in it before the lock is taken is moved too, and the old root is
 // left with a marker naming dest, which an install, an uninstall or a link
 // that still resolves the old root reads to refuse. On failure before the
-// config is saved, rewritten links and moved entries are put back and the
-// config is left unchanged.
+// config is saved, rewritten links and moved entries are put back, directories
+// this call created are removed, and the config is left unchanged.
 func (m *Manager) MigrateSdkPath(dest string) error {
 	meta := m.RuntimeEnvContext.PathMeta
 	source, err := absolutePath(meta.Shared.Installs)
@@ -203,11 +203,18 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		locks = nil
 	}
 
+	var createdDirs []string
 	if !destExists {
+		createdDirs, err = missingDirsToCreate(dest)
+		if err != nil {
+			return err
+		}
 		if err := os.MkdirAll(dest, pathmeta.ReadWriteAuth); err != nil {
+			removeCreatedDirs(createdDirs)
 			return err
 		}
 		if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
+			removeCreatedDirs(createdDirs)
 			return err
 		}
 	}
@@ -215,7 +222,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	var moved []string
 	for _, name := range names {
 		if err := moveEntry(filepath.Join(source, name), filepath.Join(dest, name)); err != nil {
-			return undoMigration(nil, nil, moved, source, dest, err)
+			return undoMigration(nil, nil, moved, source, dest, createdDirs, err)
 		}
 		moved = append(moved, name)
 	}
@@ -226,24 +233,24 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		got, err := rewritePayloadLinks(dest, name, oldRoots, dest)
 		payloadChanges = append(payloadChanges, got...)
 		if err != nil {
-			return undoMigration(nil, payloadChanges, moved, source, dest, err)
+			return undoMigration(nil, payloadChanges, moved, source, dest, createdDirs, err)
 		}
 	}
 
 	changes, err := retargetInstallLinks(meta, oldRoots, dest)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 
 	file, err := config.LoadFile(meta.User.Config)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 	if err := file.Save(); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, err)
+		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 
 	// The old root keeps a marker naming the root that replaced it, so an
@@ -641,7 +648,40 @@ func closeInstallLocks(locks []*os.File) {
 	}
 }
 
-func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []string, source, dest string, cause error) error {
+// missingDirsToCreate returns the directories os.MkdirAll(dest, ...) will
+// create, deepest first, by walking up from dest to its first existing
+// ancestor.
+func missingDirsToCreate(dest string) ([]string, error) {
+	cur := filepath.Clean(dest)
+	var dirs []string
+	for {
+		_, err := os.Lstat(cur)
+		if err == nil {
+			return dirs, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		dirs = append(dirs, cur)
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return dirs, nil
+		}
+		cur = parent
+	}
+}
+
+// removeCreatedDirs removes only the directories this migration created,
+// deepest first, with os.Remove so any directory that already existed or still
+// holds content is left untouched.
+func removeCreatedDirs(dirs []string) {
+	for _, dir := range dirs {
+		// Best-effort cleanup: leave non-empty or already-missing directories alone.
+		_ = os.Remove(dir)
+	}
+}
+
+func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []string, source, dest string, createdDirs []string, cause error) error {
 	var errs []error
 	if err := restorePayloadLinks(dest, payloadChanges); err != nil {
 		errs = append(errs, err)
@@ -652,6 +692,7 @@ func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, mov
 	if err := restoreLinks(changes); err != nil {
 		errs = append(errs, err)
 	}
+	removeCreatedDirs(createdDirs)
 	if len(errs) == 0 {
 		return cause
 	}

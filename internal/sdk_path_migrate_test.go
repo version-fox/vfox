@@ -190,46 +190,83 @@ func TestMigrateCopiesExternalLinkAcrossDevices(t *testing.T) {
 }
 
 func TestMigrateRollsBackAFailedMove(t *testing.T) {
-	root := t.TempDir()
-	installs := filepath.Join(root, "cache")
-	for _, name := range []string{"a", "b"} {
-		writeFakeSdkVersion(t, installs, name, "1.0.0", name)
-	}
-	m := migrateManager(t, installs)
-	cfg := "# keep\npath:\n  mode: legacy\n"
-	if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
-		t.Fatal(err)
-	}
-	previous := renameEntry
-	renameEntry = func(src, dst string) error {
-		if filepath.Base(src) == "b" {
-			return os.ErrPermission
+	setup := func(t *testing.T) (root, installs string, m *Manager, cfg string, calls *int) {
+		t.Helper()
+		root = t.TempDir()
+		installs = filepath.Join(root, "cache")
+		for _, name := range []string{"a", "b"} {
+			writeFakeSdkVersion(t, installs, name, "1.0.0", name)
 		}
-		return os.Rename(src, dst)
+		m = migrateManager(t, installs)
+		cfg = "# keep\npath:\n  mode: legacy\n"
+		if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
+			t.Fatal(err)
+		}
+		previous := renameEntry
+		renameEntry = func(src, dst string) error {
+			if filepath.Base(src) == "b" {
+				return os.ErrPermission
+			}
+			return os.Rename(src, dst)
+		}
+		t.Cleanup(func() { renameEntry = previous })
+		calls = silenceInstallRootRewrite(t)
+		return root, installs, m, cfg, calls
 	}
-	t.Cleanup(func() { renameEntry = previous })
-	calls := silenceInstallRootRewrite(t)
 
-	dest := filepath.Join(root, "moved")
-	if err := m.MigrateSdkPath(dest); err == nil {
-		t.Fatal("expected the move to fail")
-	}
-	for _, name := range []string{"a", "b"} {
-		content, err := os.ReadFile(filepath.Join(installs, name, "v-1.0.0", name+"-1.0.0", "keep.txt"))
-		if err != nil || string(content) != name {
-			t.Fatalf("source %s: %q, %v", name, content, err)
+	assertRolledBack := func(t *testing.T, installs, dest string, m *Manager, cfg string, calls *int) {
+		t.Helper()
+		for _, name := range []string{"a", "b"} {
+			content, err := os.ReadFile(filepath.Join(installs, name, "v-1.0.0", name+"-1.0.0", "keep.txt"))
+			if err != nil || string(content) != name {
+				t.Fatalf("source %s: %q, %v", name, content, err)
+			}
+			if _, err := os.Lstat(filepath.Join(dest, name)); !os.IsNotExist(err) {
+				t.Fatalf("destination still has %s: %v", name, err)
+			}
 		}
-		if _, err := os.Lstat(filepath.Join(dest, name)); !os.IsNotExist(err) {
-			t.Fatalf("destination still has %s: %v", name, err)
+		got, err := os.ReadFile(m.RuntimeEnvContext.PathMeta.User.Config)
+		if err != nil || string(got) != cfg {
+			t.Fatalf("config = %q, %v", got, err)
+		}
+		if *calls != 0 {
+			t.Fatalf("registry rewrite ran %d times", *calls)
 		}
 	}
-	got, err := os.ReadFile(m.RuntimeEnvContext.PathMeta.User.Config)
-	if err != nil || string(got) != cfg {
-		t.Fatalf("config = %q, %v", got, err)
-	}
-	if *calls != 0 {
-		t.Fatalf("registry rewrite ran %d times", *calls)
-	}
+
+	t.Run("removes destination and parents created by the run", func(t *testing.T) {
+		root, installs, m, cfg, calls := setup(t)
+		parent := filepath.Join(root, "created-parent")
+		dest := filepath.Join(parent, "moved")
+		if err := m.MigrateSdkPath(dest); err == nil {
+			t.Fatal("expected the move to fail")
+		}
+		assertRolledBack(t, installs, dest, m, cfg, calls)
+		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+			t.Fatalf("created destination still exists: %v", err)
+		}
+		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+			t.Fatalf("created parent directory still exists: %v", err)
+		}
+		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+			t.Fatalf("pre-existing ancestor removed: %v", err)
+		}
+	})
+
+	t.Run("keeps pre-existing destination", func(t *testing.T) {
+		root, installs, m, cfg, calls := setup(t)
+		dest := filepath.Join(root, "existing-dest")
+		if err := os.MkdirAll(dest, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.MigrateSdkPath(dest); err == nil {
+			t.Fatal("expected the move to fail")
+		}
+		assertRolledBack(t, installs, dest, m, cfg, calls)
+		if info, err := os.Stat(dest); err != nil || !info.IsDir() {
+			t.Fatalf("pre-existing destination missing after failed migrate: %v", err)
+		}
+	})
 }
 
 func TestMigrateRefusesCaseVariantInsideInstallRoot(t *testing.T) {
@@ -680,6 +717,9 @@ func TestMigrateRewritesAbsolutePayloadSymlinksAndRollsBack(t *testing.T) {
 			dest := filepath.Join(root, "moved")
 			if err := m.MigrateSdkPath(dest); err == nil {
 				t.Fatal("expected migration to fail on invalid config")
+			}
+			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+				t.Fatalf("created destination still exists after rollback: %v", err)
 			}
 			gotDirTarget, err := env.ReadDirSymlink(internalDirLink)
 			if err != nil {
