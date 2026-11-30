@@ -394,6 +394,39 @@ func TestMigrateRejectsUnwritableDestination(t *testing.T) {
 	}
 }
 
+func TestMigrateRejectsReadOnlyUserHome(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+	}
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	installed := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	link := filepath.Join(f.userHome, "sdks", "alpha")
+	must(t, os.MkdirAll(filepath.Dir(link), 0755))
+	linkDirectory(t, installed, link)
+	cfg := "# keep\npath:\n  mode: legacy\n"
+	f.writeUserConfig(t, cfg)
+	must(t, os.Chmod(f.userHome, 0555))
+	t.Cleanup(func() { _ = os.Chmod(f.userHome, 0755) })
+
+	parent := filepath.Join(f.root, "created-parent")
+	dest := filepath.Join(parent, "moved")
+	res := f.run(t, "migrate", dest).mustFail(t, "read-only user home")
+	mustContain(t, "read-only user home", res.output(), "permission denied")
+	if !exists(installed) {
+		t.Fatal("source install was moved")
+	}
+	if exists(parent) {
+		t.Fatal("destination parent directory was created")
+	}
+	if got := linkTarget(t, link); !sameLinkTarget(got, installed) {
+		t.Fatalf("global link -> %q, want %q", got, installed)
+	}
+	if readFile(t, filepath.Join(f.userHome, "config.yaml")) != cfg {
+		t.Fatal("config changed")
+	}
+}
+
 func TestMigrateSucceedsWhenRegistryRewriteFails(t *testing.T) {
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	rec := stubInstallRootRewrite(t)

@@ -700,11 +700,22 @@ func TestMigrateRewritesAbsolutePayloadSymlinksAndRollsBack(t *testing.T) {
 			}
 
 			m := migrateManager(t, installs)
-			// Put a broken YAML file at User.Config so config.LoadFile fails AFTER
-			// both moveEntry and rewritePayloadLinks succeed, triggering full undo.
-			if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(":\n  - [unclosed"), 0644); err != nil {
-				t.Fatal(err)
+			dest := filepath.Join(root, "moved")
+			movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+			saveCalled := false
+			prevSave := saveConfigFile
+			saveConfigFile = func(*config.File) error {
+				saveCalled = true
+				// Confirm both moveEntry and rewritePayloadLinks ran before save fails.
+				if got, err := env.ReadDirSymlink(filepath.Join(movedVer, "libexec-link")); err != nil {
+					t.Errorf("moved dir link before rollback: %v", err)
+				} else if want := filepath.Join(movedVer, "libexec"); filepath.Clean(got) != filepath.Clean(want) &&
+					(runtime.GOOS != "windows" || !strings.EqualFold(filepath.Clean(got), filepath.Clean(want))) {
+					t.Errorf("moved dir link -> %q, want %q before rollback", got, want)
+				}
+				return errors.New("save failed")
 			}
+			t.Cleanup(func() { saveConfigFile = prevSave })
 			if crossDevice {
 				prev := renameEntry
 				renameEntry = func(oldPath, newPath string) error {
@@ -714,9 +725,11 @@ func TestMigrateRewritesAbsolutePayloadSymlinksAndRollsBack(t *testing.T) {
 			}
 			silenceInstallRootRewrite(t)
 
-			dest := filepath.Join(root, "moved")
 			if err := m.MigrateSdkPath(dest); err == nil {
-				t.Fatal("expected migration to fail on invalid config")
+				t.Fatal("expected migration to fail when config save fails")
+			}
+			if !saveCalled {
+				t.Fatal("saveConfigFile was not reached")
 			}
 			if _, err := os.Lstat(dest); !os.IsNotExist(err) {
 				t.Fatalf("created destination still exists after rollback: %v", err)
@@ -1338,4 +1351,206 @@ func TestMigrateListsTheRootUnderItsLock(t *testing.T) {
 			t.Fatalf("%s is still under the old root: %v", name, err)
 		}
 	}
+}
+
+func TestMigrateChecksUserConfigBeforeMoving(t *testing.T) {
+	t.Run("unwritable config directory fails before any move", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+		}
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		m := migrateManager(t, installs)
+		cfg := "# keep\npath:\n  mode: legacy\n"
+		if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := m.RuntimeEnvContext.PathMeta.Working.GlobalSdkDir
+		if err := os.MkdirAll(linkDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(linkDir, "alpha")
+		if err := env.CreateDirSymlink(ver, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(m.RuntimeEnvContext.PathMeta.User.Home, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(m.RuntimeEnvContext.PathMeta.User.Home, 0755) })
+
+		renames := 0
+		prevRename := renameEntry
+		renameEntry = func(src, dst string) error {
+			renames++
+			return os.Rename(src, dst)
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		calls := silenceInstallRootRewrite(t)
+
+		parent := filepath.Join(root, "created-parent")
+		dest := filepath.Join(parent, "moved")
+		if err := m.MigrateSdkPath(dest); err == nil {
+			t.Fatal("expected migration to fail when the user config directory is read-only")
+		}
+		if renames != 0 {
+			t.Fatalf("renamed %d entries before the config directory check failed", renames)
+		}
+		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+			t.Fatalf("destination parent was created despite read-only config dir: %v", err)
+		}
+		content, err := os.ReadFile(filepath.Join(ver, "keep.txt"))
+		if err != nil || string(content) != "stay" {
+			t.Fatalf("source = %q, %v", content, err)
+		}
+		gotLink, err := env.ReadDirSymlink(link)
+		if err != nil || filepath.Clean(gotLink) != filepath.Clean(ver) {
+			t.Fatalf("global link -> %q (%v), want %q", gotLink, err, ver)
+		}
+		gotCfg, err := os.ReadFile(m.RuntimeEnvContext.PathMeta.User.Config)
+		if err != nil || string(gotCfg) != cfg {
+			t.Fatalf("config = %q, %v", gotCfg, err)
+		}
+		if *calls != 0 {
+			t.Fatalf("registry rewrite ran %d times", *calls)
+		}
+	})
+
+	t.Run("malformed user config fails before any move", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		m := migrateManager(t, installs)
+		cfg := ":\n  - [unclosed"
+		if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		renames := 0
+		prevRename := renameEntry
+		renameEntry = func(src, dst string) error {
+			renames++
+			return os.Rename(src, dst)
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		calls := silenceInstallRootRewrite(t)
+
+		parent := filepath.Join(root, "created-parent")
+		dest := filepath.Join(parent, "moved")
+		if err := m.MigrateSdkPath(dest); err == nil {
+			t.Fatal("expected migration to fail on malformed user config")
+		}
+		if renames != 0 {
+			t.Fatalf("renamed %d entries before malformed config failed", renames)
+		}
+		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+			t.Fatalf("destination parent was created despite malformed config: %v", err)
+		}
+		content, err := os.ReadFile(filepath.Join(ver, "keep.txt"))
+		if err != nil || string(content) != "stay" {
+			t.Fatalf("source = %q, %v", content, err)
+		}
+		if *calls != 0 {
+			t.Fatalf("registry rewrite ran %d times", *calls)
+		}
+	})
+}
+
+func TestMigrateRollsBackWhenConfigSaveFails(t *testing.T) {
+	setup := func(t *testing.T) (root, installs, ver, link string, m *Manager, calls *int) {
+		t.Helper()
+		root = t.TempDir()
+		installs = filepath.Join(root, "cache")
+		ver = writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		m = migrateManager(t, installs)
+		linkDir := m.RuntimeEnvContext.PathMeta.Working.GlobalSdkDir
+		if err := os.MkdirAll(linkDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		link = filepath.Join(linkDir, "alpha")
+		if err := env.CreateDirSymlink(ver, link); err != nil {
+			t.Fatal(err)
+		}
+		calls = silenceInstallRootRewrite(t)
+		return root, installs, ver, link, m, calls
+	}
+
+	assertRolledBack := func(t *testing.T, installs, ver, link, parent, dest string, calls *int) {
+		t.Helper()
+		content, err := os.ReadFile(filepath.Join(ver, "keep.txt"))
+		if err != nil || string(content) != "stay" {
+			t.Fatalf("source = %q, %v", content, err)
+		}
+		if _, err := os.Lstat(dest); !os.IsNotExist(err) {
+			t.Fatalf("created destination still exists: %v", err)
+		}
+		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
+			t.Fatalf("created destination parent still exists: %v", err)
+		}
+		gotLink, err := env.ReadDirSymlink(link)
+		if err != nil {
+			t.Fatalf("global link missing after rollback: %v", err)
+		}
+		if filepath.Clean(gotLink) != filepath.Clean(ver) &&
+			(runtime.GOOS != "windows" || !strings.EqualFold(filepath.Clean(gotLink), filepath.Clean(ver))) {
+			t.Fatalf("global link -> %q, want %q", gotLink, ver)
+		}
+		if _, err := os.Lstat(filepath.Join(installs, sdk.SdkRootMigratedName)); !os.IsNotExist(err) {
+			t.Fatalf("migrated marker left after failed save: %v", err)
+		}
+		if *calls != 0 {
+			t.Fatalf("registry rewrite ran %d times", *calls)
+		}
+	}
+
+	t.Run("save I/O failure rolls back moves, links, and created dirs", func(t *testing.T) {
+		root, installs, ver, link, m, calls := setup(t)
+		cfg := "# keep\npath:\n  mode: legacy\n"
+		if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
+			t.Fatal(err)
+		}
+		saveCalled := false
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error {
+			saveCalled = true
+			return os.ErrPermission
+		}
+		t.Cleanup(func() { saveConfigFile = prevSave })
+
+		parent := filepath.Join(root, "created-parent")
+		dest := filepath.Join(parent, "moved")
+		if err := m.MigrateSdkPath(dest); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("MigrateSdkPath = %v, want permission error", err)
+		}
+		if !saveCalled {
+			t.Fatal("saveConfigFile was not called")
+		}
+		assertRolledBack(t, installs, ver, link, parent, dest, calls)
+		gotCfg, err := os.ReadFile(m.RuntimeEnvContext.PathMeta.User.Config)
+		if err != nil || string(gotCfg) != cfg {
+			t.Fatalf("config = %q, %v", gotCfg, err)
+		}
+	})
+
+	t.Run("config rejected by file.Save rolls back moves, links, and created dirs", func(t *testing.T) {
+		root, installs, ver, link, m, calls := setup(t)
+		// Valid YAML so LoadFile and Set succeed, but file.Save refuses it
+		// because cache.availableHookDuration does not decode as a Duration.
+		cfg := "cache:\n  availableHookDuration: not-a-duration\n"
+		if err := os.WriteFile(m.RuntimeEnvContext.PathMeta.User.Config, []byte(cfg), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		parent := filepath.Join(root, "created-parent")
+		dest := filepath.Join(parent, "moved")
+		err := m.MigrateSdkPath(dest)
+		if err == nil || !strings.Contains(err.Error(), "would not load") {
+			t.Fatalf("MigrateSdkPath = %v, want file.Save decode refusal", err)
+		}
+		assertRolledBack(t, installs, ver, link, parent, dest, calls)
+		gotCfg, err := os.ReadFile(m.RuntimeEnvContext.PathMeta.User.Config)
+		if err != nil || string(gotCfg) != cfg {
+			t.Fatalf("config = %q, %v", gotCfg, err)
+		}
+	})
 }

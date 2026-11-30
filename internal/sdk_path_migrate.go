@@ -56,6 +56,10 @@ var replacePayloadSymlink = replaceSymlink
 // entry in the root at that point.
 var afterMigrateRootLock func()
 
+// saveConfigFile writes the updated user config. Tests replace it to simulate
+// a save failure after moves and link retargeting succeed.
+var saveConfigFile = (*config.File).Save
+
 // linkChange is a directory symlink retargeted during a migration, remembered
 // so it can be pointed back at its old target when a later step fails.
 type linkChange struct {
@@ -186,6 +190,11 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		}
 	}
 
+	file, err := prepareUserConfig(meta.User.Config, dest)
+	if err != nil {
+		return err
+	}
+
 	locks, err := acquireMigrateInstallLocks(sdkDirs)
 	if err != nil {
 		return err
@@ -242,14 +251,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 
-	file, err := config.LoadFile(meta.User.Config)
-	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
-	}
-	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
-	}
-	if err := file.Save(); err != nil {
+	if err := saveConfigFile(file); err != nil {
 		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
 	}
 
@@ -279,6 +281,34 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		pterm.Warning.Printf("Failed to rewrite the install root in the registry: %v\n", err)
 	}
 	return nil
+}
+
+// prepareUserConfig loads the user config, sets storage.sdkPath, and confirms
+// that its directory is writable before any move runs.
+func prepareUserConfig(configPath, dest string) (*config.File, error) {
+	file, err := config.LoadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Set("storage.sdkPath", dest); err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(configPath)
+	if resolved, err := filepath.EvalSymlinks(configPath); err == nil {
+		dir = filepath.Dir(resolved)
+	}
+	probe, err := os.CreateTemp(dir, ".vfox-config-check-*")
+	if err != nil {
+		return nil, fmt.Errorf("cannot write user config %s: %w", configPath, err)
+	}
+	probeName := probe.Name()
+	closeErr := probe.Close()
+	// Best effort: the file only probes that the directory is writable.
+	_ = os.Remove(probeName)
+	if closeErr != nil {
+		return nil, fmt.Errorf("cannot write user config %s: %w", configPath, closeErr)
+	}
+	return file, nil
 }
 
 // usesExternalVfoxHomeRoot reports whether VFOX_HOME points to a directory
