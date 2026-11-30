@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -123,7 +124,8 @@ func copyWithoutAliases(node *yaml.Node, visiting map[*yaml.Node]bool, remaining
 }
 
 // Save writes the file. A file that vfox could not load is not written: it
-// stays as it was and the error says why.
+// stays as it was and the error says why. A write that fails, on a full disk
+// for example, also leaves the file as it was.
 func (f *File) Save() error {
 	content, err := yaml.Marshal(&f.doc)
 	if err != nil {
@@ -139,7 +141,73 @@ func (f *File) Save() error {
 			out = append(out, '\n')
 		}
 	}
-	return os.WriteFile(f.path, append(out, content...), 0666)
+	if err := writeFileAtomic(f.path, append(out, content...)); err != nil {
+		return fmt.Errorf("save %s: %w", f.path, err)
+	}
+	return nil
+}
+
+// renameConfigFile moves the written temporary file over the config file.
+// Tests replace it to make the rename fail.
+var renameConfigFile = os.Rename
+
+// writeFileAtomic replaces the file at path with data. It writes a temporary
+// file next to the file, syncs it and renames it over the file, so a write that
+// fails leaves the old file as it was. A symlink at path is kept: the file it
+// points to is the one replaced. The file keeps its mode, and a file the user
+// cannot write is refused as writing it in place refused it. A directory that
+// cannot take the temporary file makes Save fail, and the file stays as it was.
+func writeFileAtomic(path string, data []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// There is no file to lose: create it, following a dangling symlink
+		// to its target as before.
+		return os.WriteFile(path, data, 0666)
+	}
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	// The rename needs write access to the directory only. Keep the check that
+	// writing the file in place made, so that a read-only config stays unchanged.
+	probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_ = probe.Close() // Opened only to check access; nothing was written.
+
+	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) } // Best effort; the original error is returned.
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close() // Return the write error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close() // Return the sync error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+		cleanup()
+		return err
+	}
+	if err := renameConfigFile(tmpName, target); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 // topMapping returns the mapping at the top of the document. A file without

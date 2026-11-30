@@ -17,9 +17,12 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -751,5 +754,152 @@ func TestAliasExpansionIsBounded(t *testing.T) {
 	remaining := 20
 	if _, err := copyWithoutAliases(&doc, make(map[*yaml.Node]bool), &remaining); err == nil {
 		t.Fatal("exceeded the node budget")
+	}
+}
+
+func TestSaveKeepsTheFileWhenTheRenameFails(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	renameErr := errors.New("rename failed")
+	renameConfigFile = func(string, string) error { return renameErr }
+	t.Cleanup(func() { renameConfigFile = os.Rename })
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Save(); !errors.Is(err, renameErr) {
+		t.Fatalf("Save = %v, want the rename error", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
+}
+
+func TestSaveLeavesNoTemporaryFile(t *testing.T) {
+	path := writeConfigFile(t, "path:\n  mode: legacy\n")
+	setKey(t, path, "path.mode", "baseline")
+	if got, want := declared(t, path), map[string]any{"path": map[string]any{"mode": "baseline"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("declared = %v, want %v", got, want)
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
+}
+
+func TestSaveKeepsTheModeOfTheFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows keeps only the read-only bit of a file mode")
+	}
+	path := writeConfigFile(t, "path:\n  mode: legacy\n")
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	setKey(t, path, "path.mode", "baseline")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0640 {
+		t.Errorf("mode = %v, want -rw-r-----", got)
+	}
+}
+
+func TestSaveKeepsASymlinkedConfig(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "vfox.yaml")
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("path:\n  mode: legacy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "config.yaml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("cannot create a symlink here: %v", err)
+	}
+
+	setKey(t, link, "path.mode", "baseline")
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("config.yaml is no longer a symlink")
+	}
+	if got, want := declared(t, target), map[string]any{"path": map[string]any{"mode": "baseline"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the link target declares %v, want %v", got, want)
+	}
+}
+
+func TestSaveRefusesAConfigTheUserCannotWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a read-only file")
+	}
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	if err := os.Chmod(path, 0444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0644) }) // Let t.TempDir remove it on Windows.
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Save(); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Save = %v, want a permission error", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the read-only file was changed: %q", got)
+	}
+}
+
+func TestSaveInADirectoryThatTakesNoNewFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+	}
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Save(); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("Save = %v, want a permission error", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+}
+
+// assertOnlyEntry fails unless dir holds exactly the entry name.
+func assertOnlyEntry(t *testing.T, dir, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if len(names) != 1 || names[0] != name {
+		t.Errorf("%s holds %v, want only %s", dir, names, name)
 	}
 }
