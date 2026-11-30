@@ -1,6 +1,6 @@
 {
   "devDependencies": {
-    "vitepress": "^1.0.0",
+    "vitepress": "^1.6.4",
     "vitepress-plugin-tabs": "^0.7.3"
   },
   "scripts": {
@@ -10,5 +10,8 @@
   },
   "dependencies": {
     "axios": "^1.21.1"
+  },
+  "overrides": {
+    "vite": "^6.4.6"
   }
 }
