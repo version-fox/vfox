@@ -65,13 +65,23 @@ func keepOwner(tmpName, _ string, info fs.FileInfo) error {
 	if got == want {
 		return nil
 	}
-	if os.Chown(tmpName, want.uid, want.gid) == nil {
-		return nil
+	if chownConfigFile(tmpName, want.uid, want.gid) == nil {
+		// A chown that succeeds does not prove the change: some file systems,
+		// such as a Windows drive under WSL, accept it and keep the owner and
+		// group the file had. Read them back.
+		if tmpInfo, err = os.Stat(tmpName); err != nil {
+			return err
+		}
+		got, _ = ownershipOf(tmpInfo)
 	}
-	// Chown sets both or neither, so got is still what the file was created
-	// with; checkOwnership says which of the two cannot be kept.
+	// After a refused chown, got is still what the file was created with, as
+	// chown sets both or neither. checkOwnership says which cannot be kept.
 	return checkOwnership(want, got)
 }
+
+// chownConfigFile gives the temporary file the config's owner and group.
+// Tests replace it to make a chown succeed without changing the file.
+var chownConfigFile = os.Chown
 
 // checkOwnership refuses a new file whose owner or group is not the config's,
 // and says how to save the config while keeping them.

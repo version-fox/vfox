@@ -19,6 +19,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -42,6 +43,42 @@ func TestSaveKeepsTheGroupOfTheFile(t *testing.T) {
 	if _, got := ownerOf(t, path); got != group {
 		t.Errorf("group = %d, want %d", got, group)
 	}
+}
+
+// Some file systems, such as a Windows drive under WSL, report a chown as done
+// and keep the file's owner and group. The save must still refuse.
+func TestSaveRefusesWhenChownDoesNotChangeTheFile(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	_, gid := ownerOf(t, path)
+	group, ok := otherGroup(t, gid)
+	if !ok {
+		t.Skip("the test user belongs to no group other than the one config.yaml has")
+	}
+	if err := os.Chown(path, -1, group); err != nil {
+		t.Fatal(err)
+	}
+	chownConfigFile = func(string, int, int) error { return nil }
+	t.Cleanup(func() { chownConfigFile = os.Chown })
+
+	file, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Set("path.mode", "baseline"); err != nil {
+		t.Fatal(err)
+	}
+	err = file.Save()
+	if err == nil || !strings.Contains(err.Error(), "the file belongs to group") {
+		t.Fatalf("Save = %v, want a refusal that names the group", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+	if _, got := ownerOf(t, path); got != group {
+		t.Errorf("group = %d, want %d", got, group)
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
 }
 
 func TestSaveKeepsTheOwnerOfTheFile(t *testing.T) {
