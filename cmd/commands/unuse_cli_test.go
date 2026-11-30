@@ -34,21 +34,19 @@ func TestUnuseGlobalKeepsTheVersionWorkingWhenTheConfigCannotBeSaved(t *testing.
 	}
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
-	keepRegistry(t)
 	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
 
-	// The config is written through a temporary file in its directory, so both
-	// have to be read-only. The cleanup runs before the one that removes the directory.
-	for _, path := range []string{filepath.Join(f.userHome, ".vfox.toml"), f.userHome} {
-		must(t, os.Chmod(path, 0o555))
-		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
-	}
+	// VfoxToml.SaveToPath writes the global config in place with os.WriteFile,
+	// so a read-only file is enough to make the save fail.
+	globalConfig := filepath.Join(f.userHome, ".vfox.toml")
+	must(t, os.Chmod(globalConfig, 0o444))
+	t.Cleanup(func() { _ = os.Chmod(globalConfig, 0o644) })
 
 	out := f.run(t, "unuse", "-g", "alpha").mustFail(t, "unuse -g alpha with a read-only config").output()
 	mustContain(t, "unuse", out, "failed to save configs")
 	mustNotContain(t, "unuse", out, "Unset alpha successfully")
 
-	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
+	mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
 	link := filepath.Join(f.userHome, "sdks", "alpha")
 	if _, err := os.Stat(link); err != nil {
 		t.Fatalf("the link of alpha is gone after the failed unuse: %v", err)
