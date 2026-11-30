@@ -18,6 +18,8 @@ package cache
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -139,4 +141,70 @@ func TestFileCache(t *testing.T) {
 	})
 
 	defer os.Remove("testfile.cache")
+}
+
+func TestCloseDropsExpiredItemsThatWereNotRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache")
+	fc, err := NewFileCache(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc.Set("keep", newKv(t, "a"), NeverExpired)
+	fc.Set("old", newKv(t, "b"), ExpireTime(time.Millisecond))
+	time.Sleep(5 * time.Millisecond)
+	if err := fc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewFileCache(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Get("old"); ok {
+		t.Fatal("expired item was written")
+	}
+	if _, ok := loaded.Get("keep"); !ok {
+		t.Fatal("live item missing")
+	}
+}
+
+func TestNewFileCacheRejectsEmptyFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache")
+	if err := os.WriteFile(path, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileCache(path); err == nil {
+		t.Fatal("empty file decoded")
+	}
+	fresh := EmptyFileCache(path)
+	fresh.Set("k", newKv(t, "v"), NeverExpired)
+	if err := fresh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := NewFileCache(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := loaded.Get("k")
+	if !ok || string(got) != string(newKv(t, "v")) {
+		t.Fatalf("replaced file = %q, ok %v", got, ok)
+	}
+}
+
+func TestCloseCreatesPrivateFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes")
+	}
+	path := filepath.Join(t.TempDir(), "cache")
+	fc := EmptyFileCache(path)
+	fc.Set("k", newKv(t, "v"), NeverExpired)
+	if err := fc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("mode = %v, want no access for group or others", info.Mode().Perm())
+	}
 }

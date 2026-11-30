@@ -128,6 +128,8 @@ cache:
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
 :::
 
+不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
+
 ## Gitignore 设置 <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 当你执行 `vfox use <sdk>@<version> -p` (项目作用域) 时, `vfox` 会在项目根目录创建 `.vfox/` 目录, 并且默认会向项目已有的 `.gitignore` 中追加一行 `.vfox/` (如果项目没有 `.gitignore`, 则不会自动创建)。

@@ -131,6 +131,8 @@ cache:
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
 :::
 
+A search without plugin arguments is reused only for the same relevant environment. That is every variable the plugin reads with `os.getenv`, including a read while the plugin file is loading and a read through a saved reference such as `local getenv = os.getenv`. It also includes `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and the lowercase names, because the built-in HTTP client follows them when vfox has no proxy of its own configured. An unset variable is not treated as an empty one. The cache file keeps only a digest of each value, never the value itself, so a token or proxy password in the environment is not written to disk, and the file is readable by you alone. A shell command or anything else that does not go through `os.getenv` is not part of the key. Expired entries are dropped, and only the eight newest environment variants of each argument list are kept. A cache file that cannot be read is replaced on the next successful search; the search itself still returns the hook's list.
+
 ## Gitignore Settings <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 When you run `vfox use <sdk>@<version> -p` (project scope), `vfox` creates a `.vfox/` directory at the project root and, by default, appends `.vfox/` to the project's existing `.gitignore` (it will not create a new `.gitignore` if one is absent).
