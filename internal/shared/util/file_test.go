@@ -104,3 +104,51 @@ func TestMovePathReturnsNonCrossDeviceErrors(t *testing.T) {
 		t.Fatalf("expected destination file to be absent, got %v", statErr)
 	}
 }
+
+func TestMoveFilesFallsBackOnCrossDeviceRename(t *testing.T) {
+	oldRenamePath := renamePath
+	renames := 0
+	renamePath = func(oldPath, newPath string) error {
+		renames++
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() {
+		renamePath = oldRenamePath
+	})
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	if err := os.MkdirAll(filepath.Join(srcDir, "bin"), 0755); err != nil {
+		t.Fatalf("failed to create source directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "bin", "tool"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	srcFile := filepath.Join(t.TempDir(), "tool.bin")
+	if err := os.WriteFile(srcFile, []byte("bin"), 0644); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	targetDir := t.TempDir()
+
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles(dir) returned error: %v", err)
+	}
+	if err := MoveFiles(srcFile, targetDir); err != nil {
+		t.Fatalf("MoveFiles(file) returned error: %v", err)
+	}
+
+	if renames != 2 {
+		t.Fatalf("expected MoveFiles to go through the cross-device fallback twice, got %d", renames)
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "bin", "tool")); err != nil || string(content) != "#!/bin/sh\n" {
+		t.Fatalf("unexpected moved directory entry: %q, %v", content, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "tool.bin")); err != nil || string(content) != "bin" {
+		t.Fatalf("unexpected moved file: %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(srcDir, "bin")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source entry to be removed, got err=%v", err)
+	}
+	if _, err := os.Stat(srcFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source file to be removed, got err=%v", err)
+	}
+}

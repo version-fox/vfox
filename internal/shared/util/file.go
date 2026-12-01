@@ -104,14 +104,14 @@ func MoveFiles(src, targetDir string) error {
 		for _, file := range files {
 			oldPath := filepath.Join(src, file.Name())
 			newPath := filepath.Join(targetDir, file.Name())
-			err = os.Rename(oldPath, newPath)
+			err = MovePath(oldPath, newPath)
 			if err != nil {
 				return err
 			}
 		}
 	} else {
 		newPath := filepath.Join(targetDir, filepath.Base(src))
-		err = os.Rename(src, newPath)
+		err = MovePath(src, newPath)
 		if err != nil {
 			return err
 		}
