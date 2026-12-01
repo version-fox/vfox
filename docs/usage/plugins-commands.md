@@ -11,11 +11,11 @@ View all available plugins.
 **Usage**
 
 ```shell
-vfox available 
+vfox available
 ```
 
 ## Add
-Add a plugin from the official repository or a custom source. 
+Add a plugin from the official repository or a custom source.
 
 **Usage**
 

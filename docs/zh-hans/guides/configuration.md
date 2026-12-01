@@ -6,7 +6,7 @@
 如果你是首次运行`vfox`, 则会自动创建一个空的 config.yaml 文件。
 :::
 
-## 兼容版本文件 
+## 兼容版本文件
 
 插件 **支持** 读取其他版本管理器的配置文件, 例如: Nodejs 的`nvm`的`.nvmrc`文件, Java 的`SDKMAN`的`.sdkmanrc`文件等。
 
@@ -200,7 +200,7 @@ aliases:
     j21: 21.0.1-graal
 ```
 
-## Config 命令 
+## Config 命令
 
 设置，查看配置
 

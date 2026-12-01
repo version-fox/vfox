@@ -83,7 +83,7 @@ function sidebar(): DefaultTheme.Sidebar {
                         {text: '如何提交到索引仓库?', link: '/zh-hans/plugins/create/howto_registry'},
                         {text: '插件模板', link: 'https://github.com/version-fox/vfox-plugin-template'},
                     ]
-                }, 
+                },
                 {
                     text: '标准库',
                     items:[
@@ -95,7 +95,7 @@ function sidebar(): DefaultTheme.Sidebar {
                         {text: 'cache', link: '/zh-hans/plugins/library/cache'},
                         {text: 'fs', link: '/zh-hans/plugins/library/fs'},
                     ]
-                }, 
+                },
 
                 {text: '可用插件', link: '/zh-hans/plugins/available'},
             ]

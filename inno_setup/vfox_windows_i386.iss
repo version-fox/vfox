@@ -34,7 +34,7 @@ Source: "{#MyAppName}_{#MyAppVersion}_windows_i386/vfox.exe"; DestDir: "{app}"; 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
     if CurStep = ssPostInstall
-     then EnvAddPath(ExpandConstant('{app}'));
+    then EnvAddPath(ExpandConstant('{app}'));
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

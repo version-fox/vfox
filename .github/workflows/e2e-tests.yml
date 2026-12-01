@@ -42,7 +42,7 @@ jobs:
         run: |
           cd ${{ github.workspace }}
           $ErrorActionPreference = "Stop"
-          
+
           # Run the E2E test script
           & .\scripts\e2e-test.ps1
         env:

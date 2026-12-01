@@ -432,4 +432,4 @@ Congratulations on completing the `vfox` quick start! Now you can:
 
 **Next Steps**:
 
-Use `vfox --help` to see more commands and options, or visit [All Commands](../usage/all-commands.md) to learn more features. 
+Use `vfox --help` to see more commands and options, or visit [All Commands](../usage/all-commands.md) to learn more features.

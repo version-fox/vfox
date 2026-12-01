@@ -50,10 +50,10 @@ jobs:
         run: |
           VERSION="${{ github.event.inputs.version }}"
           VERSION_FILE="internal/version.go"
-          
+
           echo "Updating version file: $VERSION_FILE"
           sed -i "s/const RuntimeVersion = \".*\"/const RuntimeVersion = \"$VERSION\"/" "$VERSION_FILE"
-          
+
           # Verify update
           NEW_VERSION=$(grep 'const RuntimeVersion' "$VERSION_FILE" | sed 's/.*"\(.*\)".*/\1/')
           if [ "$NEW_VERSION" != "$VERSION" ]; then
