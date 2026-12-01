@@ -599,3 +599,99 @@ func TestDoctorLeavesADanglingLinkToItsOwnFinding(t *testing.T) {
 	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk")
 	mustNotContain(t, "doctor alpha", out, "sdk.not-installed", "vfox install")
 }
+
+// installWith installs sdk@version with its plugin and gives the installation,
+// which the test plugins leave empty, a command under name.
+func installWith(t *testing.T, f *cliFixture, sdkName, request, name string, args ...string) {
+	t.Helper()
+	f.run(t, append(append([]string{"install"}, args...), sdkName+"@"+request)...).mustSucceed(t, "install "+sdkName+"@"+request)
+	bin := filepath.Join(f.shared, "cache", sdkName, "v-"+name, sdkName+"-"+name, "bin")
+	must(t, os.MkdirAll(bin, 0755))
+	writeCommand(t, bin, sdkName+"tool")
+}
+
+// gradlePlugin installs a version under the name it is asked for, as vfox-gradle
+// does: 8.10 is a release of its own, beside 8.10.2.
+const gradlePlugin = `PLUGIN = {name="eta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="8.10.2"}, {version="8.10"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+// A version such as 8.10 may be a release of its own, so doctor keeps the
+// install fix and offers the installed 8.10.2 as an alternative.
+func TestDoctorKeepsTheInstallFixOfAFullVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "eta", gradlePlugin)
+	installWith(t, f, "eta", "8.10.2", "8.10.2")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\neta = \"8.10\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "eta", "8.10",
+		"The project scope asks for eta@8.10, which is not installed; no version of eta is in use. "+
+			"vfox env does not resolve 8.10 to 8.10.2: if 8.10 is not a release of its own, the project version file can name the installed 8.10.2 instead.",
+		"vfox install eta@8.10")
+
+	// Following the fix clears the finding.
+	installWith(t, f, "eta", "8.10", "8.10")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A copy made with install --as is selected by its own name only, as by vfox
+// use, so doctor does not offer it for a version it merely starts with.
+func TestDoctorDoesNotOfferACopy(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "gamma", gammaPlugin)
+	installWith(t, f, "gamma", "3.12", "3.12.7-db", "--as", "3.12.7-db")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ngamma = \"3\"\n"), 0644))
+	f.run(t, "use", "-p", "gamma@3").mustFail(t, "use -p gamma@3 must not select the copy")
+
+	mustFindNotInstalledWithFix(t, f, "gamma", "3",
+		"The project scope asks for gamma@3, which is not installed; no version of gamma is in use. "+
+			"vfox install may resolve 3 to another version, which the project version file then has to name.",
+		"vfox install gamma@3")
+}
+
+// install resolves 3.12 to 3.12.7, whose receipt says 3.12 was asked for, so
+// doctor names it instead of suggesting the same install again.
+func TestDoctorNamesWhatInstallResolvedTheVersionTo(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "gamma", gammaPlugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ngamma = \"3.12\"\n"), 0644))
+	installWith(t, f, "gamma", "3.12", "3.12.7")
+
+	mustFindNotInstalledWithFix(t, f, "gamma", "3.12",
+		"The project scope asks for gamma@3.12, which is not installed; no version of gamma is in use. "+
+			"vfox install gamma@3.12 installed it as gamma@3.12.7, which vfox env does not find under 3.12: the project version file must name 3.12.7.",
+		"")
+}
+
+// epsilonPlugin names an install after its build, as vfox-java does: a request
+// for 21.0.5-tem is installed as 21.0.5+11-tem.
+const epsilonPlugin = `PLUGIN = {name="epsilon", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="21.0.5+11-tem"}} end
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "21.0.5-tem" then return {version="21.0.5+11-tem"} end
+  return {version=ctx.version}
+end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+func TestDoctorNamesTheVersionInstallRenamedTo(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "epsilon", epsilonPlugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nepsilon = \"21.0.5-tem\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "epsilon", "21.0.5-tem",
+		"The project scope asks for epsilon@21.0.5-tem, which is not installed; no version of epsilon is in use.",
+		"vfox install epsilon@21.0.5-tem")
+
+	installWith(t, f, "epsilon", "21.0.5-tem", "21.0.5+11-tem")
+	mustFindNotInstalledWithFix(t, f, "epsilon", "21.0.5-tem",
+		"The project scope asks for epsilon@21.0.5-tem, which is not installed; no version of epsilon is in use. "+
+			"vfox install epsilon@21.0.5-tem installed it as epsilon@21.0.5+11-tem, which vfox env does not find under 21.0.5-tem: the project version file must name 21.0.5+11-tem.",
+		"")
+
+	// Named as installed, it is found.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nepsilon = \"21.0.5+11-tem\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}

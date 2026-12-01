@@ -27,6 +27,7 @@ import (
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -267,9 +268,16 @@ func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version
 		} else {
 			fix = []string{fmt.Sprintf("vfox install %s@%s", name, stripped)}
 		}
-	} else if match := installedMatch(s, version); match != "" {
+	} else if renamed := installedAs(s, version); renamed != "" {
+		msg += fmt.Sprintf(" vfox install %s@%s installed it as %s@%s, which vfox env does not find under %s: the %s version file must name %s.", name, version, name, renamed, version, scope, renamed)
+		fix = nil
+	} else if match := installedMatch(s, version); match != "" && majorOnly.MatchString(string(version)) {
 		msg += fmt.Sprintf(" vfox env does not resolve %s to a full version: %s@%s is installed, so the %s version file must name %s.", version, name, match, scope, match)
 		fix = nil
+	} else if match != "" {
+		// 8.10 may be a release of its own, which install then puts there
+		// under that name, so the install fix stays.
+		msg += fmt.Sprintf(" vfox env does not resolve %s to %s: if %s is not a release of its own, the %s version file can name the installed %s instead.", version, match, version, scope, match)
 	} else if partialVersion.MatchString(string(version)) {
 		msg += fmt.Sprintf(" vfox install may resolve %s to another version, which the %s version file then has to name.", version, scope)
 	}
@@ -294,17 +302,45 @@ func leadingVBeforeDigit(version sdk.Version) bool {
 	return len(version) > 1 && version[0] == 'v' && version[1] >= '0' && version[1] <= '9'
 }
 
-// installedMatch returns the highest installed version that the partial
-// version stands for, such as 22.23.5 for 22, or "" when none is installed.
+// majorOnly matches a version that names a major version only, such as 22,
+// which install resolves to a full version.
+var majorOnly = regexp.MustCompile(`^[0-9]+$`)
+
+// installedMatch returns the installed version that `vfox use` selects for
+// version, such as 22.23.5 for 22, or "" when none is installed. Like `vfox use`,
+// it leaves out copies made with `vfox install --as`, which are selected by
+// their own name only.
 func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
-	var match sdk.Version
-	for _, installed := range s.InstalledList() {
-		if strings.HasPrefix(string(installed), string(version)+".") &&
-			(match == "" || util.CompareVersion(string(installed), string(match)) > 0) {
-			match = installed
-		}
+	match, err := s.ResolveInstalledVersion(version)
+	if err != nil {
+		logger.Debugf("Cannot tell which installed version %s stands for: %v\n", version, err)
+		return ""
+	}
+	if match == version || !s.CheckRuntimeExist(match) {
+		return ""
 	}
 	return match
+}
+
+// installedAs returns the name install gave to version when it installed it
+// under another one, as a plugin that names an install after its build does
+// (21.0.5+11-tem for 21.0.5-tem), from the receipt that records what was
+// requested. Copies made with `vfox install --as` are left out. It returns ""
+// when no installed version was requested as version.
+func installedAs(s sdk.Sdk, version sdk.Version) sdk.Version {
+	for _, installed := range s.InstalledList() {
+		if installed == version {
+			continue
+		}
+		inst, err := s.Installation(installed)
+		if err != nil || inst.Receipt == nil || inst.Receipt.IsCopy() {
+			continue
+		}
+		if sdk.Version(inst.Receipt.Requested) == version {
+			return installed
+		}
+	}
+	return ""
 }
 
 // aliasFindings reports aliases that name a version which is no longer installed.
