@@ -81,3 +81,30 @@ func TestSearchHelpLeavesOutTheVersionFlag(t *testing.T) {
 		t.Errorf("vfox search --help lists the version flag: %q", out)
 	}
 }
+
+// TestPathCommandHelpShowsTheArguments runs the help of include-path and
+// lib-path. The usage line has to say which argument the command takes, next to
+// the note about leaving the version out.
+func TestPathCommandHelpShowsTheArguments(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"include-path", "lib-path"} {
+		root := t.TempDir()
+		command := exec.Command(executable, "-test.run=^TestPluginCLIProcess$", "--", name, "--help")
+		command.Dir = root
+		command.Env = append(os.Environ(), "VFOX_PLUGIN_CLI_PROCESS=1",
+			"HOME="+filepath.Join(root, "user"), "USERPROFILE="+filepath.Join(root, "user"),
+			"VFOX_HOME="+filepath.Join(root, "shared"))
+		out, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("vfox %s --help: %v: %q", name, err, out)
+		}
+		for _, want := range []string{"vfox " + name + " [options] <sdk>[@<version>]", "Without @<version>"} {
+			if !strings.Contains(string(out), want) {
+				t.Errorf("vfox %s --help does not show %q: %q", name, want, out)
+			}
+		}
+	}
+}

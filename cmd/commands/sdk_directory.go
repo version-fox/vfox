@@ -27,24 +27,26 @@ import (
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
+const sdkDirectoryDescription = "Without @<version>, the version that `vfox env` puts on PATH here is used. The directory is the one the plugin reports."
+
 // IncludePath prints the include directory of an SDK version, for build tools.
 var IncludePath = &cli.Command{
-	Name:      "include-path",
-	Usage:     "Show the include directory of an SDK version",
-	ArgsUsage: "<sdk>[@<version>]",
-	UsageText: "Without @<version>, the version that `vfox env` puts on PATH here is used. The directory is the one the plugin reports.",
-	Action:    sdkDirectoryCmd("include"),
-	Category:  CategorySDK,
+	Name:        "include-path",
+	Usage:       "Show the include directory of an SDK version",
+	ArgsUsage:   "<sdk>[@<version>]",
+	Description: sdkDirectoryDescription,
+	Action:      sdkDirectoryCmd("include"),
+	Category:    CategorySDK,
 }
 
 // LibPath prints the lib directory of an SDK version, for build tools.
 var LibPath = &cli.Command{
-	Name:      "lib-path",
-	Usage:     "Show the lib directory of an SDK version",
-	ArgsUsage: "<sdk>[@<version>]",
-	UsageText: "Without @<version>, the version that `vfox env` puts on PATH here is used. The directory is the one the plugin reports.",
-	Action:    sdkDirectoryCmd("lib"),
-	Category:  CategorySDK,
+	Name:        "lib-path",
+	Usage:       "Show the lib directory of an SDK version",
+	ArgsUsage:   "<sdk>[@<version>]",
+	Description: sdkDirectoryDescription,
+	Action:      sdkDirectoryCmd("lib"),
+	Category:    CategorySDK,
 }
 
 // sdkDirectoryCmd returns the action of a command that prints one directory the
@@ -52,6 +54,9 @@ var LibPath = &cli.Command{
 // can use the output as it is.
 func sdkDirectoryCmd(name string) cli.ActionFunc {
 	return func(ctx context.Context, cmd *cli.Command) error {
+		if cmd.Args().Len() != 1 {
+			return cli.Exit("invalid arguments", 1)
+		}
 		sdkName, typed, pinned := strings.Cut(cmd.Args().First(), "@")
 		if sdkName == "" || (pinned && typed == "") {
 			return cli.Exit("invalid arguments", 1)

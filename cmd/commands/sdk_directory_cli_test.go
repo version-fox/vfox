@@ -151,6 +151,27 @@ func TestPathCommandsReportWhatIsMissing(t *testing.T) {
 	f.run(t, "include-path").mustFail(t, "include-path without an SDK")
 }
 
+// Both commands take one <sdk>[@<version>]. Anything after it is a mistake, and
+// printing a path anyway would hand a build tool a directory it may not have
+// asked for, so nothing may reach stdout.
+func TestPathCommandsRejectExtraArguments(t *testing.T) {
+	f := newCLIFixture(t, false)
+	home := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.MkdirAll(filepath.Join(home, "include"), 0755))
+	must(t, os.MkdirAll(filepath.Join(home, "lib"), 0755))
+
+	for _, command := range []string{"include-path", "lib-path"} {
+		for _, extra := range []string{"unexpected", "alpha@1.0.0"} {
+			label := command + " alpha@1.0.0 " + extra
+			r := f.run(t, command, "alpha@1.0.0", extra).mustFail(t, label)
+			mustContain(t, "stderr", r.stderr, "invalid arguments")
+			if r.stdout != "" {
+				t.Errorf("%s printed %q, want nothing", label, r.stdout)
+			}
+		}
+	}
+}
+
 func TestPathCommandsRejectMalformedAndUnknownArguments(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
