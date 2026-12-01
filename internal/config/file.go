@@ -159,7 +159,8 @@ var renameConfigFile = os.Rename
 // points to is the one replaced.
 //
 // The file is replaced only when the new file keeps what the old one is: its
-// mode, its owner and group, and its only name. When that cannot be kept, or
+// mode, its owner and group, its ACLs and extended attributes (on Linux, see
+// keepAttributes), and its only name. When that cannot be kept, or
 // the file cannot be replaced at all, the save fails before it touches the file
 // and the error says why. There is no fallback to writing in place, because
 // that is the path that truncates the file (#854).
@@ -219,6 +220,12 @@ func writeFileAtomic(path string, data []byte) error {
 	// Keep the owner before the mode: a change of owner can clear the setuid
 	// and setgid bits.
 	if err := keepOwner(tmpName, target, info); err != nil {
+		cleanup()
+		return err
+	}
+	// The ACLs and extended attributes go after the owner and before the mode:
+	// see keepAttributes.
+	if err := keepAttributes(tmpName, target); err != nil {
 		cleanup()
 		return err
 	}
