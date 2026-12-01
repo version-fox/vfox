@@ -431,9 +431,21 @@ func TestUseUnderTheBaselineMode(t *testing.T) {
 // but not installed, in its text and in its JSON, without failing because of it.
 func mustFindNotInstalled(t *testing.T, f *cliFixture, sdkName, version, message string) {
 	t.Helper()
+	mustFindNotInstalledWithFix(t, f, sdkName, version, message, "vfox install "+sdkName+"@"+version)
+}
+
+// mustFindNotInstalledWithFix is mustFindNotInstalled with the fix doctor must
+// give, or none when fix is empty.
+func mustFindNotInstalledWithFix(t *testing.T, f *cliFixture, sdkName, version, message, fix string) {
+	t.Helper()
 	subject := sdkName + "@" + version
 	out := f.run(t, "doctor", sdkName).mustSucceed(t, "doctor "+sdkName+" must not fail because of a warning").stdout
-	mustContain(t, "doctor "+sdkName, out, "warn   sdk.not-installed  "+subject, message, "fix: vfox install "+subject)
+	mustContain(t, "doctor "+sdkName, out, "warn   sdk.not-installed  "+subject, message)
+	if fix != "" {
+		mustContain(t, "doctor "+sdkName, out, "fix: "+fix)
+	} else if block := out[strings.Index(out, "sdk.not-installed  "+subject):]; strings.Contains(strings.SplitN(block, "\n\n", 2)[0], "fix:") {
+		t.Errorf("doctor %s gives a fix for %s, want none:\n%s", sdkName, subject, out)
+	}
 	mustContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed  "+subject)
 
 	report := parseDoctor(t, f.run(t, "doctor", sdkName, "--json").mustSucceed(t, "doctor "+sdkName+" --json"))
@@ -441,8 +453,12 @@ func mustFindNotInstalled(t *testing.T, f *cliFixture, sdkName, version, message
 		if finding.ID != "sdk.not-installed" {
 			continue
 		}
+		wantFix := []string{}
+		if fix != "" {
+			wantFix = []string{fix}
+		}
 		if finding.Severity != "warn" || finding.SDK != sdkName || finding.Version != version || finding.Message != message ||
-			len(finding.Fix) != 1 || finding.Fix[0] != "vfox install "+subject {
+			strings.Join(finding.Fix, "\n") != strings.Join(wantFix, "\n") {
 			t.Errorf("doctor --json reported %+v", finding)
 		}
 		return
@@ -482,4 +498,41 @@ func TestDoctorReportsALegacyVersionThatIsNotInstalled(t *testing.T) {
 
 	mustFindNotInstalled(t, f, "legacy", "3.0.0",
 		"The project scope asks for legacy@3.0.0, which is not installed; legacy@2.0.0 is in use.")
+}
+
+// install drops a leading "v" and env does not, so installing what the version
+// file names does not help: doctor says to name the version without the v.
+func TestDoctorReportsAVersionWithALeadingV(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"v1.0.0\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "v1.0.0",
+		"The project scope asks for alpha@v1.0.0, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 1.0.0.",
+		"vfox install alpha@1.0.0")
+
+	// Where install puts it, which env does not find under v1.0.0.
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "v1.0.0",
+		"The project scope asks for alpha@v1.0.0, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 1.0.0.",
+		"")
+
+	// Named without the v, it is installed.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// install resolves latest to a version number and env does not, so doctor says
+// that the version file needs a concrete version.
+func TestDoctorReportsLatest(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "3.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"3.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"latest\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "latest",
+		"The project scope asks for alpha@latest, which is not installed; alpha@3.0.0 is in use. "+
+			"vfox env does not resolve latest: the project version file needs a concrete version of alpha.",
+		"")
 }

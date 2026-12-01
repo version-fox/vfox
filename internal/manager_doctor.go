@@ -243,13 +243,28 @@ func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version
 	} else {
 		msg += fmt.Sprintf("no version of %s is in use.", name)
 	}
+	// Installing what the version file names does not always make it
+	// installed: install resolves latest to a version number and drops a
+	// leading "v", which `vfox env` does not. Then the version file must change.
+	fix := []string{fmt.Sprintf("vfox install %s@%s", name, version)}
+	if version == "latest" {
+		msg += fmt.Sprintf(" vfox env does not resolve latest: the %s version file needs a concrete version of %s.", scope, name)
+		fix = nil
+	} else if stripped := sdk.StripVersionPrefix(s, version); stripped != version {
+		msg += fmt.Sprintf(" vfox env does not drop the leading v: the %s version file must name %s.", scope, stripped)
+		if s.CheckRuntimeExist(stripped) {
+			fix = nil
+		} else {
+			fix = []string{fmt.Sprintf("vfox install %s@%s", name, stripped)}
+		}
+	}
 	return []sdk.Finding{{
 		ID:       sdk.FindingNotInstalled,
 		Severity: sdk.SeverityWarn,
 		SDK:      name,
 		Version:  string(version),
 		Message:  msg,
-		Fix:      []string{fmt.Sprintf("vfox install %s@%s", name, version)},
+		Fix:      fix,
 	}}
 }
 
