@@ -18,10 +18,13 @@ package sdk
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -70,6 +73,7 @@ type Sdk interface {
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
 	UseWithConfig(version Version, scope env.UseScope, unlink bool) error             // Use with link configuration
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
+	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)                      // Prepare config/link cleanup phases for removing scopes
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
 	CheckRuntimeExist(version Version) bool                                           // Check if a specific runtime version is installed
 	ResolveInstalledVersion(version Version) (Version, error)                         // The installed version a typed one stands for, as `vfox use` selects it
@@ -156,36 +160,173 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 		return b.invokeAvailable(args)
 	}
 
-	cacheKey := strings.Join(args, "##")
-	if cacheKey == "" {
-		cacheKey = "empty"
-	}
+	argsKey := availableArgsKey(args)
 
 	fileCache, err := cache.NewFileCache(cachePath)
-	if err == nil {
-		cacheValue, ok := fileCache.Get(cacheKey)
-		logger.Debugf("Available hook cache key: %s, hit: %+v \n", cacheKey, ok)
-		if ok {
-			var hookResult []*AvailableRuntimePackage
-			if err = cacheValue.Unmarshal(&hookResult); err == nil {
-				return hookResult, nil
-			}
-		}
+	if err != nil {
+		// A truncated file is what Close used to leave behind when the process
+		// died between create and encode. Skip the bad bytes and replace the
+		// file when this result is stored. Never call through a nil cache.
+		logger.Debugf("Available hook cache unreadable (%v); it will be replaced\n", err)
+		fileCache = cache.EmptyFileCache(cachePath)
+	}
+	if hookResult, ok := cachedAvailable(fileCache, argsKey); ok {
+		logger.Debugf("Available hook cache hit\n")
+		return hookResult, nil
 	}
 	result, err := b.invokeAvailable(args)
 	if err != nil {
 		return result, err
 	}
+	fullKey := argsKey + availableEnvSuffix(availableEnvNames(b.plugin.Plugin))
 	if result == nil {
-		fileCache.Set(cacheKey, nil, cache.ExpireTime(cacheDuration))
+		fileCache.Set(fullKey, nil, cache.ExpireTime(cacheDuration))
 	}
 	if value, err := cache.NewValue(result); err == nil {
-		logger.Debugf("Available hook cache set\n")
-		fileCache.Set(cacheKey, value, cache.ExpireTime(cacheDuration))
+		logger.Debugf("Available hook cache set: %s\n", availableKeyForLog(fullKey))
+		fileCache.Set(fullKey, value, cache.ExpireTime(cacheDuration))
+		fileCache.DeleteWhere(func(key string) bool {
+			return !isCurrentAvailableKey(key)
+		})
+		fileCache.KeepNewest(maxAvailableEnvVariants, func(key string) bool {
+			return key == argsKey || strings.HasPrefix(key, argsKey+"\x00")
+		})
 		_ = fileCache.Close()
 	}
 
 	return result, nil
+}
+
+// maxAvailableEnvVariants bounds how many environment-specific results one
+// argument list keeps. A value that changes every shell would otherwise grow
+// the cache without limit.
+const maxAvailableEnvVariants = 8
+
+// httpProxyEnvNames are read by net/http inside the Lua http module, not by
+// os.getenv, so the tracer never sees them. They still choose the route.
+var httpProxyEnvNames = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+	"http_proxy", "https_proxy", "no_proxy",
+}
+
+// availableArgsKey is versioned so entries written before the key rules
+// changed are not reused. v4 keeps a digest of each variable's value in the
+// key, and each entry carries the variable names it was built from, so the
+// per-argument-list dependency record of v3 is gone.
+func availableArgsKey(args []string) string {
+	cacheKey := strings.Join(args, "##")
+	if cacheKey == "" {
+		cacheKey = "empty"
+	}
+	return "v4:" + cacheKey
+}
+
+func isCurrentAvailableKey(key string) bool {
+	return strings.HasPrefix(key, "v4:")
+}
+
+// cachedAvailable returns the first stored result for argsKey whose
+// environment matches the current one. An entry is checked against the
+// variable names in its own key, so entries built from different sets of
+// variables live side by side and do not hide each other. An entry that
+// cannot be decoded is skipped.
+func cachedAvailable(fileCache *cache.FileCache, argsKey string) ([]*AvailableRuntimePackage, bool) {
+	keys := fileCache.Keys()
+	sort.Strings(keys)
+	for _, key := range keys {
+		names, ok := availableKeyEnvNames(argsKey, key)
+		if !ok || key != argsKey+availableEnvSuffix(names) {
+			continue
+		}
+		value, ok := fileCache.Get(key)
+		if !ok {
+			continue
+		}
+		var hookResult []*AvailableRuntimePackage
+		if err := value.Unmarshal(&hookResult); err != nil {
+			continue
+		}
+		return hookResult, true
+	}
+	return nil, false
+}
+
+// availableKeyEnvNames recovers the variable names an entry was built from.
+// The boolean is false when key does not belong to argsKey.
+func availableKeyEnvNames(argsKey, key string) ([]string, bool) {
+	if key == argsKey {
+		return nil, true
+	}
+	rest, ok := strings.CutPrefix(key, argsKey+"\x00")
+	if !ok {
+		return nil, false
+	}
+	parts := strings.Split(rest, "\x00")
+	names := make([]string, 0, len(parts))
+	for _, part := range parts {
+		// A present variable is "NAME=<digest>", an absent one is "NAME". The
+		// digest has a fixed length, so a name that contains '=' is still read
+		// whole.
+		if i := len(part) - availableDigestLen - 1; i > 0 && part[i] == '=' {
+			part = part[:i]
+		}
+		names = append(names, part)
+	}
+	return names, true
+}
+
+// availableKeyForLog is the key with its NUL separators made visible.
+func availableKeyForLog(key string) string {
+	return strings.ReplaceAll(key, "\x00", "|")
+}
+
+func availableEnvNames(p plugin.Plugin) []string {
+	seen := make(map[string]struct{})
+	var names []string
+	add := func(name string) {
+		if _, ok := seen[name]; ok {
+			return
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	for _, name := range p.AvailableEnv() {
+		add(name)
+	}
+	for _, name := range httpProxyEnvNames {
+		add(name)
+	}
+	return names
+}
+
+// availableDigestLen is the length of the hex digest in a key.
+const availableDigestLen = sha256.Size * 2
+
+// availableEnvSuffix encodes each variable so an unset name and an empty
+// value cannot share a key. An absent variable is "\x00NAME" with no '='.
+// A present one, including empty, is "\x00NAME=<digest>", where the digest is
+// the SHA-256 of "NAME=value". The value itself is never part of the key,
+// because the key is written to the cache file and a variable can hold a
+// token or a proxy password.
+func availableEnvSuffix(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	var b strings.Builder
+	for _, name := range sorted {
+		b.WriteByte(0)
+		b.WriteString(name)
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			continue
+		}
+		sum := sha256.Sum256([]byte(name + "=" + value))
+		b.WriteByte('=')
+		b.WriteString(hex.EncodeToString(sum[:]))
+	}
+	return b.String()
 }
 
 // Install installs a specific version of the SDK.
@@ -2031,24 +2172,6 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	return b.EnvKeys(symlinkPackage)
 }
 
-// removeSymlinksForScope removes symlinks for the specified scope and version
-func (b *impl) removeSymlinksForScope(version Version, scope env.UseScope) error {
-	// Determine target SDK directory based on scope
-	sdkDir := b.envContext.GetLinkDirPathByScope(scope)
-	runtimePackage, err := b.GetRuntimePackage(version)
-	if err != nil {
-		return err
-	}
-	symlinkRuntimePackage := runtimePackage.ReplacePath(sdkDir)
-
-	mainRuntime := symlinkRuntimePackage.Runtime
-	_ = env.RemoveDirSymlink(mainRuntime.Path)
-	for _, addition := range symlinkRuntimePackage.Additions {
-		_ = env.RemoveDirSymlink(addition.Path)
-	}
-	return nil
-}
-
 // linksInto returns the links of scope that point into dir.
 func (b *impl) linksInto(dir string, scope env.UseScope) ([]string, error) {
 	targets, err := b.linksOfScope(scope)
@@ -2346,35 +2469,107 @@ func (b *impl) printUnset() {
 	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(b.Name))
 }
 
-// unuse is Unuse without the message.
-func (b *impl) unuse(scopes ...env.UseScope) error {
+type pendingUnuseScope struct {
+	vfoxtoml    *pathmeta.VfoxToml
+	hadEntry    bool
+	prevVersion string
+	prevAttr    pathmeta.Attr
+	symlinkPkg  *RuntimePackage
+	symlinkErr  error
+	registryEnv *env.Envs
+}
+
+// PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
+type PreparedUnuse struct {
+	ClearConfig   func() error
+	RestoreConfig func() error
+	CleanLinks    func()
+}
+
+// PrepareUnuse loads config, symlink, and Windows registry state so callers can persist config changes,
+// roll them back if plugin deletion fails, and remove links/registry entries after deletion succeeds.
+func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
+	pending := make([]pendingUnuseScope, 0, len(scopes))
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
-			return fmt.Errorf("failed to read %s config: %w", scope, err)
+			return nil, fmt.Errorf("failed to read %s config: %w", scope, err)
 		}
-		// Check if the SDK is currently set globally
-		if version, ok := vfoxtoml.GetToolVersion(b.Name); ok {
-			var registryEnv *env.Envs
+		entry := pendingUnuseScope{vfoxtoml: vfoxtoml}
+		// Check if the SDK is currently set in this scope
+		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
+			entry.hadEntry = true
+			entry.prevVersion = toolCfg.Version
+			entry.prevAttr = maps.Clone(toolCfg.Attr)
 			if runtime.GOOS == "windows" && scope == env.Global {
-				registryEnv, _ = b.EnvKeysForScope(Version(version), scope)
+				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
 			}
-			// Remove shims for the current version
-			if err := b.removeSymlinksForScope(Version(version), scope); err != nil {
-				logger.Debugf("Failed to remove global symlinks: %v\n", err)
+			sdkDir := b.envContext.GetLinkDirPathByScope(scope)
+			if pkg, err := b.GetRuntimePackage(Version(toolCfg.Version)); err == nil {
+				entry.symlinkPkg = pkg.ReplacePath(sdkDir)
+			} else {
+				entry.symlinkErr = err
 			}
-			if registryEnv != nil {
-				if err := env.RemoveEnvsFromRegistry(registryEnv); err != nil {
-					logger.Debugf("Failed to remove registry envs: %v\n", err)
+		}
+		pending = append(pending, entry)
+	}
+
+	return &PreparedUnuse{
+		ClearConfig: func() error {
+			for _, entry := range pending {
+				entry.vfoxtoml.RemoveTool(b.Name)
+				// Save all modified configs
+				if err := entry.vfoxtoml.Save(); err != nil {
+					return fmt.Errorf("failed to save configs: %w", err)
 				}
 			}
-		}
-		vfoxtoml.RemoveTool(b.Name)
-		// Save all modified configs
-		if err = vfoxtoml.Save(); err != nil {
-			return fmt.Errorf("failed to save configs: %w", err)
-		}
+			return nil
+		},
+		RestoreConfig: func() error {
+			for _, entry := range pending {
+				if !entry.hadEntry {
+					continue
+				}
+				entry.vfoxtoml.SetToolWithAttr(b.Name, entry.prevVersion, entry.prevAttr)
+				if err := entry.vfoxtoml.Save(); err != nil {
+					return fmt.Errorf("failed to restore configs: %w", err)
+				}
+			}
+			return nil
+		},
+		CleanLinks: func() {
+			for _, entry := range pending {
+				if entry.symlinkPkg != nil {
+					_ = env.RemoveDirSymlink(entry.symlinkPkg.Path)
+					for _, addition := range entry.symlinkPkg.Additions {
+						_ = env.RemoveDirSymlink(addition.Path)
+					}
+				} else if entry.symlinkErr != nil {
+					logger.Debugf("Failed to remove global symlinks: %v\n", entry.symlinkErr)
+				}
+				if entry.registryEnv != nil {
+					if err := env.RemoveEnvsFromRegistry(entry.registryEnv); err != nil {
+						logger.Debugf("Failed to remove registry envs: %v\n", err)
+					}
+				}
+			}
+		},
+	}, nil
+}
+
+// unuse is Unuse without the message.
+func (b *impl) unuse(scopes ...env.UseScope) error {
+	prepared, err := b.PrepareUnuse(scopes...)
+	if err != nil {
+		return err
 	}
+	// Save the config before touching the links: a failed save must leave both
+	// the links and the config intact, otherwise `current` and `env` keep
+	// pointing at a version whose link no longer exists.
+	if err := prepared.ClearConfig(); err != nil {
+		return err
+	}
+	prepared.CleanLinks()
 	return nil
 }
 

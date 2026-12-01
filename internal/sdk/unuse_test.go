@@ -1,0 +1,67 @@
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package sdk
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
+)
+
+// A failed global config save during unuse must leave both the config entry and
+// the global link in place: otherwise `vfox current` still reports the version
+// while `vfox env` puts a link directory that no longer exists on PATH.
+func TestUnuseKeepsGlobalLinkWhenConfigSaveFails(t *testing.T) {
+	// On Windows os.Geteuid() is -1, so this root-only skip does not suppress
+	// the test there; read-only config files do block the save on Windows.
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only file")
+	}
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "1.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+
+	home := s.envContext.PathMeta.User.Home
+	config := filepath.Join(home, ".vfox.toml")
+	for _, path := range []string{config, home} {
+		if err := os.Chmod(path, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o755) })
+	}
+
+	if err := s.Unuse(env.Global); err == nil {
+		t.Fatal("Unuse(global) succeeded, want an error from the config save")
+	}
+
+	if got := s.globalVersion(); got != "1.0.0" {
+		t.Errorf("global version = %q, want 1.0.0 unchanged after failed save", got)
+	}
+	globalLink := filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "test-sdk")
+	target, err := os.Readlink(globalLink)
+	if err != nil {
+		t.Fatalf("global link %q is gone after failed config save: %v", globalLink, err)
+	}
+	if !strings.Contains(target, "1.0.0") {
+		t.Errorf("global link points at %s, want 1.0.0", target)
+	}
+}

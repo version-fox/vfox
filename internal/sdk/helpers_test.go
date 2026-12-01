@@ -42,9 +42,22 @@ type testPlugin struct {
 	fingerprint  func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
 	detect       func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
 	paths        func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
+	available    func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
+	envNames     []string
 
 	preInstallCalls  int
 	preUninstallCall int
+}
+
+func (p *testPlugin) Available(ctx *plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error) {
+	if p.available == nil {
+		panic("Available not stubbed")
+	}
+	return p.available(ctx)
+}
+
+func (p *testPlugin) AvailableEnv() []string {
+	return append([]string(nil), p.envNames...)
 }
 
 func (p *testPlugin) HasFunction(name string) bool {

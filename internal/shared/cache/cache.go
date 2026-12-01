@@ -21,6 +21,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -109,6 +111,7 @@ func NewValue(v any) (Value, error) {
 type Item struct {
 	Val    []byte
 	Expire int64 // Expire time in UnixNano, -1 means never expire
+	Touch  int64 // UnixNano when the item was stored; older files decode as 0
 }
 
 // FileCache is a cache that saves to a file
@@ -120,46 +123,120 @@ type FileCache struct {
 
 // NewFileCache creates a new FileCache
 func NewFileCache(path string) (*FileCache, error) {
-	fc := &FileCache{
-		items: make(map[string]Item),
-		path:  path,
-	}
+	fc := EmptyFileCache(path)
 	if err := fc.loadFromFile(path); err != nil {
 		return nil, err
 	}
 	return fc, nil
 }
 
+// EmptyFileCache is a cache that does not read path. The next Close replaces
+// whatever is there, which is how a truncated file is recovered.
+func EmptyFileCache(path string) *FileCache {
+	return &FileCache{
+		items: make(map[string]Item),
+		path:  path,
+	}
+}
+
 // Set a key value pair with a duration
 func (c *FileCache) Set(key string, value Value, expireTime ExpireTime) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := time.Now()
+	c.dropExpiredLocked(now.UnixNano())
+	item := Item{Val: value, Touch: now.UnixNano()}
 	if expireTime == NeverExpired {
-		c.items[key] = Item{
-			Val:    value,
-			Expire: int64(NeverExpired),
-		}
+		item.Expire = int64(NeverExpired)
 	} else {
-		c.items[key] = Item{
-			Val:    value,
-			Expire: time.Now().Add(time.Duration(expireTime)).UnixNano(),
-		}
+		item.Expire = now.Add(time.Duration(expireTime)).UnixNano()
 	}
+	c.items[key] = item
 }
 
 // Get a value by key
 func (c *FileCache) Get(key string) (Value, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	item, exists := c.items[key]
-	if !exists || time.Now().UnixNano() > item.Expire {
-		if item.Expire != int64(NeverExpired) {
-			// Remove expired item
-			delete(c.items, key)
-			return nil, false
-		}
+	if !exists {
+		return nil, false
+	}
+	if item.Expire != int64(NeverExpired) && time.Now().UnixNano() > item.Expire {
+		delete(c.items, key)
+		return nil, false
 	}
 	return item.Val, true
+}
+
+// Len reports how many items are stored, including ones already expired that
+// have not been read or written since.
+func (c *FileCache) Len() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.items)
+}
+
+// Keys returns the stored keys.
+func (c *FileCache) Keys() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	keys := make([]string, 0, len(c.items))
+	for key := range c.items {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+// DeleteWhere removes every key for which drop returns true.
+func (c *FileCache) DeleteWhere(drop func(key string) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key := range c.items {
+		if drop(key) {
+			delete(c.items, key)
+		}
+	}
+}
+
+// KeepNewest leaves at most n keys for which match returns true, preferring
+// the ones stored most recently. Keys that do not match are left alone.
+func (c *FileCache) KeepNewest(n int, match func(key string) bool) {
+	if n < 1 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	type pair struct {
+		key   string
+		touch int64
+	}
+	matched := make([]pair, 0)
+	for key, item := range c.items {
+		if match(key) {
+			matched = append(matched, pair{key, item.Touch})
+		}
+	}
+	if len(matched) <= n {
+		return
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].touch == matched[j].touch {
+			return matched[i].key < matched[j].key
+		}
+		return matched[i].touch < matched[j].touch
+	})
+	for i := 0; i < len(matched)-n; i++ {
+		delete(c.items, matched[i].key)
+	}
+}
+
+func (c *FileCache) dropExpiredLocked(now int64) {
+	for key, item := range c.items {
+		if item.Expire != int64(NeverExpired) && now > item.Expire {
+			delete(c.items, key)
+		}
+	}
 }
 
 // Remove a key from the cache
@@ -169,19 +246,44 @@ func (c *FileCache) Remove(key string) {
 	delete(c.items, key)
 }
 
-// Close the cache and save to file
+// Close drops expired items and saves to path by writing a temporary file
+// in the same directory and renaming it over path. A crash while writing
+// leaves the previous file intact. The temporary file is created by
+// os.CreateTemp with mode 0600, and that mode is kept: the mode is not raised
+// afterwards, so a restrictive umask is never loosened.
 func (c *FileCache) Close() error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	file, err := os.Create(c.path)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dropExpiredLocked(time.Now().UnixNano())
+
+	dir := filepath.Dir(c.path)
+	tmp, err := os.CreateTemp(dir, filepath.Base(c.path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if err := gob.NewEncoder(file).Encode(c.items); err != nil {
-		_ = file.Close()
+	tmpName := tmp.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := gob.NewEncoder(tmp).Encode(c.items); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return file.Close()
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, c.path); err != nil {
+		return err
+	}
+	success = true
+	return nil
 }
 
 // loadFromFile loads the cache from a file

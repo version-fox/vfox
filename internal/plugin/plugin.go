@@ -54,6 +54,10 @@ type (
 	// Plugin is the interface that all plugins must implement.
 	Plugin interface {
 		Available(ctx *AvailableHookCtx) ([]*AvailableHookResultItem, error)
+		// AvailableEnv returns the environment variables the last Available
+		// call read through os.getenv, including reads while the plugin was
+		// loading. The result cache keys on them. The slice is a copy.
+		AvailableEnv() []string
 		PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, error)
 		PostInstall(ctx *PostInstallHookCtx) error
 		PreUninstall(ctx *PreUninstallHookCtx) error

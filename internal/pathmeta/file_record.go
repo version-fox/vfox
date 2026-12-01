@@ -66,8 +66,12 @@ func NewFileRecord(path string) (*FileRecord, error) {
 		defer func() { _ = file.Close() }()
 		scanner := bufio.NewScanner(file)
 		for scanner.Scan() {
-			line := scanner.Text()
-			parts := strings.Split(line, " ")
+			// A '#' starts a comment and fields may be separated by any run of
+			// spaces or tabs. A line with several versions is skipped: asdf
+			// runs the first of them that is installed, which can't be known
+			// here, and saving the wrong one would pin it in .vfox.toml.
+			line, _, _ := strings.Cut(scanner.Text(), "#")
+			parts := strings.Fields(line)
 			if len(parts) == 2 {
 				versionsMap[parts[0]] = parts[1]
 			}
