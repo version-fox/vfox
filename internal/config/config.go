@@ -116,7 +116,6 @@ func NewConfigWithPath(p string) (*Config, error) {
 			return DefaultConfig, nil
 		}
 	}
-	_ = util.ChangeModeIfNot(p, 0666)
 	content, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err
