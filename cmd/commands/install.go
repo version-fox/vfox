@@ -268,7 +268,7 @@ func installAll(autoConfirm bool) error {
 	var (
 		count         = len(plugins) + len(sdks)
 		index         = 0
-		errorStr      string
+		failures      []string
 		stdout        = os.Stdout
 		stderr        = os.Stderr
 		pluginsResult = make(map[string]bool)
@@ -285,9 +285,9 @@ func installAll(autoConfirm bool) error {
 		pluginsResult[plugin] = false
 		if err := manager.Add(plugin, "", ""); err != nil {
 			if errors.Is(err, internal.ErrManifestNotFound) {
-				errorStr = fmt.Sprintf("%s\n[%s] not found in remote registry, please check the name", errorStr, plugin)
+				failures = append(failures, fmt.Sprintf("%s: not found in remote registry, please check the name", plugin))
 			} else {
-				errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+				failures = append(failures, fmt.Sprintf("%s: %s", plugin, err))
 			}
 			continue
 		}
@@ -304,12 +304,12 @@ func installAll(autoConfirm bool) error {
 		}
 		lookupSdk, err := manager.LookupSdk(sdkName)
 		if err != nil {
-			errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+			failures = append(failures, fmt.Sprintf("%s: %s", sdkVersion, err))
 			continue
 		}
 		err = lookupSdk.Install(sdk.Version(version))
 		if err != nil {
-			errorStr = fmt.Sprintf("%s\n%s", errorStr, err)
+			failures = append(failures, fmt.Sprintf("%s: %s", sdkVersion, err))
 			continue
 		}
 		sdksResult[sdkVersion] = true
@@ -324,9 +324,8 @@ func installAll(autoConfirm bool) error {
 	printPlugin(plugins, pluginsResult)
 	printSdk(sdks, sdksResult)
 
-	if len(errorStr) > 0 {
-		fmt.Println(errorStr)
-		return cli.Exit("", 1)
+	if len(failures) > 0 {
+		return fmt.Errorf("failed to install:\n%s", strings.Join(failures, "\n"))
 	}
 	return nil
 }
