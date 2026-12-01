@@ -426,3 +426,60 @@ func TestUseUnderTheBaselineMode(t *testing.T) {
 	out := f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use").output()
 	mustContain(t, "use", out, "comes before vfox", "already in PATH when vfox was activated", "`path.mode` is `legacy`", "path.mode baseline")
 }
+
+// mustFindNotInstalled checks that doctor names version of sdk as configured
+// but not installed, in its text and in its JSON, without failing because of it.
+func mustFindNotInstalled(t *testing.T, f *cliFixture, sdkName, version, message string) {
+	t.Helper()
+	subject := sdkName + "@" + version
+	out := f.run(t, "doctor", sdkName).mustSucceed(t, "doctor "+sdkName+" must not fail because of a warning").stdout
+	mustContain(t, "doctor "+sdkName, out, "warn   sdk.not-installed  "+subject, message, "fix: vfox install "+subject)
+	mustContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed  "+subject)
+
+	report := parseDoctor(t, f.run(t, "doctor", sdkName, "--json").mustSucceed(t, "doctor "+sdkName+" --json"))
+	for _, finding := range report.Findings {
+		if finding.ID != "sdk.not-installed" {
+			continue
+		}
+		if finding.Severity != "warn" || finding.SDK != sdkName || finding.Version != version || finding.Message != message ||
+			len(finding.Fix) != 1 || finding.Fix[0] != "vfox install "+subject {
+			t.Errorf("doctor --json reported %+v", finding)
+		}
+		return
+	}
+	t.Errorf("doctor --json = %+v, want a sdk.not-installed finding", report)
+}
+
+// A project that asks for a version that is not installed gets the one of the
+// global scope, which env falls back to; doctor says so.
+func TestDoctorReportsAProjectVersionThatIsNotInstalled(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "2.0.0",
+		"The project scope asks for alpha@2.0.0, which is not installed; alpha@1.0.0 is in use.")
+
+	// Asked about another version, doctor checks only that one.
+	mustNotContain(t, "doctor alpha@1.0.0", f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor alpha@1.0.0").stdout, "sdk.not-installed")
+
+	// With nothing to fall back to, no version is in use.
+	must(t, os.Remove(filepath.Join(f.userHome, ".vfox.toml")))
+	mustFindNotInstalled(t, f, "alpha", "2.0.0",
+		"The project scope asks for alpha@2.0.0, which is not installed; no version of alpha is in use.")
+
+	// Once it is installed, there is nothing to report.
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A legacy version file, such as the one of a wrapper, counts as the project's.
+func TestDoctorReportsALegacyVersionThatIsNotInstalled(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+
+	mustFindNotInstalled(t, f, "legacy", "3.0.0",
+		"The project scope asks for legacy@3.0.0, which is not installed; legacy@2.0.0 is in use.")
+}

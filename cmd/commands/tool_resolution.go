@@ -73,6 +73,24 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 	}
 }
 
+// versionRequired tells `vfox doctor` which version of an SDK the version files
+// ask for first, and in which scope: what `vfox current` reports (see
+// currentVersionOf). It returns nil when the version files cannot be read.
+func versionRequired(manager *internal.Manager) internal.VersionRequired {
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot tell which versions are required: %v\n", err)
+		return nil
+	}
+	return func(s sdk.Sdk) (sdk.Version, string) {
+		current := currentVersionOf(chain, s)
+		if current.Required == nil {
+			return "", ""
+		}
+		return sdk.Version(*current.Required), *current.Scope
+	}
+}
+
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {
 	toolConfigs := chain.GetToolConfigsByPriority(sdkName)
 	if len(toolConfigs) == 0 {

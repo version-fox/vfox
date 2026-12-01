@@ -33,13 +33,19 @@ import (
 // uses none.
 type VersionInEffect func(s sdk.Sdk) sdk.Version
 
+// VersionRequired says which version of an SDK the version files ask for
+// first, and the scope that asks for it, or "" when they ask for none.
+type VersionRequired func(s sdk.Sdk) (version sdk.Version, scope string)
+
 // Diagnose runs the checks of `vfox doctor`. name and version narrow them down
 // to one SDK, or to one version of it; both empty checks everything. The PATH
 // is only looked at for the version in effect, which inEffect names; without it
 // that is the version Sdk.Current reports, which does not know about the
-// fallback to an installed version that `vfox env` makes. It only reads, so it
-// is safe to run at any time.
-func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInEffect) ([]sdk.Finding, error) {
+// fallback to an installed version that `vfox env` makes. required names the
+// version the version files ask for, which is reported when it is not
+// installed; nil skips that check. It only reads, so it is safe to run at any
+// time.
+func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInEffect, required VersionRequired) ([]sdk.Finding, error) {
 	var findings []sdk.Finding
 	findings = append(findings, m.activationFindings()...)
 	findings = append(findings, m.pathFindings()...)
@@ -77,6 +83,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
+			findings = append(findings, notInstalledFindings(s, required, opts.PathFor)...)
 		}
 	}
 
@@ -216,6 +223,34 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 		}
 	}
 	return findings
+}
+
+// notInstalledFindings reports a version the version files ask for that is not
+// installed, so the shell uses inUse, the installed version of a lower scope
+// that `vfox env` falls back to, or none at all.
+func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version) []sdk.Finding {
+	if required == nil {
+		return nil
+	}
+	version, scope := required(s)
+	if version == "" || s.CheckRuntimeExist(version) {
+		return nil
+	}
+	name := strings.ToLower(s.Metadata().Name)
+	msg := fmt.Sprintf("The %s scope asks for %s@%s, which is not installed; ", scope, name, version)
+	if inUse != "" {
+		msg += fmt.Sprintf("%s@%s is in use.", name, inUse)
+	} else {
+		msg += fmt.Sprintf("no version of %s is in use.", name)
+	}
+	return []sdk.Finding{{
+		ID:       sdk.FindingNotInstalled,
+		Severity: sdk.SeverityWarn,
+		SDK:      name,
+		Version:  string(version),
+		Message:  msg,
+		Fix:      []string{fmt.Sprintf("vfox install %s@%s", name, version)},
+	}}
 }
 
 // aliasFindings reports aliases that name a version which is no longer installed.

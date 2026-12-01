@@ -303,6 +303,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error   | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
+| `sdk.not-installed`       | warn    | The version your project (`.vfox.toml` or a legacy version file), session or global settings ask for first is not installed, so `vfox env` falls back to another one or to none. Fix: `vfox install <sdk>@<version>` |
 | `sdk.no-receipt`          | info    | Installed before receipts existed, so changes to it cannot be detected (`vfox doctor --adopt`)                            |
 | `sdk.plugin-missing`      | warn    | Versions are installed but the plugin is not added                                                                       |
 | `plugin.incompatible`     | warn    | The plugin needs a newer `vfox`                                                                                          |

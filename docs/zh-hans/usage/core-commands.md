@@ -304,6 +304,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
+| `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>` |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
 | `sdk.plugin-missing`      | warn  | 有已安装的版本，但没有添加对应的插件                                                                              |
 | `plugin.incompatible`     | warn  | 插件需要更新版本的 `vfox`                                                                                         |

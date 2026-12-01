@@ -138,7 +138,7 @@ func TestDiagnoseWholeHome(t *testing.T) {
 	f.writePlugin(t, "future", "99.0.0")
 	t.Setenv(env.HookFlag, "") // this shell was not activated
 
-	findings, err := f.Diagnose("", "", nil)
+	findings, err := f.Diagnose("", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestDiagnoseOneSDK(t *testing.T) {
 	}
 	t.Setenv(env.HookFlag, "")
 
-	findings, err := f.Diagnose("alpha", "", nil)
+	findings, err := f.Diagnose("alpha", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestDiagnoseOneSDK(t *testing.T) {
 		t.Error("the scan for orphaned installations belongs to the check of the whole home")
 	}
 
-	if _, err := f.Diagnose("nosuch", "", nil); err == nil || !strings.Contains(err.Error(), "not supported") {
+	if _, err := f.Diagnose("nosuch", "", nil, nil); err == nil || !strings.Contains(err.Error(), "not supported") {
 		t.Errorf("err = %v, want it to say that the SDK is not supported", err)
 	}
 }
@@ -207,7 +207,7 @@ func TestDiagnoseLooksAtThePATHOfTheVersionInEffect(t *testing.T) {
 	t.Setenv("PATH", strings.Join([]string{shadow, filepath.Join(f.meta.Working.GlobalSdkDir, "alpha", "bin"), t.TempDir()}, string(os.PathListSeparator)))
 
 	shadowedVersions := func(version sdk.Version, inEffect VersionInEffect) []string {
-		findings, err := f.Diagnose("alpha", version, inEffect)
+		findings, err := f.Diagnose("alpha", version, inEffect, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -253,7 +253,7 @@ func TestDiagnoseMarksWhatTheUserIgnores(t *testing.T) {
 	t.Setenv(env.HookFlag, "")
 	f.RuntimeEnvContext.UserConfig = &config.Config{Diagnostics: &config.Diagnostics{OnUse: true, Ignore: []string{sdk.FindingPathNotActivated}}}
 
-	findings, err := f.Diagnose("", "", nil)
+	findings, err := f.Diagnose("", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestDiagnoseReportsUnusablePathsAndWorkingDirectory(t *testing.T) {
 	}
 	t.Cleanup(m.Close)
 
-	findings, err := m.Diagnose("", "", nil)
+	findings, err := m.Diagnose("", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
