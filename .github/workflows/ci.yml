@@ -245,6 +245,8 @@ jobs:
       SHUCK_SHA256: 7cf0a7811bae7c33dad70c0affa4f766c413766782090c9d37197d853bc7c5da
       EDITORCONFIG_CHECKER_VERSION: 4.0.2
       EDITORCONFIG_CHECKER_SHA256: 44efaef3ed14c6ab52eb87481d78e5e5c204796dccf26e2f4598a61ba17f8003
+      PSSCRIPTANALYZER_VERSION: 1.25.0
+      PSSCRIPTANALYZER_SHA256: 14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -258,7 +260,7 @@ jobs:
             echo "${unformatted}"
             exit 1
           fi
-      - name: Install StyLua, shfmt, fish_indent, shuck and editorconfig-checker
+      - name: Install StyLua, shfmt, fish_indent, shuck, editorconfig-checker and PSScriptAnalyzer
         run: |
           mkdir "${RUNNER_TEMP}/bin"
           curl --fail --silent --show-error --location --retry 3 \
@@ -290,6 +292,11 @@ jobs:
           echo "${EDITORCONFIG_CHECKER_SHA256}  ${RUNNER_TEMP}/editorconfig-checker.tar.gz" | sha256sum --check --strict -
           tar --extract --gzip --file "${RUNNER_TEMP}/editorconfig-checker.tar.gz" --directory "${RUNNER_TEMP}/bin" \
             editorconfig-checker
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" \
+            "https://github.com/PowerShell/PSScriptAnalyzer/releases/download/${PSSCRIPTANALYZER_VERSION}/PSScriptAnalyzer.${PSSCRIPTANALYZER_VERSION}.nupkg"
+          echo "${PSSCRIPTANALYZER_SHA256}  ${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" | sha256sum --check --strict -
+          unzip -q "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" -d "${RUNNER_TEMP}/PSScriptAnalyzer"
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
       - name: Install zsh
         run: |
@@ -313,6 +320,33 @@ jobs:
           shuck format --check --dialect zsh completions/zsh_autocomplete
           zsh --version
           zsh -n completions/zsh_autocomplete
+      - name: Check PowerShell formatting
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          Import-Module "$env:RUNNER_TEMP/PSScriptAnalyzer/PSScriptAnalyzer.psd1"
+          "PSScriptAnalyzer $((Get-Module PSScriptAnalyzer).Version)"
+          $repoRoot = (Get-Location).Path
+          $files = Get-ChildItem -Path $repoRoot -Recurse -File -Filter '*.ps1' |
+            Where-Object { $_.FullName -notmatch '[/\\](\.git|node_modules)[/\\]' } |
+            Sort-Object FullName
+          if (-not $files) {
+            throw 'No .ps1 files found to check.'
+          }
+          $unformatted = @()
+          foreach ($file in $files) {
+            $raw = Get-Content -Path $file.FullName -Raw
+            $formatted = Invoke-Formatter -ScriptDefinition $raw -Settings ./PSScriptAnalyzerFormatSettings.psd1
+            if ($raw -cne $formatted) {
+              $unformatted += [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName)
+            }
+          }
+          if ($unformatted.Count -gt 0) {
+            Write-Output 'These PowerShell files are not formatted per PSScriptAnalyzerFormatSettings.psd1:'
+            $unformatted | ForEach-Object { Write-Output $_ }
+            exit 1
+          }
       - name: Check EditorConfig formatting
         run: |
           editorconfig-checker --version
