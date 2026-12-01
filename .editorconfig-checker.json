@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/editorconfig-checker/editorconfig-checker/v4.0.2/.editorconfig-checker.schema.json",
+  "IgnoreDefaults": true,
   "Exclude": [
     "\\.go$"
   ]
