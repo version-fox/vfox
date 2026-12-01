@@ -28,6 +28,12 @@ indent_style = space
 indent_size = 4
 end_of_line = lf
 
+[*.sh]
+end_of_line = lf
+
+[completions/**]
+end_of_line = lf
+
 # Shell scripts formatted by shfmt; each keeps the indent width it already had.
 [install.sh]
 indent_style = space
