@@ -1399,6 +1399,9 @@ func TestMigrateChecksUserConfigBeforeMoving(t *testing.T) {
 		if _, err := os.Lstat(parent); !os.IsNotExist(err) {
 			t.Fatalf("destination parent was created despite read-only config dir: %v", err)
 		}
+		if _, err := os.Lstat(filepath.Join(installs, sdk.SdkRootLockName)); !os.IsNotExist(err) {
+			t.Fatalf("root lock file was created despite read-only config dir: %v", err)
+		}
 		content, err := os.ReadFile(filepath.Join(ver, "keep.txt"))
 		if err != nil || string(content) != "stay" {
 			t.Fatalf("source = %q, %v", content, err)

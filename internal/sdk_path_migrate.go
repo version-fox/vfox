@@ -107,7 +107,14 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			source, meta.Shared.Root, meta.User.Home, meta.User.Config, meta.User.Config, meta.Shared.Config)
 	}
 
-	// The lock of the installation root is taken first, before anything is
+	// The user config is checked before the root lock is taken, so a config
+	// that cannot be saved refuses the migration before anything is created,
+	// including the lock file of the root.
+	if err := prepareUserConfig(meta.User.Config, dest); err != nil {
+		return err
+	}
+
+	// The lock of the installation root is taken next, before anything is
 	// listed or moved, and held for the whole move and the config commit. An
 	// installation or an uninstallation takes the same lock shared to claim or
 	// remove anything in the root, so one that starts after this point is
@@ -188,10 +195,6 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		if err := (&config.Storage{SdkPath: destAncestor}).Validate(); err != nil {
 			return err
 		}
-	}
-
-	if err := prepareUserConfig(meta.User.Config, dest); err != nil {
-		return err
 	}
 
 	locks, err := acquireMigrateInstallLocks(sdkDirs)
