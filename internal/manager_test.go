@@ -640,11 +640,11 @@ func TestAddFromMirroredManifest(t *testing.T) {
 	}
 }
 
-func TestEnsureWritableDir(t *testing.T) {
+func TestEnsureManageableDir(t *testing.T) {
 	t.Run("creates missing parents and removes probe file", func(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "missing", "plugin")
-		if err := ensureWritableDir(target); err != nil {
-			t.Fatalf("ensureWritableDir(%q) error = %v", target, err)
+		if err := ensureManageableDir(target); err != nil {
+			t.Fatalf("ensureManageableDir(%q) error = %v", target, err)
 		}
 		entries, err := os.ReadDir(target)
 		if err != nil {
@@ -660,7 +660,7 @@ func TestEnsureWritableDir(t *testing.T) {
 		if err := os.WriteFile(blocker, []byte("file"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := ensureWritableDir(filepath.Join(blocker, "plugin")); err == nil {
+		if err := ensureManageableDir(filepath.Join(blocker, "plugin")); err == nil {
 			t.Fatal("expected error when parent is a regular file")
 		}
 	})
@@ -678,10 +678,72 @@ func TestEnsureWritableDir(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
 
-		if err := ensureWritableDir(dir); err == nil {
+		if err := ensureManageableDir(dir); err == nil {
 			t.Fatal("expected error when directory is 0555")
 		}
 	})
+
+	t.Run("fails when existing directory is not readable", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0311 does not block reads on Windows or root")
+		}
+		dir := filepath.Join(t.TempDir(), "plugin")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0311); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+
+		err := ensureManageableDir(dir)
+		if err == nil {
+			t.Fatal("expected error when directory is 0311")
+		}
+		var notReadable *dirNotReadableError
+		if !errors.As(err, &notReadable) {
+			t.Fatalf("ensureManageableDir(%q) error = %v, want dirNotReadableError", dir, err)
+		}
+	})
+}
+
+// TestAddRefusesPluginHomeThatCannotBeListed covers a plugin home the user
+// running vfox can write to but cannot list (mode 0311). os.RemoveAll opens
+// the plugin home read-only before unlinking a plugin directory, and vfox
+// list reads the home directly, so a plugin installed there could never be
+// listed or removed. Add must refuse before it installs anything.
+func TestAddRefusesPluginHomeThatCannotBeListed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file permission bits are not enforced on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses chmod permission checks")
+	}
+	f := newManagerFixture(t)
+	pluginsDir := f.meta.Shared.Plugins
+	if err := os.MkdirAll(pluginsDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pluginsDir, 0311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(pluginsDir, 0755) })
+
+	source := filepath.Join(t.TempDir(), "ninja.lua")
+	if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, "ninja", "0.0.0")), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := f.Add("ninja", source, "")
+	if err == nil {
+		t.Fatal("Add succeeded with a plugin home the user running vfox cannot read")
+	}
+	if !strings.Contains(err.Error(), "is not readable") {
+		t.Fatalf("Add error = %v, want it to report an unreadable plugin home", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(pluginsDir, "ninja")); !os.IsNotExist(statErr) {
+		t.Fatalf("plugin directory exists after refused Add: %v", statErr)
+	}
 }
 
 func TestPreparePluginDirErrorWithoutVfoxHome(t *testing.T) {
@@ -716,6 +778,36 @@ func TestPreparePluginDirErrorWithoutVfoxHome(t *testing.T) {
 	})
 	if strings.Contains(dirErr.Error(), "is not writable") || !strings.Contains(dirErr.Error(), "failed: not a directory") {
 		t.Fatalf("unexpected non-permission error wording: %q", dirErr.Error())
+	}
+}
+
+func TestPreparePluginDirErrorReadabilityWording(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plugin")
+
+	permissionErr := &dirNotReadableError{err: &fs.PathError{
+		Op:   "open",
+		Path: dir,
+		Err:  fs.ErrPermission,
+	}}
+	err := preparePluginDirError(dir, permissionErr)
+	if !strings.Contains(err.Error(), "is not readable") {
+		t.Fatalf("permission read error = %q, want \"is not readable\"", err)
+	}
+	if strings.Contains(err.Error(), "by its owner") {
+		t.Fatalf("permission read error should not blame the owner: %q", err)
+	}
+
+	ioErr := &dirNotReadableError{err: &fs.PathError{
+		Op:   "readdirent",
+		Path: dir,
+		Err:  errors.New("input/output error"),
+	}}
+	err = preparePluginDirError(dir, ioErr)
+	if !strings.Contains(err.Error(), "failed: input/output error") {
+		t.Fatalf("non-permission read error = %q, want the generic wording", err)
+	}
+	if strings.Contains(err.Error(), "is not readable") {
+		t.Fatalf("non-permission read error must not claim unreadability: %q", err)
 	}
 }
 
