@@ -1,0 +1,82 @@
+# Copyright 2026 Han Li and contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# License header check (Apache SkyWalking Eyes), run by
+# .github/workflows/license.yml. `content` is the header `license-eye header fix`
+# writes. `pattern` is what the check accepts: the same Apache-2.0 notice with
+# either copyright holder used in this repository ("Han Li and contributors" or
+# "vfox project contributors"), in any comment style.
+# Some headers are hand-written because `header fix` can't place them: go.mod
+# and .gitattributes have no comment style upstream, Go files with a //go:build
+# line keep the constraint first, and packaging/msix/AppxManifest.xml keeps its
+# <?xml ...?> declaration on line 1. The check still verifies them all.
+# PowerShell files are checked here but fixed with addlicense and .license.tpl
+# (see the addlicense step in .github/workflows/license.yml) until
+# https://github.com/version-fox/vfox/issues/722 lands.
+header:
+  license:
+    spdx-id: Apache-2.0
+    copyright-owner: Han Li and contributors
+    content: |
+      Copyright 2026 Han Li and contributors
+
+      Licensed under the Apache License, Version 2.0 (the "License");
+      you may not use this file except in compliance with the License.
+      You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+      Unless required by applicable law or agreed to in writing, software
+      distributed under the License is distributed on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+      See the License for the specific language governing permissions and
+      limitations under the License.
+    pattern: |
+      Copyright 2026 (Han Li|vfox project) contributors
+
+      Licensed under the Apache License, Version 2.0 \(the "License"\);
+      you may not use this file except in compliance with the License.
+      You may obtain a copy of the License at
+
+        http://www.apache.org/licenses/LICENSE-2.0
+
+      Unless required by applicable law or agreed to in writing, software
+      distributed under the License is distributed on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+      See the License for the specific language governing permissions and
+      limitations under the License.
+
+  paths-ignore:
+    # No comment syntax, or a header would change what the file means.
+    - '**/*.md'
+    - '**/*.json'
+    - '**/go.sum'
+    - 'LICENSE'
+    # One-line custom domain files read by GitHub Pages.
+    - 'CNAME'
+    - 'docs/CNAME'
+    # Image asset.
+    - 'docs/public/logo.svg'
+    # sha256sum/sha512sum records of the vendored shim.exe.
+    - 'internal/shared/shim/binary/checksum.sha256'
+    - 'internal/shared/shim/binary/checksum.sha512'
+    # Expected clink output that the shell tests compare byte for byte.
+    - 'internal/shell/testdata/clink/*.txt'
+    # Must stay empty: config_test.go loads it as the empty config file.
+    - 'internal/config/empty_test.yaml'
+    # Plain-text template for addlicense (no comment markers in it; keep its
+    # text in sync with the `content` block above).
+    - '.license.tpl'
+
+  comment: on-failure
