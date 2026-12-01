@@ -536,3 +536,66 @@ func TestDoctorReportsLatest(t *testing.T) {
 			"vfox env does not resolve latest: the project version file needs a concrete version of alpha.",
 		"")
 }
+
+// A v that does not start a version number is part of the name: doctor does
+// not cut it off.
+func TestDoctorKeepsTheVOfAName(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"vendor\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "vendor",
+		"The project scope asks for alpha@vendor, which is not installed; no version of alpha is in use.")
+}
+
+// install resolves a partial version such as 22 to a full one and env does
+// not, so doctor names the installed release the version file must name, or
+// says that install may resolve it to another version.
+func TestDoctorReportsAPartialVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"22\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "22",
+		"The project scope asks for alpha@22, which is not installed; no version of alpha is in use. "+
+			"vfox install may resolve 22 to another version, which the project version file then has to name.")
+
+	// What install puts there, which env does not find under 22.
+	f.installOnDisk(t, "alpha", "22.1.0", "alphatool")
+	f.installOnDisk(t, "alpha", "22.10.2", "alphatool")
+	f.installOnDisk(t, "alpha", "220.0.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "22",
+		"The project scope asks for alpha@22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve 22 to a full version: alpha@22.10.2 is installed, so the project version file must name 22.10.2.",
+		"")
+
+	// Named in full, it is installed.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"22.10.2\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// The same holds for a partial version in a legacy version file, such as an
+// .nvmrc that holds 22.
+func TestDoctorReportsAPartialLegacyVersion(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	f.installOnDisk(t, "legacy", "3.1.4", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "legacy", "3",
+		"The project scope asks for legacy@3, which is not installed; legacy@2.0.0 is in use. "+
+			"vfox env does not resolve 3 to a full version: legacy@3.1.4 is installed, so the project version file must name 3.1.4.",
+		"")
+}
+
+// A linked version whose target is gone is reported as a dangling link only:
+// installing it again is not the fix, and may not even be possible.
+func TestDoctorLeavesADanglingLinkToItsOwnFinding(t *testing.T) {
+	f := newCLIFixture(t, false)
+	external := f.external(t, "alphatool")
+	f.run(t, "link", "alpha@jdk", external).mustSucceed(t, "link")
+	must(t, os.RemoveAll(external))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"jdk\"\n"), 0644))
+
+	out := f.run(t, "doctor", "alpha").mustFail(t, "doctor with a broken link").stdout
+	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk")
+	mustNotContain(t, "doctor alpha", out, "sdk.not-installed", "vfox install")
+}

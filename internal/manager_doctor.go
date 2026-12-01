@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -79,11 +80,12 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		} else {
 			opts.NoPath = true
 		}
-		findings = append(findings, s.Diagnose(opts)...)
+		sdkFindings := s.Diagnose(opts)
+		findings = append(findings, sdkFindings...)
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
-			findings = append(findings, notInstalledFindings(s, required, opts.PathFor)...)
+			findings = append(findings, notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
 		}
 	}
 
@@ -227,14 +229,21 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 
 // notInstalledFindings reports a version the version files ask for that is not
 // installed, so the shell uses inUse, the installed version of a lower scope
-// that `vfox env` falls back to, or none at all.
-func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version) []sdk.Finding {
+// that `vfox env` falls back to, or none at all. A version that is already
+// reported among found, such as a dangling link, is left to that finding, whose
+// fix is the right one: installing it again may not even be possible.
+func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
 	if required == nil {
 		return nil
 	}
 	version, scope := required(s)
 	if version == "" || s.CheckRuntimeExist(version) {
 		return nil
+	}
+	for _, f := range found {
+		if f.Version == string(version) {
+			return nil
+		}
 	}
 	name := strings.ToLower(s.Metadata().Name)
 	msg := fmt.Sprintf("The %s scope asks for %s@%s, which is not installed; ", scope, name, version)
@@ -244,19 +253,25 @@ func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version
 		msg += fmt.Sprintf("no version of %s is in use.", name)
 	}
 	// Installing what the version file names does not always make it
-	// installed: install resolves latest to a version number and drops a
-	// leading "v", which `vfox env` does not. Then the version file must change.
+	// installed: install resolves latest and a partial version such as 22 to
+	// a full version and drops a leading "v" before a version number, which
+	// `vfox env` does not. Then the version file must change.
 	fix := []string{fmt.Sprintf("vfox install %s@%s", name, version)}
 	if version == "latest" {
 		msg += fmt.Sprintf(" vfox env does not resolve latest: the %s version file needs a concrete version of %s.", scope, name)
 		fix = nil
-	} else if stripped := sdk.StripVersionPrefix(s, version); stripped != version {
+	} else if stripped := sdk.StripVersionPrefix(s, version); stripped != version && leadingVBeforeDigit(version) {
 		msg += fmt.Sprintf(" vfox env does not drop the leading v: the %s version file must name %s.", scope, stripped)
 		if s.CheckRuntimeExist(stripped) {
 			fix = nil
 		} else {
 			fix = []string{fmt.Sprintf("vfox install %s@%s", name, stripped)}
 		}
+	} else if match := installedMatch(s, version); match != "" {
+		msg += fmt.Sprintf(" vfox env does not resolve %s to a full version: %s@%s is installed, so the %s version file must name %s.", version, name, match, scope, match)
+		fix = nil
+	} else if partialVersion.MatchString(string(version)) {
+		msg += fmt.Sprintf(" vfox install may resolve %s to another version, which the %s version file then has to name.", version, scope)
 	}
 	return []sdk.Finding{{
 		ID:       sdk.FindingNotInstalled,
@@ -266,6 +281,30 @@ func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version
 		Message:  msg,
 		Fix:      fix,
 	}}
+}
+
+// partialVersion matches a version that names a major, or a major and a minor
+// version only, which install may resolve to a full version.
+var partialVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// leadingVBeforeDigit reports whether version starts with a "v" that install
+// drops, the one of a version number such as v1.0.0, and not of a name such as
+// vendor.
+func leadingVBeforeDigit(version sdk.Version) bool {
+	return len(version) > 1 && version[0] == 'v' && version[1] >= '0' && version[1] <= '9'
+}
+
+// installedMatch returns the highest installed version that the partial
+// version stands for, such as 22.23.5 for 22, or "" when none is installed.
+func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
+	var match sdk.Version
+	for _, installed := range s.InstalledList() {
+		if strings.HasPrefix(string(installed), string(version)+".") &&
+			(match == "" || util.CompareVersion(string(installed), string(match)) > 0) {
+			match = installed
+		}
+	}
+	return match
 }
 
 // aliasFindings reports aliases that name a version which is no longer installed.
