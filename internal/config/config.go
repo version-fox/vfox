@@ -116,10 +116,6 @@ func NewConfigWithPath(p string) (*Config, error) {
 			return DefaultConfig, nil
 		}
 	}
-	// Keep the mode the user set; only make sure that the owner can read and write the file
-	if info, err := os.Stat(p); err == nil && info.Mode().Perm()&0600 != 0600 {
-		_ = os.Chmod(p, info.Mode().Perm()|0600)
-	}
 	content, err := os.ReadFile(p)
 	if err != nil {
 		return nil, err

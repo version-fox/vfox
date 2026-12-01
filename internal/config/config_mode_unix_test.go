@@ -26,7 +26,7 @@ import (
 
 // Loading the config must not change the mode the user gave the file: it used to
 // force 0666, which made a file the user had set to 0644 or 0600 writable for
-// everybody. Only a file the owner cannot read or write is made usable again.
+// everybody. No mode is changed on load, including a read-only one.
 func TestLoadingTheConfigKeepsTheModeOfTheFile(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -37,8 +37,8 @@ func TestLoadingTheConfigKeepsTheModeOfTheFile(t *testing.T) {
 		{name: "600 stays 600", mode: 0600, want: 0600},
 		{name: "640 stays 640", mode: 0640, want: 0640},
 		{name: "666 stays 666", mode: 0666, want: 0666},
-		{name: "444 gets the owner's write bit and nothing else", mode: 0444, want: 0644},
-		{name: "400 gets the owner's write bit and nothing else", mode: 0400, want: 0600},
+		{name: "444 stays 444", mode: 0444, want: 0444},
+		{name: "400 stays 400", mode: 0400, want: 0400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.yaml")
