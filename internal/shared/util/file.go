@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -70,23 +71,7 @@ func MovePath(src, dst string) error {
 	} else if !isCrossDeviceRenameError(err) {
 		return err
 	}
-
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-
-	if info.IsDir() {
-		if err := copyDir(src, dst); err != nil {
-			return err
-		}
-	} else {
-		if err := copySingleFile(src, dst, info.Mode()); err != nil {
-			return err
-		}
-	}
-
-	return os.RemoveAll(src)
+	return copyThenRemove([]string{src}, []string{dst})
 }
 
 // MoveFiles Move a folder or file to a specified directory
@@ -95,28 +80,129 @@ func MoveFiles(src, targetDir string) error {
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
-		files, err := os.ReadDir(src)
-		if err != nil {
+	if !info.IsDir() {
+		return MovePath(src, filepath.Join(targetDir, filepath.Base(src)))
+	}
+	files, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for i, file := range files {
+		oldPath := filepath.Join(src, file.Name())
+		newPath := filepath.Join(targetDir, file.Name())
+		err := renamePath(oldPath, newPath)
+		if err == nil {
+			continue
+		}
+		if !isCrossDeviceRenameError(err) {
 			return err
 		}
-
-		for _, file := range files {
-			oldPath := filepath.Join(src, file.Name())
-			newPath := filepath.Join(targetDir, file.Name())
-			err = MovePath(oldPath, newPath)
-			if err != nil {
-				return err
-			}
+		// The rest live on the same file system, so copy them as one payload:
+		// a link may point at a sibling that must not be gone yet.
+		var srcs, dsts []string
+		for _, rest := range files[i:] {
+			srcs = append(srcs, filepath.Join(src, rest.Name()))
+			dsts = append(dsts, filepath.Join(targetDir, rest.Name()))
 		}
-	} else {
-		newPath := filepath.Join(targetDir, filepath.Base(src))
-		err = MovePath(src, newPath)
+		return copyThenRemove(srcs, dsts)
+	}
+	return nil
+}
+
+// copyThenRemove copies each src to its dst and only then removes the
+// sources. If any copy fails, the copies made so far are removed and the
+// sources are left as they were.
+func copyThenRemove(srcs, dsts []string) error {
+	var copied []string
+	for i, src := range srcs {
+		if _, err := os.Lstat(dsts[i]); err == nil {
+			removeCopies(copied)
+			return &os.PathError{Op: "copy", Path: dsts[i], Err: os.ErrExist}
+		}
+		err := copyEntry(src, dsts[i])
+		copied = append(copied, dsts[i])
 		if err != nil {
+			removeCopies(copied)
+			return err
+		}
+	}
+	for _, src := range srcs {
+		if err := removeTree(src); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func removeCopies(paths []string) {
+	for _, p := range paths {
+		_ = removeTree(p)
+	}
+}
+
+// removeTree is os.RemoveAll that also removes the contents of read-only
+// directories, which a copied payload may have.
+func removeTree(path string) error {
+	err := os.RemoveAll(path)
+	if err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr == nil && d.IsDir() {
+			if info, err := d.Info(); err == nil {
+				_ = os.Chmod(p, info.Mode().Perm()|0700)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
+}
+
+// copyEntry copies src to dst without following links, so a link is copied
+// as a link. A directory is written to while writable and gets its own mode
+// once its contents are in.
+func copyEntry(src, dst string) error {
+	info, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	mode := info.Mode()
+	switch {
+	case mode&os.ModeSymlink != 0:
+		target, err := os.Readlink(src)
+		if err != nil {
+			return err
+		}
+		return os.Symlink(target, dst)
+	case mode&os.ModeIrregular != 0:
+		// A Windows junction is reported as irregular, and Readlink reads it.
+		target, err := os.Readlink(src)
+		if err != nil {
+			return fmt.Errorf("cannot copy %s: %w", src, err)
+		}
+		return MkSymlink(target, dst)
+	case mode.IsDir():
+		if err := os.Mkdir(dst, mode.Perm()|0700); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if err := copyEntry(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+		return os.Chmod(dst, mode.Perm())
+	case mode.IsRegular():
+		if err := CopyFile(src, dst); err != nil {
+			return err
+		}
+		return os.Chmod(dst, mode.Perm())
+	default:
+		return fmt.Errorf("cannot copy %s: unsupported file type %s", src, mode.Type())
+	}
 }
 
 // ChangeModeIfNot Change the permission mode of a file if it is not the same as the specified mode
@@ -190,51 +276,4 @@ func isCrossDeviceRenameError(err error) bool {
 	return strings.Contains(msg, "cross-device link") ||
 		strings.Contains(msg, "different disk drive") ||
 		strings.Contains(msg, "not same device")
-}
-
-func copyDir(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
-		return err
-	}
-
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
-
-		if entry.IsDir() {
-			if err := copyDir(srcPath, dstPath); err != nil {
-				return err
-			}
-			continue
-		}
-
-		fileInfo, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if err := copySingleFile(srcPath, dstPath, fileInfo.Mode()); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func copySingleFile(src, dst string, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-		return err
-	}
-	if err := CopyFile(src, dst); err != nil {
-		return err
-	}
-	return ChangeModeIfNot(dst, mode)
 }
