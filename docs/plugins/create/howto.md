@@ -379,14 +379,22 @@ end
 
 ### Paths
 
-Build tools need the headers and libraries of an SDK, and only the plugin knows where they are inside an installed version. This hook says where they are: `vfox include-path <sdk>[@<version>]` prints the `include` directory and `vfox lib-path <sdk>[@<version>]` prints the `lib` directory, so a Makefile or ninja file can use them:
+Build tools need the headers and libraries of an SDK, and only the plugin knows where they are inside an installed version. This hook says where they are: `vfox include-path <sdk>[@<version>]` prints the `include` directory and `vfox lib-path <sdk>[@<version>]` prints the `lib` directory, so a Makefile, or a script that generates a ninja file, can use them. In a Makefile:
 
-```shell
-CFLAGS += -I$(shell vfox include-path python)
-LDFLAGS += -L$(shell vfox lib-path python)
+```makefile
+PYTHON_INCLUDE := $(shell vfox include-path python)
+PYTHON_LIB := $(shell vfox lib-path python)
+ifndef PYTHON_INCLUDE
+$(error vfox include-path python failed)
+endif
+ifndef PYTHON_LIB
+$(error vfox lib-path python failed)
+endif
+CFLAGS += -I"$(PYTHON_INCLUDE)"
+LDFLAGS += -L"$(PYTHON_LIB)"
 ```
 
-Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for, and it cleans that path. Return `nil` when there is nothing to report.
+Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for. It cleans that path, unless the cleaned path would name another directory, as it can when `..` follows a link. Return `nil` when there is nothing to report.
 
 ::: tip
 Only `vfox include-path` and `vfox lib-path` call this hook; `vfox use`, `vfox env` and the other commands never do. It must still only read files and must not use the network.

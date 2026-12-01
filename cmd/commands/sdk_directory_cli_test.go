@@ -94,6 +94,56 @@ func TestIncludePathFollowsTheVersionTheShellUses(t *testing.T) {
 	})
 }
 
+// noisyPlugin writes to stdout in each way a plugin can, as it loads and when
+// it is asked for its paths.
+const noisyPlugin = `PLUGIN = {name="noisy", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+print("load print")
+io.write("load io.write\n")
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:Paths(ctx)
+  print("hook print")
+  io.write("hook io.write\n")
+  io.stdout:write("hook io.stdout\n")
+  os.execute("echo hook os.execute")
+  return {paths={include=ctx.path .. "/include"}}
+end
+`
+
+// chattyPlugin is loaded to read its legacy version file, whichever SDK is
+// asked about.
+const chattyPlugin = `PLUGIN = {name="chatty", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0", legacyFilenames={".chattyrc"}}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:ParseLegacyFile(ctx)
+  print("legacy print")
+  return {version="1.0.0"}
+end
+`
+
+// A build tool takes stdout as the path, so whatever plugins print has to go to
+// stderr.
+func TestPathCommandsPrintNothingButThePath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "noisy", noisyPlugin)
+	f.writePlugin(t, "chatty", chattyPlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("chatty true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".chattyrc"), []byte("1.0.0\n"), 0644))
+	home := f.installOnDisk(t, "noisy", "1.0.0")
+	must(t, os.MkdirAll(filepath.Join(home, "include"), 0755))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nnoisy = \"1.0.0\"\n"), 0644))
+
+	// A process of its own shows what really reaches the standard streams.
+	r := f.runProcess(t, "include-path", "noisy").mustSucceed(t, "include-path noisy")
+	if want := filepath.Join(home, "include") + "\n"; r.stdout != want {
+		t.Errorf("stdout = %q, want %q", r.stdout, want)
+	}
+	mustContain(t, "stderr", r.stderr, "load print", "load io.write", "hook print", "hook io.write",
+		"hook io.stdout", "hook os.execute", "legacy print")
+}
+
 // A version file that cannot be read is reported as such, not as a missing
 // version.
 func TestIncludePathReportsVersionFilesItCannotRead(t *testing.T) {

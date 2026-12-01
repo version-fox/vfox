@@ -21,6 +21,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -100,6 +101,49 @@ func TestReportedPathRejectsAFileThatIsNotADirectory(t *testing.T) {
 	if got, err := s.ReportedPath("1.0.0", "include"); err == nil {
 		t.Errorf("ReportedPath = %q, want an error for a file", got)
 	}
+}
+
+// A ".." that follows a link leads out of the link's target, so cleaning such a
+// path as text would name another directory.
+func TestReportedPathKeepsADotDotThatFollowsALink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows resolves .. before it follows a junction")
+	}
+	s := newTestSDK(t, &testPlugin{paths: func(ctx *plugin.PathsHookCtx) (*plugin.PathsHookResult, error) {
+		return &plugin.PathsHookResult{Paths: map[string]string{"include": ctx.Path + "/../include"}}, nil
+	}})
+	// The linked directory is <external>/jre, and include is next to it.
+	external := newExternalSDK(t)
+	writeTestCommand(t, filepath.Join(external, "jre", "bin"), "tool")
+	if err := os.MkdirAll(filepath.Join(external, "include"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustLink(t, s, "sys", filepath.Join(external, "jre"))
+	want, err := os.Stat(filepath.Join(external, "include"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		got, err := s.ReportedPath("sys", "include")
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if info, err := os.Stat(got); err != nil || !os.SameFile(info, want) {
+			t.Errorf("%s: ReportedPath = %q, want the include directory next to the linked one", when, got)
+		}
+	}
+	check("with nothing at the cleaned path")
+
+	// A directory where the cleaned path points must not take its place.
+	inst, err := s.Installation("sys")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(inst.Path), "include"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	check("with another directory at the cleaned path")
 }
 
 func TestReportedPathWhenThePluginReportsNothing(t *testing.T) {

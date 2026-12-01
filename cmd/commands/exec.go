@@ -321,8 +321,10 @@ func execUsageError() error {
 	return fmt.Errorf("%s", execUsageLine())
 }
 
-// redirectStdoutToStderr routes setup, auto-install, and plugin output to
-// stderr and restores the caller's stdout before running the target command.
+// redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
+// stderr until the returned function restores the caller's stdout. exec restores
+// it before running the target command; include-path and lib-path write their
+// path to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr

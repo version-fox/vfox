@@ -359,14 +359,22 @@ end
 
 ### Paths
 
-编译工具需要 SDK 的头文件和库，而只有插件知道它们在已安装版本里的位置。这个 hook 告诉 `vfox` 这些位置：`vfox include-path <sdk>[@<version>]` 打印 `include` 目录，`vfox lib-path <sdk>[@<version>]` 打印 `lib` 目录，Makefile 或 ninja 文件可以直接使用：
+编译工具需要 SDK 的头文件和库，而只有插件知道它们在已安装版本里的位置。这个 hook 告诉 `vfox` 这些位置：`vfox include-path <sdk>[@<version>]` 打印 `include` 目录，`vfox lib-path <sdk>[@<version>]` 打印 `lib` 目录，Makefile 或生成 ninja 文件的脚本可以直接使用。在 Makefile 中：
 
-```shell
-CFLAGS += -I$(shell vfox include-path python)
-LDFLAGS += -L$(shell vfox lib-path python)
+```makefile
+PYTHON_INCLUDE := $(shell vfox include-path python)
+PYTHON_LIB := $(shell vfox lib-path python)
+ifndef PYTHON_INCLUDE
+$(error vfox include-path python failed)
+endif
+ifndef PYTHON_LIB
+$(error vfox lib-path python failed)
+endif
+CFLAGS += -I"$(PYTHON_INCLUDE)"
+LDFLAGS += -L"$(PYTHON_LIB)"
 ```
 
-返回以名称为键的目录表。`vfox` 目前读取 `include` 和 `lib`；其他名称可以报告，但目前没有命令打印它们。每个值都必须是已存在目录的绝对路径。`vfox` 只检查被请求的那个目录，并会清理它的路径。没有可报告的内容时返回 `nil`。
+返回以名称为键的目录表。`vfox` 目前读取 `include` 和 `lib`；其他名称可以报告，但目前没有命令打印它们。每个值都必须是已存在目录的绝对路径。`vfox` 只检查被请求的那个目录。它会清理该路径；如果清理后的路径指向的是另一个目录（链接后面跟着 `..` 时可能如此），则保留原路径。没有可报告的内容时返回 `nil`。
 
 ::: tip
 只有 `vfox include-path` 和 `vfox lib-path` 会调用这个 hook，`vfox use`、`vfox env` 等其他命令都不会。它仍然只能读取文件，不能使用网络。

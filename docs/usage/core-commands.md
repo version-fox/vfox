@@ -378,7 +378,7 @@ For each SDK, `vfox env` uses the first installed version among those your proje
 
 ## Include and lib paths
 
-Print the `include` or `lib` directory of an installed SDK version, as its plugin reports it. Build tools can use the output directly, since nothing else is printed.
+Print the `include` or `lib` directory of an installed SDK version, as its plugin reports it. Build tools can use the output directly: the path is the only thing written to standard output, and whatever a plugin or `--debug` prints goes to standard error.
 
 **Usage**
 
@@ -390,8 +390,9 @@ vfox lib-path <sdk-name>[@<version>]
 Without `@<version>`, the version that `vfox env` puts on PATH in the current directory is used: the highest-priority version set for the SDK that is installed. The command fails if no installed version is set there, if the version named is not installed, if the plugin reports no such directory, or if the directory is not on disk. See [Paths](../plugins/create/howto.md#paths) for how a plugin reports them.
 
 ```shell
-CFLAGS="-I$(vfox include-path python)"
-LDFLAGS="-L$(vfox lib-path python)"
+include_dir=$(vfox include-path python) &&
+  lib_dir=$(vfox lib-path python) &&
+  cc app.c -I"$include_dir" -L"$lib_dir" -o app
 ```
 
 ## Cd 

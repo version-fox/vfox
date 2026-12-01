@@ -190,7 +190,8 @@ func (b *impl) fingerprint(version Version, sdkInfo map[string]*plugin.Installed
 // ReportedPath asks the plugin's Paths hook for the directory it reports under
 // name. A version that is not installed is an error; a plugin without the hook,
 // or one that reports no such name, yields "" and no error. The directory must
-// be absolute and exist; it is returned cleaned.
+// be absolute and exist; it is returned cleaned, unless the cleaned path would
+// not name the same directory.
 func (b *impl) ReportedPath(version Version, name string) (string, error) {
 	inst, err := b.Installation(version)
 	if err != nil {
@@ -217,11 +218,17 @@ func (b *impl) ReportedPath(version Version, name string) (string, error) {
 	if !filepath.IsAbs(dir) {
 		return "", fmt.Errorf("plugin [Paths] reports %s as %q, which is not an absolute path", name, dir)
 	}
-	dir = filepath.Clean(dir)
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
 		return "", fmt.Errorf("plugin [Paths] reports %s as %q, which is not an existing directory", name, dir)
 	}
-	return dir, nil
+	// Cleaning only rewrites the text, and outside Windows a ".." that follows a
+	// link leads out of the link's target, not back to where the link is.
+	cleaned := filepath.Clean(dir)
+	if other, err := os.Stat(cleaned); err != nil || !os.SameFile(info, other) {
+		return dir, nil
+	}
+	return cleaned, nil
 }
 
 func sdkInfoOf(pkg *RuntimePackage) map[string]*plugin.InstalledPackageItem {

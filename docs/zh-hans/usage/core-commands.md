@@ -379,7 +379,7 @@ vfox env --json
 
 ## Include 与 lib 路径
 
-打印已安装 SDK 版本的 `include` 或 `lib` 目录，内容由插件报告。编译工具可以直接使用输出，因为命令只打印这一个路径。
+打印已安装 SDK 版本的 `include` 或 `lib` 目录，内容由插件报告。编译工具可以直接使用输出：标准输出只有这一个路径，插件或 `--debug` 打印的内容写到标准错误。
 
 **用法**
 
@@ -391,8 +391,9 @@ vfox lib-path <sdk-name>[@<version>]
 不带 `@<version>` 时，使用当前目录下 `vfox env` 放进 PATH 的版本，即优先级最高且已安装的那个。当前目录没有已安装的版本、指定的版本未安装、插件没有报告该目录，或目录不存在时，命令会失败。插件如何报告这些目录，见 [Paths](../plugins/create/howto.md#paths)。
 
 ```shell
-CFLAGS="-I$(vfox include-path python)"
-LDFLAGS="-L$(vfox lib-path python)"
+include_dir=$(vfox include-path python) &&
+  lib_dir=$(vfox lib-path python) &&
+  cc app.c -I"$include_dir" -L"$lib_dir" -o app
 ```
 
 ## Cd 

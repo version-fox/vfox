@@ -20,6 +20,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/urfave/cli/v3"
@@ -61,6 +62,11 @@ func sdkDirectoryCmd(name string) cli.ActionFunc {
 		if sdkName == "" || (pinned && typed == "") {
 			return cli.Exit("invalid arguments", 1)
 		}
+		// The path is all that stdout gets: what plugins print as they load and
+		// run, and --debug lines, go to stderr.
+		stdout := os.Stdout
+		restore := redirectStdoutToStderr()
+		defer restore()
 		manager, err := internal.NewSdkManager()
 		if err != nil {
 			return err
@@ -93,7 +99,7 @@ func sdkDirectoryCmd(name string) cli.ActionFunc {
 		if dir == "" {
 			return fmt.Errorf("%s@%s has no %s directory: the plugin does not report one", sdkName, version, name)
 		}
-		fmt.Println(dir)
-		return nil
+		_, err = fmt.Fprintln(stdout, dir)
+		return err
 	}
 }
