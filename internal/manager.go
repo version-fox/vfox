@@ -742,6 +742,9 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	} else if pname != "" && !plugin.IsValidName(pname) {
 		return fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", pname)
 	}
+	// LookupSdk and the sdk@version parsers lower the name before they look
+	// for the plugin directory, so the directory must use the lower case name.
+	pname = strings.ToLower(pname)
 	var installPath string
 	pluginsDir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
 	// When the target plugin name is known up front, check existence and plugin/
@@ -782,7 +785,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	}()
 	// check plugin exist again as the plugin may be from custom source without plugin name and alias.
 	if pname == "" {
-		pname = tempPlugin.Name
+		pname = strings.ToLower(tempPlugin.Name)
 		installPath = filepath.Join(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
 		if util.FileExists(installPath) {

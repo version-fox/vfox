@@ -1275,3 +1275,49 @@ func TestRemoveUnsetsGlobalVersionWhenSdkRemovalFails(t *testing.T) {
 		t.Fatalf("global symlink %q still exists after failed SDK removal", globalLink)
 	}
 }
+
+// TestAddStoresPluginUnderLowerCaseName covers a plugin added under a name
+// with capital letters, from the argument, from --alias or from PLUGIN.name.
+// LookupSdk lowers the name before it looks for the plugin directory, so on
+// a case-sensitive file system a directory kept with the capitals could not
+// be used or removed.
+func TestAddStoresPluginUnderLowerCaseName(t *testing.T) {
+	tests := []struct {
+		name, arg, alias, pluginName, want string
+	}{
+		{name: "argument", arg: "Demo", pluginName: "demo", want: "demo"},
+		{name: "alias", arg: "demo", alias: "Sample", pluginName: "demo", want: "sample"},
+		{name: "plugin name", pluginName: "MyTool", want: "mytool"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newManagerFixture(t)
+			source := filepath.Join(t.TempDir(), "p.lua")
+			if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, tt.pluginName, "")), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Add(tt.arg, source, tt.alias); err != nil {
+				t.Fatalf("Add(%q, %q) error = %v", tt.arg, tt.alias, err)
+			}
+
+			entries, err := os.ReadDir(f.meta.Shared.Plugins)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if len(names) != 1 || names[0] != tt.want {
+				t.Fatalf("plugin directories = %q, want [%q]", names, tt.want)
+			}
+			s, err := f.LookupSdk(tt.want)
+			if err != nil {
+				t.Fatalf("LookupSdk(%q) error = %v", tt.want, err)
+			}
+			if got := s.Metadata().Name; got != tt.want {
+				t.Fatalf("LookupSdk(%q).Metadata().Name = %q, want %q", tt.want, got, tt.want)
+			}
+		})
+	}
+}
