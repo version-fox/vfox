@@ -1,29 +1,106 @@
-# Settings for shfmt (the CI formatting check) and for editors. Each shell
-# script keeps the indent width it already had.
+# Settings for editors, shfmt, and editorconfig-checker (the CI formatting
+# checks). Line endings follow .gitattributes: end_of_line = lf is set only on
+# file types pinned to eol=lf there, so checkouts with core.autocrlf=true pass.
 root = true
 
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Go files are formatted by gofmt -l . in CI (and excluded in
+# .editorconfig-checker.json because multiline raw strings contain space-indented
+# YAML, shell, and Lua snippets). These sections are for editors.
+[*.go]
+indent_style = tab
+end_of_line = lf
+
+[go.mod]
+indent_style = tab
+end_of_line = lf
+
+[go.sum]
+end_of_line = lf
+
+# Lua files are formatted by stylua --check . (stylua.toml).
+[*.lua]
+indent_style = space
+indent_size = 4
+end_of_line = lf
+
+# Shell scripts formatted by shfmt; each keeps the indent width it already had.
 [install.sh]
 indent_style = space
 indent_size = 2
 switch_case_indent = true
+end_of_line = lf
 
 [scripts/install-test.sh]
 indent_style = space
 indent_size = 2
+end_of_line = lf
 
 [scripts/{bump,e2e-test}.sh]
 indent_style = space
 indent_size = 4
+end_of_line = lf
 
 [completions/bash_autocomplete]
 indent_style = space
 indent_size = 2
+end_of_line = lf
 
 # fish_indent (the CI check) always indents with 4 spaces; this section is for editors.
 [completions/vfox.fish]
 indent_style = space
 indent_size = 4
+end_of_line = lf
 
 # shuck (the CI check) indents with tabs by default; this section is for editors.
 [completions/zsh_autocomplete]
 indent_style = tab
+end_of_line = lf
+
+# PowerShell formatting is tracked separately; keep LF and space style here.
+[*.ps1]
+indent_style = space
+end_of_line = lf
+
+[*.psd1]
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml}]
+indent_style = space
+indent_size = 2
+
+[*.json]
+indent_style = space
+indent_size = 2
+
+[.luarc.json]
+indent_style = space
+indent_size = 4
+
+[*.xml]
+indent_style = space
+indent_size = 2
+
+[*.{mts,vue}]
+indent_style = space
+indent_size = 2
+
+[docs/.vitepress/theme/*.ts]
+indent_style = space
+indent_size = 2
+
+[docs/.vitepress/{en,zh}.ts]
+indent_style = space
+indent_size = 4
+
+[inno_setup/*.iss]
+indent_style = space
+indent_size = 4
+
+[*.{sha256,sha512}]
+end_of_line = lf
