@@ -11,6 +11,6 @@ local s = doc:find("div"):eq(1)
 local f = doc:find("div"):eq(0)
 local ss = doc:find("div"):eq(2)
 print(ss:text() == "")
-assert(s:text() == "222")	
+assert(s:text() == "222")
 assert(f:text() == "456")
 ```

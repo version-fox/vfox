@@ -376,7 +376,7 @@ vfox env --json
 
 For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, each path is inside the installation directory of its version, such as the `bin` directory under it.
 
-## Cd 
+## Cd
 
 Launch a shell in the `VFOX_HOME` or SDK directory.
 

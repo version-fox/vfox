@@ -145,8 +145,8 @@ nfpms:
     homepage: https://github.com/version-fox/vfox
     description: |-
       A cross-platform SDK version manager with a simple cli.
-      Swiftly install and switch between different SDK versions 
-      using Lua scripts as plugins. Simplify your version management 
+      Swiftly install and switch between different SDK versions
+      using Lua scripts as plugins. Simplify your version management
       with VersionFox.
     maintainer: Han Li <aooohan@gmail.com>
     license: 'Apache-2.0'
@@ -211,16 +211,16 @@ release:
   name_template: "v{{ .Version }}"
   header: |
     ## 🎉 What's Changed in v{{ .Version }}
-    
+
   footer: |
-    
+
     ---
     **Full Changelog**: https://github.com/version-fox/vfox/compare/{{ .PreviousTag }}...{{ .Tag }}
-    
+
     ## Installation
-    
+
     See [installation guide](https://vfox.dev/guides/quick-start.html) for more details.
-    
+
     ## Thanks
-    
+
     Thanks to all contributors who made this release possible! 🎉
