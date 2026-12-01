@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/config"
@@ -75,6 +76,55 @@ return M`)
 	items, err = files.EnvKeys(&EnvKeysHookCtx{Path: "/sdk"})
 	if files.HasFunction("Paths") || err != nil || len(items) != 1 || items[0].Value != "/sdk/bin" {
 		t.Errorf("HasFunction(Paths) = %t, EnvKeys = %v, %v", files.HasFunction("Paths"), items, err)
+	}
+}
+
+// hooks/paths.lua may be a module of the plugin's own, which only works when it
+// is required. A file of that name that cannot run on its own leaves the plugin
+// working, and its error comes up when the hook is called.
+func TestPathsFileThatCannotLoadOnItsOwn(t *testing.T) {
+	for name, tt := range map[string]struct {
+		paths, envKeys, want string
+	}{
+		"takes its name from require": {
+			paths: `local name = ...
+local M = {prefix = name:upper()}
+return M`,
+			envKeys: `local paths = require("paths")
+function PLUGIN:EnvKeys(ctx) return {{key = paths.prefix, value = ctx.path}} end`,
+			want: "PATHS",
+		},
+		"reads RUNTIME, which is set after loading": {
+			paths:   `return {key = RUNTIME.osType ~= "" and "PATHS" or ""}`,
+			envKeys: `function PLUGIN:EnvKeys(ctx) return {{key = require("paths").key, value = ctx.path}} end`,
+			want:    "PATHS",
+		},
+		"a broken hook": {
+			paths:   `function PLUGIN:Paths(ctx`,
+			envKeys: `function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end`,
+			want:    "PATH",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePluginFile(t, dir, "metadata.lua", `PLUGIN = {name = "example", version = "0.0.1"}`)
+			writePluginFile(t, dir, "hooks/available.lua", `function PLUGIN:Available(ctx) return {} end`)
+			writePluginFile(t, dir, "hooks/pre_install.lua", `function PLUGIN:PreInstall(ctx) return {version = ctx.version} end`)
+			writePluginFile(t, dir, "hooks/env_keys.lua", tt.envKeys)
+			writePluginFile(t, dir, "hooks/paths.lua", tt.paths)
+			p, err := CreatePlugin(dir, &env.RuntimeEnvContext{UserConfig: config.DefaultConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Close)
+			items, err := p.EnvKeys(&EnvKeysHookCtx{Path: "/sdk"})
+			if err != nil || len(items) != 1 || items[0].Key != tt.want {
+				t.Errorf("EnvKeys = %v, %v, want the key %s", items, err, tt.want)
+			}
+			if _, err := p.Paths(&PathsHookCtx{}); err == nil || !strings.Contains(err.Error(), "failed to load [Paths] hook function") {
+				t.Errorf("Paths = %v, want the loading error", err)
+			}
+		})
 	}
 }
 

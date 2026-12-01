@@ -242,6 +242,9 @@ func renderActivateScript(name, selfPath string, args []string, exportEnvs env.V
 		// reuse a stale PATH instead of recording their own.
 		exportOnly[env.OrigPathFlag] = nil
 		exportOnly[pathmeta.HookCurTmpPath] = nil
+		// An IDE started under `vfox exec` gets this PATH instead, which follows
+		// the version files and not what exec selected.
+		exportOnly[env.ExecVersionsFlag] = nil
 		return s.Export(exportOnly), nil
 	}
 

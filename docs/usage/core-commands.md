@@ -389,7 +389,7 @@ vfox lib-path <sdk-name>[@<version>]
 
 Without `@<version>`, the version that `vfox env` puts on PATH in the current directory is used: the highest-priority version set for the SDK that is installed. The command fails if no installed version is set there, if the version named is not installed, if the plugin reports no such directory, or if the directory is not on disk. See [Paths](../plugins/create/howto.md#paths) for how a plugin reports them.
 
-In a command run by [`vfox exec`](#exec), such as `vfox exec python@3.12.3 -- make`, the SDKs `exec` names resolve to the versions it selected, which are the ones on PATH there. This lasts until a shell started by that command activates `vfox` again.
+In a command run by [`vfox exec`](#exec), such as `vfox exec python@3.12.3 -- make`, the SDKs `exec` names resolve to the versions it selected instead of the configured ones. This lasts until a shell started by that command activates `vfox` again.
 
 ```shell
 include_dir=$(vfox include-path python) &&

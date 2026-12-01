@@ -296,6 +296,21 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		}
 	})
 
+	t.Run("lets the project win over a global spelling in another case", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nninja = \"1.11.1\"\n"), 0644))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes across scopes").output()
+		mustContain(t, "install --all output", out, "ninja@1.12.1")
+		mustNotContain(t, "install --all output", out, "ninja@1.11.1")
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatal("expected the project's version to be installed")
+		}
+	})
+
 	t.Run("treats case-variant tool keys with matching versions as one tool", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")

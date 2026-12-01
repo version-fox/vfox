@@ -20,6 +20,7 @@ package pathmeta
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -138,6 +139,27 @@ func (t *Tools) MarshalTOML() ([]byte, error) {
 	}
 
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
+}
+
+// Entries returns a copy of every entry of a tool, under the spellings the
+// file has, for Restore to put back.
+func (t Tools) Entries(name string) Tools {
+	entries := make(Tools)
+	for _, key := range t.keys(name) {
+		if config := t[key]; config != nil {
+			entries[key] = &ToolConfig{Version: config.Version, Attr: maps.Clone(config.Attr)}
+		}
+	}
+	return entries
+}
+
+// Restore makes the entries of a tool the ones Entries returned.
+func (t *Tools) Restore(name string, entries Tools) {
+	t.Remove(name)
+	if *t == nil {
+		*t = make(Tools)
+	}
+	maps.Copy(*t, entries)
 }
 
 // Set adds or updates a tool configuration (simple version only)

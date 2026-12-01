@@ -366,6 +366,9 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	source.installGetenvTrace(vm.Instance)
 	defer source.finishLoadTrace()
 
+	// Hook files that failed to load and do not keep the plugin from loading;
+	// see HookFunc.MayBeField.
+	failed := map[string]error{}
 	mainPath := filepath.Join(pluginDirPath, "main.lua")
 	// main.lua first
 	if util.FileExists(mainPath) {
@@ -395,7 +398,12 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 				continue
 			}
 			if err := vm.Instance.DoFile(hp); err != nil {
-				return nil, nil, fmt.Errorf("failed to load [%s] hook function: %w", hf.Name, err)
+				err = fmt.Errorf("failed to load [%s] hook function: %w", hf.Name, err)
+				if !hf.MayBeField {
+					return nil, nil, err
+				}
+				logger.Debugf("%v\n", err)
+				failed[hf.Name] = err
 			}
 		}
 	}
@@ -423,6 +431,17 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 		value := PLUGIN.RawGetString(hook.Name)
 		if value != lua.LNil && value.Type() != lua.LTFunction && !hook.MayBeField {
 			return nil, nil, fmt.Errorf("[%s] must be a function, got %s", hook.Name, value.Type())
+		}
+	}
+	// The file may be a module of the plugin's own, which only works when it is
+	// required. If it was meant to be the hook, calling the hook says what is wrong.
+	for name, loadErr := range failed {
+		if PLUGIN.RawGetString(name) == lua.LNil {
+			message := loadErr.Error()
+			PLUGIN.RawSetString(name, vm.Instance.NewFunction(func(L *lua.LState) int {
+				L.RaiseError("%s", message)
+				return 0
+			}))
 		}
 	}
 	pluginInfo := &Metadata{}

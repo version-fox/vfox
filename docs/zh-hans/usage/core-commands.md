@@ -390,7 +390,7 @@ vfox lib-path <sdk-name>[@<version>]
 
 不带 `@<version>` 时，使用当前目录下 `vfox env` 放进 PATH 的版本，即优先级最高且已安装的那个。当前目录没有已安装的版本、指定的版本未安装、插件没有报告该目录，或目录不存在时，命令会失败。插件如何报告这些目录，见 [Paths](../plugins/create/howto.md#paths)。
 
-在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，也就是该环境 PATH 上的版本。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。
+在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，而不是配置的版本。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。
 
 ```shell
 include_dir=$(vfox include-path python) &&
