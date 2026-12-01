@@ -98,9 +98,9 @@ func addCmd(ctx context.Context, cmd *cli.Command) error {
 		sdkName := args.First()
 		source := cmd.String("source")
 		alias := cmd.String("alias")
-		err := manager.Add(sdkName, source, alias)
+		installedName, err := manager.AddWithName(sdkName, source, alias)
 		if err == nil {
-			pterm.Printf("Please use `%s` to install the version you need.\n", pterm.LightBlue(fmt.Sprintf("vfox install %s@<version>", sdkName)))
+			pterm.Printf("Please use `%s` to install the version you need.\n", pterm.LightBlue(fmt.Sprintf("vfox install %s@<version>", installedName)))
 		}
 		return err
 	}

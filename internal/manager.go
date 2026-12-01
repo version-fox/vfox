@@ -721,12 +721,18 @@ func (m *Manager) matchPluginsDirMode(path string) {
 //	vfox add --source /path/to/plugin.zip
 //	vfox add --source /path/to/plugin.zip --alias node [nodejs]
 func (m *Manager) Add(pluginName, url, alias string) error {
+	_, err := m.AddWithName(pluginName, url, alias)
+	return err
+}
+
+// AddWithName installs a plugin and returns the name registered in the plugins directory.
+func (m *Manager) AddWithName(pluginName, url, alias string) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
 
 	// For compatibility with older versions of plugin names <category>/<plugin-name>
 	if normalized := NormalizePluginName(pluginName); normalized != pluginName {
 		if normalized == "" {
-			return fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", pluginName)
+			return "", fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", pluginName)
 		}
 		pluginName = normalized
 		logger.Debugf("Normalized plugin name to: %s\n", pluginName)
@@ -735,12 +741,12 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	pname := pluginName
 	if len(alias) > 0 {
 		if !plugin.IsValidName(alias) {
-			return fmt.Errorf("invalid plugin alias %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", alias)
+			return "", fmt.Errorf("invalid plugin alias %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", alias)
 		}
 		pname = alias
 		logger.Debugf("Using alias: %s\n", alias)
 	} else if pname != "" && !plugin.IsValidName(pname) {
-		return fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", pname)
+		return "", fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", pname)
 	}
 	var installPath string
 	pluginsDir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
@@ -752,10 +758,10 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		installPath = filepath.Join(pluginsDir, pname)
 		if util.FileExists(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
-			return fmt.Errorf("plugin named %s already exists", pname)
+			return "", fmt.Errorf("plugin named %s already exists", pname)
 		}
 		if err := ensureManageableDir(pluginsDir); err != nil {
-			return preparePluginDirError(pluginsDir, err)
+			return "", preparePluginDirError(pluginsDir, err)
 		}
 		dirChecked = true
 	}
@@ -765,7 +771,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
 		pluginManifest, err := m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
 		if err != nil {
-			return err
+			return "", err
 		}
 		pluginPath = pluginManifest.DownloadUrl
 		logger.Debugf("Official plugin download URL: %s\n", util.RedactSourceURL(pluginPath))
@@ -774,7 +780,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	tempPlugin, err := m.installPluginToTemp(pluginPath)
 	if err != nil {
 		logger.Debugf("Failed to install plugin to temp: %v\n", err)
-		return err
+		return "", err
 	}
 	defer func() {
 		_ = os.RemoveAll(tempPlugin.InstalledPath)
@@ -786,18 +792,18 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		installPath = filepath.Join(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
 		if util.FileExists(installPath) {
-			return fmt.Errorf("plugin named %s already exists", pname)
+			return "", fmt.Errorf("plugin named %s already exists", pname)
 		}
 	}
 	if !dirChecked {
 		if err := ensureManageableDir(pluginsDir); err != nil {
-			return preparePluginDirError(pluginsDir, err)
+			return "", preparePluginDirError(pluginsDir, err)
 		}
 	}
 	logger.Debugf("Moving plugin from %s to %s\n", tempPlugin.InstalledPath, installPath)
 	if err = util.MovePath(tempPlugin.InstalledPath, installPath); err != nil {
 		logger.Debugf("Failed to move plugin: %v\n", err)
-		return fmt.Errorf("install plugin error: %w", err)
+		return "", fmt.Errorf("install plugin error: %w", err)
 	}
 	m.matchPluginsDirMode(installPath)
 
@@ -806,11 +812,11 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		logger.Debugf("Add legacy filenames for %s plugin, %+v \n", pname, tempPlugin.LegacyFilenames)
 		lfr, err := m.loadLegacyFileRecord()
 		if err != nil {
-			return err
+			return "", err
 		}
 		lfr.Record[pname] = "true"
 		if err = lfr.Save(); err != nil {
-			return fmt.Errorf("add legacy filenames failed: %w", err)
+			return "", fmt.Errorf("add legacy filenames failed: %w", err)
 		}
 	}
 
@@ -824,7 +830,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 
 	pterm.Printf("Add %s plugin successfully! \n", pterm.LightGreen(pname))
 	logger.Debugf("Plugin %s added successfully\n", pname)
-	return nil
+	return pname, nil
 }
 
 // installPluginToTemp install plugin from path that can be a local or remote file to temp dir.

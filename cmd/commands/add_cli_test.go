@@ -317,3 +317,28 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		}
 	})
 }
+
+func TestAddSourceInstallHintUsesInstalledName(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "source metadata", want: "demo"},
+		{name: "alias without argument", args: []string{"--alias", "sample"}, want: "sample"},
+		{name: "alias overrides argument", args: []string{"--alias", "sample", "demo"}, want: "sample"},
+		{name: "qualified argument", args: []string{"version-fox/demo"}, want: "demo"},
+		{name: "plain argument", args: []string{"demo"}, want: "demo"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			source := writeDemoPluginZip(t, f.work)
+			args := append([]string{"add", "--source", source}, tt.args...)
+			res := f.runProcess(t, args...).mustSucceed(t, "add a local plugin")
+			mustContain(t, "installation hint", res.output(), "vfox install "+tt.want+"@<version>")
+			if !exists(filepath.Join(f.shared, "plugin", tt.want, "main.lua")) {
+				t.Fatalf("expected plugin to be installed under %q", tt.want)
+			}
+		})
+	}
+}
