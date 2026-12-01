@@ -159,7 +159,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		f.writePlugin(t, "beta", rewritingPlugin)
 		manager := f.manager(t)
 
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}
@@ -176,7 +176,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		f.run(t, "install", "beta@2.0.0").mustSucceed(t, "install beta@2.0.0")
 		manager := f.manager(t)
 
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}
@@ -192,7 +192,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		manager := f.manager(t)
 
 		t.Setenv("BETA_LTS", "3.0.0")
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}

@@ -20,6 +20,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -239,4 +240,116 @@ func TestPathCommandsRejectMalformedAndUnknownArguments(t *testing.T) {
 	f.writeUserConfig(t, "proxy: [\n")
 	r = f.run(t, "include-path", "alpha@1.0.0").mustFail(t, "include-path with a broken config.yaml")
 	mustContain(t, "stderr", r.stderr, "load config failed")
+}
+
+// betaPathsPlugin is a second SDK that reports an include directory.
+const betaPathsPlugin = `PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:Paths(ctx) return {paths={include=ctx.path .. "/include"}} end
+`
+
+// The commands vfox exec runs get the versions it selected, so the path commands
+// without a version name those, not the ones the version files ask for.
+func TestPathCommandsFollowVfoxExec(t *testing.T) {
+	// VFOX_HOME apart from the user's home: the vfox that the command runs needs
+	// it as well.
+	f := newCLIFixture(t, true)
+	f.writePlugin(t, "beta", betaPathsPlugin)
+	include := map[string]string{}
+	for _, spec := range []string{"alpha@1.0.0", "alpha@2.0.0", "beta@1.0.0", "beta@2.0.0"} {
+		name, version, _ := strings.Cut(spec, "@")
+		include[spec] = filepath.Join(f.installOnDisk(t, name, version), "include")
+		must(t, os.MkdirAll(include[spec], 0755))
+	}
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nbeta = \"1.0.0\"\n"), 0644))
+	vfox := f.vfoxCommand(t)
+
+	for _, tt := range []struct {
+		why  string
+		args []string
+		want string
+	}{
+		{"the version exec selected", []string{"exec", "alpha@2.0.0", "--", vfox, "include-path", "alpha"}, "alpha@2.0.0"},
+		{"however the SDK is spelled", []string{"exec", "Alpha@2.0.0", "--", vfox, "include-path", "ALPHA"}, "alpha@2.0.0"},
+		{"a version named inside exec", []string{"exec", "alpha@2.0.0", "--", vfox, "include-path", "alpha@1.0.0"}, "alpha@1.0.0"},
+		{"the first of two versions of an SDK", []string{"exec", "alpha@2.0.0", "alpha@1.0.0", "--", vfox, "include-path", "alpha"}, "alpha@2.0.0"},
+		{"the configured version of an SDK exec did not name", []string{"exec", "alpha@2.0.0", "--", vfox, "include-path", "beta"}, "beta@1.0.0"},
+		{"an outer exec's selection", []string{"exec", "beta@2.0.0", "--", vfox, "exec", "alpha@2.0.0", "--", vfox, "include-path", "beta"}, "beta@2.0.0"},
+		{"the inner exec's selection", []string{"exec", "alpha@1.0.0", "--", vfox, "exec", "alpha@2.0.0", "--", vfox, "include-path", "alpha"}, "alpha@2.0.0"},
+	} {
+		r := f.run(t, tt.args...).mustSucceed(t, tt.why)
+		if want := include[tt.want] + "\n"; r.stdout != want {
+			t.Errorf("%s: stdout = %q, want %q", tt.why, r.stdout, want)
+		}
+	}
+}
+
+// vfoxCommand writes a command that runs this test binary as vfox, for a process
+// that vfox itself starts, whose environment lacks what the fixture sets.
+func (f *cliFixture) vfoxCommand(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	must(t, err)
+	script, name := "#!/bin/sh\nVFOX_TEST_CLI=1 exec '"+exe+"' '-test.run=^TestCLIProcess$' -- \"$@\"\n", "vfox-under-test"
+	if runtime.GOOS == "windows" {
+		script, name = "@echo off\r\nset VFOX_TEST_CLI=1\r\n\""+exe+"\" \"-test.run=^TestCLIProcess$\" -- %*\r\n", name+".cmd"
+	}
+	path := filepath.Join(f.system, name)
+	must(t, os.WriteFile(path, []byte(script), 0755))
+	return path
+}
+
+// SDK names are not case-sensitive, so a version file may spell one as it likes,
+// for every command that reads or writes it.
+func TestToolNamesInVersionFilesAreNotCaseSensitive(t *testing.T) {
+	f := newCLIFixture(t, false)
+	global := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	project := f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	f.installOnDisk(t, "alpha", "3.0.0", "alphatool")
+	must(t, os.MkdirAll(filepath.Join(global, "include"), 0755))
+	must(t, os.MkdirAll(filepath.Join(project, "include"), 0755))
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+	toml := filepath.Join(f.work, ".vfox.toml")
+	must(t, os.WriteFile(toml, []byte("[tools]\nAlpha = \"2.0.0\"\n"), 0644))
+	read := func() string {
+		data, err := os.ReadFile(toml)
+		must(t, err)
+		return string(data)
+	}
+
+	mustContain(t, "current alpha", f.run(t, "current", "alpha").mustSucceed(t, "current alpha").stdout, "2.0.0")
+	if out := f.run(t, "include-path", "alpha").mustSucceed(t, "include-path alpha").stdout; out != filepath.Join(project, "include")+"\n" {
+		t.Errorf("include-path alpha = %q, want the project's version", out)
+	}
+	// The project's version is the only one of the SDK that env puts on PATH.
+	env := f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout
+	mustContain(t, "env --json", env, "v-2.0.0")
+	mustNotContain(t, "env --json", env, "v-1.0.0")
+	r := f.run(t, "exec", "alpha", "--", f.vfoxCommand(t), "include-path", "alpha").mustSucceed(t, "exec alpha")
+	if r.stdout != filepath.Join(project, "include")+"\n" {
+		t.Errorf("exec alpha ran with %q, want the project's version", r.stdout)
+	}
+
+	f.run(t, "use", "-p", "alpha@3.0.0").mustSucceed(t, "use -p alpha@3.0.0")
+	if got := read(); got != "[tools]\nAlpha = \"3.0.0\"\n" {
+		t.Errorf(".vfox.toml after use -p = %q, want its one entry changed", got)
+	}
+	f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha")
+	mustNotContain(t, ".vfox.toml after unuse -p", read(), "3.0.0")
+
+	// Of two spellings in one file, the same one counts every time.
+	must(t, os.WriteFile(toml, []byte("[tools]\nAlpha = \"3.0.0\"\nalpha = \"2.0.0\"\n"), 0644))
+	for range 10 {
+		env := f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout
+		mustContain(t, "env --json", env, "v-2.0.0")
+		mustNotContain(t, "env --json", env, "v-1.0.0", "v-3.0.0")
+	}
+	script := f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash").stdout
+	mustContain(t, "env -s bash", script, "export PATH")
+	link, err := os.Readlink(filepath.Join(f.work, ".vfox", "sdks", "alpha"))
+	if runtime.GOOS != "windows" && (err != nil || !strings.Contains(link, "v-2.0.0")) {
+		t.Errorf("project link = %q, %v, want 2.0.0", link, err)
+	}
 }

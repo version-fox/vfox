@@ -22,6 +22,9 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
 )
 
 func TestPathsIsAnOptionalHook(t *testing.T) {
@@ -32,6 +35,46 @@ func TestPathsIsAnOptionalHook(t *testing.T) {
 	// A plugin that does not implement it is still a valid plugin.
 	if p := newTestPlugin(t, ""); p.HasFunction("Paths") {
 		t.Error("the minimal plugin must not report hooks it does not have")
+	}
+}
+
+// A plugin may keep data of its own under this name, as it could before vfox had
+// the hook. It still loads, the data stays its own, and it has no such hook.
+func TestPathsFieldThatIsNotAFunctionIsNotTheHook(t *testing.T) {
+	p := newTestPlugin(t, `
+PLUGIN.Paths = {"bin", "sbin"}
+function PLUGIN:EnvKeys(ctx)
+  local items = {}
+  for _, dir in ipairs(PLUGIN.Paths) do items[#items + 1] = {key = "PATH", value = ctx.path .. "/" .. dir} end
+  return items
+end`)
+	if p.HasFunction("Paths") {
+		t.Error("a table must not count as the Paths hook")
+	}
+	items, err := p.EnvKeys(&EnvKeysHookCtx{Path: "/sdk"})
+	if err != nil || len(items) != 2 || items[1].Value != "/sdk/sbin" {
+		t.Errorf("EnvKeys = %v, %v, want the two directories of the plugin's data", items, err)
+	}
+
+	// The same for a plugin laid out in files, with a module of its own in
+	// hooks/paths.lua.
+	dir := t.TempDir()
+	writePluginFile(t, dir, "metadata.lua", `PLUGIN = {name = "example", version = "0.0.1", Paths = "bin"}`)
+	writePluginFile(t, dir, "hooks/available.lua", `function PLUGIN:Available(ctx) return {} end`)
+	writePluginFile(t, dir, "hooks/pre_install.lua", `function PLUGIN:PreInstall(ctx) return {version = ctx.version} end`)
+	writePluginFile(t, dir, "hooks/env_keys.lua", `local paths = require("paths")
+function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = paths.join(ctx.path, PLUGIN.Paths)}} end`)
+	writePluginFile(t, dir, "hooks/paths.lua", `local M = {}
+function M.join(a, b) return a .. "/" .. b end
+return M`)
+	files, err := CreatePlugin(dir, &env.RuntimeEnvContext{UserConfig: config.DefaultConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(files.Close)
+	items, err = files.EnvKeys(&EnvKeysHookCtx{Path: "/sdk"})
+	if files.HasFunction("Paths") || err != nil || len(items) != 1 || items[0].Value != "/sdk/bin" {
+		t.Errorf("HasFunction(Paths) = %t, EnvKeys = %v, %v", files.HasFunction("Paths"), items, err)
 	}
 }
 

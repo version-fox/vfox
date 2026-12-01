@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"strings"
+
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -71,6 +73,16 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 		}
 		return ""
 	}
+}
+
+// pathCommandVersion is the version include-path and lib-path use when none is
+// named: the one `vfox exec` selected for this process, whose commands are the
+// ones on PATH then, or else installedVersionInEffect.
+func pathCommandVersion(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
+	if version, ok := env.ExecVersions()[strings.ToLower(s.Metadata().Name)]; ok {
+		return sdk.Version(version), nil
+	}
+	return installedVersionInEffect(manager, s)
 }
 
 // installedVersionInEffect is the version of an SDK that a shell in this

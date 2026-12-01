@@ -421,7 +421,7 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	}
 	for _, hook := range HookFuncMap {
 		value := PLUGIN.RawGetString(hook.Name)
-		if value != lua.LNil && value.Type() != lua.LTFunction {
+		if value != lua.LNil && value.Type() != lua.LTFunction && !hook.MayBeField {
 			return nil, nil, fmt.Errorf("[%s] must be a function, got %s", hook.Name, value.Type())
 		}
 	}

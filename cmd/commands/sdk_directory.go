@@ -28,7 +28,7 @@ import (
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
-const sdkDirectoryDescription = "Without @<version>, the version that `vfox env` puts on PATH here is used. The directory is the one the plugin reports."
+const sdkDirectoryDescription = "Without @<version>, the version that `vfox env` puts on PATH here is used, and in a command run by `vfox exec` the one exec selected. The directory is the one the plugin reports."
 
 // IncludePath prints the include directory of an SDK version, for build tools.
 var IncludePath = &cli.Command{
@@ -81,7 +81,7 @@ func sdkDirectoryCmd(name string) cli.ActionFunc {
 		if pinned {
 			version = manager.ResolveVersionName(sdkName, s, version)
 		} else {
-			version, err = installedVersionInEffect(manager, s)
+			version, err = pathCommandVersion(manager, s)
 			if err != nil {
 				return fmt.Errorf("cannot tell which version applies here: %w", err)
 			}

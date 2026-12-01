@@ -394,7 +394,7 @@ CFLAGS += -I"$(PYTHON_INCLUDE)"
 LDFLAGS += -L"$(PYTHON_LIB)"
 ```
 
-Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for. It cleans that path, unless the cleaned path would name another directory, as it can when `..` follows a link. Return `nil` when there is nothing to report.
+Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for. It cleans that path, unless the cleaned path would name another directory, as it can when `..` follows a link. Return `nil` when there is nothing to report. A `PLUGIN.Paths` that is not a function is not taken for this hook, so a plugin that keeps data of its own under that name works as before.
 
 ::: tip
 Only `vfox include-path` and `vfox lib-path` call this hook; `vfox use`, `vfox env` and the other commands never do. It must still only read files and must not use the network.

@@ -18,7 +18,13 @@
 
 package env
 
-import "github.com/version-fox/vfox/internal/pathmeta"
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/version-fox/vfox/internal/pathmeta"
+)
 
 // chainItem represents a single config in the chain with its scope
 type chainItem struct {
@@ -72,8 +78,9 @@ func (c *VfoxTomlChain) Merge() *pathmeta.VfoxToml {
 			if toolConfig == nil {
 				continue
 			}
-			// Copy the tool config to result
-			result.Tools.SetWithAttr(name, toolConfig.Version, toolConfig.Attr)
+			// Copy the tool config to result, under the spelling of this file:
+			// `install --all` reports spellings that ask for different versions.
+			result.Tools[name] = &pathmeta.ToolConfig{Version: toolConfig.Version, Attr: maps.Clone(toolConfig.Attr)}
 		}
 	}
 
@@ -83,6 +90,20 @@ func (c *VfoxTomlChain) Merge() *pathmeta.VfoxToml {
 // GetAllTools returns all tools after merging
 func (c *VfoxTomlChain) GetAllTools() pathmeta.ToolVersions {
 	return c.Merge().GetAllTools()
+}
+
+// ToolNames returns one name for each tool the chain configures, sorted. Names
+// that differ only in case are the same tool; its name is the lower-case one if
+// a file uses that, else the first in sorted order.
+func (c *VfoxTomlChain) ToolNames() []string {
+	byTool := make(map[string]string)
+	for _, name := range c.Merge().Tools.SortedKeys() {
+		lower := strings.ToLower(name)
+		if _, seen := byTool[lower]; !seen || name == lower {
+			byTool[lower] = name
+		}
+	}
+	return slices.Sorted(maps.Values(byTool))
 }
 
 // GetToolConfig retrieves a tool config (searches by priority)

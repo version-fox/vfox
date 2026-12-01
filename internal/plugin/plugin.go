@@ -33,6 +33,10 @@ type (
 		Name     string
 		Required bool
 		Filename string
+		// MayBeField marks a name that plugins could use for a field of their
+		// own before vfox had the hook. A value that is not a function is left to
+		// the plugin, which then has no such hook, instead of failing to load.
+		MayBeField bool
 	}
 	// Metadata represents the metadata of a plugin.
 	Metadata struct {
@@ -84,7 +88,7 @@ var (
 		"PreUninstall":    {Name: "PreUninstall", Required: false, Filename: "pre_uninstall"},
 		"Fingerprint":     {Name: "Fingerprint", Required: false, Filename: "fingerprint"},
 		"Detect":          {Name: "Detect", Required: false, Filename: "detect"},
-		"Paths":           {Name: "Paths", Required: false, Filename: "paths"},
+		"Paths":           {Name: "Paths", Required: false, Filename: "paths", MayBeField: true},
 	}
 )
 

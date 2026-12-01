@@ -80,7 +80,8 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 
 	// 2. Process each SDK: check if link is needed, create symlinks if necessary
 	// Collect envs by scope to ensure proper PATH priority: Project > Session > Global > System
-	allTools := chain.GetAllTools()
+	// Each tool once: two goroutines on one SDK would race on its plugin and links.
+	toolNames := chain.ToolNames()
 	envsByScope := map[env.UseScope]*env.Envs{
 		env.Project: env.NewEnvs(),
 		env.Session: env.NewEnvs(),
@@ -91,7 +92,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	// Process SDKs concurrently using errgroup
 	g, _ := errgroup.WithContext(ctx)
 
-	for sdkName := range allTools {
+	for _, sdkName := range toolNames {
 		sdkName := sdkName // Capture loop variable
 
 		g.Go(func() error {

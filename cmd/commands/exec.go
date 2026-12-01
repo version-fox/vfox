@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -355,8 +356,9 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	defer restore()
 
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
+	selected := make(map[string]string, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
-		specEnvs, err := resolveExecSDKEnv(manager, sdkSpec)
+		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
 			if hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
 				return nil, fmt.Errorf("%w\nnote: arguments before the first '--' are read as SDK names, so %q was treated as an SDK", err, sdkSpec.Name)
@@ -364,6 +366,10 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 			return nil, err
 		}
 		sdkEnvs = append(sdkEnvs, specEnvs)
+		// The first spec of an SDK is the one whose paths come first.
+		if name := strings.ToLower(sdkSpec.Name); selected[name] == "" {
+			selected[name] = string(version)
+		}
 	}
 
 	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
@@ -376,6 +382,10 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		}
 	}
 	envMap["PATH"] = buildExecPath(mergedEnvs.Paths)
+	// An outer exec's selection stays for the SDKs this one does not name.
+	versions := env.ExecVersions()
+	maps.Copy(versions, selected)
+	envMap[env.ExecVersionsFlag] = env.EncodeExecVersions(versions)
 	return envMap, nil
 }
 
@@ -418,38 +428,40 @@ func buildExecPath(paths *env.Paths) string {
 	return strings.Join(paths.Slice(), string(os.PathListSeparator))
 }
 
-func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, error) {
+// resolveExecSDKEnv returns the environment of the version a spec selects, and
+// that version.
+func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, sdk.Version, error) {
 	restore := redirectStdoutToStderr()
 	defer restore()
 
 	sdkSource, err := manager.LookupSdk(sdkSpec.Name)
 	if err != nil {
-		return nil, fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
+		return nil, "", fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
 	}
 
 	resolvedVersion, err := resolveExecSDKVersion(manager, sdkSpec)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 		}
 		resolvedVersion = installedVersion
 	}
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
 	envKeys, err := sdkSource.EnvKeys(runtimePackage)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
-	return envKeys, nil
+	return envKeys, resolvedVersion, nil
 }
 
 func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
@@ -516,14 +528,16 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 
 	// First, clean vfox paths from PATH
 	cleanedEnvVars := make([]string, 0, len(envVars))
-	for _, env := range envVars {
+	for _, entry := range envVars {
 		// Skip environment variables containing vfox sdk paths (checked via PathMeta.IsVfoxRelatedPath)
-		if strings.HasPrefix(env, "PATH=") {
+		if strings.HasPrefix(entry, "PATH=") {
 			// Keep system PATH, vfox will add correct PATH via envMap
-			cleanedEnvVars = append(cleanedEnvVars, env)
-		} else if !strings.HasPrefix(env, "VFOX_") {
-			// Keep non-vfox related environment variables
-			cleanedEnvVars = append(cleanedEnvVars, env)
+			cleanedEnvVars = append(cleanedEnvVars, entry)
+		} else if !strings.HasPrefix(entry, "VFOX_") || strings.HasPrefix(entry, env.HomeFromEnv+"=") {
+			// Keep non-vfox related environment variables, and VFOX_HOME:
+			// without it a vfox that the command runs looks elsewhere for its
+			// plugins and SDKs.
+			cleanedEnvVars = append(cleanedEnvVars, entry)
 		}
 	}
 
