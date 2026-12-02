@@ -93,10 +93,8 @@ jobs:
       - name: Install Nushell
         run: |
           archive="nu-${NU_VERSION}-x86_64-unknown-linux-gnu"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/nu.tar.gz" \
-            "https://github.com/nushell/nushell/releases/download/${NU_VERSION}/${archive}.tar.gz"
-          echo "${NU_SHA256}  ${RUNNER_TEMP}/nu.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/nushell/nushell/releases/download/${NU_VERSION}/${archive}.tar.gz" \
+            "${RUNNER_TEMP}/nu.tar.gz" "${NU_SHA256}"
           mkdir "${RUNNER_TEMP}/nu"
           tar --extract --gzip --file "${RUNNER_TEMP}/nu.tar.gz" --directory "${RUNNER_TEMP}/nu"
           echo "${RUNNER_TEMP}/nu/${archive}" >> "${GITHUB_PATH}"
@@ -157,34 +155,24 @@ jobs:
         run: |
           mkdir "${RUNNER_TEMP}/bin"
           archive="golangci-lint-${GOLANGCI_LINT_VERSION}-linux-amd64"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/golangci-lint.tar.gz" \
-            "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${archive}.tar.gz"
-          echo "${GOLANGCI_LINT_SHA256}  ${RUNNER_TEMP}/golangci-lint.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/golangci/golangci-lint/releases/download/v${GOLANGCI_LINT_VERSION}/${archive}.tar.gz" \
+            "${RUNNER_TEMP}/golangci-lint.tar.gz" "${GOLANGCI_LINT_SHA256}"
           tar --extract --gzip --file "${RUNNER_TEMP}/golangci-lint.tar.gz" --directory "${RUNNER_TEMP}/bin" \
             --strip-components 1 "${archive}/golangci-lint"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/actionlint.tar.gz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/actionlint.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            "${RUNNER_TEMP}/actionlint.tar.gz" "${ACTIONLINT_SHA256}"
           tar --extract --gzip --file "${RUNNER_TEMP}/actionlint.tar.gz" --directory "${RUNNER_TEMP}/bin" actionlint
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/shellcheck.tar.gz" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
-          echo "${SHELLCHECK_SHA256}  ${RUNNER_TEMP}/shellcheck.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz" \
+            "${RUNNER_TEMP}/shellcheck.tar.gz" "${SHELLCHECK_SHA256}"
           tar --extract --gzip --file "${RUNNER_TEMP}/shellcheck.tar.gz" --directory "${RUNNER_TEMP}/bin" \
             --strip-components 1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/lua-language-server.tar.gz" \
-            "https://github.com/LuaLS/lua-language-server/releases/download/${LUA_LS_VERSION}/lua-language-server-${LUA_LS_VERSION}-linux-x64.tar.gz"
-          echo "${LUA_LS_SHA256}  ${RUNNER_TEMP}/lua-language-server.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/LuaLS/lua-language-server/releases/download/${LUA_LS_VERSION}/lua-language-server-${LUA_LS_VERSION}-linux-x64.tar.gz" \
+            "${RUNNER_TEMP}/lua-language-server.tar.gz" "${LUA_LS_SHA256}"
           mkdir "${RUNNER_TEMP}/lua-language-server"
           tar --extract --gzip --file "${RUNNER_TEMP}/lua-language-server.tar.gz" \
             --directory "${RUNNER_TEMP}/lua-language-server"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" \
-            "https://github.com/PowerShell/PSScriptAnalyzer/releases/download/${PSSCRIPTANALYZER_VERSION}/PSScriptAnalyzer.${PSSCRIPTANALYZER_VERSION}.nupkg"
-          echo "${PSSCRIPTANALYZER_SHA256}  ${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/PowerShell/PSScriptAnalyzer/releases/download/${PSSCRIPTANALYZER_VERSION}/PSScriptAnalyzer.${PSSCRIPTANALYZER_VERSION}.nupkg" \
+            "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" "${PSSCRIPTANALYZER_SHA256}"
           unzip -q "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" -d "${RUNNER_TEMP}/PSScriptAnalyzer"
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
           echo "${RUNNER_TEMP}/lua-language-server/bin" >> "${GITHUB_PATH}"
@@ -261,33 +249,23 @@ jobs:
       - name: Install StyLua, shfmt, fish_indent, shuck and editorconfig-checker
         run: |
           mkdir "${RUNNER_TEMP}/bin"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/stylua.zip" \
-            "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip"
-          echo "${STYLUA_SHA256}  ${RUNNER_TEMP}/stylua.zip" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip" \
+            "${RUNNER_TEMP}/stylua.zip" "${STYLUA_SHA256}"
           unzip -q "${RUNNER_TEMP}/stylua.zip" -d "${RUNNER_TEMP}/bin"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/bin/shfmt" \
-            "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64"
-          echo "${SHFMT_SHA256}  ${RUNNER_TEMP}/bin/shfmt" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_amd64" \
+            "${RUNNER_TEMP}/bin/shfmt" "${SHFMT_SHA256}"
           chmod +x "${RUNNER_TEMP}/bin/stylua" "${RUNNER_TEMP}/bin/shfmt"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/fish.tar.xz" \
-            "https://github.com/fish-shell/fish-shell/releases/download/${FISH_VERSION}/fish-${FISH_VERSION}-linux-x86_64.tar.xz"
-          echo "${FISH_SHA256}  ${RUNNER_TEMP}/fish.tar.xz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/fish-shell/fish-shell/releases/download/${FISH_VERSION}/fish-${FISH_VERSION}-linux-x86_64.tar.xz" \
+            "${RUNNER_TEMP}/fish.tar.xz" "${FISH_SHA256}"
           tar --extract --xz --file "${RUNNER_TEMP}/fish.tar.xz" --directory "${RUNNER_TEMP}/bin" fish
           # The release only ships fish, which runs as fish_indent when it is called by that name.
           ln -s fish "${RUNNER_TEMP}/bin/fish_indent"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/shuck.tar.xz" \
-            "https://github.com/ewhauser/shuck/releases/download/v${SHUCK_VERSION}/shuck-cli-x86_64-unknown-linux-gnu.tar.xz"
-          echo "${SHUCK_SHA256}  ${RUNNER_TEMP}/shuck.tar.xz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/ewhauser/shuck/releases/download/v${SHUCK_VERSION}/shuck-cli-x86_64-unknown-linux-gnu.tar.xz" \
+            "${RUNNER_TEMP}/shuck.tar.xz" "${SHUCK_SHA256}"
           tar --extract --xz --file "${RUNNER_TEMP}/shuck.tar.xz" --directory "${RUNNER_TEMP}/bin" \
             --strip-components 1 shuck-cli-x86_64-unknown-linux-gnu/shuck
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 5 \
-            --output "${RUNNER_TEMP}/editorconfig-checker.tar.gz" \
-            "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EDITORCONFIG_CHECKER_VERSION}/editorconfig-checker-linux-amd64.tar.gz"
-          echo "${EDITORCONFIG_CHECKER_SHA256}  ${RUNNER_TEMP}/editorconfig-checker.tar.gz" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/editorconfig-checker/editorconfig-checker/releases/download/v${EDITORCONFIG_CHECKER_VERSION}/editorconfig-checker-linux-amd64.tar.gz" \
+            "${RUNNER_TEMP}/editorconfig-checker.tar.gz" "${EDITORCONFIG_CHECKER_SHA256}"
           tar --extract --gzip --file "${RUNNER_TEMP}/editorconfig-checker.tar.gz" --directory "${RUNNER_TEMP}/bin" \
             editorconfig-checker
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
