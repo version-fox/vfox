@@ -1,0 +1,154 @@
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package sdk
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/plugin"
+)
+
+// aliasOf returns the SDK that vfox add --alias name makes of the plugin of s:
+// the same PLUGIN.name, its own install directory, the same link directories.
+func aliasOf(t *testing.T, s *impl, name string) *impl {
+	t.Helper()
+	return &impl{
+		Name:        name,
+		InstallPath: filepath.Join(filepath.Dir(s.InstallPath), name),
+		envContext:  s.envContext,
+		plugin: &plugin.Wrapper{
+			Metadata: &plugin.Metadata{Name: s.plugin.Name, Version: s.plugin.Version},
+			Plugin:   (&testPlugin{}).withCommand(t, "tool"),
+		},
+	}
+}
+
+// linkPointsAt fails the test unless the link name in dir points at version.
+func linkPointsAt(t *testing.T, dir, name string, version Version) {
+	t.Helper()
+	target, err := env.ReadDirSymlink(filepath.Join(dir, name))
+	if err != nil {
+		t.Errorf("link %s: %v", name, err)
+		return
+	}
+	if !strings.Contains(filepath.Base(target), string(version)) {
+		t.Errorf("link %s points at %s, want version %s", name, target, version)
+	}
+}
+
+// A plugin added a second time under an alias links its versions under the
+// alias, so the two never write the same link, whatever order they are linked
+// in (#873).
+func TestAnAliasHasLinksOfItsOwn(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	dev := aliasOf(t, s, "test-sdk-dev")
+	mustInstall(t, dev, "2.0.0")
+
+	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
+		dir := s.envContext.GetLinkDirPathByScope(scope)
+		for _, order := range [][]*impl{{s, dev}, {dev, s}} {
+			for _, sdk := range order {
+				version := Version("1.0.0")
+				if sdk == dev {
+					version = "2.0.0"
+				}
+				if err := sdk.CreateSymlinksForScope(version, scope); err != nil {
+					t.Fatalf("CreateSymlinksForScope(%s@%s, %s): %v", sdk.Name, version, scope, err)
+				}
+			}
+			linkPointsAt(t, dir, "test-sdk", "1.0.0")
+			linkPointsAt(t, dir, "test-sdk-dev", "2.0.0")
+		}
+
+		envs, err := s.EnvKeysForScope("1.0.0", scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(dir, "test-sdk", "bin"); !slices.Contains(envs.Paths.Slice(), want) {
+			t.Errorf("%s PATH of test-sdk = %v, want %s", scope, envs.Paths.Slice(), want)
+		}
+		devEnvs, err := dev.EnvKeysForScope("2.0.0", scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(dir, "test-sdk-dev", "bin"); !slices.Contains(devEnvs.Paths.Slice(), want) {
+			t.Errorf("%s PATH of test-sdk-dev = %v, want %s", scope, devEnvs.Paths.Slice(), want)
+		}
+	}
+}
+
+// use -g of the alias, then unuse -g of it, leaves the link of the plugin's
+// own SDK alone.
+func TestUnuseOfAnAliasKeepsTheOtherLink(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	dev := aliasOf(t, s, "test-sdk-dev")
+	mustInstall(t, dev, "2.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+	mustMakeGlobal(t, dev, "2.0.0")
+	dir := s.envContext.PathMeta.Working.GlobalSdkDir
+	linkPointsAt(t, dir, "test-sdk", "1.0.0")
+	linkPointsAt(t, dir, "test-sdk-dev", "2.0.0")
+
+	if err := dev.Unuse(env.Global); err != nil {
+		t.Fatalf("Unuse(global) of the alias: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "test-sdk-dev")); !os.IsNotExist(err) {
+		t.Errorf("the alias link is still there after unuse (err %v)", err)
+	}
+	linkPointsAt(t, dir, "test-sdk", "1.0.0")
+	if got := s.globalVersion(); got != "1.0.0" {
+		t.Errorf("global version of test-sdk = %q, want 1.0.0", got)
+	}
+}
+
+// The plugin still finds itself under PLUGIN.name in ctx.sdkInfo, and its
+// ctx.path is the alias link.
+func TestAnAliasKeepsThePluginNameInTheHooks(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	dev := aliasOf(t, s, "test-sdk-dev")
+	mustInstall(t, dev, "2.0.0")
+	var gotPath, gotMain string
+	dev.plugin.Plugin.(*testPlugin).envKeys = func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		gotPath = ctx.Path
+		if info, ok := ctx.SdkInfo["test-sdk"]; ok {
+			gotMain = info.Path
+		}
+		return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")}}, nil
+	}
+
+	if _, err := dev.EnvKeysForScope("2.0.0", env.Global); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "test-sdk-dev")
+	if gotPath != want {
+		t.Errorf("ctx.path = %s, want %s", gotPath, want)
+	}
+	if gotMain != want {
+		t.Errorf("ctx.sdkInfo[PLUGIN.name].path = %q, want %s", gotMain, want)
+	}
+}

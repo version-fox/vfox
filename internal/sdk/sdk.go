@@ -1895,7 +1895,7 @@ func (b *impl) restoreLinks(links map[string]string, scope env.UseScope) error {
 		if had == has && was == is {
 			continue
 		}
-		mine := name == b.sdkName() || had && isInside(b.InstallPath, was) || has && isInside(b.InstallPath, is)
+		mine := name == b.linkName() || had && isInside(b.InstallPath, was) || has && isInside(b.InstallPath, is)
 		if !mine {
 			continue
 		}
@@ -2130,8 +2130,10 @@ func (b *impl) createSymlinksForScope(runtimePackage *RuntimePackage, scope env.
 
 	// Determine target SDK directory based on scope
 	sdkDir := b.envContext.GetLinkDirPathByScope(scope)
-	// Create symlinks for main runtime
-	if err := b.createDirSymlinks(runtimePackage.Runtime, sdkDir); err != nil {
+	// Create the main runtime's link, named after the SDK (see linkName)
+	main := *runtimePackage.Runtime
+	main.Name = b.linkName()
+	if err := b.createDirSymlinks(&main, sdkDir); err != nil {
 		return err
 	}
 	// Create symlinks for all additions
@@ -2165,7 +2167,7 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	// 2. Get the symlink directory for this scope
 	linkDir := b.envContext.GetLinkDirPathByScope(scope)
 	// 3. Return env keys with paths pointing to symlinks
-	symlinkPackage := runtimePackage.ReplacePath(linkDir)
+	symlinkPackage := b.linkedPackage(runtimePackage, linkDir)
 	return b.EnvKeys(symlinkPackage)
 }
 
@@ -2200,6 +2202,26 @@ func (b *impl) removeLinksInto(dir string, scope env.UseScope) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// linkName is the name of the main runtime's link in each scope: the name the
+// SDK was added under, which is also its name in .vfox.toml. A plugin added a
+// second time under an alias gets links of its own instead of sharing the ones
+// named after PLUGIN.name (#873). Runtime.Name, and so the ctx.sdkInfo keys the
+// hooks see, stays PLUGIN.name. Additions keep their own names.
+func (b *impl) linkName() string {
+	if b.Name == "" {
+		return b.sdkName()
+	}
+	return b.Name
+}
+
+// linkedPackage is runtimePackage as seen through the links in linkDir, the
+// main runtime's link being named after the SDK (see linkName).
+func (b *impl) linkedPackage(runtimePackage *RuntimePackage, linkDir string) *RuntimePackage {
+	linked := runtimePackage.ReplacePath(linkDir)
+	linked.Path = filepath.Join(linkDir, b.linkName())
+	return linked
 }
 
 // createDirSymlinks creates symlinks for runtime in the given paths
@@ -2503,7 +2525,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 			}
 			sdkDir := b.envContext.GetLinkDirPathByScope(scope)
 			if pkg, err := b.GetRuntimePackage(Version(toolCfg.Version)); err == nil {
-				entry.symlinkPkg = pkg.ReplacePath(sdkDir)
+				entry.symlinkPkg = b.linkedPackage(pkg, sdkDir)
 			} else {
 				entry.symlinkErr = err
 			}

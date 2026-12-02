@@ -27,7 +27,7 @@ vfox add [options] <plugin-name> [<plugin-name2>...]
 
 **Options**
 
-- `-a, --alias`: Set the plugin alias.
+- `-a, --alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name.
 - `-s, --source`: Install the plugin from the specified path (can be a remote file or a local file).
 
 
