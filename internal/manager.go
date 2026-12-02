@@ -246,7 +246,7 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) Remove(pluginName string) error {
+func (m *Manager) Remove(pluginName string) (err error) {
 	logger.Debugf("Removing plugin: %s\n", pluginName)
 
 	// TODO: check write permission
@@ -255,6 +255,15 @@ func (m *Manager) Remove(pluginName string) error {
 		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
 		return err
 	}
+
+	// Claim the installation root (shared lock + migrated-root check, as
+	// Uninstall does) before clearing config or deleting the plugin or SDK
+	// directory, so a removal cannot race with or write under a migrating root.
+	rootLock, err := sdk.ClaimSdkRootLock(m.RuntimeEnvContext.PathMeta.Shared.Installs)
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
+	}
+	defer func() { err = errors.Join(err, rootLock.Close()) }()
 
 	preparedUnuse, err := source.PrepareUnuse(env.Global)
 	if err != nil {

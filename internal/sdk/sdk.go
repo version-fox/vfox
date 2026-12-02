@@ -378,14 +378,6 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // under the version PreInstall resolves the request to; with one, under name, and the
 // version it resolves to is recorded in the receipt.
 func (b *impl) install(version, name Version, opts InstallOptions) (installed Version, installErr error) {
-	// The installation writes only under the installation root it resolved, so
-	// a root that a migration has moved away from is refused before anything
-	// is created, naming the root the SDKs are in now. The claim in the loop
-	// below checks it again, before the directory of the SDK is created, so a
-	// migration that finishes while this one runs is caught too.
-	if err := b.checkInstallRoot(); err != nil {
-		return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
-	}
 	reinstall := opts.Reinstall
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
@@ -425,6 +417,17 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists\n", label)
 		return version, nil
+	}
+
+	// The installation writes only under the installation root it resolved, so
+	// a root that a migration is moving or has moved away from is refused
+	// before anything is created, naming the root the SDKs are in now. Checked
+	// after the already-installed shortcut so installing an already-installed
+	// version on a root the user cannot write succeeds as on main. The claim
+	// in the loop below checks it again before the directory of the SDK is
+	// created, so a migration that finishes while this one runs is caught too.
+	if err := b.checkInstallRoot(); err != nil {
+		return "", fmt.Errorf("cannot install %s: %w", label, err)
 	}
 
 	// An installation of this very version that is running is reported at once, as

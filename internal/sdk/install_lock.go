@@ -84,7 +84,7 @@ func openInstallLock(path string) (*os.File, error) {
 	// LockFileEx lock a descriptor that is open for reading too, and nothing is
 	// written to the file.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0666)
-	if errors.Is(err, fs.ErrPermission) {
+	if isReadOnlyOpenError(err) {
 		file, err = os.Open(path)
 	}
 	if err != nil {
@@ -220,48 +220,81 @@ func (b *impl) rootLockPath() string {
 	return filepath.Join(b.envContext.PathMeta.Shared.Installs, SdkRootLockName)
 }
 
-// claimRootLock takes the shared lock of the installation root and refuses
-// when the root has been moved elsewhere. Installations and uninstallations
-// share the lock, so they keep each other out of nothing; a migration holds it
-// exclusively for its whole move, and it leaves a marker in the root it moved
-// away from that names the root that replaced it, which an SDK resolved before
-// the move still points at. A root can be moved on again, so the markers form
-// a chain, which is followed to the final root. Both are refused here rather
-// than writing under the old root.
-func (b *impl) claimRootLock() (*os.File, error) {
-	root := b.envContext.PathMeta.Shared.Installs
-	lock, err := acquireInstallLock(b.rootLockPath(), sharedLock)
+// openRootLockForCheck opens an existing root lock file without creating it.
+// Tests replace it to simulate EROFS/EACCES on open.
+var openRootLockForCheck = os.Open
+
+// ClaimSdkRootLock takes the shared lock of installRoot and refuses when the
+// root has been moved elsewhere. Installations, uninstallations, links, and
+// plugin removals share the lock, so they keep each other out of nothing; a
+// migration holds it exclusively for its whole move and leaves a marker in the
+// root it moved away from that names the root that replaced it. A root can be
+// moved on again, so the markers form a chain, which is followed to the final
+// root. Both are refused here rather than writing under the old root.
+func ClaimSdkRootLock(installRoot string) (*os.File, error) {
+	lock, err := acquireInstallLock(filepath.Join(installRoot, SdkRootLockName), sharedLock)
 	if err != nil {
-		return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", err)
+		if IsInstallLockHeld(err) {
+			return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", err)
+		}
+		return nil, fmt.Errorf("cannot acquire the lock of the installation root %s: %w", installRoot, err)
 	}
-	migrated, err := MigratedSdkRoot(root)
-	if err != nil {
+	if err := checkMigratedSdkRoot(installRoot); err != nil {
 		_ = lock.Close() // Nothing was claimed; preserve the marker error.
 		return nil, err
-	}
-	if migrated != "" {
-		_ = lock.Close() // Nothing was claimed; the root is not to be written.
-		// The config can still name the moved root (a migration updates only
-		// its own user config, not one of a shared VFOX_HOME), so a run of
-		// vfox can resolve the same root again: the refusal says what the
-		// config has to name rather than telling the user to run again.
-		return nil, fmt.Errorf("the installation root %s that storage.sdkPath points to was moved elsewhere by earlier `vfox migrate` runs; storage.sdkPath has to name the root at the end of the chain, %s", root, migrated)
 	}
 	return lock, nil
 }
 
-// checkInstallRoot refuses when the installation root this SDK resolves was
-// moved elsewhere. The root is checked before PreInstall runs, so a request
-// whose root was moved fails without the plugin doing its work first; the
-// install claims the root again before it creates the directory of its SDK,
-// so a migration that finishes meanwhile is caught too, and nothing but the
-// lock of the root itself is created under the root that was moved.
-func (b *impl) checkInstallRoot() error {
-	lock, err := b.claimRootLock()
+func checkMigratedSdkRoot(root string) error {
+	migrated, err := MigratedSdkRoot(root)
 	if err != nil {
 		return err
 	}
-	return lock.Close()
+	if migrated != "" {
+		// The config can still name the moved root (a migration updates only
+		// its own user config, not one of a shared VFOX_HOME), so a run of
+		// vfox can resolve the same root again: the refusal says what the
+		// config has to name rather than telling the user to run again.
+		return fmt.Errorf("the installation root %s that storage.sdkPath points to was moved elsewhere by earlier `vfox migrate` runs; storage.sdkPath has to name the root at the end of the chain, %s", root, migrated)
+	}
+	return nil
+}
+
+// claimRootLock takes the shared lock of this SDK's installation root and
+// refuses when the root has been moved elsewhere.
+func (b *impl) claimRootLock() (*os.File, error) {
+	return ClaimSdkRootLock(b.envContext.PathMeta.Shared.Installs)
+}
+
+// checkInstallRoot refuses when a migration is holding the root lock or has
+// moved the installation root elsewhere. The root is checked before PreInstall
+// runs without creating .root.lock, treating a missing lock file or a
+// read-only/unwritable open error (EROFS/EACCES) as not held; only a held lock
+// reports a possible migration. The claim in the install loop checks it again
+// under the root lock before the directory of the SDK is created.
+func (b *impl) checkInstallRoot() error {
+	root := b.envContext.PathMeta.Shared.Installs
+	file, err := openRootLockForCheck(b.rootLockPath())
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) && !isReadOnlyOpenError(err) {
+			return fmt.Errorf("open installation root lock: %w", err)
+		}
+		return checkMigratedSdkRoot(root)
+	}
+	if lockErr := lockInstallFile(file, sharedLock); lockErr != nil {
+		_ = file.Close() // No lock was acquired; preserve the locking error.
+		if IsInstallLockHeld(lockErr) {
+			return fmt.Errorf("the installation root is locked, a migration of it may be running: %w", lockErr)
+		}
+		return fmt.Errorf("cannot acquire the lock of the installation root %s: %w", root, lockErr)
+	}
+	migratedErr := checkMigratedSdkRoot(root)
+	closeErr := file.Close()
+	if migratedErr != nil {
+		return migratedErr
+	}
+	return closeErr
 }
 
 // withPostInstallLock runs postInstall with lockPath added to postInstallLocksEnv,

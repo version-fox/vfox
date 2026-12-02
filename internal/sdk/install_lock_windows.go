@@ -20,6 +20,7 @@ package sdk
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -39,4 +40,10 @@ func lockInstallFile(file *os.File, mode installLockMode) error {
 // handle holds the lock.
 func installLockHeld(err error) bool {
 	return errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
+
+// isReadOnlyOpenError reports whether opening a lock file failed because the
+// user cannot write it or the media is write-protected.
+func isReadOnlyOpenError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, windows.ERROR_WRITE_PROTECT)
 }

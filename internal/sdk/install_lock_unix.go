@@ -20,6 +20,7 @@ package sdk
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 
 	"golang.org/x/sys/unix"
@@ -39,4 +40,10 @@ func lockInstallFile(file *os.File, mode installLockMode) error {
 // descriptor holds the lock.
 func installLockHeld(err error) bool {
 	return errors.Is(err, unix.EWOULDBLOCK)
+}
+
+// isReadOnlyOpenError reports whether opening a lock file failed because the
+// user cannot write it or the filesystem is mounted read-only.
+func isReadOnlyOpenError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, unix.EROFS)
 }
