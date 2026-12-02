@@ -18,10 +18,13 @@
 # any four-digit year (headers move to the new year each January) and either
 # copyright holder used in this repository ("Han Li and contributors" or
 # "vfox project contributors"), in any comment style.
-# Some headers are hand-written because `header fix` can't place them: go.mod
-# and .gitattributes have no comment style upstream, Go files with a //go:build
-# line keep the constraint first, and packaging/msix/AppxManifest.xml keeps its
-# <?xml ...?> declaration on line 1. The check still verifies them all.
+# `header fix` handles .go, .sh, .lua, .yml, .toml, .ts, .vue and .xml files
+# (including packaging/msix/AppxManifest.xml, where it keeps the <?xml ...?>
+# declaration on line 1). It reports "unsupported file" for the types below, so
+# their headers are written by hand and the check still verifies them:
+# the shell, Fish and Zsh completions, .gitattributes, .psd1, .iss and .mts files.
+# Never run `header fix` on a go.mod without a header: it writes an XML comment
+# that go can't parse. Go files with a //go:build line keep the constraint first.
 # PowerShell files are checked here but fixed with addlicense and .license.tpl
 # (see the addlicense step in .github/workflows/license.yml) until
 # https://github.com/version-fox/vfox/issues/722 lands.
