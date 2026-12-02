@@ -23,7 +23,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
+
+// removeLinks removes every global link, so that the next env run has to work
+// out what to link again instead of reading its cache, which is keyed by them.
+func removeLinks(t *testing.T, f *cliFixture) {
+	t.Helper()
+	dir := filepath.Join(f.userHome, "sdks")
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	for _, entry := range entries {
+		must(t, env.RemoveDirSymlink(filepath.Join(dir, entry.Name())))
+	}
+}
 
 // A plugin added a second time under an alias (here the alpha plugin as
 // alpha-dev) links its version under the alias. With both selected globally,
@@ -43,6 +57,7 @@ func TestEnvLinksAnAliasUnderItsOwnName(t *testing.T) {
 	f.run(t, "use", "-g", "alpha-dev@2.0.0").mustSucceed(t, "use -g alpha-dev@2.0.0")
 
 	for range 5 {
+		removeLinks(t, f)
 		exported := pathOf(t, f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash"))
 		for _, sdk := range []struct{ name, target string }{{"alpha", alpha}, {"alpha-dev", dev}} {
 			link := filepath.Join(f.userHome, "sdks", sdk.name)
@@ -127,6 +142,7 @@ func leadsTo(t *testing.T, f *cliFixture, name, dir string) {
 func TestEnvLinksTheAdditionsOfAnAliasUnderItsOwnName(t *testing.T) {
 	f, dirs := gizmoFixture(t)
 	for range 20 {
+		removeLinks(t, f)
 		exported := pathOf(t, f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash"))
 		for name, dir := range dirs {
 			leadsTo(t, f, name, dir)
