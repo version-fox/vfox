@@ -79,5 +79,8 @@ header:
     # Plain-text template for addlicense (no comment markers in it; keep its
     # text in sync with the `content` block above).
     - '.license.tpl'
+    # vfox writes it: `vfox use -p` rewrites the file without comments, so a
+    # header would be lost on the next Go version switch.
+    - '.vfox.toml'
 
   comment: on-failure

@@ -65,7 +65,7 @@ Keep imports acyclic. Shared utilities must not depend on SDK, plugin, environme
 
 ## Code conventions
 
-- Use the existing Apache 2.0 header style for new Go source files, without requiring a fixed line count. Preserve valid build-constraint placement.
+- Start every new source file, of any type, with the Apache 2.0 header in that file's comment style; CI checks all files except those in `paths-ignore` in `.licenserc.yaml` (`license-eye header fix` adds it). Go files keep the existing header style, without requiring a fixed line count. Preserve valid build-constraint placement.
 - Group imports as standard library, third-party packages, then project packages in code being changed.
 - Return errors from library code; do not introduce `log.Fatal` there. Preserve error chains with `fmt.Errorf("context: %w", err)`.
 - Handle errors or explain intentional best-effort behavior, such as optional clipboard operations or cleanup.
