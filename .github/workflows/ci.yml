@@ -355,7 +355,7 @@ jobs:
             $unformatted | ForEach-Object { Write-Output $_ }
             Write-Output ''
             Write-Output 'To format a file in pwsh (with PSScriptAnalyzer installed):'
-            Write-Output '  $f = ''<file>''; Set-Content -Path $f -NoNewline -Encoding utf8NoBOM -Value (Invoke-Formatter -ScriptDefinition (Get-Content -Path $f -Raw) -Settings ./PSScriptAnalyzerFormatSettings.psd1)'
+            Write-Output '  $f = ''<file>''; Set-Content -LiteralPath $f -NoNewline -Encoding utf8NoBOM -Value (Invoke-Formatter -ScriptDefinition (Get-Content -LiteralPath $f -Raw) -Settings ./PSScriptAnalyzerFormatSettings.psd1)'
             exit 1
           }
       - name: Check EditorConfig formatting
