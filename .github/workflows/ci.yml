@@ -270,10 +270,8 @@ jobs:
             "${RUNNER_TEMP}/editorconfig-checker.tar.gz" "${EDITORCONFIG_CHECKER_SHA256}"
           tar --extract --gzip --file "${RUNNER_TEMP}/editorconfig-checker.tar.gz" --directory "${RUNNER_TEMP}/bin" \
             editorconfig-checker
-          curl --fail --silent --show-error --location --retry 3 \
-            --output "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" \
-            "https://github.com/PowerShell/PSScriptAnalyzer/releases/download/${PSSCRIPTANALYZER_VERSION}/PSScriptAnalyzer.${PSSCRIPTANALYZER_VERSION}.nupkg"
-          echo "${PSSCRIPTANALYZER_SHA256}  ${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" | sha256sum --check --strict -
+          scripts/ci-download.sh "https://github.com/PowerShell/PSScriptAnalyzer/releases/download/${PSSCRIPTANALYZER_VERSION}/PSScriptAnalyzer.${PSSCRIPTANALYZER_VERSION}.nupkg" \
+            "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" "${PSSCRIPTANALYZER_SHA256}"
           unzip -q "${RUNNER_TEMP}/PSScriptAnalyzer.nupkg" -d "${RUNNER_TEMP}/PSScriptAnalyzer"
           echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
       - name: Install zsh
@@ -306,7 +304,7 @@ jobs:
           Import-Module "$env:RUNNER_TEMP/PSScriptAnalyzer/PSScriptAnalyzer.psd1"
           "PSScriptAnalyzer $((Get-Module PSScriptAnalyzer).Version)"
           $repoRoot = (Get-Location).Path
-          $files = @(Get-ChildItem -Path $repoRoot -Recurse -File -Force -Filter '*.ps1' |
+          $files = @(Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Force -Filter '*.ps1' |
             Where-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) -notmatch '(^|[/\\])(\.git|node_modules)[/\\]' } |
             Sort-Object FullName)
           if ($files.Count -eq 0) {
