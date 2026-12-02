@@ -15,7 +15,8 @@
 # License header check (Apache SkyWalking Eyes), run by
 # .github/workflows/license.yml. `content` is the header `license-eye header fix`
 # writes. `pattern` is what the check accepts: the same Apache-2.0 notice with
-# either copyright holder used in this repository ("Han Li and contributors" or
+# any four-digit year (headers move to the new year each January) and either
+# copyright holder used in this repository ("Han Li and contributors" or
 # "vfox project contributors"), in any comment style.
 # Some headers are hand-written because `header fix` can't place them: go.mod
 # and .gitattributes have no comment style upstream, Go files with a //go:build
@@ -43,7 +44,7 @@ header:
       See the License for the specific language governing permissions and
       limitations under the License.
     pattern: |
-      Copyright 2026 (Han Li|vfox project) contributors
+      Copyright [0-9]{4} (Han Li and|vfox project) contributors
 
       Licensed under the Apache License, Version 2.0 \(the "License"\);
       you may not use this file except in compliance with the License.

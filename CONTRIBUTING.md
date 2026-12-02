@@ -37,6 +37,7 @@ We use GitHub issues to track public bugs. Report a bug by [opening a new issue]
 * You can try running `go fmt` and `go vet` for style unification
 * CI checks the formatting of Go (`gofmt -l .`), Lua (`stylua --check .`, settings in `stylua.toml`), shell scripts (`shfmt -d install.sh scripts/*.sh completions/bash_autocomplete`, settings in `.editorconfig`), the Fish completion (`fish_indent --check completions/vfox.fish`), the Zsh completion (`shuck format --check --dialect zsh completions/zsh_autocomplete` and `zsh -n completions/zsh_autocomplete`) and text files (`editorconfig-checker`, settings in `.editorconfig` and `.editorconfig-checker.json`)
 * CI also lints Go (`golangci-lint`, `.golangci.yml`), workflows (`actionlint`), shell scripts (`shellcheck`), PowerShell (PSScriptAnalyzer, `PSScriptAnalyzerSettings.psd1`) and Lua (`lua-language-server --check`, `.luarc.json`). The `lint` job in `.github/workflows/ci.yml` shows the commands and the versions it pins
+* CI checks that every source file starts with the Apache-2.0 license header (`license-eye header check`, settings in `.licenserc.yaml`; `license-eye header fix` adds missing headers). PowerShell files are checked with `addlicense -check -f .license.tpl` instead. `.github/workflows/license.yml` shows both commands
 
 ## License
 
