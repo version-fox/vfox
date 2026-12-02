@@ -328,23 +328,34 @@ jobs:
           Import-Module "$env:RUNNER_TEMP/PSScriptAnalyzer/PSScriptAnalyzer.psd1"
           "PSScriptAnalyzer $((Get-Module PSScriptAnalyzer).Version)"
           $repoRoot = (Get-Location).Path
-          $files = Get-ChildItem -Path $repoRoot -Recurse -File -Filter '*.ps1' |
-            Where-Object { $_.FullName -notmatch '[/\\](\.git|node_modules)[/\\]' } |
-            Sort-Object FullName
-          if (-not $files) {
+          $files = @(Get-ChildItem -Path $repoRoot -Recurse -File -Force -Filter '*.ps1' |
+            Where-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_.FullName) -notmatch '(^|[/\\])(\.git|node_modules)[/\\]' } |
+            Sort-Object FullName)
+          if ($files.Count -eq 0) {
             throw 'No .ps1 files found to check.'
           }
           $unformatted = @()
           foreach ($file in $files) {
-            $raw = Get-Content -Path $file.FullName -Raw
-            $formatted = Invoke-Formatter -ScriptDefinition $raw -Settings ./PSScriptAnalyzerFormatSettings.psd1
+            $relPath = [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName)
+            $raw = Get-Content -LiteralPath $file.FullName -Raw
+            if ([string]::IsNullOrEmpty($raw)) {
+              continue
+            }
+            try {
+              $formatted = Invoke-Formatter -ScriptDefinition $raw -Settings ./PSScriptAnalyzerFormatSettings.psd1 -ErrorAction Stop
+            } catch {
+              throw "Failed to format ${relPath}: $_"
+            }
             if ($raw -cne $formatted) {
-              $unformatted += [System.IO.Path]::GetRelativePath($repoRoot, $file.FullName)
+              $unformatted += $relPath
             }
           }
           if ($unformatted.Count -gt 0) {
             Write-Output 'These PowerShell files are not formatted per PSScriptAnalyzerFormatSettings.psd1:'
             $unformatted | ForEach-Object { Write-Output $_ }
+            Write-Output ''
+            Write-Output 'To format a file in pwsh (with PSScriptAnalyzer installed):'
+            Write-Output '  $f = ''<file>''; Set-Content -Path $f -NoNewline -Encoding utf8NoBOM -Value (Invoke-Formatter -ScriptDefinition (Get-Content -Path $f -Raw) -Settings ./PSScriptAnalyzerFormatSettings.psd1)'
             exit 1
           }
       - name: Check EditorConfig formatting
