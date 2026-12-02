@@ -152,3 +152,121 @@ func TestAnAliasKeepsThePluginNameInTheHooks(t *testing.T) {
 		t.Errorf("ctx.sdkInfo[PLUGIN.name].path = %q, want %s", gotMain, want)
 	}
 }
+
+// withAddition gives version of s an addition called add-native, and makes
+// the plugin put the bin directory of every runtime on PATH, as vfox-kotlin
+// does for Kotlin/Native.
+func withAddition(t *testing.T, s *impl, version Version) {
+	t.Helper()
+	dir := filepath.Join(s.packagePath(version), "add-native-"+string(version), "bin")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s.plugin.Plugin.(*testPlugin).envKeys = func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		var keys []*plugin.EnvKeysHookResultItem
+		for _, info := range ctx.SdkInfo {
+			keys = append(keys, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: filepath.Join(info.Path, "bin")})
+		}
+		return keys, nil
+	}
+}
+
+// The additions of an SDK added under an alias are linked under the alias
+// too, so the plugin's own SDK keeps its addition whichever is linked last,
+// and each SDK's PATH names its own addition only.
+func TestAnAliasHasAdditionLinksOfItsOwn(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	dev := aliasOf(t, s, "test-sdk-dev")
+	mustInstall(t, dev, "2.0.0")
+	withAddition(t, s, "1.0.0")
+	withAddition(t, dev, "2.0.0")
+
+	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
+		dir := s.envContext.GetLinkDirPathByScope(scope)
+		for _, order := range [][]*impl{{s, dev}, {dev, s}} {
+			for _, sdk := range order {
+				version := Version("1.0.0")
+				if sdk == dev {
+					version = "2.0.0"
+				}
+				if err := sdk.CreateSymlinksForScope(version, scope); err != nil {
+					t.Fatalf("CreateSymlinksForScope(%s@%s, %s): %v", sdk.Name, version, scope, err)
+				}
+			}
+			linkPointsAt(t, dir, "add-native", "1.0.0")
+			linkPointsAt(t, dir, "test-sdk-dev.add-native", "2.0.0")
+		}
+
+		for _, c := range []struct {
+			sdk           *impl
+			version       Version
+			want, notWant string
+		}{
+			{s, "1.0.0", "add-native", "test-sdk-dev.add-native"},
+			{dev, "2.0.0", "test-sdk-dev.add-native", "add-native"},
+		} {
+			envs, err := c.sdk.EnvKeysForScope(c.version, scope)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := envs.Paths.Slice()
+			if want := filepath.Join(dir, c.want, "bin"); !slices.Contains(paths, want) {
+				t.Errorf("%s PATH of %s = %v, want %s", scope, c.sdk.Name, paths, want)
+			}
+			if other := filepath.Join(dir, c.notWant, "bin"); slices.Contains(paths, other) {
+				t.Errorf("%s PATH of %s = %v, has the other SDK's %s", scope, c.sdk.Name, paths, other)
+			}
+		}
+	}
+}
+
+// unuse -g of the alias removes its own addition link and leaves the one of
+// the plugin's own SDK, which is still selected.
+func TestUnuseOfAnAliasKeepsTheOtherAddition(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	dev := aliasOf(t, s, "test-sdk-dev")
+	mustInstall(t, dev, "2.0.0")
+	withAddition(t, s, "1.0.0")
+	withAddition(t, dev, "2.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+	mustMakeGlobal(t, dev, "2.0.0")
+	dir := s.envContext.PathMeta.Working.GlobalSdkDir
+	linkPointsAt(t, dir, "add-native", "1.0.0")
+	linkPointsAt(t, dir, "test-sdk-dev.add-native", "2.0.0")
+
+	if err := dev.Unuse(env.Global); err != nil {
+		t.Fatalf("Unuse(global) of the alias: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "test-sdk-dev.add-native")); !os.IsNotExist(err) {
+		t.Errorf("the alias's addition link is still there after unuse (err %v)", err)
+	}
+	linkPointsAt(t, dir, "add-native", "1.0.0")
+	linkPointsAt(t, dir, "test-sdk", "1.0.0")
+}
+
+// An SDK added under the plugin's own name, in any case, keeps today's link
+// names: PLUGIN.name for the main runtime, the addition's name for an addition.
+func TestThePluginsOwnNameKeepsItsLinkNames(t *testing.T) {
+	s := installedSDK(t)
+	withAddition(t, s, "1.0.0")
+	for _, name := range []string{"test-sdk", "Test-SDK"} {
+		s.Name = name
+		if got := s.linkName(); got != "test-sdk" {
+			t.Errorf("Name %s: linkName() = %s, want test-sdk", name, got)
+		}
+		if got := s.additionLinkName("add-native"); got != "add-native" {
+			t.Errorf("Name %s: additionLinkName() = %s, want add-native", name, got)
+		}
+	}
+	dev := aliasOf(t, s, "Test-SDK-Dev")
+	if got := dev.linkName(); got != "test-sdk-dev" {
+		t.Errorf("alias linkName() = %s, want test-sdk-dev", got)
+	}
+	if got := dev.additionLinkName("add-native"); got != "test-sdk-dev.add-native" {
+		t.Errorf("alias additionLinkName() = %s, want test-sdk-dev.add-native", got)
+	}
+}

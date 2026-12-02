@@ -2138,7 +2138,9 @@ func (b *impl) createSymlinksForScope(runtimePackage *RuntimePackage, scope env.
 	}
 	// Create symlinks for all additions
 	for _, addition := range runtimePackage.Additions {
-		if err := b.createDirSymlinks(addition, sdkDir); err != nil {
+		link := *addition
+		link.Name = b.additionLinkName(addition.Name)
+		if err := b.createDirSymlinks(&link, sdkDir); err != nil {
 			// Log but continue with other additions
 			logger.Debugf("Failed to create symlink for addition %s: %v", addition.Name, err)
 		}
@@ -2204,23 +2206,43 @@ func (b *impl) removeLinksInto(dir string, scope env.UseScope) error {
 	return errors.Join(errs...)
 }
 
-// linkName is the name of the main runtime's link in each scope: the name the
-// SDK was added under, which is also its name in .vfox.toml. A plugin added a
-// second time under an alias gets links of its own instead of sharing the ones
-// named after PLUGIN.name (#873). Runtime.Name, and so the ctx.sdkInfo keys the
-// hooks see, stays PLUGIN.name. Additions keep their own names.
-func (b *impl) linkName() string {
-	if b.Name == "" {
-		return b.sdkName()
-	}
-	return b.Name
+// aliased reports whether the SDK was added under a name other than
+// PLUGIN.name (vfox add --alias).
+func (b *impl) aliased() bool {
+	return b.Name != "" && !strings.EqualFold(b.Name, b.sdkName())
 }
 
-// linkedPackage is runtimePackage as seen through the links in linkDir, the
-// main runtime's link being named after the SDK (see linkName).
+// linkName is the name of the main runtime's link in each scope. An SDK added
+// under the plugin's own name keeps PLUGIN.name. One added under an alias uses
+// the alias in lower case, its name in .vfox.toml, so two SDKs of one plugin
+// never share a link (#873). Runtime.Name, and so the ctx.sdkInfo keys the
+// hooks see, stays PLUGIN.name.
+func (b *impl) linkName() string {
+	if !b.aliased() {
+		return b.sdkName()
+	}
+	return strings.ToLower(b.Name)
+}
+
+// additionLinkName is the name of the link of the addition called name. An SDK
+// added under an alias puts its link name and a dot in front, and no SDK name
+// can contain a dot (plugin.IsValidName), so these links never meet the links
+// of another SDK.
+func (b *impl) additionLinkName(name string) string {
+	if !b.aliased() {
+		return name
+	}
+	return b.linkName() + "." + name
+}
+
+// linkedPackage is runtimePackage as seen through the links in linkDir (see
+// linkName and additionLinkName).
 func (b *impl) linkedPackage(runtimePackage *RuntimePackage, linkDir string) *RuntimePackage {
 	linked := runtimePackage.ReplacePath(linkDir)
 	linked.Path = filepath.Join(linkDir, b.linkName())
+	for _, addition := range linked.Additions {
+		addition.Path = filepath.Join(linkDir, b.additionLinkName(addition.Name))
+	}
 	return linked
 }
 
