@@ -98,10 +98,10 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	}
 
 	// Query plugin directly from shared root
-	pluginPath := filepath.Join(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
+	pluginPath, found := pluginDirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
 	logger.Debugf("Checking plugin path: %s\n", pluginPath)
 
-	if !util.FileExists(pluginPath) {
+	if !found {
 		logger.Debugf("SDK %s not found at: %s\n", name, pluginPath)
 		return nil, NotFoundError{Msg: fmt.Sprintf("%s not installed", name)}
 	}
@@ -120,6 +120,26 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 
 	logger.Debugf("SDK %s loaded and cached successfully\n", name)
 	return s, nil
+}
+
+// pluginDirPath returns the directory of the plugin with the lower case name, and whether it exists.
+// A plugin added by an older vfox can be in a directory that differs only in case, e.g. Sample, so
+// that directory is found as well.
+func pluginDirPath(pluginsDir, name string) (string, bool) {
+	path := filepath.Join(pluginsDir, name)
+	if util.FileExists(path) {
+		return path, true
+	}
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		return path, false
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.ToLower(e.Name()) == name {
+			return filepath.Join(pluginsDir, e.Name()), true
+		}
+	}
+	return path, false
 }
 
 func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) sdk.Version {
@@ -753,8 +773,8 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	dirChecked := false
 	if pname != "" {
 		installPath = filepath.Join(pluginsDir, pname)
-		if util.FileExists(installPath) {
-			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
+		if existing, exists := pluginDirPath(pluginsDir, pname); exists {
+			logger.Debugf("Plugin %s already exists at: %s\n", pname, existing)
 			return fmt.Errorf("plugin named %s already exists", pname)
 		}
 		if err := ensureManageableDir(pluginsDir); err != nil {
@@ -788,7 +808,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		pname = strings.ToLower(tempPlugin.Name)
 		installPath = filepath.Join(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
-		if util.FileExists(installPath) {
+		if _, exists := pluginDirPath(pluginsDir, pname); exists {
 			return fmt.Errorf("plugin named %s already exists", pname)
 		}
 	}

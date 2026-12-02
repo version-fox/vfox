@@ -364,24 +364,12 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 		}
 	}
 
-	var (
-		pluginEntries  []os.DirEntry
-		pluginReadDone bool
-	)
 	for _, name := range dedupedNames {
 		version := allTools[caseKeys[name][0]]
 
+		// LookupSdk also finds a plugin directory that differs only in case
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
-			if !pluginReadDone {
-				pluginEntries, _ = os.ReadDir(envContext.PathMeta.Shared.Plugins)
-				pluginReadDone = true
-			}
-			for _, entry := range pluginEntries {
-				if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
-					return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
-				}
-			}
 			// Plugin not installed: queue both the plugin and its SDK version so
 			// installAll installs the version once the plugin has been added.
 			plugins = append(plugins, name)

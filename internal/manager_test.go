@@ -1321,3 +1321,51 @@ func TestAddStoresPluginUnderLowerCaseName(t *testing.T) {
 		})
 	}
 }
+
+// A plugin added by an older vfox can be in a directory with capital letters, e.g. Sample. It must
+// still be found, not added a second time, and removed.
+func TestPluginInDirectoryWithCapitalLetters(t *testing.T) {
+	f := newManagerFixture(t)
+	source := filepath.Join(t.TempDir(), "p.lua")
+	if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, "sample", "")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Add("sample", source, ""); err != nil {
+		t.Fatalf("Add error = %v", err)
+	}
+	plugins := f.meta.Shared.Plugins
+	if err := os.Rename(filepath.Join(plugins, "sample"), filepath.Join(plugins, "Sample")); err != nil {
+		t.Fatal(err)
+	}
+	dirs := func() []string {
+		entries, err := os.ReadDir(plugins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	for _, name := range []string{"Sample", "sample"} {
+		if _, err := f.LookupSdk(name); err != nil {
+			t.Fatalf("LookupSdk(%q) error = %v", name, err)
+		}
+	}
+
+	if err := f.Add("sample", source, ""); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("Add of an existing plugin error = %v, want already exists", err)
+	}
+	if got := dirs(); len(got) != 1 || got[0] != "Sample" {
+		t.Fatalf("plugin directories = %q, want [\"Sample\"]", got)
+	}
+
+	if err := f.Remove("Sample"); err != nil {
+		t.Fatalf("Remove error = %v", err)
+	}
+	if got := dirs(); len(got) != 0 {
+		t.Fatalf("plugin directories after Remove = %q, want none", got)
+	}
+}
