@@ -41,7 +41,7 @@ indent_size = 2
 switch_case_indent = true
 end_of_line = lf
 
-[scripts/install-test.sh]
+[scripts/{install-test,ci-download}.sh]
 indent_style = space
 indent_size = 2
 end_of_line = lf
