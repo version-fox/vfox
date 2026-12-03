@@ -16,6 +16,10 @@
 # job in .github/workflows/ci.yml runs on every .ps1 file. Kept separate from
 # PSScriptAnalyzerSettings.psd1 so the lint job's Invoke-ScriptAnalyzer rules
 # stay unchanged. Matches PSScriptAnalyzer's CodeFormattingStroustrup preset.
+# PSUseCorrectCasing checks command casing only for commands available in the
+# host PowerShell environment; because the format job runs on Linux,
+# Windows-only cmdlets (such as Get-AppxPackage and New-SelfSignedCertificate
+# in scripts/e2e-msix-test.ps1) are not checked for casing in CI.
 @{
     IncludeRules = @(
         'PSPlaceOpenBrace',
