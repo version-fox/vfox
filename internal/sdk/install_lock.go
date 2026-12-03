@@ -267,6 +267,37 @@ func (b *impl) claimRootLock() (*os.File, error) {
 	return ClaimSdkRootLock(b.envContext.PathMeta.Shared.Installs)
 }
 
+// claimExistingRootLock takes the shared lock of installRoot when its lock
+// file already exists, without creating it, and refuses when the lock is held
+// exclusively or the root has been moved elsewhere. A missing lock file or a
+// read-only/unwritable open error (EROFS/EACCES) returns (nil, nil) after
+// checking for a migration marker.
+func (b *impl) claimExistingRootLock() (*os.File, error) {
+	root := b.envContext.PathMeta.Shared.Installs
+	file, err := openRootLockForCheck(b.rootLockPath())
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) && !isReadOnlyOpenError(err) {
+			return nil, fmt.Errorf("open installation root lock: %w", err)
+		}
+		if err := checkMigratedSdkRoot(root); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if lockErr := lockInstallFile(file, sharedLock); lockErr != nil {
+		_ = file.Close() // No lock was acquired; preserve the locking error.
+		if IsInstallLockHeld(lockErr) {
+			return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", lockErr)
+		}
+		return nil, fmt.Errorf("cannot acquire the lock of the installation root %s: %w", root, lockErr)
+	}
+	if migratedErr := checkMigratedSdkRoot(root); migratedErr != nil {
+		_ = file.Close() // Nothing was claimed; preserve the marker error.
+		return nil, migratedErr
+	}
+	return file, nil
+}
+
 // checkInstallRoot refuses when a migration is holding the root lock or has
 // moved the installation root elsewhere. The root is checked before PreInstall
 // runs without creating .root.lock, treating a missing lock file or a
@@ -274,27 +305,11 @@ func (b *impl) claimRootLock() (*os.File, error) {
 // reports a possible migration. The claim in the install loop checks it again
 // under the root lock before the directory of the SDK is created.
 func (b *impl) checkInstallRoot() error {
-	root := b.envContext.PathMeta.Shared.Installs
-	file, err := openRootLockForCheck(b.rootLockPath())
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) && !isReadOnlyOpenError(err) {
-			return fmt.Errorf("open installation root lock: %w", err)
-		}
-		return checkMigratedSdkRoot(root)
+	file, err := b.claimExistingRootLock()
+	if err != nil || file == nil {
+		return err
 	}
-	if lockErr := lockInstallFile(file, sharedLock); lockErr != nil {
-		_ = file.Close() // No lock was acquired; preserve the locking error.
-		if IsInstallLockHeld(lockErr) {
-			return fmt.Errorf("the installation root is locked, a migration of it may be running: %w", lockErr)
-		}
-		return fmt.Errorf("cannot acquire the lock of the installation root %s: %w", root, lockErr)
-	}
-	migratedErr := checkMigratedSdkRoot(root)
-	closeErr := file.Close()
-	if migratedErr != nil {
-		return migratedErr
-	}
-	return closeErr
+	return file.Close()
 }
 
 // withPostInstallLock runs postInstall with lockPath added to postInstallLocksEnv,

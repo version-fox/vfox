@@ -1722,8 +1722,16 @@ func TestMigrateKeepsSourcesUntilConfigIsSaved(t *testing.T) {
 				t.Errorf("dest %s not copied before config save: %q, %v", tc.name, got, err)
 			}
 		}
-		if _, err := os.Lstat(filepath.Join(dest, sdkRootMigratingName)); err != nil {
-			t.Errorf("in-progress marker missing during config save: %v", err)
+		marker, found, merr := readMigratingMarker(dest)
+		if merr != nil || !found {
+			t.Errorf("in-progress marker missing during config save: found=%v err=%v", found, merr)
+		} else {
+			if len(marker.Renamed) != 0 {
+				t.Errorf("in-progress marker Renamed = %v, want empty for cross-device copy", marker.Renamed)
+			}
+			if !slices.Equal(marker.Copied, []string{"alpha", "beta"}) {
+				t.Errorf("in-progress marker Copied = %v, want [alpha beta]", marker.Copied)
+			}
 		}
 		return prevSave(f)
 	}
@@ -1824,7 +1832,7 @@ func TestMigrateClearsLeftoverMarkerAndCopiesOnRerun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := writeMigratingMarker(dest, resolvedSource, []string{"alpha", "beta"}); err != nil {
+		if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource, Copied: []string{"alpha", "beta"}}); err != nil {
 			t.Fatal(err)
 		}
 		silenceInstallRootRewrite(t)
@@ -1867,7 +1875,7 @@ func TestMigrateClearsLeftoverMarkerAndCopiesOnRerun(t *testing.T) {
 		if err := os.WriteFile(staleFile, []byte("from-other"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := writeMigratingMarker(dest, otherSource, []string{"alpha"}); err != nil {
+		if err := writeMigratingMarker(dest, migratingMarker{Source: otherSource, Copied: []string{"alpha"}}); err != nil {
 			t.Fatal(err)
 		}
 		silenceInstallRootRewrite(t)
@@ -2080,4 +2088,518 @@ func TestMigrateRefusesLinkDirectoryDestinations(t *testing.T) {
 	if err := m.MigrateSdkPath(allowed); err != nil {
 		t.Fatalf("MigrateSdkPath(%q) failed: %v", allowed, err)
 	}
+}
+
+// Regression test for review point 1: a rerun after a killed same-filesystem
+// migration must never delete an entry that was renamed into dest; if that
+// entry also exists in source again (for example, after reinstalling into the
+// old root), migrate refuses with a clear error and deletes nothing.
+func TestMigrateRefusesRenamedEntryPresentInBothRoots(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	dest := filepath.Join(root, "moved")
+
+	// Earlier same-FS run renamed gadget@1.0.0 into dest, then was SIGKILL'd
+	// before saving config.yaml. User then installed gadget@2.0.0 into old root.
+	writeFakeSdkVersion(t, dest, "gadget", "1.0.0", "only-copy-in-dest")
+	writeFakeSdkVersion(t, installs, "gadget", "2.0.0", "reinstalled-in-source")
+	// Also place a copied leftover in dest to confirm nothing is deleted on refusal.
+	writeFakeSdkVersion(t, dest, "gizmo", "1.0.0", "copied-leftover")
+	resolvedSource, _, err := resolvePath(installs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMigratingMarker(dest, migratingMarker{
+		Source:  resolvedSource,
+		Renamed: []string{"gadget"},
+		Copied:  []string{"gizmo"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	silenceInstallRootRewrite(t)
+
+	m := migrateManager(t, installs)
+	err = m.MigrateSdkPath(dest)
+	if err == nil {
+		t.Fatal("MigrateSdkPath succeeded when a renamed entry exists in both roots, want refusal")
+	}
+	for _, want := range []string{"gadget", installs, dest} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err.Error(), want)
+		}
+	}
+	if got, readErr := os.ReadFile(filepath.Join(dest, "gadget", "v-1.0.0", "gadget-1.0.0", "keep.txt")); readErr != nil || string(got) != "only-copy-in-dest" {
+		t.Fatalf("dest gadget was deleted or modified: %q, %v", got, readErr)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(installs, "gadget", "v-2.0.0", "gadget-2.0.0", "keep.txt")); readErr != nil || string(got) != "reinstalled-in-source" {
+		t.Fatalf("source gadget was modified: %q, %v", got, readErr)
+	}
+	if got, readErr := os.ReadFile(filepath.Join(dest, "gizmo", "v-1.0.0", "gizmo-1.0.0", "keep.txt")); readErr != nil || string(got) != "copied-leftover" {
+		t.Fatalf("dest gizmo was deleted despite refusal: %q, %v", got, readErr)
+	}
+	if _, statErr := os.Lstat(m.RuntimeEnvContext.PathMeta.User.Config); !os.IsNotExist(statErr) {
+		t.Fatalf("config was written despite refusal: %v", statErr)
+	}
+}
+
+// Regression test for review point 1: a same-FS migration records moved entries
+// under Renamed (not Copied) in .vfox-migrating while in progress.
+func TestMigrateRecordsRenamedEntriesInMarker(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+	writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta-data")
+	dest := filepath.Join(root, "moved")
+
+	checked := false
+	prevSave := saveConfigFile
+	saveConfigFile = func(f *config.File) error {
+		checked = true
+		marker, found, err := readMigratingMarker(dest)
+		if err != nil || !found {
+			t.Errorf("in-progress marker missing: found=%v err=%v", found, err)
+		} else {
+			if !slices.Equal(marker.Renamed, []string{"alpha", "beta"}) {
+				t.Errorf("marker.Renamed = %v, want [alpha beta]", marker.Renamed)
+			}
+			if len(marker.Copied) != 0 {
+				t.Errorf("marker.Copied = %v, want empty", marker.Copied)
+			}
+		}
+		return prevSave(f)
+	}
+	t.Cleanup(func() { saveConfigFile = prevSave })
+	silenceInstallRootRewrite(t)
+
+	if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath: %v", err)
+	}
+	if !checked {
+		t.Fatal("saveConfigFile hook did not run")
+	}
+}
+
+// Regression test for review point 2a: on a rerun after a killed same-FS
+// migration, absolute symlinks inside entries already renamed into dest by the
+// earlier run are rewritten from the old root to dest (and restored on rollback).
+func TestMigrateRewritesPayloadSymlinksInPreviouslyRenamedEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		withRemaining bool
+	}{
+		{name: "with remaining source entry", withRemaining: true},
+		{name: "all entries already renamed", withRemaining: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			installs := filepath.Join(root, "cache")
+			dest := filepath.Join(root, "moved")
+			if err := os.MkdirAll(installs, 0755); err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate alpha already renamed into dest, with absolute symlinks
+			// still pointing into the old root.
+			destAlphaVer := writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha")
+			destLibexec := filepath.Join(destAlphaVer, "libexec")
+			if err := os.MkdirAll(destLibexec, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(destLibexec, "tool"), []byte("bin"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			oldAlphaLibexec := filepath.Join(installs, "alpha", "v-1.0.0", "alpha-1.0.0", "libexec")
+			dirLink := filepath.Join(destAlphaVer, "libexec-link")
+			if err := env.CreateDirSymlink(oldAlphaLibexec, dirLink); err != nil {
+				t.Fatal(err)
+			}
+			fileLink := filepath.Join(destAlphaVer, "tool-link")
+			hasFileSymlink := true
+			if err := os.Symlink(filepath.Join(oldAlphaLibexec, "tool"), fileLink); err != nil {
+				if runtime.GOOS == "windows" {
+					hasFileSymlink = false
+				} else {
+					t.Fatal(err)
+				}
+			}
+
+			if tc.withRemaining {
+				writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta")
+			}
+
+			resolvedSource, _, err := resolvePath(installs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMigratingMarker(dest, migratingMarker{
+				Source:  resolvedSource,
+				Renamed: []string{"alpha"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			silenceInstallRootRewrite(t)
+
+			if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+				t.Fatalf("rerun MigrateSdkPath: %v", err)
+			}
+
+			gotDir, err := env.ReadDirSymlink(dirLink)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Clean(gotDir) != filepath.Clean(destLibexec) &&
+				(runtime.GOOS != "windows" || !strings.EqualFold(filepath.Clean(gotDir), filepath.Clean(destLibexec))) {
+				t.Fatalf("previously renamed dir link -> %q, want %q", gotDir, destLibexec)
+			}
+			if hasFileSymlink {
+				gotFile, err := os.Readlink(fileLink)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantFile := filepath.Join(destLibexec, "tool")
+				if filepath.Clean(gotFile) != filepath.Clean(wantFile) {
+					t.Fatalf("previously renamed file link -> %q, want %q", gotFile, wantFile)
+				}
+			}
+			if tc.withRemaining {
+				if _, err := os.Stat(filepath.Join(dest, "beta", "v-2.0.0", "beta-2.0.0", "keep.txt")); err != nil {
+					t.Fatalf("remaining beta not moved: %v", err)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(dest, sdkRootMigratingName)); !os.IsNotExist(err) {
+				t.Fatalf("marker survived successful rerun: %v", err)
+			}
+		})
+	}
+
+	t.Run("rollback restores previously renamed symlinks and keeps marker", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		dest := filepath.Join(root, "moved")
+		writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta")
+		destAlphaVer := writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha")
+		oldAlphaLibexec := filepath.Join(installs, "alpha", "v-1.0.0", "alpha-1.0.0", "libexec")
+		dirLink := filepath.Join(destAlphaVer, "libexec-link")
+		if err := env.CreateDirSymlink(oldAlphaLibexec, dirLink); err != nil {
+			t.Fatal(err)
+		}
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:  resolvedSource,
+			Renamed: []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error { return errors.New("save failed") }
+		t.Cleanup(func() { saveConfigFile = prevSave })
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err == nil {
+			t.Fatal("expected rerun to fail when config save fails")
+		}
+		gotDir, err := env.ReadDirSymlink(dirLink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Clean(gotDir) != filepath.Clean(oldAlphaLibexec) &&
+			(runtime.GOOS != "windows" || !strings.EqualFold(filepath.Clean(gotDir), filepath.Clean(oldAlphaLibexec))) {
+			t.Fatalf("rolled back dir link -> %q, want %q", gotDir, oldAlphaLibexec)
+		}
+		if _, err := os.Stat(filepath.Join(installs, "beta", "v-2.0.0", "beta-2.0.0", "keep.txt")); err != nil {
+			t.Fatalf("beta was not rolled back to source: %v", err)
+		}
+		marker, found, err := readMigratingMarker(dest)
+		if err != nil || !found || !slices.Equal(marker.Renamed, []string{"alpha"}) {
+			t.Fatalf("marker after rollback = (%+v, %v, %v), want Renamed=[alpha]", marker, found, err)
+		}
+	})
+}
+
+// Regression test for review point 2b: a partial copy recorded in
+// .vfox-migrating is removed from dest on rerun even when its source entry has
+// since been deleted (for example, after removing the plugin).
+func TestMigrateRemovesCopiedLeftoverEvenWhenSourceIsGone(t *testing.T) {
+	for _, withRemaining := range []bool{false, true} {
+		name := "source empty"
+		if withRemaining {
+			name = "with other sdk in source"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			installs := filepath.Join(root, "cache")
+			dest := filepath.Join(root, "moved")
+			if err := os.MkdirAll(installs, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if withRemaining {
+				writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha")
+			}
+
+			// Partial copy of gizmo left in dest from a killed cross-FS run;
+			// gizmo was removed from installs afterwards.
+			writeFakeSdkVersion(t, dest, "gizmo", "1.0.0", "partial-gizmo")
+			resolvedSource, _, err := resolvePath(installs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMigratingMarker(dest, migratingMarker{
+				Source: resolvedSource,
+				Copied: []string{"gizmo"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			silenceInstallRootRewrite(t)
+
+			if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+				t.Fatalf("rerun MigrateSdkPath: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dest, "gizmo")); !os.IsNotExist(err) {
+				t.Fatalf("partial copy of removed gizmo survived rerun: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(dest, sdkRootMigratingName)); !os.IsNotExist(err) {
+				t.Fatalf("migration marker survived rerun: %v", err)
+			}
+			if withRemaining {
+				if _, err := os.Stat(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")); err != nil {
+					t.Fatalf("alpha not migrated: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// Regression test for review point 3: cross-device copies preserve owner and
+// group via Lchown on Unix for directories, files, and symlinks, and strip
+// setuid/setgid when ownership cannot be preserved.
+func TestMigrateCrossDevicePreservesOwnerAndDropsSetuidOnChownFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ownership and setuid/setgid bits do not apply on Windows")
+	}
+
+	t.Run("lchowns dirs, files, and symlinks with source uid and gid before chmod", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		binDir := filepath.Join(ver, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		prog := filepath.Join(binDir, "prog")
+		if err := os.WriteFile(prog, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(prog, 0755|os.ModeSetuid); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(binDir, "prog-link")
+		if err := os.Symlink("prog", link); err != nil {
+			t.Fatal(err)
+		}
+
+		srcProgInfo, err := os.Lstat(prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srcUID, srcGID, ok := ownerOf(srcProgInfo)
+		if !ok {
+			t.Fatal("ownerOf(prog) = false on Unix")
+		}
+		srcProgMode := copyMode(srcProgInfo.Mode())
+
+		type chownCall struct {
+			path     string
+			uid, gid int
+		}
+		var calls []chownCall
+		prevChown := chownEntry
+		chownEntry = func(path string, uid, gid int) error {
+			calls = append(calls, chownCall{path: path, uid: uid, gid: gid})
+			return prevChown(path, uid, gid)
+		}
+		t.Cleanup(func() { chownEntry = prevChown })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		dest := filepath.Join(root, "moved")
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath: %v", err)
+		}
+
+		movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+		movedBin := filepath.Join(movedVer, "bin")
+		movedProg := filepath.Join(movedBin, "prog")
+		movedLink := filepath.Join(movedBin, "prog-link")
+
+		seen := map[string]chownCall{}
+		for _, c := range calls {
+			seen[c.path] = c
+		}
+		for kind, wantPath := range map[string]string{
+			"dir":     movedBin,
+			"file":    movedProg,
+			"symlink": movedLink,
+		} {
+			got, found := seen[wantPath]
+			if !found {
+				t.Errorf("chownEntry was not called for %s %s", kind, wantPath)
+				continue
+			}
+			if got.uid != srcUID || got.gid != srcGID {
+				t.Errorf("chownEntry(%s) = (%d, %d), want (%d, %d)", wantPath, got.uid, got.gid, srcUID, srcGID)
+			}
+		}
+
+		dstProgInfo, err := os.Lstat(movedProg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := copyMode(dstProgInfo.Mode()); got != srcProgMode {
+			t.Errorf("copied prog mode = %v (%o), want %v (%o) (chmod must run after chown)", got, got, srcProgMode, srcProgMode)
+		}
+	})
+
+	t.Run("strips setuid and setgid when chown fails", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		binDir := filepath.Join(ver, "bin")
+		if err := os.MkdirAll(binDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(binDir, 0755|os.ModeSetgid|os.ModeSticky); err != nil {
+			t.Fatal(err)
+		}
+		prog := filepath.Join(binDir, "prog")
+		if err := os.WriteFile(prog, []byte("#!/bin/sh\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(prog, 0755|os.ModeSetuid|os.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+
+		prevChown := chownEntry
+		chownEntry = func(string, int, int) error { return os.ErrPermission }
+		t.Cleanup(func() { chownEntry = prevChown })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		dest := filepath.Join(root, "moved")
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath when chown fails: %v", err)
+		}
+
+		movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+		dstProgInfo, err := os.Lstat(filepath.Join(movedVer, "bin", "prog"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dstProgInfo.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+			t.Fatalf("copied prog kept setuid/setgid after chown failure: %v (%o)", dstProgInfo.Mode(), dstProgInfo.Mode())
+		}
+		if dstProgInfo.Mode().Perm() != 0755 {
+			t.Fatalf("copied prog perm = %o, want 0755", dstProgInfo.Mode().Perm())
+		}
+
+		dstDirInfo, err := os.Lstat(filepath.Join(movedVer, "bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dstDirInfo.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+			t.Fatalf("copied dir kept setuid/setgid after chown failure: %v (%o)", dstDirInfo.Mode(), dstDirInfo.Mode())
+		}
+		if dstDirInfo.Mode()&os.ModeSticky == 0 {
+			t.Fatalf("copied dir lost sticky bit after chown failure: %v", dstDirInfo.Mode())
+		}
+	})
+}
+
+// Regression test for review point 4: ProjectSdkDir is always <cwd>/.vfox/sdks,
+// so a destination equal to or containing cwd is allowed when that directory
+// does not exist, while destinations that are/inside ProjectSdkDir, contain an
+// existing ProjectSdkDir, or contain global/session link dirs remain refused.
+func TestMigrateAllowsDestinationContainingNonexistentProjectLinkDir(t *testing.T) {
+	t.Run("allows destination equal to cwd when .vfox/sdks does not exist", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		dest := filepath.Join(root, "new")
+		if err := os.MkdirAll(dest, 0755); err != nil {
+			t.Fatal(err)
+		}
+		m := migrateManager(t, installs)
+		m.RuntimeEnvContext.PathMeta.Working.ProjectSdkDir = filepath.Join(dest, ".vfox", "sdks")
+		silenceInstallRootRewrite(t)
+
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath(%q) with nonexistent ProjectSdkDir: %v", dest, err)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")); err != nil {
+			t.Fatalf("alpha not moved to %s: %v", dest, err)
+		}
+	})
+
+	t.Run("allows destination containing cwd ancestor when .vfox/sdks does not exist", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		dest := filepath.Join(root, "third")
+		work := filepath.Join(dest, "work")
+		if err := os.MkdirAll(work, 0755); err != nil {
+			t.Fatal(err)
+		}
+		m := migrateManager(t, installs)
+		m.RuntimeEnvContext.PathMeta.Working.ProjectSdkDir = filepath.Join(work, ".vfox", "sdks")
+		silenceInstallRootRewrite(t)
+
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath(%q) from %q with nonexistent ProjectSdkDir: %v", dest, work, err)
+		}
+		if _, err := os.Stat(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")); err != nil {
+			t.Fatalf("alpha not moved to %s: %v", dest, err)
+		}
+	})
+
+	t.Run("still refuses destination that is/inside nonexistent ProjectSdkDir or contains existing one", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+		m := migrateManager(t, installs)
+		meta := m.RuntimeEnvContext.PathMeta
+		projectDir := filepath.Join(root, "proj")
+		meta.Working.ProjectSdkDir = filepath.Join(projectDir, ".vfox", "sdks")
+		silenceInstallRootRewrite(t)
+
+		// Even before .vfox/sdks exists, migrating directly to or inside it is refused.
+		for _, dest := range []string{meta.Working.ProjectSdkDir, filepath.Join(meta.Working.ProjectSdkDir, "nested")} {
+			if err := m.MigrateSdkPath(dest); err == nil {
+				t.Fatalf("MigrateSdkPath(%q) succeeded, want refusal", dest)
+			}
+		}
+		// Global/session link dirs are still refused for contains even when absent.
+		if err := m.MigrateSdkPath(meta.User.Home); err == nil {
+			t.Fatalf("MigrateSdkPath(%q) containing absent GlobalSdkDir succeeded, want refusal", meta.User.Home)
+		}
+		// Once ProjectSdkDir exists, containing it is refused.
+		if err := os.MkdirAll(meta.Working.ProjectSdkDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.MigrateSdkPath(projectDir); err == nil || !strings.Contains(err.Error(), "contains the project links directory") {
+			t.Fatalf("MigrateSdkPath(%q) with existing ProjectSdkDir = %v, want contains refusal", projectDir, err)
+		}
+	})
 }

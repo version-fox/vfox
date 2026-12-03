@@ -548,3 +548,144 @@ func TestCheckInstallRootTreatsMissingAndUnwritableOpenAsNotHeld(t *testing.T) {
 		t.Fatalf("checkInstallRoot with EACCES and migrated marker = %v, want refusal naming %s", err, moved)
 	}
 }
+
+// Regression test for review point 5: when PreInstall resolves a requested
+// version (such as "1") to an already-installed version (such as "1.0.0"),
+// installing it succeeds without creating or claiming .root.lock — including
+// on a read-only shared root filled by main — while a held .root.lock or a
+// .vfox-migrated marker still refuses.
+func TestInstallOfPreInstallResolvedAlreadyInstalledVersionSucceedsOnReadOnlyRoot(t *testing.T) {
+	resolvingPlugin := func() *testPlugin {
+		p := (&testPlugin{}).withCommand(t, "tool")
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			ver := ctx.Version
+			switch ver {
+			case "1":
+				ver = "1.0.0"
+			case "2":
+				ver = "2.0.0"
+			}
+			return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ver}}, nil
+		}
+		return p
+	}
+
+	t.Run("does not create .root.lock when resolved version is already installed", func(t *testing.T) {
+		s := newTestSDK(t, resolvingPlugin())
+		mustInstall(t, s, "1.0.0")
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+
+		got, err := s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) = %q, %v; want 1.0.0, nil", got, err)
+		}
+		if exists(s.rootLockPath()) {
+			t.Errorf(".root.lock was created when PreInstall resolved to an already-installed version")
+		}
+	})
+
+	t.Run("succeeds on read-only shared root without .root.lock", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+		}
+		s := newTestSDK(t, resolvingPlugin())
+		mustInstall(t, s, "1.0.0")
+
+		root := s.envContext.PathMeta.Shared.Installs
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(root, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(root, 0755) })
+
+		got, err := s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) on read-only root = %q, %v; want 1.0.0, nil", got, err)
+		}
+		if exists(s.rootLockPath()) {
+			t.Errorf(".root.lock was created in read-only root")
+		}
+
+		// Also succeeds when the SDK directory itself is read-only and has no lock files.
+		for _, lock := range []string{
+			filepath.Join(s.InstallPath, sdkInstallLockName),
+			s.versionLockPath("1.0.0"),
+		} {
+			if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(s.InstallPath, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s.InstallPath, 0755) })
+
+		got, err = s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) on read-only root without SDK locks = %q, %v; want 1.0.0, nil", got, err)
+		}
+
+		// Installing a missing resolved version still fails with a lock/permission error, not migration.
+		_, err = s.InstallResolved("2", false)
+		if err == nil {
+			t.Fatal("InstallResolved(2) on read-only root succeeded, want error")
+		}
+		if strings.Contains(err.Error(), "a migration of it may be running") || strings.Contains(err.Error(), "the installation root is locked") {
+			t.Errorf("InstallResolved(2) on read-only root reported a migration lock: %v", err)
+		}
+	})
+
+	t.Run("still refuses when .root.lock is held by a migration during PreInstall", func(t *testing.T) {
+		p := resolvingPlugin()
+		s := newTestSDK(t, p)
+		mustInstall(t, s, "1.0.0")
+
+		var held *os.File
+		t.Cleanup(func() {
+			if held != nil {
+				_ = held.Close()
+			}
+		})
+		basePreInstall := p.preInstall
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			var err error
+			held, err = acquireInstallLock(s.rootLockPath(), exclusiveLock)
+			if err != nil {
+				return nil, err
+			}
+			return basePreInstall(ctx)
+		}
+
+		_, err := s.InstallResolved("1", false)
+		if err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+			t.Fatalf("InstallResolved(1) with .root.lock held during PreInstall = %v, want root-lock refusal", err)
+		}
+	})
+
+	t.Run("still refuses when root is migrated during PreInstall", func(t *testing.T) {
+		p := resolvingPlugin()
+		s := newTestSDK(t, p)
+		mustInstall(t, s, "1.0.0")
+		root := s.envContext.PathMeta.Shared.Installs
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		moved := filepath.Join(filepath.Dir(root), "moved")
+		basePreInstall := p.preInstall
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			if err := os.WriteFile(filepath.Join(root, SdkRootMigratedName), []byte(moved+"\n"), 0666); err != nil {
+				return nil, err
+			}
+			return basePreInstall(ctx)
+		}
+
+		_, err := s.InstallResolved("1", false)
+		if err == nil || !strings.Contains(err.Error(), moved) {
+			t.Fatalf("InstallResolved(1) with root migrated during PreInstall = %v, want refusal naming %s", err, moved)
+		}
+	})
+}

@@ -555,16 +555,32 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("%s resolves to %s, so a copy of it cannot be named %s: name the copy differently", b.Label(version), sdkVersion, name)
 		}
 
-		// The lock of the installation root is taken before the lock of the
-		// SDK, because opening the latter creates the directory of the SDK
-		// under the root: a migration that finished while PreInstall ran left
-		// its marker, which the claim reads, so the root is refused before
-		// the SDK directory and its lock are created under one that was moved
-		// away from, and a migration that is still running, holding the root
-		// lock exclusively for its whole move, refuses this install instead.
-		// The root lock is held until the version lock is taken below, so a
-		// migration cannot start and move the root in between either.
-		rootLock, err = b.claimRootLock()
+		// The list given to PreInstall leaves copies out, but a plugin can return any
+		// name. A copy is selected only by its own name, so it cannot stand for the
+		// version asked for.
+		if !named && (b.isCopy(sdkVersion) || b.copyBeingMade(sdkVersion)) {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %s was resolved to %s, but %s is a copy made with `vfox install --as` and is selected only by its own name", b.Label(version), label, label)
+		}
+
+		// When PreInstall resolves a plain install to a version that is already
+		// installed (and not being installed), check the install root without
+		// creating .root.lock so read-only shared roots filled by older versions
+		// succeed as on main; a held lock or migrated marker still refuses.
+		alreadyInstalled := listed && !installing[key] && b.CheckRuntimeExist(key)
+		if alreadyInstalled {
+			rootLock, err = b.claimExistingRootLock()
+		} else {
+			// The lock of the installation root is taken before the lock of the
+			// SDK, because opening the latter creates the directory of the SDK
+			// under the root: a migration that finished while PreInstall ran left
+			// its marker, which the claim reads, so the root is refused before
+			// the SDK directory and its lock are created under one that was moved
+			// away from, and a migration that is still running, holding the root
+			// lock exclusively for its whole move, refuses this install instead.
+			// The root lock is held until the version lock is taken below, so a
+			// migration cannot start and move the root in between either.
+			rootLock, err = b.claimRootLock()
+		}
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
@@ -575,6 +591,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("cannot install %s: another installation of %s is still running after %s; try again when it is done", label, b.Name, installLockWait)
 		}
 		if err != nil {
+			if alreadyInstalled && !IsInstallLockHeld(err) && b.CheckRuntimeExist(key) {
+				fmt.Printf("%s is already installed\n", label)
+				logger.Debugf("SDK %s already exists after version resolution\n", label)
+				return key, nil
+			}
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
 		if listed {
@@ -594,9 +615,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 				afterInstallListRecheck()
 			}
 		}
-		// The list given to PreInstall leaves copies out, but a plugin can return any
-		// name. A copy is selected only by its own name, so it cannot stand for the
-		// version asked for.
+		// Recheck after taking the SDK lock in case a copy was claimed meanwhile.
 		if !named && (b.isCopy(sdkVersion) || b.copyBeingMade(sdkVersion)) {
 			return "", fmt.Errorf("plugin [PreInstall] method error: %s was resolved to %s, but %s is a copy made with `vfox install --as` and is selected only by its own name", b.Label(version), label, label)
 		}
@@ -618,12 +637,27 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			}
 			continue
 		}
+		// If we skipped creating .root.lock because key was already installed,
+		// but key disappeared before we took its version lock (for example,
+		// uninstalled concurrently), loop to claim .root.lock before installing.
+		if rootLock == nil && alreadyInstalled && !b.CheckRuntimeExist(key) {
+			if err := releaseSDKLock(); err != nil {
+				return "", err
+			}
+			continue
+		}
+		hadRootLock := rootLock != nil
 		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock)
 		// The version lock is what the installation holds from the claim on,
 		// so the root lock can go: a migration that starts now finds the
 		// version lock, as one that starts later during the download does.
 		rootErr := releaseRootLock()
 		if err != nil {
+			if alreadyInstalled && !IsInstallLockHeld(err) && rootErr == nil && b.CheckRuntimeExist(key) {
+				fmt.Printf("%s is already installed\n", label)
+				logger.Debugf("SDK %s already exists after version resolution\n", label)
+				return key, nil
+			}
 			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), rootErr)
 		}
 		if rootErr != nil {
@@ -633,8 +667,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		// Uninstall takes no SDK or version lock, only the root lock, so a
 		// version PreInstall was told is installed can be gone by now. The
 		// plugin may have answered with no more than its name, so it is asked
-		// again rather than installing that answer.
-		if _, given := installedSdks[string(key)]; listed && given && !keyExists {
+		// again rather than installing that answer. Also re-loop if we did not
+		// hold .root.lock and the version disappeared meanwhile.
+		if _, given := installedSdks[string(key)]; (listed && given && !keyExists) || (!hadRootLock && !keyExists) {
 			logger.Debugf("%s was uninstalled during the install of %s; asking again\n", label, requestLabel)
 			if err := lock.Close(); err != nil {
 				return "", fmt.Errorf("close installation lock: %w", err)

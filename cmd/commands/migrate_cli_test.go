@@ -457,3 +457,49 @@ func TestMigrateRejectsUnknownEntriesCLI(t *testing.T) {
 		t.Fatal("destination directory was created despite refusal")
 	}
 }
+
+// Regression test for review point 4: migrating to the current working
+// directory or an ancestor of it succeeds when no .vfox/sdks project links
+// directory exists there, and still refuses when one does exist.
+func TestMigrateAllowsCurrentDirectoryWhenNotAProject(t *testing.T) {
+	t.Run("destination is current directory without .vfox/sdks", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		stubInstallRootRewrite(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		dest := filepath.Join(f.root, "new-dir")
+		must(t, os.MkdirAll(dest, 0755))
+		f.work = dest
+
+		f.run(t, "migrate", dest).mustSucceed(t, "migrate into cwd without project links")
+		if !exists(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "bin")) {
+			t.Fatal("install was not moved into cwd destination")
+		}
+	})
+
+	t.Run("destination contains current directory without .vfox/sdks", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		stubInstallRootRewrite(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		dest := filepath.Join(f.root, "third")
+		work := filepath.Join(dest, "work")
+		must(t, os.MkdirAll(work, 0755))
+		f.work = work
+
+		f.run(t, "migrate", dest).mustSucceed(t, "migrate into ancestor of cwd without project links")
+		if !exists(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "bin")) {
+			t.Fatal("install was not moved into ancestor destination")
+		}
+	})
+
+	t.Run("destination containing existing .vfox/sdks is still refused", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		stubInstallRootRewrite(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		dest := filepath.Join(f.root, "real-project")
+		must(t, os.MkdirAll(filepath.Join(dest, ".vfox", "sdks"), 0755))
+		f.work = dest
+
+		res := f.run(t, "migrate", dest).mustFail(t, "migrate into directory containing .vfox/sdks")
+		mustContain(t, "project links dir refusal", res.output(), "contains the project links directory")
+	})
+}

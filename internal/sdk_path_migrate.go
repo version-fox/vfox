@@ -86,7 +86,8 @@ func copyMode(mode fs.FileMode) fs.FileMode {
 
 type migratingMarker struct {
 	Source  string   `json:"source"`
-	Entries []string `json:"entries"`
+	Renamed []string `json:"renamed,omitempty"`
+	Copied  []string `json:"copied,omitempty"`
 }
 
 // movedEntry records a top-level entry placed in dest and whether it was copied
@@ -218,8 +219,11 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err != nil {
 		return err
 	}
-	var staleLeftovers map[string]bool
-	hasStaleMarker := false
+	var staleCopied []string
+	var prevRenamed []string
+	staleCopiedSet := map[string]bool{}
+	prevRenamedSet := map[string]bool{}
+	var markerSource string
 	if destExists {
 		marker, found, err := readMigratingMarker(dest)
 		if err != nil {
@@ -229,19 +233,41 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			if !sameResolvedPath(marker.Source, resolvedSource) {
 				return fmt.Errorf("cannot migrate to %s: an interrupted migration from %s left %s behind", dest, marker.Source, sdkRootMigratingName)
 			}
-			hasStaleMarker = true
-			staleLeftovers = make(map[string]bool, len(marker.Entries))
-			for _, entry := range marker.Entries {
-				if entry == "" || entry == "." || entry == ".." || filepath.Base(entry) != entry || strings.ContainsAny(entry, `/\`) {
+			markerSource = marker.Source
+			var conflicts []string
+			for _, entry := range marker.Renamed {
+				if !validMarkerEntry(entry) || prevRenamedSet[entry] {
 					continue
 				}
-				if _, err := os.Lstat(filepath.Join(source, entry)); err == nil {
-					staleLeftovers[entry] = true
+				if _, err := os.Lstat(filepath.Join(dest, entry)); err == nil {
+					if _, srcErr := os.Lstat(filepath.Join(source, entry)); srcErr == nil {
+						conflicts = append(conflicts, entry)
+					} else if !errors.Is(srcErr, fs.ErrNotExist) {
+						return srcErr
+					} else {
+						prevRenamed = append(prevRenamed, entry)
+						prevRenamedSet[entry] = true
+					}
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return err
 				}
+			}
+			if len(conflicts) > 0 {
+				sort.Strings(conflicts)
+				return fmt.Errorf("cannot migrate to %s: entries already moved by an interrupted migration exist in both %s and %s: %s", dest, source, dest, strings.Join(conflicts, ", "))
+			}
+			for _, entry := range marker.Copied {
+				if !validMarkerEntry(entry) || prevRenamedSet[entry] || staleCopiedSet[entry] {
+					continue
+				}
+				// Partial copies in dest are removed even when the source entry
+				// is gone (for example, after the user removed the plugin).
+				staleCopied = append(staleCopied, entry)
+				staleCopiedSet[entry] = true
 			}
 		}
 		for _, name := range names {
-			if staleLeftovers[name] {
+			if staleCopiedSet[name] {
 				continue
 			}
 			target := filepath.Join(dest, name)
@@ -302,13 +328,9 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		}
 	}
 
-	if hasStaleMarker {
-		leftoverNames := make([]string, 0, len(staleLeftovers))
-		for name := range staleLeftovers {
-			leftoverNames = append(leftoverNames, name)
-		}
-		sort.Strings(leftoverNames)
-		for _, name := range leftoverNames {
+	if len(staleCopied) > 0 {
+		sort.Strings(staleCopied)
+		for _, name := range staleCopied {
 			target := filepath.Join(dest, name)
 			if _, err := os.Lstat(target); err == nil {
 				if err := removeEntryTree(target); err != nil {
@@ -321,9 +343,14 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	}
 
 	// Record in-progress state in dest before copying or moving anything so a
-	// rerun after an uncatchable termination (such as SIGKILL) recognizes and
-	// removes leftover copies instead of failing with "already exists".
-	if err := writeMigratingMarker(dest, resolvedSource, names); err != nil {
+	// rerun after an uncatchable termination (such as SIGKILL) tells partial
+	// copies apart from complete renamed entries.
+	sort.Strings(prevRenamed)
+	markerState := migratingMarker{
+		Source:  resolvedSource,
+		Renamed: append([]string(nil), prevRenamed...),
+	}
+	if err := writeMigratingMarker(dest, markerState); err != nil {
 		removeCreatedDirs(createdDirs)
 		return err
 	}
@@ -331,23 +358,50 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	var moved []movedEntry
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return undoMigration(nil, nil, moved, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
-		copied, err := moveEntry(ctx, filepath.Join(source, name), filepath.Join(dest, name))
+		// Record name in Renamed before attempting renameEntry so a SIGKILL
+		// right after the rename still marks dest/name as a complete rename.
+		markerState.Renamed = append(markerState.Renamed, name)
+		if err := writeMigratingMarker(dest, markerState); err != nil {
+			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
+		}
+		beforeCopy := func() error {
+			// Rename failed across devices so src is untouched and dst does not
+			// exist yet. Record name in Copied before starting copyEntry so a
+			// SIGKILL during or after copying marks dst as a removable partial copy.
+			markerState.Renamed = markerState.Renamed[:len(markerState.Renamed)-1]
+			markerState.Copied = append(markerState.Copied, name)
+			return writeMigratingMarker(dest, markerState)
+		}
+		copied, err := moveEntry(ctx, filepath.Join(source, name), filepath.Join(dest, name), beforeCopy)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
 			}
-			return undoMigration(nil, nil, moved, source, dest, createdDirs, err)
+			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 		}
 		moved = append(moved, movedEntry{name: name, copied: copied})
 	}
 
-	oldRoots := uniquePaths(source, resolvedSource)
+	oldRoots := uniquePaths(source, resolvedSource, markerSource)
 	var payloadChanges []payloadLinkChange
+	for _, name := range prevRenamed {
+		if err := ctx.Err(); err != nil {
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+		}
+		got, err := rewritePayloadLinks(ctx, dest, name, oldRoots, dest)
+		payloadChanges = append(payloadChanges, got...)
+		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				err = fmt.Errorf("migration interrupted: %w", err)
+			}
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
+		}
+	}
 	for _, entry := range moved {
 		if err := ctx.Err(); err != nil {
-			return undoMigration(nil, payloadChanges, moved, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
 		got, err := rewritePayloadLinks(ctx, dest, entry.name, oldRoots, dest)
 		if !entry.copied {
@@ -357,30 +411,30 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
 			}
-			return undoMigration(nil, payloadChanges, moved, source, dest, createdDirs, err)
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
-		return undoMigration(nil, payloadChanges, moved, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+		return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
 	changes, err := retargetInstallLinks(meta, oldRoots, dest)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
 	file, err := config.LoadFile(meta.User.Config)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 	}
 	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 	}
 	if err := saveConfigFile(file); err != nil {
-		return undoMigration(changes, payloadChanges, moved, source, dest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, createdDirs, err)
 	}
 
 	// The config is committed now. Remove the in-progress marker in dest before
@@ -473,16 +527,19 @@ func prepareUserConfig(configPath, dest string) error {
 }
 
 // checkDestinationNotLinkDir refuses destinations that are, are inside, or
-// contain any directory vfox uses to store SDK links.
+// contain any directory vfox uses to store SDK links. ProjectSdkDir is always
+// <cwd>/.vfox/sdks even when the current directory is not a vfox project, so
+// the contains check applies to it only when that directory exists.
 func checkDestinationNotLinkDir(meta *pathmeta.PathMeta, dest, resolvedDest string) error {
 	linkDirs := []struct {
-		path  string
-		label string
+		path                 string
+		label                string
+		containsOnlyIfExists bool
 	}{
-		{meta.Working.GlobalSdkDir, "global links directory"},
-		{meta.User.Temp, "session temp directory"},
-		{meta.Working.SessionSdkDir, "session links directory"},
-		{meta.Working.ProjectSdkDir, "project links directory"},
+		{meta.Working.GlobalSdkDir, "global links directory", false},
+		{meta.User.Temp, "session temp directory", false},
+		{meta.Working.SessionSdkDir, "session links directory", false},
+		{meta.Working.ProjectSdkDir, "project links directory", true},
 	}
 	for _, entry := range linkDirs {
 		if entry.path == "" {
@@ -503,10 +560,33 @@ func checkDestinationNotLinkDir(meta *pathmeta.PathMeta, dest, resolvedDest stri
 			return fmt.Errorf("%s is inside the %s %s", dest, entry.label, entry.path)
 		}
 		if pathInside(resolvedDest, resolvedDir) {
+			if entry.containsOnlyIfExists {
+				exists, err := pathExists(abs)
+				if err != nil {
+					return err
+				}
+				if !exists {
+					continue
+				}
+			}
 			return fmt.Errorf("%s contains the %s %s", dest, entry.label, entry.path)
 		}
 	}
 	return nil
+}
+
+func pathExists(path string) (bool, error) {
+	if _, err := os.Lstat(path); err == nil {
+		return true, nil
+	} else if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else {
+		// If a parent component is a non-directory (ENOTDIR), path does not exist.
+		if info, perr := os.Stat(filepath.Dir(path)); perr == nil && !info.IsDir() {
+			return false, nil
+		}
+		return false, err
+	}
 }
 
 func sameResolvedPath(a, b string) bool {
@@ -537,11 +617,12 @@ func readMigratingMarker(dest string) (migratingMarker, bool, error) {
 	return marker, true, nil
 }
 
-func writeMigratingMarker(dest, source string, entries []string) error {
-	data, err := json.Marshal(migratingMarker{
-		Source:  source,
-		Entries: entries,
-	})
+func validMarkerEntry(entry string) bool {
+	return entry != "" && entry != "." && entry != ".." && filepath.Base(entry) == entry && !strings.ContainsAny(entry, `/\`)
+}
+
+func writeMigratingMarker(dest string, marker migratingMarker) error {
+	data, err := json.Marshal(marker)
 	if err != nil {
 		return err
 	}
@@ -972,7 +1053,7 @@ func removeCreatedDirs(dirs []string) {
 	}
 }
 
-func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []movedEntry, source, dest string, createdDirs []string, cause error) error {
+func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []movedEntry, prevRenamed []string, resolvedSource, source, dest string, createdDirs []string, cause error) error {
 	var errs []error
 	if err := restorePayloadLinks(dest, payloadChanges); err != nil {
 		errs = append(errs, err)
@@ -983,7 +1064,11 @@ func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, mov
 	if err := restoreLinks(changes); err != nil {
 		errs = append(errs, err)
 	}
-	if err := os.Remove(filepath.Join(dest, sdkRootMigratingName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if len(prevRenamed) > 0 {
+		if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource, Renamed: prevRenamed}); err != nil {
+			errs = append(errs, fmt.Errorf("restore migration marker: %w", err))
+		}
+	} else if err := os.Remove(filepath.Join(dest, sdkRootMigratingName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		errs = append(errs, fmt.Errorf("remove migration marker: %w", err))
 	}
 	removeCreatedDirs(createdDirs)
@@ -1047,7 +1132,7 @@ func restorePayloadLinks(dest string, changes []payloadLinkChange) error {
 // When copied across devices, moveEntry returns copied=true and leaves src
 // intact so the caller removes sources only after every entry is copied and
 // config.yaml is saved.
-func moveEntry(ctx context.Context, src, dst string) (bool, error) {
+func moveEntry(ctx context.Context, src, dst string, beforeCopy func() error) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -1057,6 +1142,11 @@ func moveEntry(ctx context.Context, src, dst string) (bool, error) {
 	}
 	if !isCrossDeviceRenameError(err) {
 		return false, err
+	}
+	if beforeCopy != nil {
+		if err := beforeCopy(); err != nil {
+			return false, err
+		}
 	}
 	if err := copyEntry(ctx, src, dst); err != nil {
 		if rmErr := removeEntryTree(dst); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
@@ -1142,7 +1232,7 @@ func copyFile(ctx context.Context, src, dst string) error {
 		return err
 	}
 	defer func() { _ = srcFile.Close() }() // Read-only file.
-	dstFile, err := os.Create(dst)
+	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
@@ -1157,12 +1247,29 @@ func copyFile(ctx context.Context, src, dst string) error {
 	return dstFile.Close()
 }
 
+// preserveOwnerAndMode applies the source entry's owner/group before setting
+// its mode so chown does not clear setuid/setgid when ownership is preserved.
+// If ownership cannot be preserved, setuid and setgid are stripped so copying
+// never creates a setuid/setgid entry owned by the migrating user.
+func preserveOwnerAndMode(dst string, info fs.FileInfo, mode fs.FileMode) error {
+	if uid, gid, ok := ownerOf(info); ok {
+		if err := chownEntry(dst, uid, gid); err != nil {
+			// Best effort: preserve the group when possible (as mv does across
+			// file systems), and clear setuid/setgid because the original owner
+			// could not be kept.
+			_ = chownEntry(dst, -1, gid)
+			mode &^= os.ModeSetuid | os.ModeSetgid
+		}
+	}
+	return os.Chmod(dst, mode)
+}
+
 // copyEntry copies src to dst without following links. Lstat, not Stat: Stat
 // would copy the directory a link points at and drop the link. Directories are
 // created with owner write access so children can be copied into read-only
-// directories, then explicitly chmod'd to the exact source permission and
-// special mode bits (setuid, setgid, sticky) once their children are done so
-// the process umask does not strip them.
+// directories, then chowned and explicitly chmod'd to the exact source
+// permission and special mode bits (setuid, setgid, sticky) once their
+// children are done so the process umask does not strip them.
 func copyEntry(ctx context.Context, src, dst string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1176,7 +1283,16 @@ func copyEntry(ctx context.Context, src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return os.Symlink(target, dst)
+		if err := os.Symlink(target, dst); err != nil {
+			return err
+		}
+		if uid, gid, ok := ownerOf(info); ok {
+			if err := chownEntry(dst, uid, gid); err != nil {
+				// Best effort: preserve group if full ownership cannot be kept.
+				_ = chownEntry(dst, -1, gid)
+			}
+		}
+		return nil
 	}
 	// A Windows junction has no ModeSymlink. Readlink recognizes it; a real
 	// file or directory fails here and is copied below.
@@ -1197,7 +1313,7 @@ func copyEntry(ctx context.Context, src, dst string) error {
 				return err
 			}
 		}
-		return os.Chmod(dst, mode)
+		return preserveOwnerAndMode(dst, info, mode)
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("cannot copy %s", src)
@@ -1205,7 +1321,7 @@ func copyEntry(ctx context.Context, src, dst string) error {
 	if err := copyFile(ctx, src, dst); err != nil {
 		return err
 	}
-	return os.Chmod(dst, copyMode(info.Mode()))
+	return preserveOwnerAndMode(dst, info, copyMode(info.Mode()))
 }
 
 // rewritePayloadLinks walks root/rel without following links and rewrites any
@@ -1237,6 +1353,12 @@ func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []strin
 				return []payloadLinkChange{{relPath: rel, oldTarget: target}}, err
 			}
 			return nil, err
+		}
+		if uid, gid, ok := ownerOf(info); ok {
+			if err := chownEntry(full, uid, gid); err != nil {
+				// Best effort: preserve group if full ownership cannot be kept.
+				_ = chownEntry(full, -1, gid)
+			}
 		}
 		return []payloadLinkChange{{relPath: rel, oldTarget: target}}, nil
 	}
