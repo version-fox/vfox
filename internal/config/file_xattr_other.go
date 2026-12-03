@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 /*
  *    Copyright 2026 Han Li and contributors
@@ -19,9 +19,13 @@
 package config
 
 // keepAttributes keeps the ACLs and extended attributes of the config on Linux
-// only. Elsewhere they are not copied: macOS and the BSDs keep ACLs outside the
+// and macOS only. Elsewhere they are not copied: the BSDs keep ACLs outside the
 // extended attributes, and Windows keeps its access list in the file's security
 // descriptor (#868).
-func keepAttributes(_, _ string) error {
-	return nil
+func keepAttributes(_, _ string) (func(remove bool), error) {
+	return func(bool) {}, nil
 }
+
+// makeRemovable does nothing where keepAttributes copies nothing: the save
+// gives its temporary file no access rules that could stop its removal.
+func makeRemovable(string) {}
