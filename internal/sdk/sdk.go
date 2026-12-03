@@ -1852,7 +1852,7 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 			}
 		}
 		if len(stale) > 0 && hasPrevious {
-			if oldEnvs, err := b.legacyEnvKeys(Version(previous), scope); err == nil && oldEnvs != nil {
+			if oldEnvs, err := b.legacyEnvKeys(Version(previous), scope, stale); err == nil && oldEnvs != nil {
 				logger.Debugf("Removing the registry entries of the old links of %s\n", previous)
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
 			}
@@ -2232,7 +2232,9 @@ func (b *impl) removeLinksInto(dir string, scope env.UseScope) error {
 // added under an alias as PLUGIN.name, and its additions under their own names;
 // those links stay behind after an upgrade, and a later use or unuse of the
 // alias would leave them pointing at the old version. A name is left alone while
-// the SDK that owns it is selected in scope. Only an alias has stale links.
+// the SDK that owns it is selected in scope: a selected SDK owns its own name
+// and, if it is the plugin's own SDK, the names of its additions
+// (pluginSDKTakes). Only an alias has stale links.
 func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]string, error) {
 	if !b.aliased() {
 		return nil, nil
@@ -2241,11 +2243,15 @@ func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]st
 	if err != nil {
 		return nil, err
 	}
+	taken := b.pluginSDKTakes(selected)
 	linkDir := b.envContext.GetLinkDirPathByScope(scope)
 	own := b.linkName()
 	var stale []string
 	for name, target := range targets {
 		if name == own || strings.HasPrefix(name, own+".") || !isInside(b.InstallPath, target) {
+			continue
+		}
+		if taken(name) {
 			continue
 		}
 		if selected != nil {
@@ -2257,6 +2263,37 @@ func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]st
 	}
 	sort.Strings(stale)
 	return stale, nil
+}
+
+// pluginSDKTakes reports which link names the plugin's own SDK holds in the
+// scope of selected: while it is selected there, the names of the additions of
+// its selected version are its links, as PLUGIN.name is. If those cannot be
+// read, every name counts as taken, so nothing is removed on a guess.
+func (b *impl) pluginSDKTakes(selected *pathmeta.VfoxToml) func(name string) bool {
+	none := func(string) bool { return false }
+	if selected == nil {
+		return none
+	}
+	cfg, ok := selected.GetToolConfig(b.sdkName())
+	if !ok {
+		return none
+	}
+	sibling := &impl{
+		Name:        b.sdkName(),
+		envContext:  b.envContext,
+		plugin:      b.plugin,
+		InstallPath: filepath.Join(filepath.Dir(b.InstallPath), strings.ToLower(b.sdkName())),
+	}
+	pkg, err := sibling.GetRuntimePackage(Version(cfg.Version))
+	if err != nil {
+		logger.Debugf("Cannot read %s@%s, keeping every old link: %v\n", b.sdkName(), cfg.Version, err)
+		return func(string) bool { return true }
+	}
+	names := map[string]bool{}
+	for _, addition := range pkg.Additions {
+		names[addition.Name] = true
+	}
+	return func(name string) bool { return names[name] }
 }
 
 // removeAll removes the links at paths. It goes on after one that cannot be
@@ -2271,15 +2308,45 @@ func removeAll(links []string) error {
 	return errors.Join(errs...)
 }
 
-// legacyEnvKeys is EnvKeysForScope as a vfox without #873 computed it: through
-// the links named after the plugin and its additions. It is what an older
-// registry entry of an alias looks like.
-func (b *impl) legacyEnvKeys(version Version, scope env.UseScope) (*env.Envs, error) {
+// legacyEnvKeys is the part of EnvKeysForScope, as a vfox without #873
+// computed it, that goes through removed, the old links being taken away: the
+// PATH entries and variables under one of them. It uses
+// RuntimePackage.ReplacePath on purpose, the one place that must not use
+// linkedPackage, because those links were named after the plugin and its
+// additions. Entries through an old link that stays (an SDK selected in scope
+// owns its name) are left in the registry.
+func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []string) (*env.Envs, error) {
+	if len(removed) == 0 {
+		return nil, nil
+	}
 	runtimePackage, err := b.GetRuntimePackage(version)
 	if err != nil {
 		return nil, err
 	}
-	return b.EnvKeys(runtimePackage.ReplacePath(b.envContext.GetLinkDirPathByScope(scope)))
+	all, err := b.EnvKeys(runtimePackage.ReplacePath(b.envContext.GetLinkDirPathByScope(scope)))
+	if err != nil || all == nil {
+		return nil, err
+	}
+	through := func(value string) bool {
+		for _, link := range removed {
+			if value == link || isInside(link, value) {
+				return true
+			}
+		}
+		return false
+	}
+	envs := env.NewEnvs()
+	for _, path := range all.Paths.Slice() {
+		if through(path) {
+			envs.Paths.Add(path)
+		}
+	}
+	for key, value := range all.Variables {
+		if value != nil && through(*value) {
+			envs.Variables[key] = value
+		}
+	}
+	return envs, nil
 }
 
 // aliased reports whether the SDK was added under a name other than
@@ -2628,7 +2695,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 			if stale, err := b.staleLinks(scope, vfoxtoml); err == nil && len(stale) > 0 {
 				entry.staleLinks = stale
 				if registryEnabled && scope == env.Global {
-					entry.staleRegistryEnv, _ = b.legacyEnvKeys(Version(toolCfg.Version), scope)
+					entry.staleRegistryEnv, _ = b.legacyEnvKeys(Version(toolCfg.Version), scope, stale)
 				}
 			}
 			sdkDir := b.envContext.GetLinkDirPathByScope(scope)

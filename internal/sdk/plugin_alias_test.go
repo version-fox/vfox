@@ -372,22 +372,104 @@ func TestUnuseOfAnAliasRemovesTheLinksOfAnOlderVfox(t *testing.T) {
 
 // An old name is left alone while the SDK that owns it is selected in the scope.
 func TestAnOldLinkNameOfASelectedSDKStaysAfterUseOfAnAlias(t *testing.T) {
-	removedFromRegistry(t)
+	removed := removedFromRegistry(t)
 	s, dev, dir := aliasWithOldLinks(t)
 	mustMakeGlobal(t, s, "1.0.0")
 	// The plugin's own SDK is selected, and its name still leads into the alias.
+	if err := os.Remove(filepath.Join(dir, "test-sdk")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	if err := env.CreateDirSymlink(filepath.Join(dev.packagePath("2.0.0"), "test-sdk-2.0.0"), filepath.Join(dir, "test-sdk")); err != nil {
 		t.Fatal(err)
 	}
+	*removed = nil
 
 	mustMakeGlobal(t, dev, "3.0.0")
 
 	if _, err := os.Lstat(filepath.Join(dir, "test-sdk")); err != nil {
 		t.Errorf("the link of the selected test-sdk was removed: %v", err)
 	}
+	if want := filepath.Join(dir, "test-sdk", "bin"); slices.Contains(*removed, want) {
+		t.Errorf("registry entries removed = %v, want %s kept with its link", *removed, want)
+	}
 	if _, err := os.Lstat(filepath.Join(dir, "add-native")); !os.IsNotExist(err) {
 		t.Errorf("the old add-native link is still there (err %v)", err)
 	}
+	if want := filepath.Join(dir, "add-native", "bin"); !slices.Contains(*removed, want) {
+		t.Errorf("registry entries removed = %v, want the old %s", *removed, want)
+	}
+}
+
+// selectedPluginSDKWithOldAddition is the state #873 leaves when both the
+// plugin's own SDK and an alias are selected globally, each with the addition,
+// and the alias wrote add-native last: test-sdk leads to test-sdk 1.0.0 and
+// add-native into the alias's 2.0.0.
+func selectedPluginSDKWithOldAddition(t *testing.T) (removed *[]string, s, dev *impl, dir string) {
+	t.Helper()
+	removed = removedFromRegistry(t)
+	s, dev, dir = aliasWithOldLinks(t)
+	withAddition(t, s, "1.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+	if err := os.Remove(filepath.Join(dir, "add-native")); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(filepath.Join(dev.packagePath("2.0.0"), "add-native-2.0.0"), filepath.Join(dir, "add-native")); err != nil {
+		t.Fatal(err)
+	}
+	linkPointsAt(t, dir, "test-sdk", "1.0.0")
+	linkPointsAt(t, dir, "add-native", "2.0.0")
+	*removed = nil
+	return removed, s, dev, dir
+}
+
+// The addition names of the plugin's own SDK are taken while it is selected,
+// as its main name is: unuse -g of the alias leaves its links and its PATH
+// entries alone and removes only what goes through the alias's own links.
+func TestUnuseOfAnAliasKeepsTheAdditionOfTheSelectedPluginSDK(t *testing.T) {
+	removed, s, dev, dir := selectedPluginSDKWithOldAddition(t)
+
+	if err := dev.Unuse(env.Global); err != nil {
+		t.Fatalf("Unuse(global) of the alias: %v", err)
+	}
+
+	global, err := s.envContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := global.GetToolVersion("test-sdk"); !ok || v != "1.0.0" {
+		t.Errorf("global test-sdk = %q, %v, want 1.0.0", v, ok)
+	}
+	for _, name := range []string{"test-sdk", "add-native"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("the link %s of the selected test-sdk was removed: %v", name, err)
+		}
+		if p := filepath.Join(dir, name, "bin"); slices.Contains(*removed, p) {
+			t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
+		}
+	}
+	for _, name := range []string{"test-sdk-dev", "test-sdk-dev.add-native"} {
+		if p := filepath.Join(dir, name, "bin"); !slices.Contains(*removed, p) {
+			t.Errorf("registry entries removed = %v, want %s", *removed, p)
+		}
+	}
+}
+
+// use -g of the alias keeps them too.
+func TestUseOfAnAliasKeepsTheAdditionOfTheSelectedPluginSDK(t *testing.T) {
+	removed, _, dev, dir := selectedPluginSDKWithOldAddition(t)
+
+	mustMakeGlobal(t, dev, "3.0.0")
+
+	for _, name := range []string{"test-sdk", "add-native"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("the link %s of the selected test-sdk was removed: %v", name, err)
+		}
+		if p := filepath.Join(dir, name, "bin"); slices.Contains(*removed, p) {
+			t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
+		}
+	}
+	linkPointsAt(t, dir, "test-sdk-dev", "3.0.0")
+	linkPointsAt(t, dir, "test-sdk-dev.add-native", "3.0.0")
 }
 
 // Reverting the links of an alias puts back its own links and the ones that
@@ -420,5 +502,30 @@ func TestRevertLinksOfAnAliasLeavesTheLinkOfThePluginsOwnSDK(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "test-sdk-dev")); !os.IsNotExist(err) {
 		t.Errorf("the link of the alias is still there (err %v)", err)
+	}
+}
+
+// If the selected version of the plugin's own SDK cannot be read, its addition
+// names are unknown, so no old link is removed on a guess.
+func TestAnAliasKeepsOldLinksWhileThePluginSDKCannotBeRead(t *testing.T) {
+	removed, s, dev, dir := selectedPluginSDKWithOldAddition(t)
+	global, err := s.envContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	global.SetTool("test-sdk", "9.9.9")
+	if err := global.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := dev.Unuse(env.Global); err != nil {
+		t.Fatalf("Unuse(global) of the alias: %v", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(dir, "add-native")); err != nil {
+		t.Errorf("the old add-native link was removed: %v", err)
+	}
+	if p := filepath.Join(dir, "add-native", "bin"); slices.Contains(*removed, p) {
+		t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
 	}
 }
