@@ -76,6 +76,38 @@ func TestCompareVersion(t *testing.T) {
 			},
 			want: 0,
 		},
+		{
+			name: "pre-release suffix on the last part",
+			args: args{
+				v1: "1.2.3-rc1",
+				v2: "1.2.2",
+			},
+			want: 1,
+		},
+		{
+			name: "build metadata suffix",
+			args: args{
+				v1: "1.10.0+build5",
+				v2: "1.9.0",
+			},
+			want: 1,
+		},
+		{
+			name: "leading v prefix",
+			args: args{
+				v1: "v2.0.0",
+				v2: "1.5.0",
+			},
+			want: 1,
+		},
+		{
+			name: "leading v on both",
+			args: args{
+				v1: "v1.0.0",
+				v2: "v1.0.0",
+			},
+			want: 0,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

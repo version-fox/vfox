@@ -21,9 +21,21 @@ import (
 	"strings"
 )
 
+// versionPart returns the leading number of one dot-separated version part,
+// so "3-rc1" and "3+build5" count as 3. A part without a leading number is 0.
+func versionPart(s string) int {
+	end := 0
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	n, _ := strconv.Atoi(s[:end])
+	return n
+}
+
 func CompareVersion(v1, v2 string) int {
-	parts1 := strings.Split(v1, ".")
-	parts2 := strings.Split(v2, ".")
+	// A leading "v" ("v1.2.0") is a prefix, not part of the first number.
+	parts1 := strings.Split(strings.TrimPrefix(strings.TrimPrefix(v1, "v"), "V"), ".")
+	parts2 := strings.Split(strings.TrimPrefix(strings.TrimPrefix(v2, "v"), "V"), ".")
 
 	len1 := len(parts1)
 	len2 := len(parts2)
@@ -39,12 +51,12 @@ func CompareVersion(v1, v2 string) int {
 		// We assume the missing part as 0
 		part1 := 0
 		if i < len1 {
-			part1, _ = strconv.Atoi(parts1[i])
+			part1 = versionPart(parts1[i])
 		}
 
 		part2 := 0
 		if i < len2 {
-			part2, _ = strconv.Atoi(parts2[i])
+			part2 = versionPart(parts2[i])
 		}
 
 		if part1 != part2 {
