@@ -327,6 +327,9 @@ func takeACLsOffAtTheEnd(t *testing.T, dir string) {
 // fails. The temporary file has the config's ACL by then, which denies its
 // delete too: the save takes the ACL off it again, so that it can be removed.
 func TestAFailedRenameRemovesTheTemporaryFileWithTheConfigsACL(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the ACL of a file does not stop root from deleting it")
+	}
 	const content = "path:\n  mode: legacy\n"
 	path := writeConfigFile(t, content)
 	takeACLsOffAtTheEnd(t, filepath.Dir(path))
@@ -364,6 +367,37 @@ func TestARefusalRemovesTheTemporaryFileWithAnInheritedACL(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "ACL from its directory") {
 		t.Fatalf("Save = %v, want a refusal that names the inherited ACL", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the config was changed: %q", got)
+	}
+	assertOnlyEntry(t, dir, "config.yaml")
+}
+
+// The temporary file gets the inheritable entries of its directory when it is
+// created, so the steps before keepAttributes leave it with an entry that
+// denies its delete too. A save that keepOwner refuses still takes it off.
+func TestARefusalBeforeTheCopyRemovesTheTemporaryFileWithAnInheritedACL(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	dir := filepath.Dir(path)
+	takeACLsOffAtTheEnd(t, dir)
+	_, gid := ownerOf(t, path)
+	group, ok := otherGroup(t, gid)
+	if !ok {
+		t.Skip("the test user belongs to no group other than the one config.yaml has")
+	}
+	if err := os.Chown(path, -1, group); err != nil {
+		t.Fatal(err)
+	}
+	setACLOrSkip(t, dir, aclValue(aclEntry{everyoneUUID, aceDeny | aceFileInherit | aceOnlyInherit, rightDelete}))
+	chownConfigFile = func(string, int, int) error { return nil }
+	t.Cleanup(func() { chownConfigFile = os.Chown })
+
+	err := saveKey(t, path, "path.mode", "baseline")
+
+	if err == nil || !strings.Contains(err.Error(), "the file belongs to group") {
+		t.Fatalf("Save = %v, want a refusal that names the group", err)
 	}
 	if got := readConfigFile(t, path); got != content {
 		t.Errorf("the config was changed: %q", got)

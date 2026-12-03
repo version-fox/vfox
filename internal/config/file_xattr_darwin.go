@@ -47,26 +47,23 @@ import (
 // Call it after keepOwner, so that the ACL is set on a file with the config's
 // owner. The chmod that follows does not change the ACL.
 //
-// An entry that denies delete applies to the owner too, and decides whatever
-// the directory allows, so a temporary file with such an entry, whether it got
-// it from its directory or from the config, cannot be removed. When the save
-// fails, the ACL is taken off again first: a refusal here does that before it
-// returns, and the function returned does it when remove is true.
+// A temporary file with an entry that denies delete cannot be removed by a save
+// that fails, whether it got the entry from the config or from its directory
+// when it was created: makeRemovable takes the ACL off first. The function
+// keepAttributes returns holds nothing here, so it does nothing.
 func keepAttributes(tmpName, target string) (func(remove bool), error) {
 	if err := copyAttributes(tmpName, target); err != nil {
-		removeACL(tmpName)
 		return nil, err
 	}
-	return func(remove bool) {
-		if remove {
-			removeACL(tmpName)
-		}
-	}, nil
+	return func(bool) {}, nil
 }
 
-// removeACL takes the ACL off the temporary file, so that the cleanup of a
-// save that failed can remove it.
-func removeACL(tmpName string) {
+// makeRemovable takes the ACL off the temporary file of a save that failed, so
+// that it can be removed. An entry that denies delete applies to the owner of a
+// file too, and decides whatever the directory allows, but the owner can always
+// change the ACL. A file created in a directory with an inheritable entry has
+// it from the start, so every step of the save that can fail needs this.
+func makeRemovable(tmpName string) {
 	_ = setFileACL(tmpName, nil) // Best effort; the save returns its own error.
 }
 

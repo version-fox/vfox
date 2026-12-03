@@ -202,7 +202,13 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) } // Best effort; the original error is returned.
+	// On macOS the temporary file may have an ACL entry that denies its delete
+	// from the start, which applies to its owner too: makeRemovable takes the
+	// ACL off, or every failed save would leave one behind.
+	cleanup := func() {
+		makeRemovable(tmpName)
+		_ = os.Remove(tmpName) // Best effort; the original error is returned.
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close() // Return the write error.
 		cleanup()
@@ -230,12 +236,12 @@ func writeFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	// On macOS the temporary file may now have an ACL entry that denies its
-	// delete, which applies to its owner too. finish takes the ACL off again,
-	// or every failed save would leave one behind.
+	// finish gives up what keepAttributes holds, and first lets a failed save
+	// remove the temporary file (see keepAttributes).
+	removeTemporaryFile := cleanup
 	cleanup = func() {
 		finish(true)
-		_ = os.Remove(tmpName) // Best effort; the original error is returned.
+		removeTemporaryFile()
 	}
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		cleanup()

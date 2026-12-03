@@ -25,3 +25,7 @@ package config
 func keepAttributes(_, _ string) (func(remove bool), error) {
 	return func(bool) {}, nil
 }
+
+// makeRemovable does nothing where keepAttributes copies nothing: the save
+// gives its temporary file no access rules that could stop its removal.
+func makeRemovable(string) {}

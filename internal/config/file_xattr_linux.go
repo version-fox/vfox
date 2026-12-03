@@ -46,9 +46,9 @@ import (
 // owner, and before the chmod: writing the access ACL sets the group bits of
 // the mode from its mask, and the chmod then sets the mode the config has.
 //
-// The function it returns is for macOS, where the copy can stop the save from
-// removing the temporary file. On Linux deleting a file depends on its
-// directory only, so it does nothing.
+// The function it returns is for a platform where keepAttributes holds
+// something that removing the temporary file needs. On Linux it holds nothing,
+// so the function does nothing.
 func keepAttributes(tmpName, target string) (func(remove bool), error) {
 	want, err := keptAttributes(target)
 	if err != nil {
@@ -84,6 +84,10 @@ func keepAttributes(tmpName, target string) (func(remove bool), error) {
 	}
 	return func(bool) {}, nil
 }
+
+// makeRemovable does nothing on Linux: deleting a file depends on its
+// directory only.
+func makeRemovable(string) {}
 
 // setConfigAttribute and removeConfigAttribute change an extended attribute of
 // the temporary file. Tests replace them to make a copy fail.
