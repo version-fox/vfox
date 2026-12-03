@@ -30,6 +30,9 @@ func ownerOf(fs.FileInfo) (uid, gid int, ok bool) {
 // there is no owner to change, so it does nothing and succeeds.
 var chownEntry = func(string, int, int) error { return nil }
 
+// fileID is empty on Windows, where copies do not keep hard links.
+type fileID struct{}
+
 // hardLinkID reports no hard-link identity on Windows.
 func hardLinkID(fs.FileInfo) (fileID, bool) {
 	return fileID{}, false

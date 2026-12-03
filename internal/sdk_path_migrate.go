@@ -150,11 +150,6 @@ type entryTimes struct {
 	mtime time.Time
 }
 
-type fileID struct {
-	dev uint64
-	ino uint64
-}
-
 type copyState struct {
 	sourceTimes map[string]entryTimes
 	hardLinks   map[fileID]string

@@ -39,6 +39,12 @@ func ownerOf(info fs.FileInfo) (uid, gid int, ok bool) {
 // simulate a file system that refuses the change.
 var chownEntry = os.Lchown
 
+// fileID identifies a file by its device and inode.
+type fileID struct {
+	dev uint64
+	ino uint64
+}
+
 // hardLinkID returns the device and inode of a regular file that has more than
 // one hard link, so cross-device copies can hard-link later names to the first
 // copy instead of duplicating the file data.
