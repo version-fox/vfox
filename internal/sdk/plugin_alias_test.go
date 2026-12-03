@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -301,6 +302,9 @@ func removedFromRegistry(t *testing.T) *[]string {
 	t.Cleanup(func() { registryEnabled = oldEnabled })
 	var removed []string
 	env.RemoveEnvsFromRegistry = func(envs *env.Envs) error {
+		if envs == nil {
+			return nil
+		}
 		removed = append(removed, envs.Paths.Slice()...)
 		return nil
 	}
@@ -526,6 +530,123 @@ func TestAnAliasKeepsOldLinksWhileThePluginSDKCannotBeRead(t *testing.T) {
 		t.Errorf("the old add-native link was removed: %v", err)
 	}
 	if p := filepath.Join(dir, "add-native", "bin"); slices.Contains(*removed, p) {
+		t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
+	}
+}
+
+// uninstall of the global version of an alias with no other version to take
+// over removes the registry entries of the links an older vfox made for it,
+// which the uninstall removes.
+func TestUninstallOfAnAliasRemovesTheEntriesOfTheLinksOfAnOlderVfox(t *testing.T) {
+	removed := removedFromRegistry(t)
+	_, dev, dir := aliasWithOldLinks(t)
+	*removed = nil
+
+	if err := dev.Uninstall("2.0.0"); err != nil {
+		t.Fatalf("Uninstall(2.0.0) of the alias: %v", err)
+	}
+
+	for _, name := range []string{"test-sdk", "add-native"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("the old link %s is still there (err %v)", name, err)
+		}
+		if want := filepath.Join(dir, name, "bin"); !slices.Contains(*removed, want) {
+			t.Errorf("registry entries removed = %v, want the old %s", *removed, want)
+		}
+	}
+}
+
+// When an uninstall of the global version of an alias fails after it was
+// released, the rollback writes back the registry entries of the links it puts
+// back, the old ones, and none for links named after the alias, which it does
+// not make.
+func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fallbacks []Version
+	}{
+		{"switching to another version", []Version{"3.0.0"}},
+		{"with no version to take over", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			removedFromRegistry(t)
+			_, dev, dir := aliasWithOldLinks(t)
+			var applied []string
+			env.ApplyEnvsToRegistry = func(envs *env.Envs) error {
+				applied = envs.Paths.Slice()
+				return nil
+			}
+			dev.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+				return errors.New("PreUninstall refused")
+			}
+
+			if err := dev.Uninstall("2.0.0", tc.fallbacks...); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+				t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+			}
+
+			linkPointsAt(t, dir, "test-sdk", "2.0.0")
+			linkPointsAt(t, dir, "add-native", "2.0.0")
+			for _, name := range []string{"test-sdk", "add-native"} {
+				if want := filepath.Join(dir, name, "bin"); !slices.Contains(applied, want) {
+					t.Errorf("registry entries written back = %v, want %s", applied, want)
+				}
+			}
+			for _, name := range []string{"test-sdk-dev", "test-sdk-dev.add-native"} {
+				if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("the link %s is there after the rollback (err %v)", name, err)
+				}
+				if p := filepath.Join(dir, name, "bin"); slices.Contains(applied, p) {
+					t.Errorf("registry entries written back = %v, want none through the missing %s", applied, p)
+				}
+			}
+		})
+	}
+}
+
+// The plugin's own SDK is found in the config whatever the case of PLUGIN.name:
+// .vfox.toml lists it in lower case, and an older vfox named the link after
+// PLUGIN.name. unuse of the alias leaves that link and its entry alone while
+// the plugin's own SDK is selected.
+func TestAnAliasKeepsTheOldLinkOfASelectedPluginSDKWithACapitalName(t *testing.T) {
+	removed := removedFromRegistry(t)
+	capturePterm(t)
+	// The plugin writes PLUGIN.name with capitals, so its runtime is Test-SDK.
+	withCapitalCommand := func() *testPlugin {
+		return &testPlugin{postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+			return writeTestCommandAt(filepath.Join(ctx.SdkInfo["Test-SDK"].Path, "bin"), "tool")
+		}}
+	}
+	s := newTestSDK(t, withCapitalCommand())
+	s.plugin.Name = "Test-SDK"
+	t.Setenv("PATH", filepath.Join(t.TempDir(), "system-bin"))
+	mustInstall(t, s, "1.0.0")
+	dev := aliasOf(t, s, "test-sdk-dev")
+	dev.plugin.Plugin = withCapitalCommand()
+	mustInstall(t, dev, "2.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+	mustMakeGlobal(t, dev, "2.0.0")
+	dir := s.envContext.PathMeta.Working.GlobalSdkDir
+	// The alias was selected last by an older vfox, so it wrote Test-SDK.
+	if err := os.Remove(filepath.Join(dir, "Test-SDK")); err != nil {
+		t.Fatal(err)
+	}
+	plantOldLinks(t, dev, "2.0.0", env.Global)
+	linkPointsAt(t, dir, "Test-SDK", "2.0.0")
+	*removed = nil
+
+	if err := dev.Unuse(env.Global); err != nil {
+		t.Fatalf("Unuse(global) of the alias: %v", err)
+	}
+
+	if got, _ := s.envContext.LoadVfoxTomlByScope(env.Global); got != nil {
+		if cfg, ok := got.GetToolConfig("test-sdk"); !ok || cfg.Version != "1.0.0" {
+			t.Errorf("global test-sdk = %v, want 1.0.0", cfg)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "Test-SDK")); err != nil {
+		t.Errorf("the link of the selected Test-SDK was removed: %v", err)
+	}
+	if p := filepath.Join(dir, "Test-SDK", "bin"); slices.Contains(*removed, p) {
 		t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
 	}
 }

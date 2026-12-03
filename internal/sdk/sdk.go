@@ -1214,16 +1214,22 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 	if len(fallbacks) > 0 {
 		return b.switchGlobal(version, fallbacks)
 	}
-	var registryEnvs *env.Envs
-	if runtime.GOOS == "windows" {
-		var err error
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
+	var registryEnvs, legacyEnvs *env.Envs
+	if err == nil && registryEnabled {
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
 		if registryEnvs, err = b.EnvKeysForScope(version, env.Global); err != nil {
 			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
 		}
+		// The uninstall removes every global link into the version, the ones an
+		// older vfox made for an alias too, so their entries go as well, as in
+		// use and unuse (see staleLinks).
+		if legacyEnvs, err = b.legacyEnvKeys(version, env.Global, b.staleLinksInto(version, vfoxToml)); err != nil {
+			logger.Debugf("Failed to get the registry environment of the old links of %s: %v\n", b.Label(version), err)
+		}
+		err = nil
 	}
-	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	if err == nil {
 		vfoxToml.RemoveTool(b.Name)
 		err = vfoxToml.Save()
@@ -1236,7 +1242,26 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 	if err := env.RemoveEnvsFromRegistry(registryEnvs); err != nil {
 		pterm.Warning.Printf("Failed to remove the global registry environment of %s: %v\n", b.Label(version), err)
 	}
+	if legacyEnvs != nil {
+		if err := env.RemoveEnvsFromRegistry(legacyEnvs); err != nil {
+			pterm.Warning.Printf("Failed to remove the global registry environment of the old links of %s: %v\n", b.Label(version), err)
+		}
+	}
 	return "", nil
+}
+
+// staleLinksInto is staleLinks for the global links into the directory of
+// version, the ones an uninstall of it removes. selected is the global config.
+func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []string {
+	if !b.aliased() {
+		return nil
+	}
+	targets, err := b.linksOfScope(env.Global)
+	if err != nil {
+		logger.Debugf("Failed to read the global links: %v\n", err)
+		return nil
+	}
+	return b.staleIn(targets, b.packagePath(version), env.Global, selected)
 }
 
 // restoreGlobal undoes releaseGlobal for version, which tookOver had replaced: the
@@ -1258,7 +1283,7 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 		}
 		return errors.Join(err, b.restoreLinks(after, env.Global))
 	}
-	if runtime.GOOS == "windows" {
+	if registryEnabled {
 		// Best effort, as in apply: the registry only mirrors the config for
 		// programs that do not start from a shell with the hook.
 		if tookOver != "" {
@@ -1270,7 +1295,7 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 				logger.Debugf("Failed to remove the registry environment of %s: %v\n", b.Label(tookOver), err)
 			}
 		}
-		envs, err := b.EnvKeysForScope(version, env.Global)
+		envs, err := b.restoredEnvKeys(version, before.links)
 		if err != nil {
 			// A broken version has no environment, so it had no entries to restore.
 			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
@@ -1279,6 +1304,49 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 		}
 	}
 	return nil
+}
+
+// restoredEnvKeys is the global environment of version as it was when the
+// global links were links, the links restoreGlobal puts back. For an alias
+// whose links an older vfox made under the plugin's names, those are the
+// entries through the old links (legacyEnvKeys), the ones releaseGlobal or
+// apply took away, and not the entries through links named after the alias,
+// which did not exist.
+func (b *impl) restoredEnvKeys(version Version, links map[string]string) (*env.Envs, error) {
+	envs, err := b.EnvKeysForScope(version, env.Global)
+	if err != nil || !b.aliased() {
+		return envs, err
+	}
+	selected, err := b.envContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		return nil, err
+	}
+	dir := b.packagePath(version)
+	stale := b.staleIn(links, dir, env.Global, selected)
+	if len(stale) == 0 {
+		return envs, nil
+	}
+	pkg, err := b.GetRuntimePackage(version)
+	if err != nil {
+		return nil, err
+	}
+	linkDir := b.envContext.GetLinkDirPathByScope(env.Global)
+	linked := b.linkedPackage(pkg, linkDir)
+	var missing []string
+	for _, r := range append([]*Runtime{linked.Runtime}, linked.Additions...) {
+		if target, ok := links[filepath.Base(r.Path)]; !ok || !isInside(dir, target) {
+			missing = append(missing, r.Path)
+		}
+	}
+	restored := withoutEntriesThrough(envs, missing)
+	legacy, err := b.legacyEnvKeys(version, env.Global, stale)
+	if err != nil {
+		return nil, err
+	}
+	if legacy != nil {
+		restored.Merge(legacy)
+	}
+	return restored, nil
 }
 
 // restoreEntry writes entry back as the global entry of the SDK.
@@ -2243,26 +2311,47 @@ func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]st
 	if err != nil {
 		return nil, err
 	}
+	return b.staleIn(targets, b.InstallPath, scope, selected), nil
+}
+
+// staleIn is staleLinks for the links targets of scope, limited to the ones
+// that point into dir.
+func (b *impl) staleIn(targets map[string]string, dir string, scope env.UseScope, selected *pathmeta.VfoxToml) []string {
+	if !b.aliased() {
+		return nil
+	}
 	taken := b.pluginSDKTakes(selected)
 	linkDir := b.envContext.GetLinkDirPathByScope(scope)
 	own := b.linkName()
 	var stale []string
 	for name, target := range targets {
-		if name == own || strings.HasPrefix(name, own+".") || !isInside(b.InstallPath, target) {
+		if name == own || strings.HasPrefix(name, own+".") || !isInside(dir, target) {
 			continue
 		}
 		if taken(name) {
 			continue
 		}
-		if selected != nil {
-			if _, owned := selected.GetToolConfig(name); owned {
-				continue
-			}
+		if _, owned := selectedTool(selected, name); owned {
+			continue
 		}
 		stale = append(stale, filepath.Join(linkDir, name))
 	}
 	sort.Strings(stale)
-	return stale, nil
+	return stale
+}
+
+// selectedTool returns the entry of the SDK called name in selected. .vfox.toml
+// lists an SDK under its name in lower case, while an older vfox named the
+// links of an alias after PLUGIN.name as the plugin writes it, so a name is
+// also looked up in lower case.
+func selectedTool(selected *pathmeta.VfoxToml, name string) (*pathmeta.ToolConfig, bool) {
+	if selected == nil {
+		return nil, false
+	}
+	if cfg, ok := selected.GetToolConfig(name); ok {
+		return cfg, true
+	}
+	return selected.GetToolConfig(strings.ToLower(name))
 }
 
 // pluginSDKTakes reports which link names the plugin's own SDK holds in the
@@ -2271,10 +2360,7 @@ func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]st
 // read, every name counts as taken, so nothing is removed on a guess.
 func (b *impl) pluginSDKTakes(selected *pathmeta.VfoxToml) func(name string) bool {
 	none := func(string) bool { return false }
-	if selected == nil {
-		return none
-	}
-	cfg, ok := selected.GetToolConfig(b.sdkName())
+	cfg, ok := selectedTool(selected, b.sdkName())
 	if !ok {
 		return none
 	}
@@ -2327,26 +2413,37 @@ func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []stri
 	if err != nil || all == nil {
 		return nil, err
 	}
+	return entriesThrough(all, removed, true), nil
+}
+
+// entriesThrough returns the PATH entries and variables of envs that go
+// through one of links (want true) or through none of them (want false).
+func entriesThrough(envs *env.Envs, links []string, want bool) *env.Envs {
 	through := func(value string) bool {
-		for _, link := range removed {
+		for _, link := range links {
 			if value == link || isInside(link, value) {
 				return true
 			}
 		}
 		return false
 	}
-	envs := env.NewEnvs()
-	for _, path := range all.Paths.Slice() {
-		if through(path) {
-			envs.Paths.Add(path)
+	picked := env.NewEnvs()
+	for _, path := range envs.Paths.Slice() {
+		if through(path) == want {
+			picked.Paths.Add(path)
 		}
 	}
-	for key, value := range all.Variables {
-		if value != nil && through(*value) {
-			envs.Variables[key] = value
+	for key, value := range envs.Variables {
+		if value != nil && through(*value) == want {
+			picked.Variables[key] = value
 		}
 	}
-	return envs, nil
+	return picked
+}
+
+// withoutEntriesThrough is envs without the entries that go through links.
+func withoutEntriesThrough(envs *env.Envs, links []string) *env.Envs {
+	return entriesThrough(envs, links, false)
 }
 
 // aliased reports whether the SDK was added under a name other than
