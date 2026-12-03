@@ -159,8 +159,8 @@ var renameConfigFile = os.Rename
 // points to is the one replaced.
 //
 // The file is replaced only when the new file keeps what the old one is: its
-// mode, its owner and group, its ACLs and extended attributes (on Linux, see
-// keepAttributes), and its only name. When that cannot be kept, or
+// mode, its owner and group, its ACLs and extended attributes (on Linux and
+// macOS, see keepAttributes), and its only name. When that cannot be kept, or
 // the file cannot be replaced at all, the save fails before it touches the file
 // and the error says why. There is no fallback to writing in place, because
 // that is the path that truncates the file (#854).
@@ -202,7 +202,13 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) } // Best effort; the original error is returned.
+	// On macOS the temporary file may have an ACL entry that denies its delete
+	// from the start, which applies to its owner too: makeRemovable takes the
+	// ACL off, or every failed save would leave one behind.
+	cleanup := func() {
+		makeRemovable(tmpName)
+		_ = os.Remove(tmpName) // Best effort; the original error is returned.
+	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close() // Return the write error.
 		cleanup()
@@ -225,9 +231,17 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	// The ACLs and extended attributes go after the owner and before the mode:
 	// see keepAttributes.
-	if err := keepAttributes(tmpName, target); err != nil {
+	finish, err := keepAttributes(tmpName, target)
+	if err != nil {
 		cleanup()
 		return err
+	}
+	// finish gives up what keepAttributes holds, and first lets a failed save
+	// remove the temporary file (see keepAttributes).
+	removeTemporaryFile := cleanup
+	cleanup = func() {
+		finish(true)
+		removeTemporaryFile()
 	}
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		cleanup()
@@ -241,6 +255,7 @@ func writeFileAtomic(path string, data []byte) error {
 		}
 		return err
 	}
+	finish(false)
 	return nil
 }
 
