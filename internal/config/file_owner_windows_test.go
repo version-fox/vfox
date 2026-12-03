@@ -415,3 +415,38 @@ func TestARefusalAfterTheCopyRemovesTheTemporaryFile(t *testing.T) {
 	t.Cleanup(func() { setConfigAccessRules = keepConfigAccessRules })
 	_ = saveFails(t, path, "could not give the new file the access rules of the config")
 }
+
+// A config created in a folder whose inheritable entries give the user Modify,
+// and OWNER RIGHTS Modify too, which is a way to keep owners from changing
+// permissions there. Nothing gives this user the right to change a list, but
+// the save needs none: the temporary file gets the same list as the config,
+// so there is nothing to copy, and the save goes through as on main.
+func TestSaveNeedsNoRightToChangeTheListWhenThereIsNothingToCopy(t *testing.T) {
+	const modify = windows.FILE_GENERIC_READ | windows.FILE_GENERIC_WRITE | windows.FILE_GENERIC_EXECUTE | windows.DELETE
+	const inherit = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
+	me := currentUserSID(t)
+	dir := t.TempDir()
+	// The OWNER RIGHTS entry is for the files only, so that the test can
+	// still give the folder Full control when it ends.
+	setEntries(t, dir, grant(me, modify, inherit), grant(ownerRightsSID(t), modify, windows.OBJECT_INHERIT_ACE|windows.INHERIT_ONLY_ACE))
+	t.Cleanup(func() { setEntries(t, dir, grant(me, windows.GENERIC_ALL, inherit)) })
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("path:\n  mode: legacy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err == nil {
+		_ = windows.CloseHandle(handle)
+		t.Skip("this account may change the list of a file in the folder: the case cannot happen for it")
+	}
+	if !strings.Contains(sddl(t, path), ";;;OW)") {
+		t.Fatalf("set-up: want an inherited OWNER RIGHTS entry, got %s", sddl(t, path))
+	}
+
+	saveAndCompare(t, path)
+}
