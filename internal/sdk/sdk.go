@@ -579,7 +579,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			// lock exclusively for its whole move, refuses this install instead.
 			// The root lock is held until the version lock is taken below, so a
 			// migration cannot start and move the root in between either.
-			rootLock, err = b.claimRootLock()
+			rootLock, err = b.claimRootLockForWrite()
 		}
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
@@ -1774,6 +1774,10 @@ func (b *impl) Use(version Version, scope env.UseScope) error {
 // unlink: if true, disables link for project scope (downgrade to session scope)
 func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
 	logger.Debugf("Use SDK version: %s, scope: %v, unlink: %v\n", string(version), scope, unlink)
+
+	if err := checkMigratingToSdkRoot(b.envContext.PathMeta.Shared.Installs); err != nil {
+		return fmt.Errorf("cannot use %s: %w", b.Label(version), err)
+	}
 
 	// Verify hook environment is available
 	hookEnv := env.IsHookEnv()

@@ -158,6 +158,36 @@ const SdkRootLockName = ".root.lock"
 // the old root.
 const SdkRootMigratedName = ".vfox-migrated"
 
+// SdkRootMigratingToName is the marker file a migration writes in the source
+// root before moving the first entry and removes when it commits or cleanly
+// rolls back. If a migration is killed mid-way, this marker stays behind so
+// write operations into the old root refuse and tell the user to resume.
+const SdkRootMigratingToName = ".vfox-migrating-to"
+
+// MigratingToSdkRoot returns the destination recorded in installRoot's
+// .vfox-migrating-to marker, or "" when no such marker exists.
+func MigratingToSdkRoot(installRoot string) (string, error) {
+	path := filepath.Join(filepath.Clean(installRoot), SdkRootMigratingToName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	var marker struct {
+		Dest string `json:"dest"`
+	}
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	dest := strings.TrimSpace(marker.Dest)
+	if dest == "" {
+		return "", fmt.Errorf("read %s: missing destination", path)
+	}
+	return dest, nil
+}
+
 // MigratedSdkRoot returns the installation root that the markers of the
 // migrations of installRoot lead to, or "" when installRoot carries no
 // marker. A root can be moved more than once (A to B, B to C), so the marker
@@ -261,17 +291,48 @@ func checkMigratedSdkRoot(root string) error {
 	return nil
 }
 
+func checkMigratingToSdkRoot(root string) error {
+	dest, err := MigratingToSdkRoot(root)
+	if err != nil {
+		return err
+	}
+	if dest != "" {
+		return fmt.Errorf("the installation root %s has an interrupted migration to %s; run `vfox migrate %s` to finish it", root, dest, dest)
+	}
+	return nil
+}
+
 // claimRootLock takes the shared lock of this SDK's installation root and
 // refuses when the root has been moved elsewhere.
 func (b *impl) claimRootLock() (*os.File, error) {
 	return ClaimSdkRootLock(b.envContext.PathMeta.Shared.Installs)
 }
 
+// claimRootLockForWrite is claimRootLock for operations that add or modify
+// entries under the installation root (install, link). In addition to refusing
+// a held lock or a completed migration, it refuses a root carrying
+// .vfox-migrating-to from an interrupted migration so new entries do not land
+// in the half-migrated root and block resuming. Uninstall intentionally uses
+// claimRootLock so conflicting versions can still be removed.
+func (b *impl) claimRootLockForWrite() (*os.File, error) {
+	root := b.envContext.PathMeta.Shared.Installs
+	lock, err := ClaimSdkRootLock(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkMigratingToSdkRoot(root); err != nil {
+		_ = lock.Close() // Nothing was claimed; preserve the marker error.
+		return nil, err
+	}
+	return lock, nil
+}
+
 // claimExistingRootLock takes the shared lock of installRoot when its lock
 // file already exists, without creating it, and refuses when the lock is held
-// exclusively or the root has been moved elsewhere. A missing lock file or a
-// read-only/unwritable open error (EROFS/EACCES) returns (nil, nil) after
-// checking for a migration marker.
+// exclusively, the root has been moved elsewhere, or an interrupted migration
+// left .vfox-migrating-to behind. A missing lock file or a read-only/unwritable
+// open error (EROFS/EACCES) returns (nil, nil) after checking for migration
+// markers.
 func (b *impl) claimExistingRootLock() (*os.File, error) {
 	root := b.envContext.PathMeta.Shared.Installs
 	file, err := openRootLockForCheck(b.rootLockPath())
@@ -280,6 +341,9 @@ func (b *impl) claimExistingRootLock() (*os.File, error) {
 			return nil, fmt.Errorf("open installation root lock: %w", err)
 		}
 		if err := checkMigratedSdkRoot(root); err != nil {
+			return nil, err
+		}
+		if err := checkMigratingToSdkRoot(root); err != nil {
 			return nil, err
 		}
 		return nil, nil
@@ -294,6 +358,10 @@ func (b *impl) claimExistingRootLock() (*os.File, error) {
 	if migratedErr := checkMigratedSdkRoot(root); migratedErr != nil {
 		_ = file.Close() // Nothing was claimed; preserve the marker error.
 		return nil, migratedErr
+	}
+	if migratingErr := checkMigratingToSdkRoot(root); migratingErr != nil {
+		_ = file.Close() // Nothing was claimed; preserve the marker error.
+		return nil, migratingErr
 	}
 	return file, nil
 }

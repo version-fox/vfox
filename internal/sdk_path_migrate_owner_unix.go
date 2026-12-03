@@ -19,6 +19,7 @@
 package internal
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"syscall"
@@ -37,3 +38,18 @@ func ownerOf(info fs.FileInfo) (uid, gid int, ok bool) {
 // link at path, as the copy of what it copies does. Tests replace it to
 // simulate a file system that refuses the change.
 var chownEntry = os.Lchown
+
+// hardLinkID returns the device and inode of a regular file that has more than
+// one hard link, so cross-device copies can hard-link later names to the first
+// copy instead of duplicating the file data.
+func hardLinkID(info fs.FileInfo) (fileID, bool) {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Nlink <= 1 {
+		return fileID{}, false
+	}
+	return fileID{dev: uint64(stat.Dev), ino: uint64(stat.Ino)}, true
+}
+
+func isHardLinkUnsupportedErr(err error) bool {
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EMLINK)
+}

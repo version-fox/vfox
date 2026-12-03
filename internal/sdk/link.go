@@ -106,7 +106,7 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 	// the root out, and the marker such a migration leaves in the root it
 	// moved names the root that replaced this one, which an SDK resolved
 	// before the move still points at.
-	rootLock, err := b.claimRootLock()
+	rootLock, err := b.claimRootLockForWrite()
 	if err != nil {
 		return fmt.Errorf("cannot link %s: %w", label, err)
 	}

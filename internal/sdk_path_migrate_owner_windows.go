@@ -29,3 +29,12 @@ func ownerOf(fs.FileInfo) (uid, gid int, ok bool) {
 // chownEntry matches the signature of the Unix implementation. On Windows
 // there is no owner to change, so it does nothing and succeeds.
 var chownEntry = func(string, int, int) error { return nil }
+
+// hardLinkID reports no hard-link identity on Windows.
+func hardLinkID(fs.FileInfo) (fileID, bool) {
+	return fileID{}, false
+}
+
+func isHardLinkUnsupportedErr(error) bool {
+	return false
+}

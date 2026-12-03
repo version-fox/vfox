@@ -656,6 +656,10 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		root := t.TempDir()
 		installs := filepath.Join(root, "cache")
 		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		subDir := filepath.Join(ver, "sub")
+		if err := os.MkdirAll(subDir, 0755); err != nil {
+			t.Fatal(err)
+		}
 		target := filepath.Join(ver, "target.txt")
 		if err := os.WriteFile(target, []byte("target"), 0644); err != nil {
 			t.Fatal(err)
@@ -664,17 +668,28 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		if err := os.Symlink("target.txt", link); err != nil {
 			t.Fatal(err)
 		}
+		alphaDir := filepath.Join(installs, "alpha")
 
 		targetAtime := time.Date(2021, 7, 1, 10, 0, 0, 0, time.UTC)
 		targetMtime := time.Date(2021, 7, 1, 12, 0, 0, 0, time.UTC)
 		linkAtime := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
 		linkMtime := time.Date(2020, 2, 3, 7, 8, 9, 0, time.UTC)
+		dirAtime := time.Date(2019, 4, 5, 6, 7, 8, 0, time.UTC)
+		dirMtime := time.Date(2019, 4, 5, 9, 10, 11, 0, time.UTC)
+		alphaAtime := time.Date(2018, 3, 4, 5, 6, 7, 0, time.UTC)
+		alphaMtime := time.Date(2018, 3, 4, 8, 9, 10, 0, time.UTC)
 
 		if err := os.Chtimes(target, targetAtime, targetMtime); err != nil {
 			t.Fatal(err)
 		}
 		if err := platformSetSymlinkTimes(link, linkAtime, linkMtime); err != nil {
 			t.Fatalf("platformSetSymlinkTimes: %v", err)
+		}
+		if err := os.Chtimes(subDir, dirAtime, dirMtime); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(alphaDir, alphaAtime, alphaMtime); err != nil {
+			t.Fatal(err)
 		}
 		srcLinkInfo, err := os.Lstat(link)
 		if err != nil {
@@ -683,6 +698,15 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		if !srcLinkInfo.ModTime().UTC().Truncate(time.Second).Equal(linkMtime) {
 			t.Skipf("filesystem does not preserve symlink times (got %v, want %v)", srcLinkInfo.ModTime(), linkMtime)
 		}
+		checkAtime := fileAtime(srcLinkInfo).UTC().Truncate(time.Second).Equal(linkAtime)
+
+		// Force cross-filesystem pre-flight walks (findSourcePOSIXACLs) as well
+		// as cross-device copying so directory and symlink atimes must survive
+		// managedInstallRootEntries, findSourcePOSIXACLs, acquireMigrateInstallLocks,
+		// copyEntry, and rewritePayloadLinks.
+		prevSameFS := sameFilesystem
+		sameFilesystem = func(string, string) bool { return false }
+		t.Cleanup(func() { sameFilesystem = prevSameFS })
 
 		prevRename := renameEntry
 		renameEntry = func(oldPath, newPath string) error {
@@ -696,7 +720,8 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 			t.Fatalf("MigrateSdkPath: %v", err)
 		}
 
-		movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+		movedAlphaDir := filepath.Join(dest, "alpha")
+		movedVer := filepath.Join(movedAlphaDir, "v-1.0.0", "alpha-1.0.0")
 		dstLinkInfo, err := os.Lstat(filepath.Join(movedVer, "sym"))
 		if err != nil {
 			t.Fatal(err)
@@ -704,8 +729,10 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		if got := dstLinkInfo.ModTime().UTC().Truncate(time.Second); !got.Equal(linkMtime) {
 			t.Errorf("moved symlink mtime = %v, want %v", got, linkMtime)
 		}
-		if got := fileAtime(dstLinkInfo).UTC().Truncate(time.Second); !got.Equal(linkAtime) {
-			t.Errorf("moved symlink atime = %v, want %v", got, linkAtime)
+		if checkAtime {
+			if got := fileAtime(dstLinkInfo).UTC().Truncate(time.Second); !got.Equal(linkAtime) {
+				t.Errorf("moved symlink atime = %v, want %v", got, linkAtime)
+			}
 		}
 		dstTargetInfo, err := os.Lstat(filepath.Join(movedVer, "target.txt"))
 		if err != nil {
@@ -713,6 +740,35 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		}
 		if got := dstTargetInfo.ModTime().UTC().Truncate(time.Second); !got.Equal(targetMtime) {
 			t.Errorf("moved target mtime = %v, want %v (symlink time update must not follow link)", got, targetMtime)
+		}
+		if checkAtime {
+			if got := fileAtime(dstTargetInfo).UTC().Truncate(time.Second); !got.Equal(targetAtime) {
+				t.Errorf("moved target atime = %v, want %v", got, targetAtime)
+			}
+		}
+		dstSubDirInfo, err := os.Lstat(filepath.Join(movedVer, "sub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dstSubDirInfo.ModTime().UTC().Truncate(time.Second); !got.Equal(dirMtime) {
+			t.Errorf("moved subdir mtime = %v, want %v", got, dirMtime)
+		}
+		if checkAtime {
+			if got := fileAtime(dstSubDirInfo).UTC().Truncate(time.Second); !got.Equal(dirAtime) {
+				t.Errorf("moved subdir atime = %v, want %v", got, dirAtime)
+			}
+		}
+		dstAlphaInfo, err := os.Lstat(movedAlphaDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dstAlphaInfo.ModTime().UTC().Truncate(time.Second); !got.Equal(alphaMtime) {
+			t.Errorf("moved alpha dir mtime = %v, want %v", got, alphaMtime)
+		}
+		if checkAtime {
+			if got := fileAtime(dstAlphaInfo).UTC().Truncate(time.Second); !got.Equal(alphaAtime) {
+				t.Errorf("moved alpha dir atime = %v, want %v", got, alphaAtime)
+			}
 		}
 	})
 
@@ -836,4 +892,225 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 			t.Fatalf("moved POSIX ACL = (%x, %v, %v), want (%x, true, nil)", gotACL, found, err, wantACL)
 		}
 	})
+
+	t.Run("defers destination root default POSIX ACL until after copying and strips inherited ACLs", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		dest := filepath.Join(root, "moved")
+		movedKeep := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")
+		defaultACL := buildTestPOSIXACL(5)
+
+		var events []string
+		prevList := listXattrsEntry
+		listXattrsEntry = func(path string, _ bool) ([]string, error) {
+			if path == installs {
+				return []string{posixACLDefaultXattr}, nil
+			}
+			// Simulate an entry that inherited an access ACL from a parent dir.
+			if path == movedKeep {
+				return []string{posixACLAccessXattr}, nil
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() { listXattrsEntry = prevList })
+
+		prevGet := getXattrEntry
+		getXattrEntry = func(path, name string, _ bool) ([]byte, bool, error) {
+			if path == installs && name == posixACLDefaultXattr {
+				return defaultACL, true, nil
+			}
+			return nil, false, nil
+		}
+		t.Cleanup(func() { getXattrEntry = prevGet })
+
+		prevSet := setXattrEntry
+		setXattrEntry = func(path, name string, _ []byte, _ bool) error {
+			if path == dest && name == posixACLDefaultXattr {
+				// When the default ACL is set on dest, the copied file must
+				// already exist so it did not inherit the default ACL.
+				if _, err := os.Stat(movedKeep); err != nil {
+					t.Errorf("dest received %s before %s was copied: %v", name, movedKeep, err)
+				}
+				events = append(events, "set-dest-default-acl")
+			}
+			return nil
+		}
+		t.Cleanup(func() { setXattrEntry = prevSet })
+
+		prevRemove := removeXattrEntry
+		removeXattrEntry = func(path, name string, _ bool) error {
+			if path == movedKeep && name == posixACLAccessXattr {
+				events = append(events, "remove-inherited-access-acl")
+			}
+			return nil
+		}
+		t.Cleanup(func() { removeXattrEntry = prevRemove })
+
+		prevSameFS := sameFilesystem
+		sameFilesystem = func(string, string) bool { return false }
+		t.Cleanup(func() { sameFilesystem = prevSameFS })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath: %v", err)
+		}
+		_ = ver
+		wantEvents := []string{"remove-inherited-access-acl", "set-dest-default-acl"}
+		if !slices.Equal(events, wantEvents) {
+			t.Fatalf("ACL events = %v, want %v", events, wantEvents)
+		}
+	})
+
+	t.Run("copied file does not inherit POSIX default ACL added to old root after creation", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("Linux system.posix_acl_default xattr test runs only on Linux")
+		}
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		plain := filepath.Join(ver, "plain.txt")
+		if err := os.WriteFile(plain, []byte("plain"), 0640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(plain, 0640); err != nil {
+			t.Fatal(err)
+		}
+		// Add a default ACL to the old root AFTER plain.txt already exists, so
+		// plain.txt itself carries no POSIX ACL.
+		defaultACL := buildTestPOSIXACL(5)
+		if err := platformSetXattr(installs, posixACLDefaultXattr, defaultACL, false); err != nil {
+			if isXattrUnsupportedErr(err) || isXattrPermErr(err) {
+				t.Skipf("filesystem does not support POSIX default ACL xattrs: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if _, found, err := platformGetXattr(plain, posixACLAccessXattr, false); err != nil {
+			t.Fatal(err)
+		} else if found {
+			t.Skipf("%s already has %s before migration", plain, posixACLAccessXattr)
+		}
+
+		prevSameFS := sameFilesystem
+		sameFilesystem = func(string, string) bool { return false }
+		t.Cleanup(func() { sameFilesystem = prevSameFS })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		dest := filepath.Join(root, "moved")
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath with root default POSIX ACL: %v", err)
+		}
+
+		// The newly created dest root keeps the old root's default ACL.
+		gotRootDefault, found, err := platformGetXattr(dest, posixACLDefaultXattr, false)
+		if err != nil || !found || !slices.Equal(gotRootDefault, defaultACL) {
+			t.Fatalf("dest default POSIX ACL = (%x, %v, %v), want (%x, true, nil)", gotRootDefault, found, err, defaultACL)
+		}
+		// The copied file must NOT have inherited an access ACL, and keeps 0640.
+		movedPlain := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "plain.txt")
+		if got, found, err := platformGetXattr(movedPlain, posixACLAccessXattr, false); err != nil {
+			t.Fatal(err)
+		} else if found {
+			t.Fatalf("copied file %s gained inherited POSIX ACL %x that its source lacked", movedPlain, got)
+		}
+		if info, err := os.Lstat(movedPlain); err != nil {
+			t.Fatal(err)
+		} else if info.Mode().Perm() != 0640 {
+			t.Errorf("copied file mode = %o, want 0640", info.Mode().Perm())
+		}
+		// A copied subdirectory whose source had no default ACL must not gain one either.
+		movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+		if got, found, err := platformGetXattr(movedVer, posixACLDefaultXattr, false); err != nil {
+			t.Fatal(err)
+		} else if found {
+			t.Fatalf("copied dir %s gained inherited default POSIX ACL %x that its source lacked", movedVer, got)
+		}
+	})
+}
+
+func TestMigrateCrossDevicePreservesHardLinks(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+	subDir := filepath.Join(ver, "sub")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("hardlink-payload-", 1024)
+	name1 := filepath.Join(ver, "one.bin")
+	name2 := filepath.Join(ver, "two.bin")
+	name3 := filepath.Join(subDir, "three.bin")
+	if err := os.WriteFile(name1, []byte(payload), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(name1, name2); err != nil {
+		t.Skipf("filesystem does not support hard links: %v", err)
+	}
+	if err := os.Link(name1, name3); err != nil {
+		t.Skipf("filesystem does not support hard links across subdirectories: %v", err)
+	}
+	wantTime := time.Date(2021, 5, 6, 7, 8, 9, 0, time.UTC)
+	if err := os.Chtimes(name1, wantTime, wantTime); err != nil {
+		t.Fatal(err)
+	}
+
+	prevRename := renameEntry
+	renameEntry = func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() { renameEntry = prevRename })
+	silenceInstallRootRewrite(t)
+
+	dest := filepath.Join(root, "moved")
+	if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath with hard links: %v", err)
+	}
+
+	movedVer := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+	movedPaths := []string{
+		filepath.Join(movedVer, "one.bin"),
+		filepath.Join(movedVer, "two.bin"),
+		filepath.Join(movedVer, "sub", "three.bin"),
+	}
+	var firstInfo fs.FileInfo
+	for i, p := range movedPaths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if string(data) != payload {
+			t.Fatalf("%s content mismatch (len=%d, want %d)", p, len(data), len(payload))
+		}
+		info, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("lstat %s: %v", p, err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatalf("%s Sys() is not *syscall.Stat_t", p)
+		}
+		if stat.Nlink != 3 {
+			t.Errorf("%s Nlink = %d, want 3", p, stat.Nlink)
+		}
+		if got := info.ModTime().UTC().Truncate(time.Second); !got.Equal(wantTime) {
+			t.Errorf("%s mtime = %v, want %v", p, got, wantTime)
+		}
+		if i == 0 {
+			firstInfo = info
+		} else if !os.SameFile(firstInfo, info) {
+			t.Errorf("%s is not the same inode as %s", p, movedPaths[0])
+		}
+	}
 }

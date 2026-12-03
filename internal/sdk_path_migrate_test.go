@@ -2124,7 +2124,15 @@ func TestMigrateRefusesRenamedEntryPresentInBothRoots(t *testing.T) {
 	if err == nil {
 		t.Fatal("MigrateSdkPath succeeded when a renamed entry exists in both roots, want refusal")
 	}
-	for _, want := range []string{"gadget", installs, dest} {
+	for _, want := range []string{
+		"gadget",
+		installs,
+		dest,
+		"gadget@2.0.0",
+		"vfox uninstall gadget@2.0.0",
+		filepath.Join(installs, "gadget"),
+		"vfox migrate " + dest,
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err.Error(), want)
 		}

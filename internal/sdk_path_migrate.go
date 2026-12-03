@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pterm/pterm"
 
@@ -85,6 +86,15 @@ var getXattrEntry = platformGetXattr
 // setXattrEntry writes one extended attribute on path. Tests replace it.
 var setXattrEntry = platformSetXattr
 
+// removeXattrEntry removes one extended attribute from path. Tests replace it.
+var removeXattrEntry = platformRemoveXattr
+
+// readACLEntry reads the platform ACL (outside xattrs, e.g. macOS) of path.
+var readACLEntry = platformReadACL
+
+// writeACLEntry writes (or when acl is nil, removes) the platform ACL of path.
+var writeACLEntry = platformWriteACL
+
 // sameFilesystem reports whether two existing paths live on the same device.
 // Tests replace it to simulate cross-filesystem pre-flight checks.
 var sameFilesystem = platformSameFilesystem
@@ -103,7 +113,7 @@ const sdkRootMigratingName = ".vfox-migrating"
 // sdkRootMigratingToName is written in the source root before the first entry
 // moves so a later migration to a different destination refuses and names the
 // destination to rerun with instead of stranding already-moved entries.
-const sdkRootMigratingToName = ".vfox-migrating-to"
+const sdkRootMigratingToName = sdk.SdkRootMigratingToName
 
 const (
 	posixACLAccessXattr  = "system.posix_acl_access"
@@ -133,6 +143,37 @@ type migratingToMarker struct {
 type xattrPair struct {
 	name string
 	data []byte
+}
+
+type entryTimes struct {
+	atime time.Time
+	mtime time.Time
+}
+
+type fileID struct {
+	dev uint64
+	ino uint64
+}
+
+type copyState struct {
+	sourceTimes map[string]entryTimes
+	hardLinks   map[fileID]string
+}
+
+func (s *copyState) timesFor(src string, info fs.FileInfo) entryTimes {
+	if s != nil && s.sourceTimes != nil {
+		if t, ok := s.sourceTimes[filepath.Clean(src)]; ok {
+			return t
+		}
+	}
+	return entryTimesOf(info)
+}
+
+type destRootFinalAttrs struct {
+	mode      fs.FileMode
+	postChmod []xattrPair
+	acl       []byte
+	pending   bool
 }
 
 // movedEntry records a top-level entry placed in dest and whether it was copied
@@ -278,7 +319,8 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return fmt.Errorf("cannot migrate %s to %s: an interrupted migration to %s left %s behind; rerun `vfox migrate %s` to resume", source, dest, srcMarker.Dest, sdkRootMigratingToName, srcMarker.Dest)
 	}
 
-	names, sdkDirs, err := managedInstallRootEntries(source)
+	sourceTimes := map[string]entryTimes{}
+	names, sdkDirs, err := managedInstallRootEntries(source, sourceTimes)
 	if err != nil {
 		return err
 	}
@@ -317,7 +359,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			}
 			if len(conflicts) > 0 {
 				sort.Strings(conflicts)
-				return fmt.Errorf("cannot migrate to %s: entries already moved by an interrupted migration exist in both %s and %s: %s", dest, source, dest, strings.Join(conflicts, ", "))
+				return formatConflictError(dest, source, conflicts)
 			}
 			for _, entry := range marker.Copied {
 				if !validMarkerEntry(entry) || prevRenamedSet[entry] || staleCopiedSet[entry] {
@@ -353,7 +395,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if !destExists {
 		probeDir = destAncestor
 	}
-	if err := checkDestACLSupport(source, resolvedSource, names, !destExists && sourceInfo != nil, dest, probeDir); err != nil {
+	if err := checkDestACLSupport(source, resolvedSource, names, !destExists && sourceInfo != nil, dest, probeDir, sourceTimes); err != nil {
 		return err
 	}
 
@@ -384,10 +426,8 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	}
 
 	var (
-		createdDirs         []string
-		destPendingMode     fs.FileMode
-		destPendingXattrs   []xattrPair
-		hasDestPendingFinal bool
+		createdDirs   []string
+		destFinalAttr destRootFinalAttrs
 	)
 	if !destExists {
 		createdDirs, err = missingDirsToCreate(dest)
@@ -403,14 +443,12 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			return err
 		}
 		if sourceInfo != nil {
-			pendingMode, pendingXattrs, needsFinal, err := initDestRootAttrs(source, dest, sourceInfo)
+			finalAttr, err := initDestRootAttrs(source, dest, sourceInfo)
 			if err != nil {
 				removeCreatedDirs(createdDirs)
 				return err
 			}
-			destPendingMode = pendingMode
-			destPendingXattrs = pendingXattrs
-			hasDestPendingFinal = needsFinal
+			destFinalAttr = finalAttr
 		}
 	}
 
@@ -464,6 +502,10 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return err
 	}
 
+	state := &copyState{
+		sourceTimes: sourceTimes,
+		hardLinks:   map[fileID]string{},
+	}
 	var moved []movedEntry
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
@@ -483,7 +525,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			markerState.Copied = append(markerState.Copied, name)
 			return writeMigratingMarker(dest, markerState)
 		}
-		copied, err := moveEntry(ctx, filepath.Join(source, name), filepath.Join(dest, name), beforeCopy)
+		copied, err := moveEntry(ctx, filepath.Join(source, name), filepath.Join(dest, name), beforeCopy, state)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
@@ -494,12 +536,16 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	}
 
 	oldRoots := uniquePaths(source, resolvedSource, markerSource)
+	lookupSourceTimes := func(rel string) (entryTimes, bool) {
+		t, ok := sourceTimes[filepath.Clean(filepath.Join(source, rel))]
+		return t, ok
+	}
 	var payloadChanges []payloadLinkChange
 	for _, name := range prevRenamed {
 		if err := ctx.Err(); err != nil {
 			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
-		got, err := rewritePayloadLinks(ctx, dest, name, oldRoots, dest)
+		got, err := rewritePayloadLinks(ctx, dest, name, oldRoots, dest, nil)
 		payloadChanges = append(payloadChanges, got...)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -512,7 +558,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		if err := ctx.Err(); err != nil {
 			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
-		got, err := rewritePayloadLinks(ctx, dest, entry.name, oldRoots, dest)
+		got, err := rewritePayloadLinks(ctx, dest, entry.name, oldRoots, dest, lookupSourceTimes)
 		if !entry.copied {
 			payloadChanges = append(payloadChanges, got...)
 		}
@@ -554,8 +600,8 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := os.Remove(filepath.Join(source, sdkRootMigratingToName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		pterm.Warning.Printf("Failed to remove the migration marker of %s: %v\n", source, err)
 	}
-	if hasDestPendingFinal {
-		if err := finishDestRootAttrs(dest, destPendingMode, destPendingXattrs); err != nil {
+	if destFinalAttr.pending {
+		if err := finishDestRootAttrs(dest, destFinalAttr); err != nil {
 			pterm.Warning.Printf("Failed to apply final permissions to %s: %v\n", dest, err)
 		}
 	}
@@ -1013,13 +1059,60 @@ func flipASCIICase(s string) string {
 	return s
 }
 
+func formatConflictError(dest, source string, conflicts []string) error {
+	versions, dirs := describeConflictEntries(source, conflicts)
+	base := fmt.Sprintf("cannot migrate to %s: entries already moved by an interrupted migration exist in both %s and %s: %s",
+		dest, source, dest, strings.Join(conflicts, ", "))
+	if len(versions) > 0 {
+		cmds := make([]string, 0, len(versions))
+		for _, v := range versions {
+			cmds = append(cmds, fmt.Sprintf("`vfox uninstall %s`", v))
+		}
+		return fmt.Errorf("%s; remove the conflicting entries in %s (for example, run %s, or remove %s) and rerun `vfox migrate %s`",
+			base, source, strings.Join(cmds, ", "), strings.Join(dirs, ", "), dest)
+	}
+	return fmt.Errorf("%s; remove %s and rerun `vfox migrate %s`", base, strings.Join(dirs, ", "), dest)
+}
+
+func describeConflictEntries(source string, conflicts []string) (versions []string, dirs []string) {
+	collectVersions := func(sdkName, sdkDir string) {
+		entries, err := os.ReadDir(sdkDir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() && strings.HasPrefix(name, "v-") && len(name) > len("v-") {
+				versions = append(versions, sdkName+"@"+strings.TrimPrefix(name, "v-"))
+			}
+		}
+	}
+	for _, entry := range conflicts {
+		srcPath := filepath.Join(source, entry)
+		dirs = append(dirs, srcPath)
+		if entry == "cache" {
+			if subEntries, err := os.ReadDir(srcPath); err == nil {
+				for _, sub := range subEntries {
+					if sub.IsDir() {
+						collectVersions(sub.Name(), filepath.Join(srcPath, sub.Name()))
+					}
+				}
+			}
+			continue
+		}
+		collectVersions(entry, srcPath)
+	}
+	sort.Strings(versions)
+	return versions, dirs
+}
+
 // managedInstallRootEntries lists the vfox-managed top-level entries in source
 // and the SDK directories inside them (including the v1.0.2–v1.0.7 legacy
 // cache/<sdk> layout). A missing root has nothing to move; the caller still
 // records dest so later installs use it. If source contains any entry that does
 // not look like a vfox SDK install, it returns an error listing every unknown
 // entry and ignores nothing silently.
-func managedInstallRootEntries(source string) (names []string, sdkDirs []string, err error) {
+func managedInstallRootEntries(source string, sourceTimes map[string]entryTimes) (names []string, sdkDirs []string, err error) {
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -1035,7 +1128,7 @@ func managedInstallRootEntries(source string) (names []string, sdkDirs []string,
 			continue
 		}
 		full := filepath.Join(source, name)
-		managed, err := isManagedSdkDir(full)
+		managed, err := isManagedSdkDir(full, sourceTimes)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1045,7 +1138,7 @@ func managedInstallRootEntries(source string) (names []string, sdkDirs []string,
 			continue
 		}
 		if name == "cache" {
-			nestedDirs, nestedUnknown, isLegacy, err := inspectLegacyCacheDir(full)
+			nestedDirs, nestedUnknown, isLegacy, err := inspectLegacyCacheDir(full, sourceTimes)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1073,7 +1166,7 @@ func managedInstallRootEntries(source string) (names []string, sdkDirs []string,
 // isManagedSdkDir reports whether dir is a real directory that looks like a
 // vfox SDK directory: it holds at least one v-* version directory, vfox install
 // lock file, install/copy marker, or receipt.
-func isManagedSdkDir(dir string) (bool, error) {
+func isManagedSdkDir(dir string, sourceTimes map[string]entryTimes) (bool, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return false, err
@@ -1081,6 +1174,7 @@ func isManagedSdkDir(dir string) (bool, error) {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || env.IsDirSymlink(dir) {
 		return false, nil
 	}
+	recordEntryTimes(sourceTimes, dir, info)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false, err
@@ -1114,7 +1208,7 @@ func isVfoxSdkMetaFile(name string) bool {
 
 // inspectLegacyCacheDir checks whether dir is a non-empty v1.0.2–v1.0.7
 // cache/<sdk> directory whose children are all vfox-managed SDK directories.
-func inspectLegacyCacheDir(dir string) (sdkDirs []string, unknown []string, ok bool, err error) {
+func inspectLegacyCacheDir(dir string, sourceTimes map[string]entryTimes) (sdkDirs []string, unknown []string, ok bool, err error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, nil, false, err
@@ -1122,6 +1216,7 @@ func inspectLegacyCacheDir(dir string) (sdkDirs []string, unknown []string, ok b
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || env.IsDirSymlink(dir) {
 		return nil, nil, false, nil
 	}
+	recordEntryTimes(sourceTimes, dir, info)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, nil, false, err
@@ -1132,7 +1227,7 @@ func inspectLegacyCacheDir(dir string) (sdkDirs []string, unknown []string, ok b
 	for _, entry := range entries {
 		childName := entry.Name()
 		childPath := filepath.Join(dir, childName)
-		managed, err := isManagedSdkDir(childPath)
+		managed, err := isManagedSdkDir(childPath, sourceTimes)
 		if err != nil {
 			return nil, nil, false, err
 		}
@@ -1333,7 +1428,7 @@ func restorePayloadLinks(dest string, changes []payloadLinkChange) error {
 // When copied across devices, moveEntry returns copied=true and leaves src
 // intact so the caller removes sources only after every entry is copied and
 // config.yaml is saved.
-func moveEntry(ctx context.Context, src, dst string, beforeCopy func() error) (bool, error) {
+func moveEntry(ctx context.Context, src, dst string, beforeCopy func() error, state *copyState) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
@@ -1349,7 +1444,7 @@ func moveEntry(ctx context.Context, src, dst string, beforeCopy func() error) (b
 			return false, err
 		}
 	}
-	if err := copyEntry(ctx, src, dst); err != nil {
+	if err := copyEntry(ctx, src, dst, state); err != nil {
 		if rmErr := removeEntryTree(dst); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
 			return false, fmt.Errorf("copy %s to %s: %w; partial copy remains at %s: %w", src, dst, err, dst, rmErr)
 		}
@@ -1379,7 +1474,13 @@ func makeReadOnlyDirsWritable(root string) bool {
 		if err != nil {
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 || !d.IsDir() {
+		isLink := d.Type()&os.ModeSymlink != 0
+		if acl, aerr := readACLEntry(p, isLink); aerr == nil && acl != nil {
+			if writeACLEntry(p, nil, isLink) == nil {
+				changed = true
+			}
+		}
+		if isLink || !d.IsDir() {
 			return nil
 		}
 		info, ierr := d.Info()
@@ -1466,48 +1567,78 @@ func preserveOwner(dst string, info fs.FileInfo, mode fs.FileMode) fs.FileMode {
 	return mode
 }
 
-func initDestRootAttrs(source, dest string, sourceInfo fs.FileInfo) (fs.FileMode, []xattrPair, bool, error) {
+func initDestRootAttrs(source, dest string, sourceInfo fs.FileInfo) (destRootFinalAttrs, error) {
 	xattrs, err := readXattrs(source, false)
 	if err != nil {
-		return 0, nil, false, err
+		return destRootFinalAttrs{}, err
+	}
+	srcACL, err := readACLEntry(source, false)
+	if err != nil {
+		return destRootFinalAttrs{}, fmt.Errorf("read ACL of %s: %w", source, err)
 	}
 	mode := preserveOwner(dest, sourceInfo, copyMode(sourceInfo.Mode()))
-	if mode.Perm()&0200 != 0 || runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" {
 		if err := applyModeAndXattrs(dest, mode, xattrs, false); err != nil {
-			return 0, nil, false, err
+			return destRootFinalAttrs{}, err
 		}
-		return 0, nil, false, nil
+		return destRootFinalAttrs{}, nil
 	}
-	// Keep owner write access while moving entries and writing markers into
-	// dest; finishDestRootAttrs applies the final read-only mode and any
-	// post-chmod attributes once the migration commits.
+	// Strip any ACL dest inherited from its parent directory before copying
+	// entries into dest so copies never inherit ACLs their sources lack.
+	if err := clearInheritedACL(dest); err != nil {
+		return destRootFinalAttrs{}, err
+	}
+	if err := removeInheritedPOSIXACLs(dest, nil); err != nil {
+		return destRootFinalAttrs{}, err
+	}
+	// Defer POSIX ACLs (including default ACLs), capabilities, macOS ACLs, and
+	// read-only mode bits until finishDestRootAttrs runs after every entry is
+	// copied and markers are removed: entries copied into dest must not inherit
+	// the root's default/inheritable ACLs, and dest must stay writable during
+	// the migration.
 	ordinary, postChmod := splitXattrs(xattrs)
+	workingMode := mode
+	if workingMode.Perm()&0200 == 0 {
+		workingMode |= 0200
+	}
 	if len(ordinary) > 0 {
-		if err := writeXattrs(dest, ordinary, false, mode|0200); err != nil {
-			return 0, nil, false, err
+		if err := writeXattrs(dest, ordinary, false, workingMode); err != nil {
+			return destRootFinalAttrs{}, err
 		}
 	}
-	if err := chmodEntry(dest, mode|0200); err != nil {
-		return 0, nil, false, err
+	if err := chmodEntry(dest, workingMode); err != nil {
+		return destRootFinalAttrs{}, err
 	}
-	return mode, postChmod, true, nil
+	return destRootFinalAttrs{
+		mode:      mode,
+		postChmod: postChmod,
+		acl:       srcACL,
+		pending:   workingMode != mode || len(postChmod) > 0 || srcACL != nil,
+	}, nil
 }
 
-func finishDestRootAttrs(dest string, mode fs.FileMode, postChmod []xattrPair) error {
-	if err := chmodEntry(dest, mode); err != nil {
+func finishDestRootAttrs(dest string, final destRootFinalAttrs) error {
+	if err := chmodEntry(dest, final.mode); err != nil {
 		return err
 	}
-	if len(postChmod) > 0 {
-		return writeXattrs(dest, postChmod, false, mode)
+	if len(final.postChmod) > 0 {
+		if err := writeXattrs(dest, final.postChmod, false, final.mode); err != nil {
+			return err
+		}
+	}
+	if final.acl != nil {
+		if err := writeACLEntry(dest, final.acl, false); err != nil {
+			return fmt.Errorf("set ACL on %s: %w", dest, err)
+		}
 	}
 	return nil
 }
 
-func checkDestACLSupport(source, resolvedSource string, names []string, includeSourceRoot bool, dest, probeDir string) error {
+func checkDestACLSupport(source, resolvedSource string, names []string, includeSourceRoot bool, dest, probeDir string, sourceTimes map[string]entryTimes) error {
 	if probeDir == "" || sameFilesystem(resolvedSource, probeDir) {
 		return nil
 	}
-	accessSample, defaultSample, err := findSourcePOSIXACLs(source, names, includeSourceRoot)
+	accessSample, defaultSample, err := findSourcePOSIXACLs(source, names, includeSourceRoot, sourceTimes)
 	if err != nil {
 		return err
 	}
@@ -1524,7 +1655,7 @@ func checkDestACLSupport(source, resolvedSource string, names []string, includeS
 	return nil
 }
 
-func findSourcePOSIXACLs(source string, names []string, includeSourceRoot bool) (accessSample, defaultSample []byte, err error) {
+func findSourcePOSIXACLs(source string, names []string, includeSourceRoot bool, sourceTimes map[string]entryTimes) (accessSample, defaultSample []byte, err error) {
 	inspect := func(path string) error {
 		xnames, err := listXattrsEntry(path, false)
 		if err != nil {
@@ -1573,11 +1704,21 @@ func findSourcePOSIXACLs(source string, names []string, includeSourceRoot bool) 
 				return walkErr
 			}
 			if d.Type()&os.ModeSymlink != 0 {
+				if info, ierr := d.Info(); ierr == nil {
+					recordEntryTimes(sourceTimes, path, info)
+				}
 				return nil
 			}
 			// On Windows, a junction does not have ModeSymlink set; skip without descending.
 			if d.IsDir() && env.IsDirSymlink(path) {
 				return filepath.SkipDir
+			}
+			// Record directory times before WalkDir calls ReadDir(path), which
+			// updates directory atime on relatime/strictatime mounts.
+			if d.IsDir() {
+				if info, ierr := d.Info(); ierr == nil {
+					recordEntryTimes(sourceTimes, path, info)
+				}
 			}
 			if err := inspect(path); err != nil {
 				return err
@@ -1773,9 +1914,61 @@ func writeXattrs(dst string, xattrs []xattrPair, isSymlink bool, mode fs.FileMod
 	return nil
 }
 
+func hasXattr(xattrs []xattrPair, name string) bool {
+	for _, attr := range xattrs {
+		if attr.name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// removeInheritedPOSIXACLs strips any POSIX access/default ACL xattr that dst
+// inherited from its parent directory when the source does not have that ACL.
+func removeInheritedPOSIXACLs(dst string, want []xattrPair) error {
+	have, err := listXattrsEntry(dst, false)
+	if err != nil {
+		return err
+	}
+	for _, name := range have {
+		if !isPOSIXACLXattr(name) || hasXattr(want, name) {
+			continue
+		}
+		if err := removeXattrEntry(dst, name, false); err != nil && !isXattrNotFoundErr(err) && !isXattrUnsupportedErr(err) {
+			return fmt.Errorf("remove inherited POSIX ACL %s from %s: %w", name, dst, err)
+		}
+	}
+	return nil
+}
+
+// clearInheritedACL strips any macOS ACL that dst inherited from its parent
+// directory so the copy does not gain access rules its source lacks and an
+// inherited deny entry cannot block setting attributes or times.
+func clearInheritedACL(dst string) error {
+	have, err := readACLEntry(dst, false)
+	if err != nil {
+		return fmt.Errorf("read ACL of %s: %w", dst, err)
+	}
+	if have == nil {
+		return nil
+	}
+	if err := writeACLEntry(dst, nil, false); err != nil {
+		return fmt.Errorf("remove inherited ACL from %s: %w", dst, err)
+	}
+	return nil
+}
+
 func applyModeAndXattrs(dst string, mode fs.FileMode, xattrs []xattrPair, isSymlink bool) error {
 	if isSymlink {
 		return writeXattrs(dst, xattrs, true, 0)
+	}
+	if runtime.GOOS != "windows" {
+		if err := clearInheritedACL(dst); err != nil {
+			return err
+		}
+		if err := removeInheritedPOSIXACLs(dst, xattrs); err != nil {
+			return err
+		}
 	}
 	ordinary, postChmod := splitXattrs(xattrs)
 	if runtime.GOOS != "windows" && mode.Perm()&0200 == 0 && len(ordinary) > 0 {
@@ -1799,31 +1992,51 @@ func applyModeAndXattrs(dst string, mode fs.FileMode, xattrs []xattrPair, isSyml
 	return writeXattrs(dst, xattrs, false, mode)
 }
 
-func preserveTimes(dst string, info fs.FileInfo, isSymlink bool) error {
+func entryTimesOf(info fs.FileInfo) entryTimes {
 	mtime := info.ModTime()
 	atime := fileAtime(info)
 	if atime.IsZero() {
 		atime = mtime
 	}
-	if isSymlink {
-		return platformSetSymlinkTimes(dst, atime, mtime)
+	return entryTimes{atime: atime, mtime: mtime}
+}
+
+func recordEntryTimes(times map[string]entryTimes, path string, info fs.FileInfo) {
+	if times == nil || info == nil {
+		return
 	}
-	return os.Chtimes(dst, atime, mtime)
+	clean := filepath.Clean(path)
+	if _, exists := times[clean]; !exists {
+		times[clean] = entryTimesOf(info)
+	}
+}
+
+func preserveEntryTimes(dst string, times entryTimes, isSymlink bool) error {
+	if isSymlink {
+		return platformSetSymlinkTimes(dst, times.atime, times.mtime)
+	}
+	return os.Chtimes(dst, times.atime, times.mtime)
 }
 
 // copyEntry copies src to dst without following links. Lstat, not Stat: Stat
 // would copy the directory a link points at and drop the link. Directories are
 // created with owner write access so children can be copied into read-only
-// directories, then chowned, chmod'd, given their extended attributes, and
-// stamped with their original times once their children are done.
-func copyEntry(ctx context.Context, src, dst string) error {
+// directories, then chowned, chmod'd, given their extended attributes, stamped
+// with their original times, and given their platform ACL once their children
+// are done. Regular files with multiple hard links are linked to the first copy
+// so hard-link groups stay a single inode across devices.
+func copyEntry(ctx context.Context, src, dst string, state *copyState) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if state == nil {
+		state = &copyState{hardLinks: map[fileID]string{}}
 	}
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
 	}
+	times := state.timesFor(src, info)
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Readlink(src)
 		if err != nil {
@@ -1833,6 +2046,10 @@ func copyEntry(ctx context.Context, src, dst string) error {
 		if err != nil {
 			return err
 		}
+		srcACL, err := readACLEntry(src, true)
+		if err != nil {
+			return fmt.Errorf("read ACL of %s: %w", src, err)
+		}
 		if err := os.Symlink(target, dst); err != nil {
 			return err
 		}
@@ -1840,7 +2057,15 @@ func copyEntry(ctx context.Context, src, dst string) error {
 		if err := writeXattrs(dst, xattrs, true, 0); err != nil {
 			return err
 		}
-		return preserveTimes(dst, info, true)
+		if err := preserveEntryTimes(dst, times, true); err != nil {
+			return err
+		}
+		if srcACL != nil {
+			if err := writeACLEntry(dst, srcACL, true); err != nil {
+				return fmt.Errorf("set ACL on %s: %w", dst, err)
+			}
+		}
+		return nil
 	}
 	// A Windows junction has no ModeSymlink. Readlink recognizes it; a real
 	// file or directory fails here and is copied below.
@@ -1852,22 +2077,36 @@ func copyEntry(ctx context.Context, src, dst string) error {
 		if err != nil {
 			return err
 		}
+		srcACL, err := readACLEntry(src, false)
+		if err != nil {
+			return fmt.Errorf("read ACL of %s: %w", src, err)
+		}
 		mode := copyMode(info.Mode())
 		if err := os.Mkdir(dst, mode.Perm()|0700); err != nil {
 			return err
+		}
+		if runtime.GOOS != "windows" {
+			// Strip any ACL inherited from dst's parent before copying children
+			// so children never inherit ACLs their sources lack.
+			if err := clearInheritedACL(dst); err != nil {
+				return err
+			}
+			if err := removeInheritedPOSIXACLs(dst, nil); err != nil {
+				return err
+			}
 		}
 		entries, err := os.ReadDir(src)
 		if err != nil {
 			return err
 		}
 		for _, entry := range entries {
-			if err := copyEntry(ctx, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+			if err := copyEntry(ctx, filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), state); err != nil {
 				return err
 			}
 		}
 		finalMode := preserveOwner(dst, info, mode)
 		if runtime.GOOS == "windows" {
-			if err := preserveTimes(dst, info, false); err != nil {
+			if err := preserveEntryTimes(dst, times, false); err != nil {
 				return err
 			}
 			return chmodEntry(dst, finalMode)
@@ -1875,21 +2114,45 @@ func copyEntry(ctx context.Context, src, dst string) error {
 		if err := applyModeAndXattrs(dst, finalMode, xattrs, false); err != nil {
 			return err
 		}
-		return preserveTimes(dst, info, false)
+		if err := preserveEntryTimes(dst, times, false); err != nil {
+			return err
+		}
+		if srcACL != nil {
+			if err := writeACLEntry(dst, srcACL, false); err != nil {
+				return fmt.Errorf("set ACL on %s: %w", dst, err)
+			}
+		}
+		return nil
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("cannot copy %s", src)
 	}
+	id, isMultiLink := hardLinkID(info)
+	if isMultiLink {
+		if firstDst, seen := state.hardLinks[id]; seen {
+			err := os.Link(firstDst, dst)
+			if err == nil {
+				return nil
+			}
+			if !isHardLinkUnsupportedErr(err) {
+				return err
+			}
+		}
+	}
 	xattrs, err := readXattrs(src, false)
 	if err != nil {
 		return err
+	}
+	srcACL, err := readACLEntry(src, false)
+	if err != nil {
+		return fmt.Errorf("read ACL of %s: %w", src, err)
 	}
 	if err := copyFile(ctx, src, dst); err != nil {
 		return err
 	}
 	finalMode := preserveOwner(dst, info, copyMode(info.Mode()))
 	if runtime.GOOS == "windows" {
-		if err := preserveTimes(dst, info, false); err != nil {
+		if err := preserveEntryTimes(dst, times, false); err != nil {
 			return err
 		}
 		return chmodEntry(dst, finalMode)
@@ -1897,13 +2160,24 @@ func copyEntry(ctx context.Context, src, dst string) error {
 	if err := applyModeAndXattrs(dst, finalMode, xattrs, false); err != nil {
 		return err
 	}
-	return preserveTimes(dst, info, false)
+	if err := preserveEntryTimes(dst, times, false); err != nil {
+		return err
+	}
+	if srcACL != nil {
+		if err := writeACLEntry(dst, srcACL, false); err != nil {
+			return fmt.Errorf("set ACL on %s: %w", dst, err)
+		}
+	}
+	if isMultiLink {
+		state.hardLinks[id] = dst
+	}
+	return nil
 }
 
 // rewritePayloadLinks walks root/rel without following links and rewrites any
 // absolute symlink or junction whose target points inside oldRoots to point to
 // the matching path under newRoot. Each change is returned for rollback.
-func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []string, newRoot string) ([]payloadLinkChange, error) {
+func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []string, newRoot string, lookupOrigTimes func(rel string) (entryTimes, bool)) ([]payloadLinkChange, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -1912,6 +2186,12 @@ func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []strin
 	if err != nil {
 		return nil, err
 	}
+	times := entryTimesOf(info)
+	if lookupOrigTimes != nil {
+		if orig, ok := lookupOrigTimes(rel); ok {
+			times = orig
+		}
+	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		target, err := os.Readlink(full)
 		if err != nil {
@@ -1919,12 +2199,15 @@ func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []strin
 		}
 		newTarget, ok := rewriteAbsLinkTarget(target, oldRoots, newRoot)
 		if !ok {
+			// Best effort: Readlink updates a symlink's atime on relatime/strictatime mounts.
+			_ = preserveEntryTimes(full, times, true)
 			return nil, nil
 		}
 		xattrs, err := readXattrs(full, true)
 		if err != nil {
 			return nil, err
 		}
+		acl, _ := readACLEntry(full, true)
 		err = withWritableDir(filepath.Dir(full), func() error {
 			return replacePayloadSymlink(newTarget, full)
 		})
@@ -1935,9 +2218,12 @@ func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []strin
 			return nil, err
 		}
 		_ = preserveOwner(full, info, 0)
-		// Best effort: preserve symlink xattrs and times when rewriting a payload symlink.
+		// Best effort: preserve symlink xattrs, times, and ACL when rewriting a payload symlink.
 		_ = writeXattrs(full, xattrs, true, 0)
-		_ = preserveTimes(full, info, true)
+		_ = preserveEntryTimes(full, times, true)
+		if acl != nil {
+			_ = writeACLEntry(full, acl, true)
+		}
 		return []payloadLinkChange{{relPath: rel, oldTarget: target}}, nil
 	}
 	// A Windows junction has no ModeSymlink; handle it before descending into IsDir.
@@ -1966,15 +2252,15 @@ func rewritePayloadLinks(ctx context.Context, root, rel string, oldRoots []strin
 	}
 	var changes []payloadLinkChange
 	for _, entry := range entries {
-		got, err := rewritePayloadLinks(ctx, root, filepath.Join(rel, entry.Name()), oldRoots, newRoot)
+		got, err := rewritePayloadLinks(ctx, root, filepath.Join(rel, entry.Name()), oldRoots, newRoot, lookupOrigTimes)
 		changes = append(changes, got...)
 		if err != nil {
 			return changes, err
 		}
 	}
 	// Best effort: ReadDir and any symlink replacements above update the
-	// directory's times; restore what Lstat recorded before descending.
-	_ = preserveTimes(full, info, false)
+	// directory's times; restore what was recorded before descending.
+	_ = preserveEntryTimes(full, times, false)
 	return changes, nil
 }
 

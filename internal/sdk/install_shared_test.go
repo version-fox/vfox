@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
@@ -688,4 +690,81 @@ func TestInstallOfPreInstallResolvedAlreadyInstalledVersionSucceedsOnReadOnlyRoo
 			t.Fatalf("InstallResolved(1) with root migrated during PreInstall = %v, want refusal naming %s", err, moved)
 		}
 	})
+}
+
+// Regression test for interrupted migration marker (.vfox-migrating-to):
+// install, link, use, and adopt refuse to write into a root with an
+// interrupted migration, naming the destination and `vfox migrate <dest>`,
+// while uninstall remains allowed so a conflicting version can be removed.
+func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T) {
+	p := (&testPlugin{}).withCommand(t, "tool")
+	s := newTestSDK(t, p)
+	mustInstall(t, s, "1.0")
+
+	root := s.envContext.PathMeta.Shared.Installs
+	dest := filepath.Join(filepath.Dir(root), "new-installs")
+	markerData, err := json.Marshal(struct {
+		Dest string `json:"dest"`
+	}{Dest: dest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, SdkRootMigratingToName), markerData, 0666); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRefused := func(op string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s succeeded on root carrying %s, want refusal", op, SdkRootMigratingToName)
+		}
+		for _, want := range []string{dest, "vfox migrate " + dest} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s error %q does not mention %q", op, err.Error(), want)
+			}
+		}
+	}
+
+	assertRefused("Install(2.0)", s.Install("2.0"))
+	if exists(s.packagePath("2.0")) {
+		t.Fatalf("2.0 was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	_, err = s.InstallResolved("1.0", true)
+	assertRefused("InstallResolved(1.0, reinstall)", err)
+
+	_, err = s.InstallAs("1.0", "copy1")
+	assertRefused("InstallAs(1.0, copy1)", err)
+	if exists(s.packagePath("copy1")) {
+		t.Fatalf("copy1 was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	// Prepare a valid external directory to link so Link passes target validation
+	// and hits the root marker refusal.
+	extDir := filepath.Join(t.TempDir(), "ext-sdk")
+	if err := os.MkdirAll(filepath.Join(extDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmdName := "tool"
+	if runtime.GOOS == "windows" {
+		cmdName = "tool.exe"
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "bin", cmdName), []byte("stub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("Link(ext)", s.Link("ext", extDir, LinkOptions{}))
+	if exists(s.packagePath("ext")) {
+		t.Fatalf("ext link was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	assertRefused("UseWithConfig(1.0, global)", s.UseWithConfig("1.0", env.Global, false))
+
+	// Uninstall must still succeed so the user can remove a conflicting entry
+	// before rerunning `vfox migrate <dest>`.
+	if err := s.Uninstall("1.0"); err != nil {
+		t.Fatalf("Uninstall(1.0) on root carrying %s = %v, want nil", SdkRootMigratingToName, err)
+	}
+	if exists(s.packagePath("1.0")) {
+		t.Fatalf("1.0 still exists after Uninstall")
+	}
 }
