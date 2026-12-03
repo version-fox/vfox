@@ -45,19 +45,23 @@ import (
 // Call it after keepOwner, so that the ACL is set on a file with the config's
 // owner, and before the chmod: writing the access ACL sets the group bits of
 // the mode from its mask, and the chmod then sets the mode the config has.
-func keepAttributes(tmpName, target string) error {
+//
+// The function it returns is for macOS, where the copy can stop the save from
+// removing the temporary file. On Linux deleting a file depends on its
+// directory only, so it does nothing.
+func keepAttributes(tmpName, target string) (func(remove bool), error) {
 	want, err := keptAttributes(target)
 	if err != nil {
-		return fmt.Errorf("read the extended attributes of the config: %w", err)
+		return nil, fmt.Errorf("read the extended attributes of the config: %w", err)
 	}
 	have, err := keptAttributes(tmpName)
 	if err != nil {
-		return fmt.Errorf("read the extended attributes of the temporary file: %w", err)
+		return nil, fmt.Errorf("read the extended attributes of the temporary file: %w", err)
 	}
 	for _, name := range have {
 		if !slices.Contains(want, name) {
 			if err := removeConfigAttribute(tmpName, name); err != nil && !errors.Is(err, unix.ENODATA) {
-				return fmt.Errorf("the config is unchanged, because the new file got %s, which the config does not have, and it could not be removed: %w", describeAttribute(name), err)
+				return nil, fmt.Errorf("the config is unchanged, because the new file got %s, which the config does not have, and it could not be removed: %w", describeAttribute(name), err)
 			}
 		}
 	}
@@ -67,7 +71,7 @@ func keepAttributes(tmpName, target string) error {
 			continue // Removed since the list was read: there is nothing to keep.
 		}
 		if err != nil {
-			return fmt.Errorf("read %s of the config: %w", describeAttribute(name), err)
+			return nil, fmt.Errorf("read %s of the config: %w", describeAttribute(name), err)
 		}
 		if slices.Contains(have, name) {
 			if current, err := getAttribute(tmpName, name); err == nil && bytes.Equal(current, value) {
@@ -75,10 +79,10 @@ func keepAttributes(tmpName, target string) error {
 			}
 		}
 		if err := setConfigAttribute(tmpName, name, value, 0); err != nil {
-			return fmt.Errorf("the config is unchanged, because the save could not give the new file %s: %w", describeAttribute(name), err)
+			return nil, fmt.Errorf("the config is unchanged, because the save could not give the new file %s: %w", describeAttribute(name), err)
 		}
 	}
-	return nil
+	return func(bool) {}, nil
 }
 
 // setConfigAttribute and removeConfigAttribute change an extended attribute of

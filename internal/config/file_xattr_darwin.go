@@ -46,7 +46,32 @@ import (
 //
 // Call it after keepOwner, so that the ACL is set on a file with the config's
 // owner. The chmod that follows does not change the ACL.
-func keepAttributes(tmpName, target string) error {
+//
+// An entry that denies delete applies to the owner too, and decides whatever
+// the directory allows, so a temporary file with such an entry, whether it got
+// it from its directory or from the config, cannot be removed. When the save
+// fails, the ACL is taken off again first: a refusal here does that before it
+// returns, and the function returned does it when remove is true.
+func keepAttributes(tmpName, target string) (func(remove bool), error) {
+	if err := copyAttributes(tmpName, target); err != nil {
+		removeACL(tmpName)
+		return nil, err
+	}
+	return func(remove bool) {
+		if remove {
+			removeACL(tmpName)
+		}
+	}, nil
+}
+
+// removeACL takes the ACL off the temporary file, so that the cleanup of a
+// save that failed can remove it.
+func removeACL(tmpName string) {
+	_ = setFileACL(tmpName, nil) // Best effort; the save returns its own error.
+}
+
+// copyAttributes gives tmpName the ACL and the extended attributes of target.
+func copyAttributes(tmpName, target string) error {
 	want, err := fileACL(target)
 	if err != nil {
 		return fmt.Errorf("read the ACL of the config: %w", err)

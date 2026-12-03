@@ -225,9 +225,17 @@ func writeFileAtomic(path string, data []byte) error {
 	}
 	// The ACLs and extended attributes go after the owner and before the mode:
 	// see keepAttributes.
-	if err := keepAttributes(tmpName, target); err != nil {
+	finish, err := keepAttributes(tmpName, target)
+	if err != nil {
 		cleanup()
 		return err
+	}
+	// On macOS the temporary file may now have an ACL entry that denies its
+	// delete, which applies to its owner too. finish takes the ACL off again,
+	// or every failed save would leave one behind.
+	cleanup = func() {
+		finish(true)
+		_ = os.Remove(tmpName) // Best effort; the original error is returned.
 	}
 	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
 		cleanup()
@@ -241,6 +249,7 @@ func writeFileAtomic(path string, data []byte) error {
 		}
 		return err
 	}
+	finish(false)
 	return nil
 }
 

@@ -51,9 +51,11 @@ const (
 	acePermit      = 1 << 0
 	aceDeny        = 1 << 1
 	aceFileInherit = 1 << 5
+	aceOnlyInherit = 1 << 8
 
 	rightReadData     = 1 << 1
 	rightWriteData    = 1 << 2
+	rightDelete       = 1 << 4
 	rightWriteExtAttr = 1 << 10
 )
 
@@ -188,6 +190,9 @@ func TestSaveGivesTheFileNoACLFromItsDirectory(t *testing.T) {
 	if got := aclOf(t, path); got != nil {
 		t.Fatalf("the config has an ACL before the save: %x", got)
 	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	setKey(t, path, "path.mode", "baseline")
 
@@ -301,6 +306,88 @@ func TestSaveRefusesWhenAnInheritedACLCannotBeRemoved(t *testing.T) {
 		t.Errorf("the config got an ACL: %x", got)
 	}
 	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
+}
+
+// takeACLsOffAtTheEnd removes the ACLs of dir and of everything in it when the
+// test ends. An entry that denies delete applies to the owner too, so without
+// this t.TempDir could not remove what the test leaves. Register it after
+// writeConfigFile, so that it runs first.
+func takeACLsOffAtTheEnd(t *testing.T, dir string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = setFileACL(dir, nil) // Best effort; t.TempDir reports what it cannot remove.
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			_ = setFileACL(filepath.Join(dir, entry.Name()), nil) // Best effort, as above.
+		}
+	})
+}
+
+// A config with an entry that denies delete cannot be replaced, so the rename
+// fails. The temporary file has the config's ACL by then, which denies its
+// delete too: the save takes the ACL off it again, so that it can be removed.
+func TestAFailedRenameRemovesTheTemporaryFileWithTheConfigsACL(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	takeACLsOffAtTheEnd(t, filepath.Dir(path))
+	noDelete := aclValue(aclEntry{everyoneUUID, aceDeny, rightDelete})
+	setACLOrSkip(t, path, noDelete)
+
+	err := saveKey(t, path, "path.mode", "baseline")
+
+	if err == nil {
+		t.Fatal("Save succeeded, want the rename over a config that denies delete to fail")
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the config was changed: %q", got)
+	}
+	if got := aclOf(t, path); !bytes.Equal(got, noDelete) {
+		t.Errorf("ACL = %x, want %x", got, noDelete)
+	}
+	assertOnlyEntry(t, filepath.Dir(path), "config.yaml")
+}
+
+// A directory whose inheritable entry denies delete gives it to the temporary
+// file. When the save is refused before that entry is taken off, the entry
+// is still taken off, so that the temporary file can be removed.
+func TestARefusalRemovesTheTemporaryFileWithAnInheritedACL(t *testing.T) {
+	const content = "path:\n  mode: legacy\n"
+	path := writeConfigFile(t, content)
+	dir := filepath.Dir(path)
+	takeACLsOffAtTheEnd(t, dir)
+	setACLOrSkip(t, dir, aclValue(aclEntry{everyoneUUID, aceDeny | aceFileInherit | aceOnlyInherit, rightDelete}))
+	saved := setConfigACL
+	setConfigACL = func(string, []byte) error { return unix.EIO }
+	t.Cleanup(func() { setConfigACL = saved })
+
+	err := saveKey(t, path, "path.mode", "baseline")
+
+	if err == nil || !strings.Contains(err.Error(), "ACL from its directory") {
+		t.Fatalf("Save = %v, want a refusal that names the inherited ACL", err)
+	}
+	if got := readConfigFile(t, path); got != content {
+		t.Errorf("the config was changed: %q", got)
+	}
+	assertOnlyEntry(t, dir, "config.yaml")
+}
+
+// The same directory does not stop a save that succeeds: the temporary file
+// loses the inherited entry before the rename, which needs delete on it.
+func TestSaveSucceedsInADirectoryThatDeniesDeletingNewFiles(t *testing.T) {
+	path := writeConfigFile(t, "path:\n  mode: legacy\n")
+	dir := filepath.Dir(path)
+	takeACLsOffAtTheEnd(t, dir)
+	setACLOrSkip(t, dir, aclValue(aclEntry{everyoneUUID, aceDeny | aceFileInherit | aceOnlyInherit, rightDelete}))
+
+	setKey(t, path, "path.mode", "baseline")
+
+	if got := readConfigFile(t, path); !strings.Contains(got, "baseline") {
+		t.Errorf("the change was not saved: %q", got)
+	}
+	if got := aclOf(t, path); got != nil {
+		t.Errorf("the config got the directory's ACL: %x", got)
+	}
+	assertOnlyEntry(t, dir, "config.yaml")
 }
 
 func TestIsKeptAttribute(t *testing.T) {

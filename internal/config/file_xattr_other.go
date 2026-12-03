@@ -22,6 +22,6 @@ package config
 // and macOS only. Elsewhere they are not copied: the BSDs keep ACLs outside the
 // extended attributes, and Windows keeps its access list in the file's security
 // descriptor (#868).
-func keepAttributes(_, _ string) error {
-	return nil
+func keepAttributes(_, _ string) (func(remove bool), error) {
+	return func(bool) {}, nil
 }
