@@ -27,6 +27,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -2600,6 +2601,399 @@ func TestMigrateAllowsDestinationContainingNonexistentProjectLinkDir(t *testing.
 		}
 		if err := m.MigrateSdkPath(projectDir); err == nil || !strings.Contains(err.Error(), "contains the project links directory") {
 			t.Fatalf("MigrateSdkPath(%q) with existing ProjectSdkDir = %v, want contains refusal", projectDir, err)
+		}
+	})
+}
+
+// Regression tests for review point 1: the source root records the destination
+// before the first entry moves, refusing any other destination while that
+// record exists (naming the destination to rerun with), resuming on a rerun to
+// the same destination, and clearing the record once config is committed.
+func TestMigrateSourceMarkerRefusesOtherDestAndResumesSameDest(t *testing.T) {
+	t.Run("writes source marker before moving the first entry and clears it on commit", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		dest := filepath.Join(root, "moved")
+
+		checked := false
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			if !checked {
+				checked = true
+				marker, found, err := readMigratingToMarker(installs)
+				if err != nil || !found {
+					t.Errorf("source marker before first move = (%+v, %v, %v), want present", marker, found, err)
+				} else if filepath.Clean(marker.Dest) != filepath.Clean(dest) {
+					t.Errorf("source marker Dest = %q, want %q", marker.Dest, dest)
+				}
+			}
+			return prevRename(oldPath, newPath)
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("MigrateSdkPath: %v", err)
+		}
+		if !checked {
+			t.Fatal("renameEntry was never called")
+		}
+		if _, err := os.Lstat(filepath.Join(installs, sdkRootMigratingToName)); !os.IsNotExist(err) {
+			t.Fatalf("source marker %s survived commit: %v", sdkRootMigratingToName, err)
+		}
+	})
+
+	t.Run("refuses a different destination after a killed rename migration even when source is empty and resumes on same dest", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		dest := filepath.Join(root, "new")
+		other := filepath.Join(root, "other")
+
+		// Simulate a killed rename-migration from installs -> dest where the
+		// only SDK entry already moved to dest, leaving installs empty except
+		// for its source marker.
+		if err := os.MkdirAll(installs, 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha-data")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{Dest: dest}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:  resolvedSource,
+			Renamed: []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		m := migrateManager(t, installs)
+		err = m.MigrateSdkPath(other)
+		if err == nil || !strings.Contains(err.Error(), dest) {
+			t.Fatalf("MigrateSdkPath(%q) = %v, want refusal naming %q", other, err, dest)
+		}
+		if _, statErr := os.Lstat(other); !os.IsNotExist(statErr) {
+			t.Fatalf("other dest %s was created despite refusal: %v", other, statErr)
+		}
+		if _, statErr := os.Lstat(m.RuntimeEnvContext.PathMeta.User.Config); !os.IsNotExist(statErr) {
+			t.Fatalf("config was written despite refusal: %v", statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(installs, sdkRootMigratingToName)); statErr != nil {
+			t.Fatalf("source marker missing after refusal: %v", statErr)
+		}
+
+		// Rerunning with the recorded destination succeeds, commits config, and
+		// clears both markers.
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("rerun MigrateSdkPath(%q): %v", dest, err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(installs, sdkRootMigratingToName)); !os.IsNotExist(statErr) {
+			t.Fatalf("source marker survived resume: %v", statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(dest, sdkRootMigratingName)); !os.IsNotExist(statErr) {
+			t.Fatalf("dest marker survived resume: %v", statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")); statErr != nil {
+			t.Fatalf("alpha missing in dest after resume: %v", statErr)
+		}
+		gotCfg, err := config.NewConfigWithPath(m.RuntimeEnvContext.PathMeta.User.Config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotCfg.Storage == nil || filepath.Clean(gotCfg.Storage.SdkPath) != filepath.Clean(dest) {
+			t.Fatalf("storage.sdkPath = %+v, want %q", gotCfg.Storage, dest)
+		}
+	})
+
+	t.Run("refuses other dest with remaining entries and resumes via symlinked dest path", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		dest := filepath.Join(root, "new")
+		other := filepath.Join(root, "other")
+
+		writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta-data")
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha-data")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{Dest: dest}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:  resolvedSource,
+			Renamed: []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		m := migrateManager(t, installs)
+		if err := m.MigrateSdkPath(other); err == nil || !strings.Contains(err.Error(), dest) {
+			t.Fatalf("MigrateSdkPath(%q) = %v, want refusal naming %q", other, err, dest)
+		}
+		if _, statErr := os.Stat(filepath.Join(installs, "beta", "v-2.0.0", "beta-2.0.0", "keep.txt")); statErr != nil {
+			t.Fatalf("beta did not stay in source after refusal: %v", statErr)
+		}
+
+		resumeDest := dest
+		if runtime.GOOS != "windows" {
+			linkDest := filepath.Join(root, "new-link")
+			if err := os.Symlink(dest, linkDest); err != nil {
+				t.Fatal(err)
+			}
+			resumeDest = linkDest
+		}
+		if err := m.MigrateSdkPath(resumeDest); err != nil {
+			t.Fatalf("rerun MigrateSdkPath(%q): %v", resumeDest, err)
+		}
+		for _, sdkName := range []string{"alpha", "beta"} {
+			if _, statErr := os.Stat(filepath.Join(dest, sdkName)); statErr != nil {
+				t.Fatalf("%s missing in dest after resume: %v", sdkName, statErr)
+			}
+		}
+		if _, statErr := os.Lstat(filepath.Join(installs, sdkRootMigratingToName)); !os.IsNotExist(statErr) {
+			t.Fatalf("source marker survived resume: %v", statErr)
+		}
+	})
+
+	t.Run("rollback clears source marker on fresh run and keeps it when entries remain in dest", func(t *testing.T) {
+		// Fresh migration failing at saveConfigFile must clear the source marker.
+		root1 := t.TempDir()
+		installs1 := filepath.Join(root1, "cache")
+		writeFakeSdkVersion(t, installs1, "alpha", "1.0.0", "alpha-data")
+		dest1 := filepath.Join(root1, "first")
+		other1 := filepath.Join(root1, "second")
+
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error { return errors.New("save failed") }
+		silenceInstallRootRewrite(t)
+		if err := migrateManager(t, installs1).MigrateSdkPath(dest1); err == nil {
+			saveConfigFile = prevSave
+			t.Fatal("expected fresh migration to fail on saveConfigFile")
+		}
+		saveConfigFile = prevSave
+
+		if _, err := os.Lstat(filepath.Join(installs1, sdkRootMigratingToName)); !os.IsNotExist(err) {
+			t.Fatalf("source marker survived clean rollback: %v", err)
+		}
+		if err := migrateManager(t, installs1).MigrateSdkPath(other1); err != nil {
+			t.Fatalf("MigrateSdkPath(%q) after clean rollback: %v", other1, err)
+		}
+
+		// Resumed migration with previously-renamed entries failing at
+		// saveConfigFile must keep the source marker so another destination is
+		// still refused.
+		root2 := t.TempDir()
+		installs2 := filepath.Join(root2, "cache")
+		dest2 := filepath.Join(root2, "first")
+		other2 := filepath.Join(root2, "second")
+		writeFakeSdkVersion(t, installs2, "beta", "2.0.0", "beta-data")
+		writeFakeSdkVersion(t, dest2, "alpha", "1.0.0", "alpha-data")
+		resolvedSource2, _, err := resolvePath(installs2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs2, migratingToMarker{Dest: dest2}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest2, migratingMarker{
+			Source:  resolvedSource2,
+			Renamed: []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		saveConfigFile = func(*config.File) error { return errors.New("save failed") }
+		if err := migrateManager(t, installs2).MigrateSdkPath(dest2); err == nil {
+			saveConfigFile = prevSave
+			t.Fatal("expected resumed migration to fail on saveConfigFile")
+		}
+		saveConfigFile = prevSave
+
+		if err := migrateManager(t, installs2).MigrateSdkPath(other2); err == nil || !strings.Contains(err.Error(), dest2) {
+			t.Fatalf("MigrateSdkPath(%q) after resumed rollback = %v, want refusal naming %q", other2, err, dest2)
+		}
+	})
+}
+
+// Regression test for review point 3 (cross-platform): cross-device copies
+// preserve modification and access times on regular files (including read-only
+// files) and directories (set after copying children).
+func TestMigrateCrossDevicePreservesModificationAndAccessTimes(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+	subDir := filepath.Join(ver, "nested")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	regFile := filepath.Join(subDir, "regular.txt")
+	if err := os.WriteFile(regFile, []byte("regular"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	roFile := filepath.Join(subDir, "readonly.txt")
+	if err := os.WriteFile(roFile, []byte("readonly"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	regAtime := time.Date(2022, 5, 10, 9, 8, 7, 0, time.UTC)
+	regMtime := time.Date(2022, 5, 10, 11, 22, 33, 0, time.UTC)
+	roAtime := time.Date(2021, 4, 9, 6, 5, 4, 0, time.UTC)
+	roMtime := time.Date(2021, 4, 9, 8, 7, 6, 0, time.UTC)
+	dirAtime := time.Date(2020, 3, 8, 2, 3, 4, 0, time.UTC)
+	dirMtime := time.Date(2020, 3, 8, 5, 4, 3, 0, time.UTC)
+
+	if err := os.Chtimes(regFile, regAtime, regMtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(roFile, roAtime, roMtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roFile, 0444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roFile, 0644) })
+	// Set directory times last so they reflect a known past timestamp before copy.
+	if err := os.Chtimes(subDir, dirAtime, dirMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	prevRename := renameEntry
+	renameEntry = func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() { renameEntry = prevRename })
+	silenceInstallRootRewrite(t)
+
+	dest := filepath.Join(root, "moved")
+	if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath: %v", err)
+	}
+
+	movedSub := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "nested")
+	movedReg := filepath.Join(movedSub, "regular.txt")
+	movedRO := filepath.Join(movedSub, "readonly.txt")
+	t.Cleanup(func() { _ = os.Chmod(movedRO, 0644) })
+
+	for _, tc := range []struct {
+		name      string
+		path      string
+		wantAtime time.Time
+		wantMtime time.Time
+	}{
+		{name: "regular file", path: movedReg, wantAtime: regAtime, wantMtime: regMtime},
+		{name: "read-only file", path: movedRO, wantAtime: roAtime, wantMtime: roMtime},
+		{name: "nested dir", path: movedSub, wantAtime: dirAtime, wantMtime: dirMtime},
+	} {
+		info, err := os.Lstat(tc.path)
+		if err != nil {
+			t.Fatalf("Lstat(%s): %v", tc.name, err)
+		}
+		if gotMtime := info.ModTime().UTC().Truncate(time.Second); !gotMtime.Equal(tc.wantMtime) {
+			t.Errorf("%s mtime = %v, want %v", tc.name, gotMtime, tc.wantMtime)
+		}
+		if gotAtime := fileAtime(info).UTC().Truncate(time.Second); !gotAtime.Equal(tc.wantAtime) {
+			t.Errorf("%s atime = %v, want %v", tc.name, gotAtime, tc.wantAtime)
+		}
+	}
+}
+
+// Regression test for review point 4: leftover temporary marker files
+// (.vfox-migrating-NNNN / .vfox-migrating-to-NNNN) are removed from source and
+// dest on a rerun, and skipped when listing a root for entries not managed by
+// vfox so migrating to a new destination is not refused.
+func TestMigrateCleansAndSkipsLeftoverMigratingTempFiles(t *testing.T) {
+	t.Run("removes leftover temp marker files from source and dest on rerun", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		dest := filepath.Join(root, "moved")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		if err := os.MkdirAll(dest, 0755); err != nil {
+			t.Fatal(err)
+		}
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{Dest: dest}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource}); err != nil {
+			t.Fatal(err)
+		}
+		srcTemp := filepath.Join(installs, ".vfox-migrating-to-12345")
+		dstTemp := filepath.Join(dest, ".vfox-migrating-67890")
+		if err := os.WriteFile(srcTemp, []byte("{partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dstTemp, []byte("{partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("rerun MigrateSdkPath: %v", err)
+		}
+		for _, p := range []string{srcTemp, dstTemp} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatalf("leftover temp marker %s survived rerun: %v", p, err)
+			}
+		}
+	})
+
+	t.Run("skips leftover temp marker files when migrating root to a new destination", func(t *testing.T) {
+		root := t.TempDir()
+		rootB := filepath.Join(root, "b")
+		rootC := filepath.Join(root, "c")
+		writeFakeSdkVersion(t, rootB, "alpha", "1.0.0", "alpha-data")
+
+		// Leftovers from an earlier killed migration from a -> b (or b -> elsewhere).
+		tempDestMarker := filepath.Join(rootB, ".vfox-migrating-98765")
+		tempSrcMarker := filepath.Join(rootB, ".vfox-migrating-to-54321")
+		if err := os.WriteFile(tempDestMarker, []byte("{partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(tempSrcMarker, []byte("{partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, rootB).MigrateSdkPath(rootC); err != nil {
+			t.Fatalf("MigrateSdkPath(%q) with leftover temp marker files: %v", rootC, err)
+		}
+		if _, err := os.Stat(filepath.Join(rootC, "alpha", "v-1.0.0", "alpha-1.0.0", "keep.txt")); err != nil {
+			t.Fatalf("alpha not moved to %s: %v", rootC, err)
+		}
+		for _, p := range []string{
+			tempDestMarker,
+			tempSrcMarker,
+			filepath.Join(rootC, ".vfox-migrating-98765"),
+			filepath.Join(rootC, ".vfox-migrating-to-54321"),
+		} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Fatalf("temp marker %s should not exist after migration: %v", p, err)
+			}
+		}
+	})
+
+	t.Run("still refuses non-regular entries with migrating temp prefix", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		if err := os.MkdirAll(filepath.Join(installs, ".vfox-migrating-userdir"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		err := migrateManager(t, installs).MigrateSdkPath(filepath.Join(root, "moved"))
+		if err == nil || !strings.Contains(err.Error(), ".vfox-migrating-userdir") {
+			t.Fatalf("MigrateSdkPath with directory .vfox-migrating-userdir = %v, want unmanaged entry refusal", err)
 		}
 	})
 }
