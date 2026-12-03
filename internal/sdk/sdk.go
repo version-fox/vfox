@@ -1307,29 +1307,25 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 }
 
 // restoredEnvKeys is the global environment of version as it was when the
-// global links were links, the links restoreGlobal puts back. For an alias
-// whose links an older vfox made under the plugin's names, those are the
-// entries through the old links (legacyEnvKeys), the ones releaseGlobal or
-// apply took away, and not the entries through links named after the alias,
-// which did not exist.
+// global links were links, the links restoreGlobal puts back. For an alias,
+// entries through links named after the alias that were not there are left
+// out, whether or not an old link is stale: they would lead nowhere. In their
+// place come the entries through the old links an older vfox made under the
+// plugin's names (legacyEnvKeys): the PATH entries through the stale ones,
+// which releaseGlobal or apply took away, and the variables through any old
+// link that is there. releaseGlobal and a version that took over delete a
+// variable by name, whatever its value, so a variable such as GIZMO_HOME that
+// the plugin's own SDK shares gets back the value it had through the old link.
 func (b *impl) restoredEnvKeys(version Version, links map[string]string) (*env.Envs, error) {
 	envs, err := b.EnvKeysForScope(version, env.Global)
 	if err != nil || !b.aliased() {
 		return envs, err
 	}
-	selected, err := b.envContext.LoadVfoxTomlByScope(env.Global)
-	if err != nil {
-		return nil, err
-	}
-	dir := b.packagePath(version)
-	stale := b.staleIn(links, dir, env.Global, selected)
-	if len(stale) == 0 {
-		return envs, nil
-	}
 	pkg, err := b.GetRuntimePackage(version)
 	if err != nil {
 		return nil, err
 	}
+	dir := b.packagePath(version)
 	linkDir := b.envContext.GetLinkDirPathByScope(env.Global)
 	linked := b.linkedPackage(pkg, linkDir)
 	var missing []string
@@ -1338,13 +1334,36 @@ func (b *impl) restoredEnvKeys(version Version, links map[string]string) (*env.E
 			missing = append(missing, r.Path)
 		}
 	}
-	restored := withoutEntriesThrough(envs, missing)
-	legacy, err := b.legacyEnvKeys(version, env.Global, stale)
+	if len(missing) == 0 {
+		return envs, nil
+	}
+	selected, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	if err != nil {
 		return nil, err
 	}
-	if legacy != nil {
+	restored := withoutEntriesThrough(envs, missing)
+	if legacy, err := b.legacyEnvKeys(version, env.Global, b.staleIn(links, dir, env.Global, selected)); err != nil {
+		return nil, err
+	} else if legacy != nil {
 		restored.Merge(legacy)
+	}
+	var old []string
+	for _, r := range append([]*Runtime{pkg.Runtime}, pkg.Additions...) {
+		if _, ok := links[r.Name]; ok {
+			old = append(old, filepath.Join(linkDir, r.Name))
+		}
+	}
+	oldEnvs, err := b.legacyEnvKeys(version, env.Global, old)
+	if err != nil || oldEnvs == nil {
+		return restored, err
+	}
+	for key := range envs.Variables {
+		if _, kept := restored.Variables[key]; kept {
+			continue
+		}
+		if value, ok := oldEnvs.Variables[key]; ok {
+			restored.Variables[key] = value
+		}
 	}
 	return restored, nil
 }

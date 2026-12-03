@@ -18,6 +18,8 @@ package sdk
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -600,6 +602,121 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// fakeRegistry stands in for the user's environment in the Windows registry
+// as registry_windows.go changes it: applying puts PATH entries in front once
+// and sets variables, removing takes PATH entries out and deletes variables by
+// name, whatever their value. It turns the Windows branches on.
+type fakeRegistry struct {
+	paths []string
+	vars  map[string]string
+}
+
+func newFakeRegistry(t *testing.T) *fakeRegistry {
+	t.Helper()
+	stubShellAndRegistry(t)
+	oldEnabled := registryEnabled
+	registryEnabled = true
+	t.Cleanup(func() { registryEnabled = oldEnabled })
+	r := &fakeRegistry{vars: map[string]string{}}
+	env.ApplyEnvsToRegistry = func(envs *env.Envs) error {
+		if envs == nil {
+			return nil
+		}
+		var merged []string
+		for _, p := range append(envs.Paths.Slice(), r.paths...) {
+			if !slices.Contains(merged, p) {
+				merged = append(merged, p)
+			}
+		}
+		r.paths = merged
+		for key, value := range envs.Variables {
+			if value != nil {
+				r.vars[key] = *value
+			}
+		}
+		return nil
+	}
+	env.RemoveEnvsFromRegistry = func(envs *env.Envs) error {
+		if envs == nil {
+			return nil
+		}
+		r.paths = slices.DeleteFunc(r.paths, func(p string) bool { return slices.Contains(envs.Paths.Slice(), p) })
+		for key := range envs.Variables {
+			delete(r.vars, key)
+		}
+		return nil
+	}
+	return r
+}
+
+// withGizmoHome makes the plugin of s also set GIZMO_HOME to its main runtime.
+func withGizmoHome(s *impl) {
+	p := s.plugin.Plugin.(*testPlugin)
+	pathKeys := p.envKeys
+	p.envKeys = func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		keys, err := pathKeys(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return append(keys, &plugin.EnvKeysHookResultItem{Key: "GIZMO_HOME", Value: ctx.SdkInfo["test-sdk"].Path}), nil
+	}
+}
+
+// When the plugin's own SDK is selected next to the alias, the old links an
+// older vfox made keep the plugin's names, which belong to the selected SDK,
+// so none of them is stale. A failed uninstall of the alias still writes no
+// entry through links named after the alias, which are not there, and puts
+// back GIZMO_HOME, which both SDKs set and the uninstall deleted, with the
+// value it had. This holds whichever of the two SDKs wrote the links last,
+// with and without a version to take over.
+func TestUninstallRollbackOfAnAliasNextToThePluginSDKLeavesTheRegistryAsItWas(t *testing.T) {
+	for _, last := range []string{"the plugin's own SDK", "the alias"} {
+		for _, fallbacks := range [][]Version{nil, {"3.0.0"}} {
+			t.Run(fmt.Sprintf("%s linked last, fallbacks %v", last, fallbacks), func(t *testing.T) {
+				registry := newFakeRegistry(t)
+				s, dev, dir := aliasWithOldLinks(t)
+				withAddition(t, s, "1.0.0")
+				withGizmoHome(s)
+				withGizmoHome(dev)
+				mustMakeGlobal(t, s, "1.0.0")
+				if err := dev.removeLinksInto(dev.InstallPath, env.Global); err != nil {
+					t.Fatal(err)
+				}
+				if last == "the alias" {
+					for _, name := range []string{"test-sdk", "add-native"} {
+						if err := env.RemoveDirSymlink(filepath.Join(dir, name)); err != nil {
+							t.Fatal(err)
+						}
+					}
+					plantOldLinks(t, dev, "2.0.0", env.Global)
+				}
+				// What main leaves in the registry: both SDKs write the same
+				// entries through the links named after the plugin.
+				registry.paths = []string{filepath.Join(dir, "test-sdk", "bin"), filepath.Join(dir, "add-native", "bin")}
+				registry.vars = map[string]string{"GIZMO_HOME": filepath.Join(dir, "test-sdk")}
+				wantPaths, wantVars := slices.Clone(registry.paths), maps.Clone(registry.vars)
+				dev.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+					return errors.New("PreUninstall refused")
+				}
+
+				if err := dev.Uninstall("2.0.0", fallbacks...); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+					t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+				}
+
+				got := slices.Clone(registry.paths)
+				slices.Sort(got)
+				slices.Sort(wantPaths)
+				if !slices.Equal(got, wantPaths) {
+					t.Errorf("registry PATH after the rollback = %v, want %v", got, wantPaths)
+				}
+				if !maps.Equal(registry.vars, wantVars) {
+					t.Errorf("registry variables after the rollback = %v, want %v", registry.vars, wantVars)
+				}
+			})
+		}
 	}
 }
 
