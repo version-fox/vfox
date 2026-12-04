@@ -338,3 +338,31 @@ func TestExecFindsABareCommandNameInTheInstalledSDK(t *testing.T) {
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec with a command that is not there")
 }
+
+func TestExecWithoutVersionReadsLegacyFile(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "legacy", legacyPlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nlegacy = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
+	manager := f.manager(t)
+
+	got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	if err != nil || got != "2.0.0" {
+		t.Fatalf("resolveExecSDKVersion(legacy) = (%q, %v), want 2.0.0 from legacy file", got, err)
+	}
+
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+	got, err = resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	if err != nil || got != "3.0.0" {
+		t.Fatalf("resolveExecSDKVersion(legacy) = (%q, %v), want uninstalled 3.0.0 instead of global fallback", got, err)
+	}
+
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"1.0.0\"\n"), 0644))
+	got, err = resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	if err != nil || got != "1.0.0" {
+		t.Fatalf("resolveExecSDKVersion(legacy) = (%q, %v), want .vfox.toml to take precedence over legacy file", got, err)
+	}
+}
