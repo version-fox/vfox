@@ -389,7 +389,7 @@ vfox lib-path <sdk-name>[@<version>]
 
 Without `@<version>`, the version that `vfox env` puts on PATH in the current directory is used: the highest-priority version set for the SDK that is installed. The command fails if no installed version is set there, if the version named is not installed, if the plugin reports no such directory, or if the directory is not on disk. See [Paths](../plugins/create/howto.md#paths) for how a plugin reports them.
 
-In a command run by [`vfox exec`](#exec), such as `vfox exec python@3.12.3 -- make`, the SDKs `exec` names resolve to the versions it selected instead of the configured ones. This lasts until a shell started by that command activates `vfox` again.
+In a command run by [`vfox exec`](#exec), such as `vfox exec python@3.12.3 -- make`, the SDKs `exec` names resolve to the versions it selected instead of the configured ones, also in an `exec` run by that command that does not name them. This lasts until a shell started by that command activates `vfox` again.
 
 ```shell
 include_dir=$(vfox include-path python) &&
@@ -447,7 +447,7 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 For a single SDK, `--` is optional unless `<command>` or its arguments contain `--`: flags after `<command>` (such as `--version` or `--help`) are passed directly to `<command>`, except a trailing `--generate-shell-completion` probe. Any `vfox` flags for `exec` itself (`--help`/`-h`/`-help` and `--debug`/`-debug`) must come before `<sdk-name>` (`--debug`/`-debug` are also accepted right after the SDK specs and before `<command>` or `--`); `-v`, `-V`, and `--version` are root flags—use `vfox --version` to print the `vfox` version. In both the `--` and non-`--` forms, `vfox` intercepts a trailing `--generate-shell-completion` with empty output instead of running `<command>`, so the `--` form no longer lets `<command>` answer completion probes. A tool that itself needs the `--generate-shell-completion` flag can be invoked through a shell, for example `vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`.
 
-The first `--` always separates SDK specs from `<command>`, so anything before the first `--` is read as an SDK spec. Multiple SDKs require `--` before `<command>`, and if `<command>` itself takes `--`, place `--` before `<command>` (for example, `vfox exec nodejs@24.14.0 -- npm run build -- --watch`). Multiple SDKs are merged from left to right, and the leftmost SDK has higher priority when PATH or environment variables overlap.
+The first `--` always separates SDK specs from `<command>`, so anything before the first `--` is read as an SDK spec. Multiple SDKs require `--` before `<command>`, and if `<command>` itself takes `--`, place `--` before `<command>` (for example, `vfox exec nodejs@24.14.0 -- npm run build -- --watch`). Multiple SDKs are merged from left to right, and the leftmost SDK has higher priority when PATH or environment variables overlap. When a command run by `exec` runs `exec` again, the SDKs of the first one that the second does not name stay on `PATH`, behind its own.
 
 `command`: The command to execute
 

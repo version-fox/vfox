@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -282,6 +283,55 @@ func TestPathCommandsFollowVfoxExec(t *testing.T) {
 		r := f.run(t, tt.args...).mustSucceed(t, tt.why)
 		if want := include[tt.want] + "\n"; r.stdout != want {
 			t.Errorf("%s: stdout = %q, want %q", tt.why, r.stdout, want)
+		}
+	}
+}
+
+// A nested exec keeps on PATH what the outer one put there for the SDKs it does
+// not name, so that the versions it passes on are the ones whose commands run.
+// This takes the default layout, where the installed versions are under a .vfox
+// directory, which exec otherwise takes out of PATH.
+func TestNestedExecKeepsTheOuterSelectionOnPath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "beta", betaPathsPlugin)
+	bin := map[string]string{}
+	for _, spec := range []string{"alpha@1.0.0", "alpha@2.0.0", "beta@1.0.0", "beta@2.0.0"} {
+		name, version, _ := strings.Cut(spec, "@")
+		bin[spec] = filepath.Join(f.installOnDisk(t, name, version), "bin")
+	}
+	vfox := f.vfoxCommand(t)
+	// showpath prints the PATH it runs with.
+	showpath := filepath.Join(f.system, commandFile("showpath"))
+	script := "#!/bin/sh\nprintf '%s\\n' \"$PATH\"\n"
+	if runtime.GOOS == "windows" {
+		script = "@echo off\r\necho %PATH%\r\n"
+	}
+	must(t, os.WriteFile(showpath, []byte(script), 0755))
+
+	for _, tt := range []struct {
+		why  string
+		args []string
+		want []string
+	}{
+		{
+			"the outer exec's other SDK stays, after the inner ones",
+			[]string{"exec", "beta@2.0.0", "alpha@1.0.0", "--", vfox, "exec", "alpha@2.0.0", "--", showpath},
+			[]string{bin["alpha@2.0.0"], bin["beta@2.0.0"], f.system},
+		},
+		{
+			"through a third exec",
+			[]string{"exec", "beta@2.0.0", "--", vfox, "exec", "alpha@2.0.0", "--", vfox, "exec", "alpha@1.0.0", "--", showpath},
+			[]string{bin["alpha@1.0.0"], bin["beta@2.0.0"], f.system},
+		},
+		{
+			"an SDK the inner exec names is replaced",
+			[]string{"exec", "beta@2.0.0", "--", vfox, "exec", "beta@1.0.0", "--", showpath},
+			[]string{bin["beta@1.0.0"], f.system},
+		},
+	} {
+		r := f.run(t, tt.args...).mustSucceed(t, tt.why)
+		if got := filepath.SplitList(strings.TrimSpace(r.stdout)); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: PATH = %q, want %q", tt.why, got, tt.want)
 		}
 	}
 }

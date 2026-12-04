@@ -79,8 +79,8 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 // named: the one `vfox exec` selected for this process, whose commands are the
 // ones on PATH then, or else installedVersionInEffect.
 func pathCommandVersion(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
-	if version, ok := env.ExecVersions()[strings.ToLower(s.Metadata().Name)]; ok {
-		return sdk.Version(version), nil
+	if selection, ok := env.ExecSelections()[strings.ToLower(s.Metadata().Name)]; ok {
+		return sdk.Version(selection.Version), nil
 	}
 	return installedVersionInEffect(manager, s)
 }

@@ -356,7 +356,7 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	defer restore()
 
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
-	selected := make(map[string]string, len(sdkSpecs))
+	selected := make(map[string]env.ExecSelection, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
 		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
@@ -367,12 +367,25 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		}
 		sdkEnvs = append(sdkEnvs, specEnvs)
 		// The first spec of an SDK is the one whose paths come first.
-		if name := strings.ToLower(sdkSpec.Name); selected[name] == "" {
-			selected[name] = string(version)
+		name := strings.ToLower(sdkSpec.Name)
+		selection, again := selected[name]
+		if !again {
+			selection.Version = string(version)
 		}
+		selection.Paths = append(selection.Paths, filepath.SplitList(buildExecPath(specEnvs.Paths))...)
+		selected[name] = selection
 	}
 
 	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
+	// An outer exec's selection stays for the SDKs this one does not name, and
+	// so do their directories on PATH, which splitting the system PATH takes out
+	// along with the rest of vfox's.
+	outer := env.ExecSelections()
+	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
+		_, named := selected[name]
+		return named
+	})
+	mergedEnvs.Paths.Merge(env.SelectedPaths(os.Getenv("PATH"), outer))
 	applyExecSystemPaths(manager.RuntimeEnvContext, mergedEnvs)
 
 	envMap := make(map[string]string, len(mergedEnvs.Variables)+1)
@@ -382,10 +395,8 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		}
 	}
 	envMap["PATH"] = buildExecPath(mergedEnvs.Paths)
-	// An outer exec's selection stays for the SDKs this one does not name.
-	versions := env.ExecVersions()
-	maps.Copy(versions, selected)
-	envMap[env.ExecVersionsFlag] = env.EncodeExecVersions(versions)
+	maps.Copy(outer, selected)
+	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
 }
 

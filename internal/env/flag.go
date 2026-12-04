@@ -33,7 +33,7 @@ const (
 	// vfox's directories left in: they are skipped when it is compared.
 	OrigPathFlag = "__VFOX_ORIG_PATH"
 	// ExecVersionsFlag tells the processes `vfox exec` starts which SDK versions
-	// it selected for them. See ExecVersions.
+	// it selected for them, and where on PATH it put each. See ExecSelections.
 	ExecVersionsFlag = "__VFOX_EXEC_VERSIONS"
 )
 
