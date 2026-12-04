@@ -17,32 +17,30 @@
 package env
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/windows/registry"
 )
 
-// The user's environment in the real registry: applying, reading, undoing a
-// change with UndoRegistryChange and writing it back with writeRegistry. It
-// changes HKCU\Environment, so it runs only with VFOX_TEST_WINDOWS_REGISTRY=1,
-// and puts the registry back as it found it afterwards.
+// testEnvironmentKey is the key TestRegistryUndoAndWrite uses in place of
+// HKCU\Environment, so that the tests of other packages that go test runs at
+// the same time, such as use -g in cmd/commands, do not change it under the
+// test, and the test does not change the user's environment.
+const testEnvironmentKey = `Software\vfox-registry-test`
+
+// The environment in the real registry: applying, reading, undoing a change
+// with UndoRegistryChange and writing it back with writeRegistry. It works on
+// a key of its own under HKCU (testEnvironmentKey), which it deletes
+// afterwards, and runs only with VFOX_TEST_WINDOWS_REGISTRY=1.
 func TestRegistryUndoAndWrite(t *testing.T) {
 	if os.Getenv("VFOX_TEST_WINDOWS_REGISTRY") != "1" {
 		t.Skip("set VFOX_TEST_WINDOWS_REGISTRY=1 to change the user's environment in the registry")
 	}
-	original, err := readRegistry()
-	if err != nil {
-		t.Fatalf("readRegistry: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := writeRegistry(original); err != nil {
-			t.Errorf("writeRegistry(original): %v", err)
-		}
-		if got, err := readRegistry(); err != nil || !reflect.DeepEqual(got, original) {
-			t.Errorf("registry after the cleanup = %v (err %v), want %v", got, err, original)
-		}
-	})
+	useTestEnvironmentKey(t)
 
 	apply := func(paths []string, vars map[string]string) {
 		t.Helper()
@@ -106,6 +104,35 @@ func TestRegistryUndoAndWrite(t *testing.T) {
 	}
 	if got := read(); !reflect.DeepEqual(got, before) {
 		t.Errorf("registry after writeRegistry(before) = %v, want %v", got, before)
+	}
+}
+
+// useTestEnvironmentKey points the registry functions at testEnvironmentKey,
+// with a Path and a variable in it like a user's environment, and deletes the
+// key and points them back afterwards.
+func useTestEnvironmentKey(t *testing.T) {
+	t.Helper()
+	if err := registry.DeleteKey(registry.CURRENT_USER, testEnvironmentKey); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		t.Fatalf("deleting a %s left by an earlier run: %v", testEnvironmentKey, err)
+	}
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, testEnvironmentKey, registry.SET_VALUE)
+	if err != nil {
+		t.Fatalf("creating %s: %v", testEnvironmentKey, err)
+	}
+	defer func() { _ = key.Close() }()
+	old := registryEnvironmentKey
+	registryEnvironmentKey = testEnvironmentKey
+	t.Cleanup(func() {
+		registryEnvironmentKey = old
+		if err := registry.DeleteKey(registry.CURRENT_USER, testEnvironmentKey); err != nil {
+			t.Errorf("deleting %s: %v", testEnvironmentKey, err)
+		}
+	})
+	if err := key.SetExpandStringValue(registryPathName, `%SystemRoot%\system32;C:\vfox-test\tools`); err != nil {
+		t.Fatal(err)
+	}
+	if err := key.SetStringValue("VFOX_TEST_LANG", "en"); err != nil {
+		t.Fatal(err)
 	}
 }
 

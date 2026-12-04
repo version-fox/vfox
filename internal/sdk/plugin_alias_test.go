@@ -596,6 +596,34 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 	}
 }
 
+// A failed uninstall with a version to take over leaves PATH in the registry
+// in its old order, although the two versions share the entry of the main
+// runtime and only the released one has the entry of its addition.
+func TestUninstallRollbackKeepsTheOrderOfPathWhenAVersionTakesOver(t *testing.T) {
+	registry := newFakeRegistry(t)
+	s := installedSDK(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	withAddition(t, s, "2.0.0")
+	tools := `C:\tools\bin`
+	registry.paths = []string{tools}
+	mustMakeGlobal(t, s, "2.0.0")
+	wantPaths := slices.Clone(registry.paths)
+	if len(wantPaths) != 3 {
+		t.Fatalf("use -g of 2.0.0 wrote PATH %v, want the main runtime, the addition and %s", wantPaths, tools)
+	}
+	s.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+		return errors.New("PreUninstall refused")
+	}
+
+	if err := s.Uninstall("2.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+		t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+	}
+	if !slices.Equal(registry.paths, wantPaths) {
+		t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+	}
+}
+
 // fakeRegistry stands in for the user's environment in the Windows registry
 // as registry_windows.go changes it: applying puts PATH entries in front once
 // and sets variables, removing takes PATH entries out and deletes variables by

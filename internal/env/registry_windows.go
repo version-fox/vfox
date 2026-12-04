@@ -25,10 +25,12 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const (
-	registryEnvironmentKey = `Environment`
-	registryPathName       = "Path"
-)
+const registryPathName = "Path"
+
+// registryEnvironmentKey is the key under HKEY_CURRENT_USER that holds the
+// user's environment. It is a variable so that a test can point it at a key of
+// its own, which no other test writes at the same time.
+var registryEnvironmentKey = `Environment`
 
 // applyEnvsToRegistry writes the provided environment variables and PATH segments
 // to HKEY_CURRENT_USER\Environment, mimicking the Windows behavior from v0.x.

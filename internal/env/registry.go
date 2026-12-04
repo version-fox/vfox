@@ -16,7 +16,10 @@
 
 package env
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // ApplyEnvsToRegistry writes envs to the user's environment in the Windows
 // registry, and RemoveEnvsFromRegistry takes them out again. Both do nothing
@@ -52,8 +55,10 @@ var (
 // UndoRegistryChange returns current with the change from before to after
 // taken back, for a write with WriteRegistry. A variable the change set,
 // changed or deleted gets its value from before back, or goes if before did
-// not have it. PATH entries the change took out go back in front, where vfox
-// puts its entries, and entries it added come out. Every other value and PATH
+// not have it. A PATH entry the change took out goes back after the nearest
+// entry that preceded it in before and is still there, or in front if there is
+// none, so the PATH keeps the order it had before; entries the change added
+// come out. Every other value and PATH
 // entry keeps what current has, so changes made since after stay. It returns
 // nil, which WriteRegistry leaves alone, when any state is nil.
 func UndoRegistryChange(before, after, current RegistryState) RegistryState {
@@ -90,7 +95,7 @@ func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 	removed := removePaths(beforePaths, afterPaths)
 	added := removePaths(afterPaths, beforePaths)
 	currentPath, hasPath := pathEntry(current)
-	paths := dedupOrderedPaths(append(removed, removePaths(splitSemicolonSeparated(currentPath.Data), added)...))
+	paths := restorePaths(beforePaths, removed, removePaths(splitSemicolonSeparated(currentPath.Data), added))
 	if !hasPath {
 		if len(paths) == 0 {
 			return result
@@ -100,6 +105,34 @@ func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 	currentPath.Data = strings.Join(paths, ";")
 	result[pathName(current)] = currentPath
 	return result
+}
+
+// restorePaths puts each of removed back into paths after the nearest entry
+// that preceded it in before and is in paths by then, or in front if there is
+// none. Entries are compared as dedupOrderedPaths compares them.
+func restorePaths(before, removed, paths []string) []string {
+	result := dedupOrderedPaths(paths)
+	put := make(map[string]struct{}, len(removed))
+	for _, path := range removed {
+		put[normalizePath(path)] = struct{}{}
+	}
+	for i, path := range before {
+		if _, ok := put[normalizePath(path)]; !ok {
+			continue
+		}
+		at := 0
+		for j := i - 1; j >= 0 && at == 0; j-- {
+			at = indexOfPath(result, before[j]) + 1
+		}
+		result = slices.Insert(result, at, path)
+	}
+	return dedupOrderedPaths(result)
+}
+
+// indexOfPath returns where path is in paths, or -1.
+func indexOfPath(paths []string, path string) int {
+	norm := normalizePath(path)
+	return slices.IndexFunc(paths, func(p string) bool { return normalizePath(p) == norm })
 }
 
 func isPathName(name string) bool {

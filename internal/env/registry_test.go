@@ -73,3 +73,35 @@ func TestUndoRegistryChangeOfPath(t *testing.T) {
 		t.Errorf("UndoRegistryChange() without a reading before = %v, want nil", got)
 	}
 }
+
+// An entry the change took out goes back after the entry that preceded it
+// before, so a release followed by a version that takes over, and keeps some of
+// the same entries, leaves the PATH in its old order.
+func TestUndoRegistryChangeKeepsTheOrderOfPath(t *testing.T) {
+	bin, sbin, native, tools := `C:\vfox\sdks\test-sdk\bin`, `C:\vfox\sdks\test-sdk\sbin`, `C:\vfox\sdks\add-native\bin`, `C:\tools\bin`
+	for _, tt := range []struct {
+		name          string
+		before, after string
+	}{
+		{"an entry only the released version adds", bin + ";" + sbin + ";" + tools, bin + ";" + tools},
+		{"an addition only the released version has", bin + ";" + native + ";" + tools, bin + ";" + tools},
+		{"two entries in a row", bin + ";" + sbin + ";" + native + ";" + tools, bin + ";" + tools},
+		{"the first entry", sbin + ";" + bin + ";" + tools, bin + ";" + tools},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := RegistryState{"Path": {Data: tt.before, Expand: true}}
+			after := RegistryState{"Path": {Data: tt.after, Expand: true}}
+			if got, want := UndoRegistryChange(before, after, after), before; !reflect.DeepEqual(got, want) {
+				t.Errorf("UndoRegistryChange() = %v, want %v", got, want)
+			}
+		})
+	}
+	// When the entry that preceded it has gone since, it goes after the
+	// nearest earlier entry that is still there.
+	before := RegistryState{"Path": {Data: `C:\a;C:\b;C:\c;C:\d`}}
+	after := RegistryState{"Path": {Data: `C:\a;C:\b;C:\d`}}
+	current := RegistryState{"Path": {Data: `C:\a;C:\d;C:\e`}}
+	if got, want := UndoRegistryChange(before, after, current), (RegistryState{"Path": {Data: `C:\a;C:\c;C:\d;C:\e`}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("UndoRegistryChange() with the preceding entry gone = %v, want %v", got, want)
+	}
+}
