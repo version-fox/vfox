@@ -617,6 +617,19 @@ func runnableVersion(t *testing.T, f *cliFixture, sdk, version, command string) 
 	must(t, os.WriteFile(filepath.Join(dir, commandFile(command)), []byte(content), 0755))
 }
 
+// linkedVersion links a directory with a command that says which version ran, the way
+// a user links a toolchain they built by hand.
+func linkedVersion(t *testing.T, f *cliFixture, sdk, version, command string) {
+	t.Helper()
+	dir := f.external(t, command)
+	content := "#!/bin/sh\nprintf 'ran " + version + "\\n'\n"
+	if runtime.GOOS == "windows" {
+		content = "@echo off\r\necho ran " + version + "\r\n"
+	}
+	must(t, os.WriteFile(filepath.Join(dir, "bin", commandFile(command)), []byte(content), 0755))
+	f.run(t, "link", sdk+"@"+version, dir).mustSucceed(t, "link "+version)
+}
+
 // The install command has to lead out for every shape an install can settle: a full
 // version, a partial one and a range. Each row runs the failing exec, runs the exact
 // command the message names, then runs exec again and asserts the installed version
@@ -659,7 +672,7 @@ func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
 // `lts/latest` or a dotted wildcard does not leave a version the file then names, so
 // the message says to install a version and write it in the file.
 func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
-	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "system", "iojs", "lts/latest", "lts/-1"} {
+	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest", "lts/-1", "lts/-2"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
@@ -695,6 +708,23 @@ func TestExecResolvesAVPrefixedLegacyVersion(t *testing.T) {
 
 	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec with a v-prefixed legacy version")
 	mustNotContain(t, "exec stderr", res.stderr, "from a legacy version file")
+}
+
+// A linked version can be named with a v, and a legacy file that leaves the v out
+// still has to reach it: the stripped name is resolved first, and the name as
+// written when that finds nothing installed (#896 review, point 1).
+func TestExecResolvesALinkedVersionNamedWithAVFromALegacyFile(t *testing.T) {
+	for _, file := range []string{"v2", "v2.0"} {
+		t.Run(file, func(t *testing.T) {
+			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+			linkedVersion(t, f, "legacyrange", "v2.0.0", "legacytool")
+			writeLegacyVersion(t, f, file)
+
+			res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec with a linked v-named version")
+			mustContain(t, "exec stdout", res.stdout, "ran v2.0.0")
+			mustContain(t, "exec stderr", res.stderr, "using v2.0.0 instead")
+		})
+	}
 }
 
 // The lower-priority fallback runs before anything is stripped: with a global 1.0.0
@@ -777,14 +807,18 @@ func TestExecClosesTheCircleForAPartialVersionWithALeadingV(t *testing.T) {
 // An install does not always settle the file: 21.0.5 can land as 21.0.5+11, which
 // the file does not name, so exec still fails. The message names the command and the
 // way out in the same breath, and after that install it names the version to write.
+// Before the install the way out is to install a version, since none is installed.
 func TestExecOffersTheWayOutWhenAnInstallDoesNotSettleTheFile(t *testing.T) {
 	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 	writeLegacyVersion(t, f, "21.0.5")
 
 	before := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec before the install")
 	mustContain(t, "exec stderr before the install", before.stderr, "Install it with 'vfox install legacyrange@21.0.5'")
+	// Nothing is installed yet, so the way out is to install a version and write it
+	// in the file: there is no installed version to name (#896 review, point 3).
 	mustContain(t, "exec stderr before the install", before.stderr,
-		"if that fails or exec still does not run it, write an installed version in the file instead")
+		"if that fails or exec still does not run it, install a version and write it in the file")
+	mustNotContain(t, "exec stderr before the install", before.stderr, "write an installed version in the file instead")
 
 	f.run(t, "install", "legacyrange@21.0.5").mustSucceed(t, "the install the error suggests")
 
