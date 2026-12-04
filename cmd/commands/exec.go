@@ -579,16 +579,6 @@ func resolveInstalledLegacyVersion(source sdk.Sdk, resolved sdk.Version) (sdk.Ve
 	return "", false, nil
 }
 
-// installCommandLeadsOut reports whether the version a legacy file holds is text an
-// install can act on, which is the only case that gets a command. The check runs the
-// other way round from a list of names to leave out, because the text ends up in a
-// command the user is told to run and a file can hold anything: a range such as
-// `>=18`, a name such as `default`, or a shell metacharacter as in `20;id` would
-// reach bash. So the text has to be made of letters, digits, '.', '+', '-' and '_',
-// it has to contain a digit, and it must have no `x` part, which is the wildcard
-// that names no version. `lts/*` is the one exception: it is a range the install
-// resolves, and the message quotes it, because its asterisk is a glob in zsh and
-// fish. The message says what to do when the install does not settle the file.
 // installCommandFor returns the install command the message names for a version. The
 // `lts/*` range is the one text it quotes: the asterisk is a glob in zsh and fish, so
 // an unquoted `vfox install nodejs@lts/*` never reaches vfox in those shells and the
@@ -600,6 +590,16 @@ func installCommandFor(sdk, version string) string {
 	return fmt.Sprintf("vfox install %s@%s", sdk, version)
 }
 
+// installCommandLeadsOut reports whether the version a legacy file holds is text an
+// install can act on, which is the only case that gets a command. The check runs the
+// other way round from a list of names to leave out, because the text ends up in a
+// command the user is told to run and a file can hold anything: a range such as
+// `>=18`, a name such as `default`, or a shell metacharacter as in `20;id` would
+// reach bash. So the text has to be made of letters, digits, '.', '+', '-' and '_',
+// it has to contain a digit, and it must have no `x` part, which is the wildcard
+// that names no version. `lts/*` is the one exception: it is a range the install
+// resolves, and the message quotes it, because its asterisk is a glob in zsh and
+// fish. The message says what to do when the install does not settle the file.
 func installCommandLeadsOut(version string) bool {
 	if strings.EqualFold(version, "lts/*") {
 		return true
