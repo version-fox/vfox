@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -92,6 +91,9 @@ type Sdk interface {
 
 	// Installation describes an installed version: who owns it and what vfox recorded about it.
 	Installation(version Version) (*Installation, error)
+	// ReportedPath returns the directory the plugin's Paths hook reports under name for an installed
+	// version, such as "include" or "lib", or "" when it reports none.
+	ReportedPath(version Version, name string) (string, error)
 	// Link registers an existing SDK directory as a version, without copying or downloading anything.
 	Link(version Version, target string, opts LinkOptions) error
 	// Adopt writes a receipt for a version that has none. It reports whether it wrote one.
@@ -1094,7 +1096,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	var before globalState
 	var takesOver Version
 	if isGlobal {
-		before.entry = globalEntry
+		if before.entries, err = b.globalEntries(); err != nil {
+			return fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
+		}
 		if before.links, err = b.linksOfScope(env.Global); err != nil {
 			return fmt.Errorf("could not read the global links, so nothing was removed: %w", err)
 		}
@@ -1189,8 +1193,8 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 // globalState is what the global scope holds for the SDK: its config entry and
 // the links of the scope.
 type globalState struct {
-	entry *pathmeta.ToolConfig
-	links map[string]string
+	entries pathmeta.Tools // every entry the config has for the SDK
+	links   map[string]string
 }
 
 // globalEntry returns the global entry of the SDK as it is, attributes included,
@@ -1204,6 +1208,16 @@ func (b *impl) globalEntry() (*pathmeta.ToolConfig, error) {
 		return entry, nil
 	}
 	return nil, nil
+}
+
+// globalEntries returns the global entries of the SDK as the file has them, to
+// write back with restoreEntry.
+func (b *impl) globalEntries() (pathmeta.Tools, error) {
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		return nil, err
+	}
+	return vfoxToml.Tools.Entries(b.Name), nil
 }
 
 // releaseGlobal makes the global setting, which names version, stop doing so: the
@@ -1249,7 +1263,7 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 		return err
 	}
 	if err = b.restoreLinks(before.links, env.Global); err == nil {
-		err = b.restoreEntry(before.entry)
+		err = b.restoreEntry(before.entries)
 	}
 	if err != nil {
 		// Without a version that took over, the config asks for none.
@@ -1281,13 +1295,13 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 	return nil
 }
 
-// restoreEntry writes entry back as the global entry of the SDK.
-func (b *impl) restoreEntry(entry *pathmeta.ToolConfig) error {
+// restoreEntry writes entries back as the global entries of the SDK.
+func (b *impl) restoreEntry(entries pathmeta.Tools) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	if err != nil {
 		return err
 	}
-	vfoxToml.SetToolWithAttr(b.Name, entry.Version, entry.Attr)
+	vfoxToml.Tools.Restore(b.Name, entries)
 	return vfoxToml.Save()
 }
 
@@ -2469,8 +2483,7 @@ func (b *impl) printUnset() {
 type pendingUnuseScope struct {
 	vfoxtoml    *pathmeta.VfoxToml
 	hadEntry    bool
-	prevVersion string
-	prevAttr    pathmeta.Attr
+	prevEntries pathmeta.Tools
 	symlinkPkg  *RuntimePackage
 	symlinkErr  error
 	registryEnv *env.Envs
@@ -2496,8 +2509,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		// Check if the SDK is currently set in this scope
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
 			entry.hadEntry = true
-			entry.prevVersion = toolCfg.Version
-			entry.prevAttr = maps.Clone(toolCfg.Attr)
+			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
 			if runtime.GOOS == "windows" && scope == env.Global {
 				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
 			}
@@ -2527,7 +2539,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				if !entry.hadEntry {
 					continue
 				}
-				entry.vfoxtoml.SetToolWithAttr(b.Name, entry.prevVersion, entry.prevAttr)
+				entry.vfoxtoml.Tools.Restore(b.Name, entry.prevEntries)
 				if err := entry.vfoxtoml.Save(); err != nil {
 					return fmt.Errorf("failed to restore configs: %w", err)
 				}

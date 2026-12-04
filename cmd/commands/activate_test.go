@@ -41,8 +41,10 @@ func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t 
 		t.Fatalf("IDE environment resolution script should not register hook:\n%s", got)
 	}
 	// Hook session vars must be unset (not just omitted) so they cannot leak
-	// from the IDE's parent shell into every integrated terminal.
-	for _, key := range []string{env.PidFlag, env.HookFlag, env.InitializedFlag, env.OrigPathFlag, pathmeta.HookCurTmpPath} {
+	// from the IDE's parent shell into every integrated terminal. So must the
+	// selection of a `vfox exec` the IDE was started under, which the exported
+	// PATH does not follow.
+	for _, key := range []string{env.PidFlag, env.HookFlag, env.InitializedFlag, env.OrigPathFlag, pathmeta.HookCurTmpPath, env.ExecVersionsFlag} {
 		want := "unset " + key + ";"
 		if !strings.Contains(got, want) {
 			t.Fatalf("IDE environment resolution script should unset %q, got:\n%s", key, got)

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -321,8 +322,10 @@ func execUsageError() error {
 	return fmt.Errorf("%s", execUsageLine())
 }
 
-// redirectStdoutToStderr routes setup, auto-install, and plugin output to
-// stderr and restores the caller's stdout before running the target command.
+// redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
+// stderr until the returned function restores the caller's stdout. exec restores
+// it before running the target command; include-path and lib-path write their
+// path to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
@@ -353,8 +356,9 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	defer restore()
 
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
+	selected := make(map[string]env.ExecSelection, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
-		specEnvs, err := resolveExecSDKEnv(manager, sdkSpec)
+		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
 			if hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
 				return nil, fmt.Errorf("%w\nnote: arguments before the first '--' are read as SDK names, so %q was treated as an SDK", err, sdkSpec.Name)
@@ -362,9 +366,26 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 			return nil, err
 		}
 		sdkEnvs = append(sdkEnvs, specEnvs)
+		// The first spec of an SDK is the one whose paths come first.
+		name := strings.ToLower(sdkSpec.Name)
+		selection, again := selected[name]
+		if !again {
+			selection.Version = string(version)
+		}
+		selection.Paths = append(selection.Paths, filepath.SplitList(buildExecPath(specEnvs.Paths))...)
+		selected[name] = selection
 	}
 
 	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
+	// An outer exec's selection stays for the SDKs this one does not name, and
+	// so do their directories on PATH, which splitting the system PATH takes out
+	// along with the rest of vfox's.
+	outer := env.ExecSelections()
+	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
+		_, named := selected[name]
+		return named
+	})
+	mergedEnvs.Paths.Merge(env.SelectedPaths(os.Getenv("PATH"), outer))
 	applyExecSystemPaths(manager.RuntimeEnvContext, mergedEnvs)
 
 	envMap := make(map[string]string, len(mergedEnvs.Variables)+1)
@@ -374,6 +395,8 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		}
 	}
 	envMap["PATH"] = buildExecPath(mergedEnvs.Paths)
+	maps.Copy(outer, selected)
+	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
 }
 
@@ -416,38 +439,40 @@ func buildExecPath(paths *env.Paths) string {
 	return strings.Join(paths.Slice(), string(os.PathListSeparator))
 }
 
-func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, error) {
+// resolveExecSDKEnv returns the environment of the version a spec selects, and
+// that version.
+func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, sdk.Version, error) {
 	restore := redirectStdoutToStderr()
 	defer restore()
 
 	sdkSource, err := manager.LookupSdk(sdkSpec.Name)
 	if err != nil {
-		return nil, fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
+		return nil, "", fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
 	}
 
 	resolvedVersion, err := resolveExecSDKVersion(manager, sdkSpec)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 		}
 		resolvedVersion = installedVersion
 	}
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
 	envKeys, err := sdkSource.EnvKeys(runtimePackage)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
-	return envKeys, nil
+	return envKeys, resolvedVersion, nil
 }
 
 func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
@@ -514,14 +539,16 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 
 	// First, clean vfox paths from PATH
 	cleanedEnvVars := make([]string, 0, len(envVars))
-	for _, env := range envVars {
+	for _, entry := range envVars {
 		// Skip environment variables containing vfox sdk paths (checked via PathMeta.IsVfoxRelatedPath)
-		if strings.HasPrefix(env, "PATH=") {
+		if strings.HasPrefix(entry, "PATH=") {
 			// Keep system PATH, vfox will add correct PATH via envMap
-			cleanedEnvVars = append(cleanedEnvVars, env)
-		} else if !strings.HasPrefix(env, "VFOX_") {
-			// Keep non-vfox related environment variables
-			cleanedEnvVars = append(cleanedEnvVars, env)
+			cleanedEnvVars = append(cleanedEnvVars, entry)
+		} else if !strings.HasPrefix(entry, "VFOX_") || strings.HasPrefix(entry, env.HomeFromEnv+"=") {
+			// Keep non-vfox related environment variables, and VFOX_HOME:
+			// without it a vfox that the command runs looks elsewhere for its
+			// plugins and SDKs.
+			cleanedEnvVars = append(cleanedEnvVars, entry)
 		}
 	}
 

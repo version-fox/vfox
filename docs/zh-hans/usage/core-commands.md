@@ -269,7 +269,7 @@ vfox use java@j17
 ```
 
 ::: tip 别名只留在你的机器上
-别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec` 和 `doctor`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。
+别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec`、`doctor`、`include-path` 和 `lib-path`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。
 :::
 
 已安装的同名版本永远优先于别名，因此 `alias set` 会拒绝这样的名字。`vfox link` 和 `vfox install --as` 也会拒绝这样的名字，避免任何安装无声地遮住别名。卸载一个版本时，指向它的别名会一并删除。
@@ -377,6 +377,27 @@ vfox env --json
 
 对每个 SDK，`vfox env` 使用项目、会话和全局配置所要求的版本中第一个已安装的版本，项目优先。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效。配置了但未安装的版本会被跳过，改用下一个。使用 `--json` 时，每个路径都位于其版本的安装目录内，例如该目录下的 `bin`。
 
+## Include 与 lib 路径
+
+打印已安装 SDK 版本的 `include` 或 `lib` 目录，内容由插件报告。编译工具可以直接使用输出：标准输出只有这一个路径，插件或 `--debug` 打印的内容写到标准错误。
+
+**用法**
+
+```shell
+vfox include-path <sdk-name>[@<version>]
+vfox lib-path <sdk-name>[@<version>]
+```
+
+不带 `@<version>` 时，使用当前目录下 `vfox env` 放进 PATH 的版本，即优先级最高且已安装的那个。当前目录没有已安装的版本、指定的版本未安装、插件没有报告该目录，或目录不存在时，命令会失败。插件如何报告这些目录，见 [Paths](../plugins/create/howto.md#paths)。
+
+在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，而不是配置的版本；该命令再运行的 `exec` 里，没有被它指定的这些 SDK 也一样。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。
+
+```shell
+include_dir=$(vfox include-path python) &&
+  lib_dir=$(vfox lib-path python) &&
+  cc app.c -I"$include_dir" -L"$lib_dir" -o app
+```
+
 ## Cd
 
 在 `VFOX_HOME` 或 SDK 目录下启动 shell。
@@ -428,7 +449,7 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 只指定单个 SDK 且 `<command>` 及其参数中不包含 `--` 时可以省略 `--`，跟在 `<command>` 之后的标志（如 `--version`、`--help`）会直接透传给 `<command>`。`exec` 自身的前置标志（`--help`/`-h`/`-help` 与 `--debug`/`-debug`）必须放在 `<sdk-name>` 之前（`--debug`/`-debug` 也可放在 SDK 与 `<command>` 或 `--` 之间）；`-v`、`-V` 和 `--version` 属于根命令选项，如需查看 `vfox` 版本请运行 `vfox --version`。但无论是带 `--` 还是不带 `--` 的调用，末尾用于 Shell 补全探测的 `--generate-shell-completion` 都会由 `vfox` 拦截并返回空输出，不会运行 `<command>`；使用 `--` 的形式也不再将该探测参数交给目标命令响应。如果目标工具自身需要接收 `--generate-shell-completion` 参数，可通过 Shell 包装调用，例如：`vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`。
 
-第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。
+第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。
 
 `command`: 要执行的命令
 
