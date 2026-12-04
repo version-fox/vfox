@@ -508,38 +508,50 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return installed, nil
 	}
 	// A leading v is only a spelling of the same version, so a legacy file that
-	// says v2.0.0 can run an installed 2.0.0. Only the v is dropped: an alias in a
-	// version file must not resolve, and a version from .vfox.toml is used as
-	// written, which is why this runs after the legacy file check above.
-	if stripped := sdk.StripVersionPrefix(source, resolved); stripped != resolved && source.CheckRuntimeExist(stripped) {
-		return stripped, nil
+	// says v2.0.0 can run an installed 2.0.0. The v is dropped once, for the exact
+	// lookup and for the resolution below, so PreUse and the prefix match reach the
+	// installed version as well. An alias in a version file still does not resolve,
+	// and a version from .vfox.toml is used as written, which is why this comes
+	// after the legacy file check above.
+	name := resolved
+	if stripped := sdk.StripVersionPrefix(source, resolved); stripped != resolved {
+		name = stripped
+	}
+	if source.CheckRuntimeExist(name) {
+		return name, nil
 	}
 	// No lower-priority scope asks for an installed version. The version the file
 	// names can still stand for one that is installed, the way a typed version
 	// does: `20` for an installed 20.19.5, or a range the plugin resolves. Without
 	// this, a file that says 20 keeps failing after the user installs 20.19.5, and
 	// the install command in the error leads in a circle.
-	extended, err := source.ResolveInstalledVersion(resolved)
+	extended, err := source.ResolveInstalledVersion(name)
 	if err != nil {
 		// A PreUse hook that fails has a reason of its own. Surface it, the way the
 		// typed path does, instead of reporting the version as not installed.
-		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
+		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, name, err)
 	}
-	if extended != resolved && source.CheckRuntimeExist(extended) {
+	if extended != name && source.CheckRuntimeExist(extended) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 			sdkSpec.Name, version, extended)
 		return extended, nil
 	}
-	// Nothing installed matches. Everything except the few names an install cannot
-	// settle gets the install command: a full version, a partial, a range, a
-	// prerelease or build metadata, and a v-prefixed one all leave a version that
-	// the file resolves to afterwards, so the advice leads out. The rest get what
-	// to do instead of a command that would not.
+	// Nothing installed matches. The command is named for text that looks like a
+	// version, because an install of one usually settles the file. Whether it does
+	// is up to the plugin, and no reading of the text can tell: an install of
+	// `21.0.5` can land as `21.0.5+11` and leave the file unresolved. So the same
+	// message carries the other way out, for an install that fails or an exec that
+	// does not move afterwards. Text that is plainly not a version gets no command.
+	installed := installedVersionNames(source)
 	if installCommandLeadsOut(version) {
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
+		if len(installed) > 0 {
+			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+				sdkSpec.Name, version, sdkSpec.Name, version, strings.Join(installed, ", "))
+		}
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'; if that fails or exec still does not run it, write an installed version in the file instead",
 			sdkSpec.Name, version, sdkSpec.Name, version)
 	}
-	if installed := installedVersionNames(source); len(installed) > 0 {
+	if len(installed) > 0 {
 		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
 			sdkSpec.Name, version, strings.Join(installed, ", "))
 	}
@@ -547,18 +559,19 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		sdkSpec.Name, version)
 }
 
-// installCommandLeadsOut reports whether `vfox install <tool>@<version>` leaves the
-// file's version installed under a name exec resolves afterwards, which is the only
-// case the advice may name a command for. `latest` and `node` are not versions to
-// install, and an install of `lts/latest` or a dotted wildcard such as `20.x` does
-// not leave anything the file then names.
+// installCommandLeadsOut reports whether the version a legacy file holds is text an
+// install can act on, which is the only case that gets a command. `latest`, `node`,
+// `stable`, `system`, `iojs` and `lts/-1` are names no install resolves, and a
+// dotted wildcard such as `20.x` or `20.*` does not leave anything the file then
+// names. Everything else is treated as a version; the message says what to do when
+// the install does not settle it.
 func installCommandLeadsOut(version string) bool {
 	lower := strings.ToLower(version)
 	switch lower {
-	case "latest", "node", "lts/latest":
+	case "latest", "node", "stable", "system", "iojs", "lts/latest", "lts/-1":
 		return false
 	}
-	return !strings.HasSuffix(lower, ".x")
+	return !strings.HasSuffix(lower, ".x") && !strings.HasSuffix(lower, ".*")
 }
 
 // installedVersionNames lists what is installed for the SDK, in the order
