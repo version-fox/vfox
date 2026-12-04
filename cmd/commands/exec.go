@@ -504,11 +504,40 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			sdkSpec.Name, version, installed)
 		return installed, nil
 	}
-	// Nothing is installed to fall back to. Say where the version came from and
-	// what to do about it, instead of leaving GetRuntimePackage to fail on the
-	// cache path of a version that was never installed.
+	// No lower-priority scope asks for an installed version. The version the file
+	// names can still stand for one that is installed, the way a typed version
+	// does: `20` for an installed 20.19.5, or a range the plugin resolves. Without
+	// this, a file that says 20 keeps failing after the user installs 20.19.5, and
+	// the install command in the error leads in a circle.
+	if extended, err := source.ResolveInstalledVersion(resolved); err == nil && extended != resolved && source.CheckRuntimeExist(extended) {
+		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+			sdkSpec.Name, version, extended)
+		return extended, nil
+	}
+	// Nothing installed matches. Say where the version came from and what to do
+	// about it, instead of leaving GetRuntimePackage to fail on the cache path of
+	// a version that was never installed.
+	if !installableVersion(version) {
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not a version vfox can install. Write an installed version in the file instead",
+			sdkSpec.Name, version)
+	}
 	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
 		sdkSpec.Name, version, sdkSpec.Name, version)
+}
+
+// installableVersion reports whether `vfox install` can act on the version a
+// legacy version file names: a version with a digit in it, or one of the range
+// names the plugins use. Text such as `node` names no version, and an install
+// command for it would only answer "version not found".
+func installableVersion(version string) bool {
+	if strings.ContainsAny(version, "0123456789") {
+		return true
+	}
+	switch strings.ToLower(version) {
+	case "latest", "lts", "lts/*", "lts/latest":
+		return true
+	}
+	return false
 }
 
 func mergeExecEnvsByPriority(envsByPriority []*env.Envs) *env.Envs {
