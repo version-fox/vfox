@@ -434,3 +434,80 @@ func TestFindWindowsExecutableRelativeDirPreservesSeparator(t *testing.T) {
 		}
 	}
 }
+
+// `vfox exec` without an explicit version must read the project's legacy
+// version files, the way `vfox env`, `vfox activate` and `vfox current` do.
+// Without that, a project whose version lives only in .nvmrc runs the global
+// version, or fails with "no version configured" (#895).
+func TestResolveExecSDKVersionReadsLegacyVersionFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "legacy", legacyPlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
+	manager := f.manager(t)
+
+	got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	must(t, err)
+	if got != "1.0.0" {
+		t.Errorf("exec resolved %q, want the version named by the legacy file", got)
+	}
+}
+
+// A legacy version file that names a version that is not installed falls back to
+// the installed version of a lower-priority scope, the way `vfox env` does, and
+// says on stderr which version runs instead. The rows are the ones a review of
+// the fix asked for, with a global 24.0.0 and 20.19.0 also installed: `.nvmrc`
+// = 20.19.0 runs as it is, and 20, lts/* and 22 each fall back to 24.0.0. Two
+// more rows cover a partial version of an installed one and a version nobody
+// installed.
+func TestExecFallsBackWhenALegacyVersionFileIsNotInstalled(t *testing.T) {
+	for _, tc := range []struct {
+		file, want, why string
+	}{
+		{"20.19.0", "20.19.0", "an installed version from the legacy file runs as it is"},
+		{"20", "24.0.0", "a partial version is not installed under that name, so the installed global version runs"},
+		{"lts/*", "24.0.0", "a range is not installed under that name either"},
+		{"22", "24.0.0", "a version nothing installed matches falls back too"},
+		{"20.19", "24.0.0", "a partial version of an installed one is still not installed under its own name"},
+		{"9.9.9", "24.0.0", "so is a version nobody installed"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			f := newLegacyCurrentFixture(t, "24.0.0")
+			f.installOnDisk(t, "legacy", "24.0.0", "legacytool")
+			f.installOnDisk(t, "legacy", "20.19.0", "legacytool")
+			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte(tc.file+"\n"), 0644))
+			manager := f.manager(t)
+
+			got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+			must(t, err)
+			if string(got) != tc.want {
+				t.Errorf("exec resolved %q, want %q: %s", got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// The substitution is announced on stderr, and a version that .vfox.toml asks
+// for keeps failing: the project named that version, so exec does not run
+// another one in its place.
+func TestExecAnnouncesALegacyFallbackAndKeepsFailingForTheProjectConfig(t *testing.T) {
+	t.Run("fallback is announced on stderr", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustSucceed(t, "exec with an uninstalled legacy version")
+		mustContain(t, "exec stderr", res.stderr,
+			"SDK legacy@3.0.0 from a legacy version file is not installed, using 2.0.0 instead")
+		mustNotContain(t, "exec stdout", res.stdout, "from a legacy version file")
+	})
+
+	t.Run("a version from .vfox.toml still fails", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an uninstalled version from .vfox.toml")
+		mustNotContain(t, "exec output", res.output(), "from a legacy version file")
+	})
+}

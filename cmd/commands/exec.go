@@ -470,7 +470,12 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return version, nil
 	}
 
-	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	// Read the chain the way the other commands do, so the project's legacy
+	// version files (.nvmrc and the like) fill in the tools .vfox.toml does not
+	// name. Loading the scopes directly here would skip them, and exec is the
+	// command CI, Docker and IDEs rely on, where no shell has been activated to
+	// hide the difference.
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
 		return "", fmt.Errorf("failed to load config: %w", err)
 	}
@@ -479,7 +484,27 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if !ok || version == "" {
 		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
-	return sdk.Version(version), nil
+	resolved := sdk.Version(version)
+	source, _ := manager.LookupSdk(sdkSpec.Name)
+	if source == nil || source.CheckRuntimeExist(resolved) {
+		return resolved, nil
+	}
+	// A version that only a legacy file names need not be installed under that
+	// exact name: `20` while 20.19.0 is installed, or an `lts/*` range. `vfox
+	// env`, `activate` and `doctor` fall back to the installed version of a
+	// lower-priority scope there, and exec does the same, so a project whose
+	// only version source is such a file keeps running the version it ran
+	// before legacy files were read here. A version from .vfox.toml keeps
+	// failing: the project asked for that version.
+	if !versionFromLegacyFile(manager, sdkSpec.Name, version) {
+		return resolved, nil
+	}
+	if _, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
+		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+			sdkSpec.Name, version, installed)
+		return installed, nil
+	}
+	return resolved, nil
 }
 
 func mergeExecEnvsByPriority(envsByPriority []*env.Envs) *env.Envs {
