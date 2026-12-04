@@ -159,8 +159,8 @@ var renameConfigFile = os.Rename
 // points to is the one replaced.
 //
 // The file is replaced only when the new file keeps what the old one is: its
-// mode, its owner and group, its ACLs and extended attributes (on Linux and
-// macOS, see keepAttributes), and its only name. When that cannot be kept, or
+// mode, its owner and group, its ACLs and extended attributes on Linux and
+// macOS and its access list on Windows (see keepAttributes), and its only name. When that cannot be kept, or
 // the file cannot be replaced at all, the save fails before it touches the file
 // and the error says why. There is no fallback to writing in place, because
 // that is the path that truncates the file (#854).
