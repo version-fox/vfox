@@ -16,6 +16,8 @@
 
 package env
 
+import "strings"
+
 // ApplyEnvsToRegistry writes envs to the user's environment in the Windows
 // registry, and RemoveEnvsFromRegistry takes them out again. Both do nothing
 // on other systems. They are variables so that a test can replace them and
@@ -46,3 +48,80 @@ var (
 	ReadRegistry  = readRegistry
 	WriteRegistry = writeRegistry
 )
+
+// UndoRegistryChange returns current with the change from before to after
+// taken back, for a write with WriteRegistry. A variable the change set,
+// changed or deleted gets its value from before back, or goes if before did
+// not have it. PATH entries the change took out go back in front, where vfox
+// puts its entries, and entries it added come out. Every other value and PATH
+// entry keeps what current has, so changes made since after stay. It returns
+// nil, which WriteRegistry leaves alone, when any state is nil.
+func UndoRegistryChange(before, after, current RegistryState) RegistryState {
+	if before == nil || after == nil || current == nil {
+		return nil
+	}
+	result := RegistryState{}
+	for name, value := range current {
+		if !isPathName(name) {
+			result[name] = value
+		}
+	}
+	for _, state := range []RegistryState{before, after} {
+		for name := range state {
+			if isPathName(name) {
+				continue
+			}
+			old, inBefore := before[name]
+			changed, inAfter := after[name]
+			if inBefore == inAfter && old == changed {
+				continue
+			}
+			if inBefore {
+				result[name] = old
+			} else {
+				delete(result, name)
+			}
+		}
+	}
+
+	beforePath, _ := pathEntry(before)
+	afterPath, _ := pathEntry(after)
+	beforePaths, afterPaths := splitSemicolonSeparated(beforePath.Data), splitSemicolonSeparated(afterPath.Data)
+	removed := removePaths(beforePaths, afterPaths)
+	added := removePaths(afterPaths, beforePaths)
+	currentPath, hasPath := pathEntry(current)
+	paths := dedupOrderedPaths(append(removed, removePaths(splitSemicolonSeparated(currentPath.Data), added)...))
+	if !hasPath {
+		if len(paths) == 0 {
+			return result
+		}
+		currentPath = RegistryValue{Expand: beforePath.Expand || beforePath.Data == ""}
+	}
+	currentPath.Data = strings.Join(paths, ";")
+	result[pathName(current)] = currentPath
+	return result
+}
+
+func isPathName(name string) bool {
+	return strings.EqualFold(name, "Path")
+}
+
+// pathEntry returns the Path value of state, whatever the case of its name.
+func pathEntry(state RegistryState) (RegistryValue, bool) {
+	for name, value := range state {
+		if isPathName(name) {
+			return value, true
+		}
+	}
+	return RegistryValue{}, false
+}
+
+// pathName returns the name state has for Path, or "Path".
+func pathName(state RegistryState) string {
+	for name := range state {
+		if isPathName(name) {
+			return name
+		}
+	}
+	return "Path"
+}

@@ -1106,6 +1106,14 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		if takesOver, err = b.releaseGlobal(version, fallbacks); err != nil {
 			return err
 		}
+		if registryEnabled {
+			// A second reading tells what the release changed, so that a rollback
+			// undoes that and nothing that changed in the registry meanwhile.
+			if before.released, err = env.ReadRegistry(); err != nil {
+				pterm.Warning.Printf("Failed to read the global registry environment: %v\n", err)
+				before.released = nil
+			}
+		}
 	}
 	// undo puts the global setting back for a version that stays installed.
 	undo := func(cause error) error {
@@ -1194,9 +1202,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 // globalState is what the global scope holds for the SDK: its config entry, the
 // links of the scope and, on Windows, the user's environment in the registry.
 type globalState struct {
-	entry    *pathmeta.ToolConfig
-	links    map[string]string
+	entry *pathmeta.ToolConfig
+	links map[string]string
+	// registry and released are the user's environment in the registry before
+	// and right after the release.
 	registry env.RegistryState
+	released env.RegistryState
 }
 
 // globalEntry returns the global entry of the SDK as it is, attributes included,
@@ -1273,8 +1284,8 @@ func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []st
 // restoreGlobal undoes releaseGlobal for version, which tookOver had replaced: the
 // links and the entry become what they were before. As in apply, the order is
 // links, config, registry, and if the links or the config fail, the links go to
-// what the config still asks for. The registry gets back what it held before the
-// uninstall, whatever links made its entries.
+// what the config still asks for. In the registry the change the release made is
+// undone, whatever links made its entries, and changes made since then stay.
 func (b *impl) restoreGlobal(version, tookOver Version, before globalState) error {
 	after, err := b.linksOfScope(env.Global)
 	if err != nil {
@@ -1293,11 +1304,24 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 	if registryEnabled {
 		// Best effort, as in apply: the registry only mirrors the config for
 		// programs that do not start from a shell with the hook.
-		if err := env.WriteRegistry(before.registry); err != nil {
+		if err := undoRegistryRelease(before); err != nil {
 			pterm.Warning.Printf("Failed to set the global registry environment back: %v\n", err)
 		}
 	}
 	return nil
+}
+
+// undoRegistryRelease takes back what the release changed in the registry,
+// between the two readings in before, from the registry as it is now.
+func undoRegistryRelease(before globalState) error {
+	if before.registry != nil && before.released == nil {
+		return errors.New("the registry was not read after the release")
+	}
+	current, err := env.ReadRegistry()
+	if err != nil {
+		return err
+	}
+	return env.WriteRegistry(env.UndoRegistryChange(before.registry, before.released, current))
 }
 
 // restoreEntry writes entry back as the global entry of the SDK.

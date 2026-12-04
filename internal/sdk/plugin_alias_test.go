@@ -825,3 +825,52 @@ func TestUninstallRollbackOfAnAliasAfterEnvLeavesTheRegistryAsItWas(t *testing.T
 		}
 	}
 }
+
+// A failed uninstall of the global version undoes only what the uninstall
+// changed in the registry. What changed there while PreUninstall ran, another
+// SDK made global, a variable added or changed, a PATH entry added, stays.
+func TestUninstallRollbackKeepsRegistryChangesTheUninstallDidNotMake(t *testing.T) {
+	registry := newFakeRegistry(t)
+	s := installedSDK(t)
+	withAddition(t, s, "1.0.0")
+	withGizmoHome(s)
+	registry.paths = []string{`C:\Windows\System32`}
+	registry.vars = map[string]string{"EDITOR": "notepad"}
+	mustMakeGlobal(t, s, "1.0.0")
+	ownPaths := slices.Clone(registry.paths[:len(registry.paths)-1])
+	if len(ownPaths) == 0 || registry.vars["GIZMO_HOME"] == "" {
+		t.Fatalf("use -g wrote PATH %v and variables %v, want the SDK's entries and GIZMO_HOME", registry.paths, registry.vars)
+	}
+	gizmoHome := registry.vars["GIZMO_HOME"]
+	other, tools := filepath.Join(t.TempDir(), "other", "bin"), `C:\tools\bin`
+	s.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+		// What use -g of a second SDK, the user or the plugin did meanwhile.
+		otherHome, paths := filepath.Dir(other), env.NewPaths(env.EmptyPaths)
+		paths.Add(other)
+		if err := env.ApplyEnvsToRegistry(&env.Envs{Variables: env.Vars{"OTHER_HOME": &otherHome}, Paths: paths}); err != nil {
+			return err
+		}
+		registry.paths = append(registry.paths, tools)
+		registry.vars["TOOLS_HOME"] = `C:\tools`
+		registry.vars["EDITOR"] = "vim"
+		return errors.New("PreUninstall refused")
+	}
+
+	if err := s.Uninstall("1.0.0"); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+		t.Fatalf("Uninstall(1.0.0) = %v, want the PreUninstall error", err)
+	}
+
+	wantPaths := append(slices.Clone(ownPaths), other, `C:\Windows\System32`, tools)
+	if !slices.Equal(registry.paths, wantPaths) {
+		t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+	}
+	wantVars := map[string]string{
+		"GIZMO_HOME": gizmoHome,
+		"OTHER_HOME": filepath.Dir(other),
+		"TOOLS_HOME": `C:\tools`,
+		"EDITOR":     "vim",
+	}
+	if !maps.Equal(registry.vars, wantVars) {
+		t.Errorf("registry variables after the rollback = %v, want %v", registry.vars, wantVars)
+	}
+}
