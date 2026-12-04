@@ -394,7 +394,9 @@ CFLAGS += -I"$(PYTHON_INCLUDE)"
 LDFLAGS += -L"$(PYTHON_LIB)"
 ```
 
-Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for. It cleans that path, unless the cleaned path would name another directory, as it can when `..` follows a link. Return `nil` when there is nothing to report. A `PLUGIN.Paths` that is not a function is not taken for this hook, and a `hooks/paths.lua` that cannot run on its own, such as a module the plugin requires, does not keep the plugin from loading. Plugins that already used either name work as before.
+Return a table of directories keyed by name. `vfox` reads `include` and `lib` today; other names are accepted, but no command prints them yet. Each value must be an absolute path to an existing directory. `vfox` checks only the directory that was asked for. It cleans that path, unless the cleaned path would name another directory, as it can when `..` follows a link. Return `nil` when there is nothing to report.
+
+Unlike the other hook files, `hooks/paths.lua` does not run while the plugin loads: `vfox` runs it, once, when it first needs this hook. A module of that name that the plugin `require`s for itself therefore works as it did before this hook existed, and a mistake in the file only shows up in the commands that use the hook. For the same reason, another hook can call a `PLUGIN:Paths` that is defined in `hooks/paths.lua` only after `require("paths")`. A `PLUGIN.Paths` that is not a function is not taken for this hook.
 
 ::: tip
 Only `vfox include-path` and `vfox lib-path` call this hook; `vfox use`, `vfox env` and the other commands never do. It must still only read files and must not use the network.

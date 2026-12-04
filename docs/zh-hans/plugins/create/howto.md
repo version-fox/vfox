@@ -374,7 +374,9 @@ CFLAGS += -I"$(PYTHON_INCLUDE)"
 LDFLAGS += -L"$(PYTHON_LIB)"
 ```
 
-返回以名称为键的目录表。`vfox` 目前读取 `include` 和 `lib`；其他名称可以报告，但目前没有命令打印它们。每个值都必须是已存在目录的绝对路径。`vfox` 只检查被请求的那个目录。它会清理该路径；如果清理后的路径指向的是另一个目录（链接后面跟着 `..` 时可能如此），则保留原路径。没有可报告的内容时返回 `nil`。不是函数的 `PLUGIN.Paths` 不会被当作这个 hook；无法单独运行的 `hooks/paths.lua`（例如插件通过 `require` 使用的模块）也不会让插件加载失败。已经用过这两个名字的插件照常工作。
+返回以名称为键的目录表。`vfox` 目前读取 `include` 和 `lib`；其他名称可以报告，但目前没有命令打印它们。每个值都必须是已存在目录的绝对路径。`vfox` 只检查被请求的那个目录。它会清理该路径；如果清理后的路径指向的是另一个目录（链接后面跟着 `..` 时可能如此），则保留原路径。没有可报告的内容时返回 `nil`。
+
+与其他 hook 文件不同，加载插件时不会运行 `hooks/paths.lua`：`vfox` 在第一次需要这个 hook 时才运行它，且只运行一次。因此插件自己用 `require` 使用的同名模块和这个 hook 出现之前一样工作，文件里的错误也只在用到这个 hook 的命令中出现。同样的原因，其他 hook 要调用定义在 `hooks/paths.lua` 里的 `PLUGIN:Paths`，需要先 `require("paths")`。不是函数的 `PLUGIN.Paths` 不会被当作这个 hook。
 
 ::: tip
 只有 `vfox include-path` 和 `vfox lib-path` 会调用这个 hook，`vfox use`、`vfox env` 等其他命令都不会。它仍然只能读取文件，不能使用网络。

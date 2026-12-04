@@ -34,8 +34,13 @@ import (
 )
 
 type LuaPlugin struct {
-	vm           *luai.LuaVM
-	pluginObj    *lua.LTable
+	vm        *luai.LuaVM
+	pluginObj *lua.LTable
+	// deferred holds the files of the hooks that have not run yet, and broken
+	// the errors of those that then failed to, both by hook name. See
+	// runDeferredHook.
+	deferred     map[string]string
+	broken       map[string]error
 	development  bool
 	availableEnv []string
 	// loadEnv is every os.getenv name read while the plugin chunk loads.
@@ -46,9 +51,48 @@ type LuaPlugin struct {
 	recordLoad bool
 }
 
+// HasFunction reports whether the plugin has the hook. A hook whose file failed
+// to run counts, so that calling it says why.
 func (l *LuaPlugin) HasFunction(name string) bool {
+	l.runDeferredHook(name)
+	if l.broken[name] != nil {
+		return true
+	}
 	_, ok := l.pluginObj.RawGetString(name).(*lua.LFunction)
 	return ok
+}
+
+// runDeferredHook runs the file of a hook marked MayBeField the first time the
+// hook is asked for. Running it while the plugin loads would change a plugin that
+// has a module of its own by that name: the module would run whether or not the
+// plugin requires it, and before RUNTIME and the other globals are set. As
+// require does, this passes the file its name.
+func (l *LuaPlugin) runDeferredHook(name string) {
+	path, ok := l.deferred[name]
+	if !ok {
+		return
+	}
+	delete(l.deferred, name)
+	own := l.pluginObj.RawGetString(name)
+	L := l.vm.Instance
+	chunk, err := L.LoadFile(path)
+	if err == nil {
+		L.Push(chunk)
+		L.Push(lua.LString(HookFuncMap[name].Filename))
+		err = L.PCall(1, 0, nil)
+	}
+	if err == nil {
+		return
+	}
+	err = fmt.Errorf("failed to load [%s] hook function: %w", name, err)
+	// A file that fails and leaves what PLUGIN already had under the name is not
+	// what defines it. Otherwise it was meant to be the hook, which then must not
+	// run half defined, and calling it reports the error.
+	if own != lua.LNil && l.pluginObj.RawGetString(name) == own {
+		logger.Debugf("%v\n", err)
+		return
+	}
+	l.broken[name] = err
 }
 
 func (l *LuaPlugin) Close() {
@@ -304,6 +348,10 @@ func (l *LuaPlugin) Detect(ctx *DetectHookCtx) ([]*DetectHookResultItem, error) 
 }
 
 func (l *LuaPlugin) Paths(ctx *PathsHookCtx) (*PathsHookResult, error) {
+	l.runDeferredHook("Paths")
+	if err := l.broken["Paths"]; err != nil {
+		return nil, err
+	}
 	L := l.vm.Instance
 	ctxTable, err := codec.Marshal(L, ctx)
 	if err != nil {
@@ -360,15 +408,12 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 
 // loadLuaPlugin loads into a prepared VM. Its caller owns the VM on failure.
 func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*LuaPlugin, *Metadata, error) {
-	source := &LuaPlugin{vm: vm}
+	source := &LuaPlugin{vm: vm, deferred: map[string]string{}, broken: map[string]error{}}
 	// The wrapper has to be in place before the chunk runs, or a local copy
 	// of os.getenv and a read at file scope never reach the cache key.
 	source.installGetenvTrace(vm.Instance)
 	defer source.finishLoadTrace()
 
-	// Hook files that failed to load and do not keep the plugin from loading;
-	// see HookFunc.MayBeField.
-	failed := map[string]error{}
 	mainPath := filepath.Join(pluginDirPath, "main.lua")
 	// main.lua first
 	if util.FileExists(mainPath) {
@@ -397,13 +442,12 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 			if !hf.Required && !util.FileExists(hp) {
 				continue
 			}
+			if hf.MayBeField {
+				source.deferred[hf.Name] = hp
+				continue
+			}
 			if err := vm.Instance.DoFile(hp); err != nil {
-				err = fmt.Errorf("failed to load [%s] hook function: %w", hf.Name, err)
-				if !hf.MayBeField {
-					return nil, nil, err
-				}
-				logger.Debugf("%v\n", err)
-				failed[hf.Name] = err
+				return nil, nil, fmt.Errorf("failed to load [%s] hook function: %w", hf.Name, err)
 			}
 		}
 	}
@@ -431,17 +475,6 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 		value := PLUGIN.RawGetString(hook.Name)
 		if value != lua.LNil && value.Type() != lua.LTFunction && !hook.MayBeField {
 			return nil, nil, fmt.Errorf("[%s] must be a function, got %s", hook.Name, value.Type())
-		}
-	}
-	// The file may be a module of the plugin's own, which only works when it is
-	// required. If it was meant to be the hook, calling the hook says what is wrong.
-	for name, loadErr := range failed {
-		if PLUGIN.RawGetString(name) == lua.LNil {
-			message := loadErr.Error()
-			PLUGIN.RawSetString(name, vm.Instance.NewFunction(func(L *lua.LState) int {
-				L.RaiseError("%s", message)
-				return 0
-			}))
 		}
 	}
 	pluginInfo := &Metadata{}
