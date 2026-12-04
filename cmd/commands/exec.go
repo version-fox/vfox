@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -486,7 +487,14 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	}
 	resolved := sdk.Version(version)
 	source, _ := manager.LookupSdk(sdkSpec.Name)
-	if source == nil || source.CheckRuntimeExist(resolved) {
+	if source == nil {
+		return resolved, nil
+	}
+	// A legacy version file can spell a version the way a person types one
+	// (`v2.0.0`), so the name goes through the same resolution a typed version
+	// does before it is compared with what is installed.
+	resolved = manager.ResolveVersionName(sdkSpec.Name, source, resolved)
+	if source.CheckRuntimeExist(resolved) {
 		return resolved, nil
 	}
 	// A version that only a legacy file names need not be installed under that
@@ -509,35 +517,50 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// does: `20` for an installed 20.19.5, or a range the plugin resolves. Without
 	// this, a file that says 20 keeps failing after the user installs 20.19.5, and
 	// the install command in the error leads in a circle.
-	if extended, err := source.ResolveInstalledVersion(resolved); err == nil && extended != resolved && source.CheckRuntimeExist(extended) {
+	extended, err := source.ResolveInstalledVersion(resolved)
+	if err != nil {
+		// A PreUse hook that fails has a reason of its own. Surface it, the way the
+		// typed path does, instead of reporting the version as not installed.
+		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
+	}
+	if extended != resolved && source.CheckRuntimeExist(extended) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 			sdkSpec.Name, version, extended)
 		return extended, nil
 	}
-	// Nothing installed matches. Say where the version came from and what to do
-	// about it, instead of leaving GetRuntimePackage to fail on the cache path of
-	// a version that was never installed.
-	if !installableVersion(version) {
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not a version vfox can install. Write an installed version in the file instead",
-			sdkSpec.Name, version)
+	// Nothing installed matches. A full x.y.z is the one shape `vfox install` both
+	// acts on and leaves installed under the name the file holds, so it is the only
+	// one that gets a command. An install of `latest`, a range or a partial version
+	// lands under a version the file still does not name, which is how the advice
+	// used to send the user round in a circle; those say which versions are
+	// installed and to write one of them in the file instead.
+	if fullVersionName.MatchString(version) {
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
+			sdkSpec.Name, version, sdkSpec.Name, version)
 	}
-	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
-		sdkSpec.Name, version, sdkSpec.Name, version)
+	if installed := installedVersionNames(source); len(installed) > 0 {
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Write an installed version in the file instead: %s",
+			sdkSpec.Name, version, strings.Join(installed, ", "))
+	}
+	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Write an installed version in the file instead",
+		sdkSpec.Name, version)
 }
 
-// installableVersion reports whether `vfox install` can act on the version a
-// legacy version file names: a version with a digit in it, or one of the range
-// names the plugins use. Text such as `node` names no version, and an install
-// command for it would only answer "version not found".
-func installableVersion(version string) bool {
-	if strings.ContainsAny(version, "0123456789") {
-		return true
+// fullVersionName is the shape `vfox install` acts on and leaves installed under
+// the name it was given, so a legacy version file that holds one can be pointed
+// at the install and the advice leads out.
+var fullVersionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// installedVersionNames lists what is installed for the SDK, for the message that
+// asks the user to write one of those versions in the version file.
+func installedVersionNames(source sdk.Sdk) []string {
+	installed := source.InstalledList()
+	names := make([]string, 0, len(installed))
+	for _, version := range installed {
+		names = append(names, string(version))
 	}
-	switch strings.ToLower(version) {
-	case "latest", "lts", "lts/*", "lts/latest":
-		return true
-	}
-	return false
+	slices.Sort(names)
+	return names
 }
 
 func mergeExecEnvsByPriority(envsByPriority []*env.Envs) *env.Envs {
