@@ -35,15 +35,43 @@ func versionPart(s string) int {
 // splitVersion cuts a version into its numeric core and its pre-release.
 // A leading "v" is a prefix, build metadata after "+" is ignored, and the
 // pre-release starts at the first "-" ("1.2.3-rc.1+build5" is "1.2.3" and "rc.1").
+// Text right after a number in the core is a pre-release too, with or without
+// a hyphen ("1.2.3rc1", "1.2.3~rc1" and "1.2.3-rc1" are all "1.2.3" and "rc1").
 func splitVersion(v string) (core, pre string) {
 	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
 	if i := strings.IndexByte(v, '+'); i >= 0 {
 		v = v[:i]
 	}
 	if i := strings.IndexByte(v, '-'); i >= 0 {
-		return v[:i], v[i+1:]
+		core, pre = v[:i], v[i+1:]
+	} else {
+		core = v
 	}
-	return v, ""
+	partStart := 0
+	for i := 0; i < len(core); i++ {
+		c := core[i]
+		switch {
+		case c == '.':
+			partStart = i + 1
+		case c >= '0' && c <= '9':
+		case i > partStart:
+			// Text after the number of this part: it and everything after it
+			// belongs to the pre-release. A part with no number stays 0.
+			rest := strings.TrimLeft(core[i:], "~_")
+			if pre != "" {
+				rest += "-" + pre
+			}
+			return core[:i], rest
+		default:
+			// Skip the rest of a part that has no leading number.
+			next := strings.IndexByte(core[i:], '.')
+			if next < 0 {
+				return core, pre
+			}
+			i += next - 1
+		}
+	}
+	return core, pre
 }
 
 func isNumeric(s string) bool {

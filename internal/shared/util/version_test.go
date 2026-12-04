@@ -244,6 +244,86 @@ func TestCompareVersion(t *testing.T) {
 			},
 			want: -1,
 		},
+		{
+			name: "rc1 without a hyphen is older than its release",
+			args: args{
+				v1: "1.2.3rc1",
+				v2: "1.2.3",
+			},
+			want: -1,
+		},
+		{
+			name: "release is newer than rc1 without a hyphen",
+			args: args{
+				v1: "1.2.3",
+				v2: "1.2.3rc1",
+			},
+			want: 1,
+		},
+		{
+			name: "beta without a hyphen is older than its release",
+			args: args{
+				v1: "1.2.3beta",
+				v2: "1.2.3",
+			},
+			want: -1,
+		},
+		{
+			name: "a1 without a hyphen is older than its release",
+			args: args{
+				v1: "1.2.3a1",
+				v2: "1.2.3",
+			},
+			want: -1,
+		},
+		{
+			name: "tilde pre-release is older than its release",
+			args: args{
+				v1: "1.2.3~rc1",
+				v2: "1.2.3",
+			},
+			want: -1,
+		},
+		{
+			name: "pre-release on a short core is older than its release",
+			args: args{
+				v1: "1.2rc1",
+				v2: "1.2.0",
+			},
+			want: -1,
+		},
+		{
+			name: "rc1 without a hyphen is older than rc2",
+			args: args{
+				v1: "1.2.3rc1",
+				v2: "1.2.3rc2",
+			},
+			want: -1,
+		},
+		{
+			name: "rc1 with and without a hyphen are equal",
+			args: args{
+				v1: "1.2.3rc1",
+				v2: "1.2.3-rc1",
+			},
+			want: 0,
+		},
+		{
+			name: "build metadata on a hyphenless pre-release is ignored",
+			args: args{
+				v1: "1.2.3rc1+build.5",
+				v2: "1.2.3rc1",
+			},
+			want: 0,
+		},
+		{
+			name: "hyphenless pre-release of a higher version is newer than a lower release",
+			args: args{
+				v1: "1.2.4rc1",
+				v2: "1.2.3",
+			},
+			want: 1,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
