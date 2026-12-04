@@ -18,8 +18,10 @@ package util
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -102,5 +104,198 @@ func TestMovePathReturnsNonCrossDeviceErrors(t *testing.T) {
 	}
 	if _, statErr := os.Stat(dstFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected destination file to be absent, got %v", statErr)
+	}
+}
+
+func TestMoveFilesFallsBackOnCrossDeviceRename(t *testing.T) {
+	oldRenamePath := renamePath
+	renames := 0
+	renamePath = func(oldPath, newPath string) error {
+		renames++
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() {
+		renamePath = oldRenamePath
+	})
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	if err := os.MkdirAll(filepath.Join(srcDir, "bin"), 0755); err != nil {
+		t.Fatalf("failed to create source directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "bin", "tool"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	srcFile := filepath.Join(t.TempDir(), "tool.bin")
+	if err := os.WriteFile(srcFile, []byte("bin"), 0644); err != nil {
+		t.Fatalf("failed to write source file: %v", err)
+	}
+	targetDir := t.TempDir()
+
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles(dir) returned error: %v", err)
+	}
+	if err := MoveFiles(srcFile, targetDir); err != nil {
+		t.Fatalf("MoveFiles(file) returned error: %v", err)
+	}
+
+	if renames != 2 {
+		t.Fatalf("expected MoveFiles to go through the cross-device fallback twice, got %d", renames)
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "bin", "tool")); err != nil || string(content) != "#!/bin/sh\n" {
+		t.Fatalf("unexpected moved directory entry: %q, %v", content, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "tool.bin")); err != nil || string(content) != "bin" {
+		t.Fatalf("unexpected moved file: %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(srcDir, "bin")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source entry to be removed, got err=%v", err)
+	}
+	if _, err := os.Stat(srcFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected source file to be removed, got err=%v", err)
+	}
+}
+
+func forceCrossDeviceRename(t *testing.T) {
+	t.Helper()
+	oldRenamePath := renamePath
+	renamePath = func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() {
+		renamePath = oldRenamePath
+	})
+}
+
+func mustWrite(t *testing.T, path, content string, perm os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), perm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		t.Fatal(err)
+	}
+}
+
+func TestMoveFilesKeepsLinksAcrossDevices(t *testing.T) {
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	mustWrite(t, filepath.Join(srcDir, "lib", "npm", "bin", "npm-cli.sh"), "cli", 0755)
+	mustWrite(t, filepath.Join(srcDir, "share", "v1", "doc"), "doc", 0644)
+	if err := os.MkdirAll(filepath.Join(srcDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]string{
+		filepath.Join("bin", "npm"):        filepath.Join("..", "lib", "npm", "bin", "npm-cli.sh"),
+		"lib64":                            "lib",
+		filepath.Join("share", "current"):  "v1",
+		filepath.Join("share", "dangling"): "missing",
+	}
+	for link, target := range links {
+		mustSymlink(t, target, filepath.Join(srcDir, link))
+	}
+	targetDir := t.TempDir()
+
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles returned error: %v", err)
+	}
+
+	for link, want := range links {
+		got, err := os.Readlink(filepath.Join(targetDir, link))
+		if err != nil || got != want {
+			t.Errorf("%s: got link %q, %v; want link to %q", link, got, err, want)
+		}
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "bin", "npm")); err != nil || string(content) != "cli" {
+		t.Errorf("bin/npm does not resolve to the copied script: %q, %v", content, err)
+	}
+	if entries, err := os.ReadDir(srcDir); err != nil || len(entries) != 0 {
+		t.Errorf("expected source to be emptied, got %v, %v", entries, err)
+	}
+}
+
+func TestMoveFilesLeavesSourceIntactWhenCopyFails(t *testing.T) {
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	mustWrite(t, filepath.Join(srcDir, "a", "file"), "a", 0644)
+	mustWrite(t, filepath.Join(srcDir, "b", "file"), "b", 0644)
+	mustWrite(t, filepath.Join(srcDir, "c"), "c", 0644)
+	targetDir := t.TempDir()
+	// "a" copies, then "b" collides with what is already in the target.
+	mustWrite(t, filepath.Join(targetDir, "b"), "existing", 0644)
+
+	if err := MoveFiles(srcDir, targetDir); err == nil {
+		t.Fatal("expected MoveFiles to fail")
+	}
+
+	for name, want := range map[string]string{
+		filepath.Join("a", "file"): "a",
+		filepath.Join("b", "file"): "b",
+		"c":                        "c",
+	} {
+		if content, err := os.ReadFile(filepath.Join(srcDir, name)); err != nil || string(content) != want {
+			t.Errorf("source %s changed: %q, %v", name, content, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(targetDir, "a")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected the partial copy of a to be removed, got err=%v", err)
+	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "b")); err != nil || string(content) != "existing" {
+		t.Errorf("existing target entry changed: %q, %v", content, err)
+	}
+}
+
+func TestMoveFilesCopiesReadOnlyDirectories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not enforced on Windows")
+	}
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	roDir := filepath.Join(srcDir, "ro")
+	mustWrite(t, filepath.Join(roDir, "sub", "file"), "data", 0644)
+	targetDir := t.TempDir()
+	for _, dir := range []string{filepath.Join(roDir, "sub"), roDir} {
+		if err := os.Chmod(dir, 0555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, root := range []string{srcDir, targetDir} {
+			_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.IsDir() {
+					_ = os.Chmod(p, 0755)
+				}
+				return nil
+			})
+		}
+	})
+
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles returned error: %v", err)
+	}
+
+	if content, err := os.ReadFile(filepath.Join(targetDir, "ro", "sub", "file")); err != nil || string(content) != "data" {
+		t.Fatalf("unexpected copied file: %q, %v", content, err)
+	}
+	for _, dir := range []string{filepath.Join(targetDir, "ro"), filepath.Join(targetDir, "ro", "sub")} {
+		info, err := os.Stat(dir)
+		if err != nil || info.Mode().Perm() != 0555 {
+			t.Errorf("%s: expected mode 0555, got %v, %v", dir, info, err)
+		}
+	}
+	if _, err := os.Lstat(roDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected read-only source to be removed, got err=%v", err)
 	}
 }
