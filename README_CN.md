@@ -66,7 +66,7 @@ cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
 #### 3.添加插件
-```bash 
+```bash
 $ vfox add nodejs
 ```
 

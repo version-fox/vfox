@@ -104,7 +104,7 @@ function Invoke-SourceBuild {
     }
 
     $archs = @(
-        @{ GoArch = "386";   Name = "x86" },
+        @{ GoArch = "386"; Name = "x86" },
         @{ GoArch = "amd64"; Name = "x64" },
         @{ GoArch = "arm64"; Name = "arm64" }
     )

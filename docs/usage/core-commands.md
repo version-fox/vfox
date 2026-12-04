@@ -397,7 +397,7 @@ include_dir=$(vfox include-path python) &&
   cc app.c -I"$include_dir" -L"$lib_dir" -o app
 ```
 
-## Cd 
+## Cd
 
 Launch a shell in the `VFOX_HOME` or SDK directory.
 

@@ -248,7 +248,28 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nmissing = \"1.0.0\"\n"), 0644))
 
 		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes missing plugin")
-		mustContain(t, "install --all failure output", res.output(), "Plugin:", "missing", "SDK:", "missing@1.0.0", "not found in remote registry")
+		mustContain(t, "install --all failure output", res.stdout, "Plugin:", "missing", "SDK:", "missing@1.0.0")
+		mustContain(t, "install --all failure errors", res.stderr, "missing: not found in remote registry")
+	})
+
+	t.Run("names the SDK that failed on standard error", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "broken", `PLUGIN = {name="broken", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) error("no such release") end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nbroken = \"1.0.0\"\nninja = \"1.12.1\"\n"), 0644))
+
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes with a failing SDK")
+		mustContain(t, "install --all failure errors", res.stderr, "broken@1.0.0: ", "no such release")
+		if strings.Contains(res.stdout, "no such release") {
+			t.Fatalf("stdout has the error, want it on stderr only:\n%s", res.stdout)
+		}
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatalf("expected ninja@1.12.1 to be installed although broken failed")
+		}
 	})
 
 	t.Run("normalizes mixed-case tool keys when adding missing plugins", func(t *testing.T) {

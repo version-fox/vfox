@@ -1,3 +1,17 @@
+# Copyright 2026 Han Li and contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 # .goreleaser.yaml
 version: 2
 project_name: vfox
@@ -145,8 +159,8 @@ nfpms:
     homepage: https://github.com/version-fox/vfox
     description: |-
       A cross-platform SDK version manager with a simple cli.
-      Swiftly install and switch between different SDK versions 
-      using Lua scripts as plugins. Simplify your version management 
+      Swiftly install and switch between different SDK versions
+      using Lua scripts as plugins. Simplify your version management
       with VersionFox.
     maintainer: Han Li <aooohan@gmail.com>
     license: 'Apache-2.0'
@@ -211,16 +225,16 @@ release:
   name_template: "v{{ .Version }}"
   header: |
     ## 🎉 What's Changed in v{{ .Version }}
-    
+
   footer: |
-    
+
     ---
     **Full Changelog**: https://github.com/version-fox/vfox/compare/{{ .PreviousTag }}...{{ .Tag }}
-    
+
     ## Installation
-    
+
     See [installation guide](https://vfox.dev/guides/quick-start.html) for more details.
-    
+
     ## Thanks
-    
+
     Thanks to all contributors who made this release possible! 🎉

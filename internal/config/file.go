@@ -22,7 +22,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"gopkg.in/yaml.v3"
 )
@@ -123,7 +125,9 @@ func copyWithoutAliases(node *yaml.Node, visiting map[*yaml.Node]bool, remaining
 }
 
 // Save writes the file. A file that vfox could not load is not written: it
-// stays as it was and the error says why.
+// stays as it was and the error says why. A write that fails, on a full disk
+// for example, also leaves the file as it was, and so does a file that the save
+// cannot replace while keeping what it is (see writeFileAtomic).
 func (f *File) Save() error {
 	content, err := yaml.Marshal(&f.doc)
 	if err != nil {
@@ -139,7 +143,120 @@ func (f *File) Save() error {
 			out = append(out, '\n')
 		}
 	}
-	return os.WriteFile(f.path, append(out, content...), 0666)
+	if err := writeFileAtomic(f.path, append(out, content...)); err != nil {
+		return fmt.Errorf("save %s: %w", f.path, err)
+	}
+	return nil
+}
+
+// renameConfigFile moves the written temporary file over the config file.
+// Tests replace it to make the rename fail.
+var renameConfigFile = os.Rename
+
+// writeFileAtomic replaces the file at path with data. It writes a temporary
+// file next to the file, syncs it and renames it over the file, so a write that
+// fails leaves the old file as it was. A symlink at path is kept: the file it
+// points to is the one replaced.
+//
+// The file is replaced only when the new file keeps what the old one is: its
+// mode, its owner and group, its ACLs and extended attributes on Linux and
+// macOS and its access list on Windows (see keepAttributes), and its only name. When that cannot be kept, or
+// the file cannot be replaced at all, the save fails before it touches the file
+// and the error says why. There is no fallback to writing in place, because
+// that is the path that truncates the file (#854).
+func writeFileAtomic(path string, data []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// There is no file to lose: create it, following a dangling symlink
+		// to its target as before.
+		return os.WriteFile(path, data, 0666)
+	}
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	// The rename needs write access to the directory only. Keep the check that
+	// writing the file in place made, so that a read-only config stays unchanged.
+	probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_ = probe.Close() // Opened only to check access; nothing was written.
+	links, err := linkCount(target, info)
+	if err != nil {
+		return err
+	}
+	if links > 1 {
+		return fmt.Errorf("the file has %d links, and replacing it would leave the old content under the other names: remove the other links, then save again", links)
+	}
+
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("the config is unchanged, because %s does not allow creating the temporary file that the save writes first: %w", dir, err)
+	}
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	// On macOS the temporary file may have an ACL entry that denies its delete
+	// from the start, which applies to its owner too: makeRemovable takes the
+	// ACL off, or every failed save would leave one behind.
+	cleanup := func() {
+		makeRemovable(tmpName)
+		_ = os.Remove(tmpName) // Best effort; the original error is returned.
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close() // Return the write error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close() // Return the sync error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	// Keep the owner before the mode: a change of owner can clear the setuid
+	// and setgid bits.
+	if err := keepOwner(tmpName, target, info); err != nil {
+		cleanup()
+		return err
+	}
+	// The ACLs and extended attributes go after the owner and before the mode:
+	// see keepAttributes.
+	finish, err := keepAttributes(tmpName, target)
+	if err != nil {
+		cleanup()
+		return err
+	}
+	// finish gives up what keepAttributes holds, and first lets a failed save
+	// remove the temporary file (see keepAttributes).
+	removeTemporaryFile := cleanup
+	cleanup = func() {
+		finish(true)
+		removeTemporaryFile()
+	}
+	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+		cleanup()
+		return err
+	}
+	if err := renameConfigFile(tmpName, target); err != nil {
+		cleanup()
+		if errors.Is(err, syscall.EBUSY) {
+			// A single file bind-mounted into a container cannot be renamed over.
+			return fmt.Errorf("the file is a mount point, which the save cannot replace: edit it on the host, or mount its directory instead: %w", err)
+		}
+		return err
+	}
+	finish(false)
+	return nil
 }
 
 // topMapping returns the mapping at the top of the document. A file without
