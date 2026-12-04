@@ -579,21 +579,40 @@ func resolveInstalledLegacyVersion(source sdk.Sdk, resolved sdk.Version) (sdk.Ve
 }
 
 // installCommandLeadsOut reports whether the version a legacy file holds is text an
-// install can act on, which is the only case that gets a command. `latest`, `node`,
-// `stable`, `unstable`, `system`, `iojs`, `lts/latest` and `lts/-<n>` are names no
-// install resolves, and a dotted wildcard such as `20.x` or `20.*` does not leave
-// anything the file then names. Everything else is treated as a version; the message
-// says what to do when the install does not settle it.
+// install can act on, which is the only case that gets a command. The check runs the
+// other way round from a list of names to leave out, because the text ends up in a
+// command the user is told to run and a file can hold anything: a range such as
+// `>=18`, a name such as `default`, or a shell metacharacter as in `20;id` would
+// reach bash. So the text has to be made of letters, digits, '.', '+', '-' and '_',
+// it has to contain a digit, and it must have no `x` part, which is the wildcard
+// that names no version. `lts/*` is the one exception: it is a range the install
+// resolves, and it cannot reach the shell. The message says what to do when the
+// install does not settle the file.
 func installCommandLeadsOut(version string) bool {
-	lower := strings.ToLower(version)
-	switch lower {
-	case "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest":
+	if strings.EqualFold(version, "lts/*") {
+		return true
+	}
+	hasDigit := false
+	for _, r := range version {
+		switch {
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '+', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	if !hasDigit {
 		return false
 	}
-	if strings.HasPrefix(lower, "lts/-") {
-		return false
+	for _, part := range strings.FieldsFunc(version, func(r rune) bool {
+		return r == '.' || r == '+' || r == '-' || r == '_'
+	}) {
+		if strings.EqualFold(part, "x") {
+			return false
+		}
 	}
-	return !strings.HasSuffix(lower, ".x") && !strings.HasSuffix(lower, ".*")
+	return true
 }
 
 // installedVersionNames lists what is installed for the SDK, in the order

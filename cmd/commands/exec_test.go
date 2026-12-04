@@ -657,7 +657,7 @@ func TestExecRunsTheVersionTheSuggestedInstallBrings(t *testing.T) {
 // metadata and a v-prefixed version: after that install exec resolves the file and
 // runs what it brought.
 func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
-	for _, file := range []string{"3.0.0-rc.1", "21.0.5+11", "v3.0.0"} {
+	for _, file := range []string{"3.0.0-rc.1", "21.0.5+11", "v3.0.0", "jdk-21", "20", "20.19.5"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			writeLegacyVersion(t, f, file)
@@ -668,11 +668,13 @@ func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
 	}
 }
 
-// The names an install cannot settle get no command: installing `latest`, `node`,
-// `lts/latest` or a dotted wildcard does not leave a version the file then names, so
-// the message says to install a version and write it in the file.
+// The text an install cannot act on gets no command: `latest`, `node`, `lts/latest`, a
+// dotted wildcard, a range such as `>=18`, a name such as `default` or text carrying a
+// shell metacharacter as in `20;id` never appears in a command the message suggests,
+// and the message says to install a version and write it in the file instead (#896
+// review, point 1: the check is the text's shape, not a list of names).
 func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
-	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest", "lts/-1", "lts/-2"} {
+	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest", "lts/-1", "lts/-2", ">=18", "default", "20;id"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
@@ -682,6 +684,23 @@ func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
 			mustContain(t, "exec stderr", res.stderr,
 				"legacyrange@"+file+" comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: 2.0.0")
 			mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+		})
+	}
+}
+
+// The file's text must never reach a command the message suggests. `20;id` would paste
+// into bash as a working install followed by `id`, which is why the check is the shape
+// of the text and not a list of names to leave out (#896 review, point 1).
+func TestExecNeverPutsFileTextIntoASuggestedCommand(t *testing.T) {
+	for _, file := range []string{"20;id", ">=18", "default", "18||20"} {
+		t.Run(file, func(t *testing.T) {
+			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
+			writeLegacyVersion(t, f, file)
+
+			res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with text that is not a version")
+			mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+			mustNotContain(t, "exec stderr", res.stderr, "install '")
 		})
 	}
 }
