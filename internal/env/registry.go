@@ -24,3 +24,25 @@ var (
 	ApplyEnvsToRegistry    = applyEnvsToRegistry
 	RemoveEnvsFromRegistry = removeEnvsFromRegistry
 )
+
+// RegistryState is the user's environment in the Windows registry as
+// ReadRegistry found it: every string value, Path included, by name. It is nil
+// on other systems.
+type RegistryState map[string]RegistryValue
+
+// RegistryValue is a string value of the environment and whether it is
+// expanded (REG_EXPAND_SZ).
+type RegistryValue struct {
+	Data   string
+	Expand bool
+}
+
+// ReadRegistry reads the user's environment in the Windows registry, and
+// WriteRegistry sets it back to a state that ReadRegistry returned: every value
+// gets its data and type back, and a string value that was not there is
+// deleted. Both do nothing on other systems. They are variables for the same
+// reason as ApplyEnvsToRegistry.
+var (
+	ReadRegistry  = readRegistry
+	WriteRegistry = writeRegistry
+)

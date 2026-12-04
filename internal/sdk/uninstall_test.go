@@ -35,11 +35,15 @@ func stubShellAndRegistry(t *testing.T) *int {
 	t.Helper()
 	opened := 0
 	oldOpen, oldApply, oldRemove := openShell, env.ApplyEnvsToRegistry, env.RemoveEnvsFromRegistry
+	oldRead, oldWrite := env.ReadRegistry, env.WriteRegistry
 	openShell = func(int) error { opened++; return nil }
 	env.ApplyEnvsToRegistry = func(*env.Envs) error { return nil }
 	env.RemoveEnvsFromRegistry = func(*env.Envs) error { return nil }
+	env.ReadRegistry = func() (env.RegistryState, error) { return nil, nil }
+	env.WriteRegistry = func(env.RegistryState) error { return nil }
 	t.Cleanup(func() {
 		openShell, env.ApplyEnvsToRegistry, env.RemoveEnvsFromRegistry = oldOpen, oldApply, oldRemove
+		env.ReadRegistry, env.WriteRegistry = oldRead, oldWrite
 	})
 	return &opened
 }

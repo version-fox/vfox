@@ -1098,6 +1098,11 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		if before.links, err = b.linksOfScope(env.Global); err != nil {
 			return fmt.Errorf("could not read the global links, so nothing was removed: %w", err)
 		}
+		if registryEnabled {
+			if before.registry, err = env.ReadRegistry(); err != nil {
+				return fmt.Errorf("could not read the global registry environment, so nothing was removed: %w", err)
+			}
+		}
 		if takesOver, err = b.releaseGlobal(version, fallbacks); err != nil {
 			return err
 		}
@@ -1186,11 +1191,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	return leftErr
 }
 
-// globalState is what the global scope holds for the SDK: its config entry and
-// the links of the scope.
+// globalState is what the global scope holds for the SDK: its config entry, the
+// links of the scope and, on Windows, the user's environment in the registry.
 type globalState struct {
-	entry *pathmeta.ToolConfig
-	links map[string]string
+	entry    *pathmeta.ToolConfig
+	links    map[string]string
+	registry env.RegistryState
 }
 
 // globalEntry returns the global entry of the SDK as it is, attributes included,
@@ -1267,7 +1273,8 @@ func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []st
 // restoreGlobal undoes releaseGlobal for version, which tookOver had replaced: the
 // links and the entry become what they were before. As in apply, the order is
 // links, config, registry, and if the links or the config fail, the links go to
-// what the config still asks for.
+// what the config still asks for. The registry gets back what it held before the
+// uninstall, whatever links made its entries.
 func (b *impl) restoreGlobal(version, tookOver Version, before globalState) error {
 	after, err := b.linksOfScope(env.Global)
 	if err != nil {
@@ -1286,86 +1293,11 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 	if registryEnabled {
 		// Best effort, as in apply: the registry only mirrors the config for
 		// programs that do not start from a shell with the hook.
-		if tookOver != "" {
-			envs, err := b.EnvKeysForScope(tookOver, env.Global)
-			if err == nil {
-				err = env.RemoveEnvsFromRegistry(envs)
-			}
-			if err != nil {
-				logger.Debugf("Failed to remove the registry environment of %s: %v\n", b.Label(tookOver), err)
-			}
-		}
-		envs, err := b.restoredEnvKeys(version, before.links)
-		if err != nil {
-			// A broken version has no environment, so it had no entries to restore.
-			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
-		} else if err := env.ApplyEnvsToRegistry(envs); err != nil {
-			pterm.Warning.Printf("Failed to apply global registry environment: %v\n", err)
+		if err := env.WriteRegistry(before.registry); err != nil {
+			pterm.Warning.Printf("Failed to set the global registry environment back: %v\n", err)
 		}
 	}
 	return nil
-}
-
-// restoredEnvKeys is the global environment of version as it was when the
-// global links were links, the links restoreGlobal puts back. For an alias,
-// entries through links named after the alias that were not there are left
-// out, whether or not an old link is stale: they would lead nowhere. In their
-// place come the entries through the old links an older vfox made under the
-// plugin's names (legacyEnvKeys): the PATH entries through the stale ones,
-// which releaseGlobal or apply took away, and the variables through any old
-// link that is there. releaseGlobal and a version that took over delete a
-// variable by name, whatever its value, so a variable such as GIZMO_HOME that
-// the plugin's own SDK shares gets back the value it had through the old link.
-func (b *impl) restoredEnvKeys(version Version, links map[string]string) (*env.Envs, error) {
-	envs, err := b.EnvKeysForScope(version, env.Global)
-	if err != nil || !b.aliased() {
-		return envs, err
-	}
-	pkg, err := b.GetRuntimePackage(version)
-	if err != nil {
-		return nil, err
-	}
-	dir := b.packagePath(version)
-	linkDir := b.envContext.GetLinkDirPathByScope(env.Global)
-	linked := b.linkedPackage(pkg, linkDir)
-	var missing []string
-	for _, r := range append([]*Runtime{linked.Runtime}, linked.Additions...) {
-		if target, ok := links[filepath.Base(r.Path)]; !ok || !isInside(dir, target) {
-			missing = append(missing, r.Path)
-		}
-	}
-	if len(missing) == 0 {
-		return envs, nil
-	}
-	selected, err := b.envContext.LoadVfoxTomlByScope(env.Global)
-	if err != nil {
-		return nil, err
-	}
-	restored := withoutEntriesThrough(envs, missing)
-	if legacy, err := b.legacyEnvKeys(version, env.Global, b.staleIn(links, dir, env.Global, selected)); err != nil {
-		return nil, err
-	} else if legacy != nil {
-		restored.Merge(legacy)
-	}
-	var old []string
-	for _, r := range append([]*Runtime{pkg.Runtime}, pkg.Additions...) {
-		if _, ok := links[r.Name]; ok {
-			old = append(old, filepath.Join(linkDir, r.Name))
-		}
-	}
-	oldEnvs, err := b.legacyEnvKeys(version, env.Global, old)
-	if err != nil || oldEnvs == nil {
-		return restored, err
-	}
-	for key := range envs.Variables {
-		if _, kept := restored.Variables[key]; kept {
-			continue
-		}
-		if value, ok := oldEnvs.Variables[key]; ok {
-			restored.Variables[key] = value
-		}
-	}
-	return restored, nil
 }
 
 // restoreEntry writes entry back as the global entry of the SDK.
@@ -2432,12 +2364,12 @@ func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []stri
 	if err != nil || all == nil {
 		return nil, err
 	}
-	return entriesThrough(all, removed, true), nil
+	return entriesThrough(all, removed), nil
 }
 
 // entriesThrough returns the PATH entries and variables of envs that go
-// through one of links (want true) or through none of them (want false).
-func entriesThrough(envs *env.Envs, links []string, want bool) *env.Envs {
+// through one of links.
+func entriesThrough(envs *env.Envs, links []string) *env.Envs {
 	through := func(value string) bool {
 		for _, link := range links {
 			if value == link || isInside(link, value) {
@@ -2448,21 +2380,16 @@ func entriesThrough(envs *env.Envs, links []string, want bool) *env.Envs {
 	}
 	picked := env.NewEnvs()
 	for _, path := range envs.Paths.Slice() {
-		if through(path) == want {
+		if through(path) {
 			picked.Paths.Add(path)
 		}
 	}
 	for key, value := range envs.Variables {
-		if value != nil && through(*value) == want {
+		if value != nil && through(*value) {
 			picked.Variables[key] = value
 		}
 	}
 	return picked
-}
-
-// withoutEntriesThrough is envs without the entries that go through links.
-func withoutEntriesThrough(envs *env.Envs, links []string) *env.Envs {
-	return entriesThrough(envs, links, false)
 }
 
 // aliased reports whether the SDK was added under a name other than

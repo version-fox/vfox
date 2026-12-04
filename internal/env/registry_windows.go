@@ -73,6 +73,78 @@ func removeEnvsFromRegistry(envs *Envs) error {
 	return broadcastEnvironmentChange()
 }
 
+func readRegistry() (RegistryState, error) {
+	key, err := registry.OpenKey(registry.CURRENT_USER, registryEnvironmentKey, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = key.Close() }()
+	return readStringValues(key)
+}
+
+func writeRegistry(state RegistryState) error {
+	if state == nil {
+		return nil
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, registryEnvironmentKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	// Closing only releases the handle: the values are already set.
+	defer func() { _ = key.Close() }()
+	current, err := readStringValues(key)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for name := range current {
+		if _, ok := state[name]; !ok {
+			if err := key.DeleteValue(name); err != nil && !errors.Is(err, registry.ErrNotExist) {
+				return err
+			}
+			changed = true
+		}
+	}
+	for name, value := range state {
+		if current[name] == value {
+			continue
+		}
+		set := key.SetStringValue
+		if value.Expand {
+			set = key.SetExpandStringValue
+		}
+		if err := set(name, value.Data); err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return broadcastEnvironmentChange()
+}
+
+// readStringValues returns the string values of key. Values of other types are
+// left out: vfox never writes them.
+func readStringValues(key registry.Key) (RegistryState, error) {
+	names, err := key.ReadValueNames(0)
+	if err != nil {
+		return nil, err
+	}
+	state := RegistryState{}
+	for _, name := range names {
+		data, kind, err := key.GetStringValue(name)
+		if errors.Is(err, registry.ErrUnexpectedType) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		state[name] = RegistryValue{Data: data, Expand: kind == registry.EXPAND_SZ}
+	}
+	return state, nil
+}
+
 func setPathValue(key registry.Key, paths []string) error {
 	if len(paths) == 0 {
 		return nil

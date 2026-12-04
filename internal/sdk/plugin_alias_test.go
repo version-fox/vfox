@@ -559,9 +559,8 @@ func TestUninstallOfAnAliasRemovesTheEntriesOfTheLinksOfAnOlderVfox(t *testing.T
 }
 
 // When an uninstall of the global version of an alias fails after it was
-// released, the rollback writes back the registry entries of the links it puts
-// back, the old ones, and none for links named after the alias, which it does
-// not make.
+// released, the rollback puts back the old links an older vfox made and the
+// registry entries through them, and makes no link named after the alias.
 func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -571,13 +570,10 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 		{"with no version to take over", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			removedFromRegistry(t)
+			registry := newFakeRegistry(t)
 			_, dev, dir := aliasWithOldLinks(t)
-			var applied []string
-			env.ApplyEnvsToRegistry = func(envs *env.Envs) error {
-				applied = envs.Paths.Slice()
-				return nil
-			}
+			registry.paths = []string{filepath.Join(dir, "test-sdk", "bin"), filepath.Join(dir, "add-native", "bin")}
+			wantPaths := slices.Clone(registry.paths)
 			dev.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
 				return errors.New("PreUninstall refused")
 			}
@@ -588,18 +584,13 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 
 			linkPointsAt(t, dir, "test-sdk", "2.0.0")
 			linkPointsAt(t, dir, "add-native", "2.0.0")
-			for _, name := range []string{"test-sdk", "add-native"} {
-				if want := filepath.Join(dir, name, "bin"); !slices.Contains(applied, want) {
-					t.Errorf("registry entries written back = %v, want %s", applied, want)
-				}
-			}
 			for _, name := range []string{"test-sdk-dev", "test-sdk-dev.add-native"} {
 				if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
 					t.Errorf("the link %s is there after the rollback (err %v)", name, err)
 				}
-				if p := filepath.Join(dir, name, "bin"); slices.Contains(applied, p) {
-					t.Errorf("registry entries written back = %v, want none through the missing %s", applied, p)
-				}
+			}
+			if !slices.Equal(registry.paths, wantPaths) {
+				t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
 			}
 		})
 	}
@@ -608,7 +599,8 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 // fakeRegistry stands in for the user's environment in the Windows registry
 // as registry_windows.go changes it: applying puts PATH entries in front once
 // and sets variables, removing takes PATH entries out and deletes variables by
-// name, whatever their value. It turns the Windows branches on.
+// name, whatever their value, and reading and writing take and set the whole
+// environment. It turns the Windows branches on.
 type fakeRegistry struct {
 	paths []string
 	vars  map[string]string
@@ -646,6 +638,24 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 		r.paths = slices.DeleteFunc(r.paths, func(p string) bool { return slices.Contains(envs.Paths.Slice(), p) })
 		for key := range envs.Variables {
 			delete(r.vars, key)
+		}
+		return nil
+	}
+	env.ReadRegistry = func() (env.RegistryState, error) {
+		state := env.RegistryState{"Path": {Data: strings.Join(r.paths, ";"), Expand: true}}
+		for key, value := range r.vars {
+			state[key] = env.RegistryValue{Data: value}
+		}
+		return state, nil
+	}
+	env.WriteRegistry = func(state env.RegistryState) error {
+		r.paths, r.vars = nil, map[string]string{}
+		for key, value := range state {
+			if key != "Path" {
+				r.vars[key] = value.Data
+			} else if value.Data != "" {
+				r.paths = strings.Split(value.Data, ";")
+			}
 		}
 		return nil
 	}
@@ -765,5 +775,53 @@ func TestAnAliasKeepsTheOldLinkOfASelectedPluginSDKWithACapitalName(t *testing.T
 	}
 	if p := filepath.Join(dir, "Test-SDK", "bin"); slices.Contains(*removed, p) {
 		t.Errorf("registry entries removed = %v, want %s kept", *removed, p)
+	}
+}
+
+// vfox env, which the first prompt of a new activated shell runs, makes the
+// global links of the selected SDKs, the ones named after the alias too, and
+// writes nothing to the registry. A failed uninstall of the alias after that
+// still leaves the registry as main left it: entries through the links named
+// after the plugin and GIZMO_HOME through the plugin's link, whether the alias
+// is selected alone or next to the plugin's own SDK, which linked last.
+func TestUninstallRollbackOfAnAliasAfterEnvLeavesTheRegistryAsItWas(t *testing.T) {
+	for _, withPluginSDK := range []bool{false, true} {
+		for _, fallbacks := range [][]Version{nil, {"3.0.0"}} {
+			t.Run(fmt.Sprintf("plugin SDK selected %v, fallbacks %v", withPluginSDK, fallbacks), func(t *testing.T) {
+				registry := newFakeRegistry(t)
+				s, dev, dir := aliasWithOldLinks(t)
+				withGizmoHome(dev)
+				selected := []*impl{dev}
+				versions := map[*impl]Version{dev: "2.0.0", s: "1.0.0"}
+				if withPluginSDK {
+					withAddition(t, s, "1.0.0")
+					withGizmoHome(s)
+					mustMakeGlobal(t, s, "1.0.0")
+					selected = append(selected, s)
+				}
+				for _, sdk := range selected {
+					if err := sdk.CreateSymlinksForScope(versions[sdk], env.Global); err != nil {
+						t.Fatalf("CreateSymlinksForScope(%s): %v", sdk.Name, err)
+					}
+				}
+				registry.paths = []string{filepath.Join(dir, "test-sdk", "bin"), filepath.Join(dir, "add-native", "bin")}
+				registry.vars = map[string]string{"GIZMO_HOME": filepath.Join(dir, "test-sdk")}
+				wantPaths, wantVars := slices.Clone(registry.paths), maps.Clone(registry.vars)
+				dev.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+					return errors.New("PreUninstall refused")
+				}
+
+				if err := dev.Uninstall("2.0.0", fallbacks...); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+					t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+				}
+
+				if !slices.Equal(registry.paths, wantPaths) {
+					t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+				}
+				if !maps.Equal(registry.vars, wantVars) {
+					t.Errorf("registry variables after the rollback = %v, want %v", registry.vars, wantVars)
+				}
+			})
+		}
 	}
 }
