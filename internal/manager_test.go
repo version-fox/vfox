@@ -1275,3 +1275,97 @@ func TestRemoveUnsetsGlobalVersionWhenSdkRemovalFails(t *testing.T) {
 		t.Fatalf("global symlink %q still exists after failed SDK removal", globalLink)
 	}
 }
+
+// TestAddStoresPluginUnderLowerCaseName covers a plugin added under a name
+// with capital letters, from the argument, from --alias or from PLUGIN.name.
+// LookupSdk lowers the name before it looks for the plugin directory, so on
+// a case-sensitive file system a directory kept with the capitals could not
+// be used or removed.
+func TestAddStoresPluginUnderLowerCaseName(t *testing.T) {
+	tests := []struct {
+		name, arg, alias, pluginName, want string
+	}{
+		{name: "argument", arg: "Demo", pluginName: "demo", want: "demo"},
+		{name: "alias", arg: "demo", alias: "Sample", pluginName: "demo", want: "sample"},
+		{name: "plugin name", pluginName: "MyTool", want: "mytool"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newManagerFixture(t)
+			source := filepath.Join(t.TempDir(), "p.lua")
+			if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, tt.pluginName, "")), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Add(tt.arg, source, tt.alias); err != nil {
+				t.Fatalf("Add(%q, %q) error = %v", tt.arg, tt.alias, err)
+			}
+
+			entries, err := os.ReadDir(f.meta.Shared.Plugins)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			if len(names) != 1 || names[0] != tt.want {
+				t.Fatalf("plugin directories = %q, want [%q]", names, tt.want)
+			}
+			s, err := f.LookupSdk(tt.want)
+			if err != nil {
+				t.Fatalf("LookupSdk(%q) error = %v", tt.want, err)
+			}
+			if got := s.Metadata().Name; got != tt.want {
+				t.Fatalf("LookupSdk(%q).Metadata().Name = %q, want %q", tt.want, got, tt.want)
+			}
+		})
+	}
+}
+
+// A plugin added by an older vfox can be in a directory with capital letters, e.g. Sample. It must
+// still be found, not added a second time, and removed.
+func TestPluginInDirectoryWithCapitalLetters(t *testing.T) {
+	f := newManagerFixture(t)
+	source := filepath.Join(t.TempDir(), "p.lua")
+	if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, "sample", "")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Add("sample", source, ""); err != nil {
+		t.Fatalf("Add error = %v", err)
+	}
+	plugins := f.meta.Shared.Plugins
+	if err := os.Rename(filepath.Join(plugins, "sample"), filepath.Join(plugins, "Sample")); err != nil {
+		t.Fatal(err)
+	}
+	dirs := func() []string {
+		entries, err := os.ReadDir(plugins)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	for _, name := range []string{"Sample", "sample"} {
+		if _, err := f.LookupSdk(name); err != nil {
+			t.Fatalf("LookupSdk(%q) error = %v", name, err)
+		}
+	}
+
+	if err := f.Add("sample", source, ""); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("Add of an existing plugin error = %v, want already exists", err)
+	}
+	if got := dirs(); len(got) != 1 || got[0] != "Sample" {
+		t.Fatalf("plugin directories = %q, want [\"Sample\"]", got)
+	}
+
+	if err := f.Remove("Sample"); err != nil {
+		t.Fatalf("Remove error = %v", err)
+	}
+	if got := dirs(); len(got) != 0 {
+		t.Fatalf("plugin directories after Remove = %q, want none", got)
+	}
+}

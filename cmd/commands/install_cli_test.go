@@ -360,17 +360,16 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		return os.Mkdir(filepath.Join(pluginDir, "caseprobe"), 0o755) == nil
 	}
 
-	t.Run("fails when a case-variant plugin directory already exists", func(t *testing.T) {
+	t.Run("uses a case-variant plugin directory added by an older vfox", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
 		if !requiresCaseSensitivePluginFS(t, f) {
-			t.Skip("skipping case-variant refusal test on case-insensitive filesystem")
+			t.Skip("skipping case-variant plugin directory test on case-insensitive filesystem")
 		}
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
 
-		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes existing case-variant plugin")
-		mustContain(t, "case-variant plugin error", res.output(), "Ninja")
+		f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes existing case-variant plugin")
 
 		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
 		must(t, err)
@@ -381,10 +380,10 @@ function PLUGIN:EnvKeys(ctx) return {} end
 			}
 		}
 		if !slices.Contains(pluginDirs, "Ninja") || slices.Contains(pluginDirs, "ninja") {
-			t.Fatalf("plugin directory names = %v, want only existing \"Ninja\"", pluginDirs)
+			t.Fatalf("plugin directory names = %v, want the existing \"Ninja\" and no \"ninja\"", pluginDirs)
 		}
-		if exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1")) {
-			t.Fatalf("expected no SDK version directory to be created when plugin directory name differs in case")
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1")) {
+			t.Fatalf("expected the SDK version to be installed with the existing \"Ninja\" plugin")
 		}
 	})
 
