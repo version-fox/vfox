@@ -504,7 +504,11 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			sdkSpec.Name, version, installed)
 		return installed, nil
 	}
-	return resolved, nil
+	// Nothing is installed to fall back to. Say where the version came from and
+	// what to do about it, instead of leaving GetRuntimePackage to fail on the
+	// cache path of a version that was never installed.
+	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
+		sdkSpec.Name, version, sdkSpec.Name, version)
 }
 
 func mergeExecEnvsByPriority(envsByPriority []*env.Envs) *env.Envs {

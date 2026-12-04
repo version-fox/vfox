@@ -504,7 +504,7 @@ If the specified version is not installed, `exec` will automatically install it.
 
 ::: tip Legacy version files
 
-When no version is given, `exec` reads the project's version files the way `env`, `activate` and `doctor` do, including legacy files such as `.nvmrc`. If such a file names a version that is not installed under that exact name (`20` while `20.19.0` is installed, or an `lts/*` range), `exec` runs the installed version of a lower-priority scope, as `env` does, and says on stderr which version runs instead. A version set in `.vfox.toml` is used as written: `exec` fails rather than run a different version.
+When no version is given, `exec` reads the project's version files the way `env`, `activate` and `doctor` do, including legacy files such as `.nvmrc`. If such a file names a version that is not installed under that exact name (`20` while `20.19.0` is installed, or an `lts/*` range), `exec` runs the installed version of a lower-priority scope, as `env` does, and says on stderr which version runs instead. If nothing is installed to fall back to, `exec` stops with an error that says the version comes from a legacy version file and has to be installed. A version set in `.vfox.toml` is used as written: `exec` fails rather than run a different version.
 
 :::
 

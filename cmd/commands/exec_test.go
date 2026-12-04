@@ -443,6 +443,7 @@ func TestResolveExecSDKVersionReadsLegacyVersionFiles(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "legacy", legacyPlugin)
 	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
 	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
 	manager := f.manager(t)
 
@@ -510,4 +511,36 @@ func TestExecAnnouncesALegacyFallbackAndKeepsFailingForTheProjectConfig(t *testi
 		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an uninstalled version from .vfox.toml")
 		mustNotContain(t, "exec output", res.output(), "from a legacy version file")
 	})
+}
+
+// A legacy version file that names a version nothing installed matches, with
+// nothing installed to fall back to either, has to say so: the version comes
+// from a legacy version file and it has to be installed. Without this the run
+// fails later on the cache path of a version that was never installed, which
+// names neither the file nor what to do (#896 review, point 1).
+func TestExecExplainsALegacyVersionFileWithNothingToFallBackTo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		global string
+	}{
+		{"no global version", ""},
+		{"a global version that is not installed", "2.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var f *cliFixture
+			if tc.global == "" {
+				f = newCLIFixture(t, false)
+				f.writePlugin(t, "legacy", legacyPlugin)
+				must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+			} else {
+				f = newLegacyCurrentFixture(t, tc.global)
+			}
+			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+
+			res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an uninstalled legacy version and nothing to fall back to")
+			mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0 comes from a legacy version file and is not installed")
+			mustContain(t, "exec stderr", res.stderr, "vfox install legacy@3.0.0")
+			mustNotContain(t, "exec stderr", res.stderr, "failed to get runtime package")
+		})
+	}
 }
