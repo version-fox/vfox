@@ -297,7 +297,8 @@ func checkMigratingToSdkRoot(root string) error {
 		return err
 	}
 	if dest != "" {
-		return fmt.Errorf("the installation root %s has an interrupted migration to %s; run `vfox migrate %s` to finish it", root, dest, dest)
+		markerPath := filepath.Join(filepath.Clean(root), SdkRootMigratingToName)
+		return fmt.Errorf("the installation root %s has an interrupted migration to %s; run `vfox migrate %s` to finish it, or if %s is gone and %s is still complete, remove %s to abandon the migration", root, dest, dest, dest, root, markerPath)
 	}
 	return nil
 }

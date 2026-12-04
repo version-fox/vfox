@@ -2685,6 +2685,11 @@ func TestMigrateSourceMarkerRefusesOtherDestAndResumesSameDest(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), dest) {
 			t.Fatalf("MigrateSdkPath(%q) = %v, want refusal naming %q", other, err, dest)
 		}
+		for _, want := range []string{filepath.Join(installs, sdkRootMigratingToName), "abandon"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("MigrateSdkPath(%q) error %q does not mention %q", other, err.Error(), want)
+			}
+		}
 		if _, statErr := os.Lstat(other); !os.IsNotExist(statErr) {
 			t.Fatalf("other dest %s was created despite refusal: %v", other, statErr)
 		}

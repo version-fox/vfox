@@ -131,8 +131,9 @@ func TestMigrateCrossDeviceKeepsDarwinACLs(t *testing.T) {
 		t.Errorf("the copy gained an inherited ACL its source lacks: %x", gained)
 	}
 
-	// Pre-existing destination root with an inheritable ACL must not cause
-	// copied files whose source has no ACL to gain one.
+	// Pre-existing destination root with an inheritable ACL grants that ACL
+	// to copied entries whose source has no ACL: migration keeps the ACL the
+	// destination grants.
 	third := t.TempDir()
 	installs3 := filepath.Join(third, "cache")
 	writeFakeSdkVersion(t, installs3, "gamma", "3.0.0", "gamma-data")
@@ -142,14 +143,178 @@ func TestMigrateCrossDeviceKeepsDarwinACLs(t *testing.T) {
 	}
 	chmodAddACL(t, "group:staff allow read,file_inherit,directory_inherit", dest3)
 	aclOf(t, dest3)
+	probe3 := filepath.Join(dest3, "probe.txt")
+	if err := os.WriteFile(probe3, []byte("probe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantGrantedFileACL := aclOf(t, probe3)
+	if err := os.Remove(probe3); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := migrateManager(t, installs3).MigrateSdkPath(dest3); err != nil {
 		t.Fatalf("MigrateSdkPath into pre-existing dest with inheritable ACL: %v", err)
 	}
 	moved3 := filepath.Join(dest3, "gamma", "v-3.0.0", "gamma-3.0.0", "keep.txt")
-	if gained, err := platformReadACL(moved3, false); err != nil {
+	got3, err := platformReadACL(moved3, false)
+	if err != nil {
 		t.Fatalf("read the ACL of %s: %v", moved3, err)
-	} else if gained != nil {
-		t.Errorf("the copy into pre-existing dest gained an inherited ACL its source lacks: %x", gained)
 	}
+	if !slices.Equal(got3, wantGrantedFileACL) {
+		t.Errorf("copy into pre-existing dest ACL = %x, want destination-granted %x", got3, wantGrantedFileACL)
+	}
+
+	// Newly-created destination root inside a parent directory with an
+	// inheritable ACL keeps the ACL the destination parent grants on both
+	// the created destination root and copied entries when the old root has
+	// no ACL of its own.
+	fourth := t.TempDir()
+	installs4 := filepath.Join(fourth, "cache")
+	writeFakeSdkVersion(t, installs4, "delta", "4.0.0", "delta-data")
+	parent4 := filepath.Join(fourth, "shared-parent")
+	if err := os.MkdirAll(parent4, 0755); err != nil {
+		t.Fatal(err)
+	}
+	chmodAddACL(t, "group:staff allow read,file_inherit,directory_inherit", parent4)
+	aclOf(t, parent4)
+	probeDir4 := filepath.Join(parent4, "probe-dir")
+	if err := os.Mkdir(probeDir4, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wantParentDirACL := aclOf(t, probeDir4)
+	probeFile4 := filepath.Join(probeDir4, "probe.txt")
+	if err := os.WriteFile(probeFile4, []byte("probe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	wantParentFileACL := aclOf(t, probeFile4)
+	if err := os.RemoveAll(probeDir4); err != nil {
+		t.Fatal(err)
+	}
+
+	dest4 := filepath.Join(parent4, "moved")
+	if err := migrateManager(t, installs4).MigrateSdkPath(dest4); err != nil {
+		t.Fatalf("MigrateSdkPath under parent with inheritable ACL: %v", err)
+	}
+	gotDest4ACL, err := platformReadACL(dest4, false)
+	if err != nil {
+		t.Fatalf("read the ACL of %s: %v", dest4, err)
+	}
+	if !slices.Equal(gotDest4ACL, wantParentDirACL) {
+		t.Errorf("created dest under ACL parent ACL = %x, want parent-granted %x", gotDest4ACL, wantParentDirACL)
+	}
+	moved4 := filepath.Join(dest4, "delta", "v-4.0.0", "delta-4.0.0", "keep.txt")
+	gotFile4ACL, err := platformReadACL(moved4, false)
+	if err != nil {
+		t.Fatalf("read the ACL of %s: %v", moved4, err)
+	}
+	if !slices.Equal(gotFile4ACL, wantParentFileACL) {
+		t.Errorf("copy under ACL parent ACL = %x, want parent-granted %x", gotFile4ACL, wantParentFileACL)
+	}
+}
+
+func TestMigrateResumedCreatedDestAppliesDarwinACLAtFinish(t *testing.T) {
+	t.Run("resumed migration to dest created by interrupted run applies old root ACL at finish without leaking to copies", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		verBeta := writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta-data")
+		fileBeta := filepath.Join(verBeta, "keep.txt")
+		chmodAddACL(t, "group:staff allow read,file_inherit,directory_inherit", installs)
+		wantRootACL := aclOf(t, installs)
+		if inherited, err := platformReadACL(fileBeta, false); err != nil {
+			t.Fatalf("read ACL of %s: %v", fileBeta, err)
+		} else if inherited != nil {
+			t.Skipf("%s already carries an ACL (%x); cannot verify deferral", fileBeta, inherited)
+		}
+
+		// Simulate an interrupted run that created dest, already renamed alpha
+		// into dest, and died before finishDestRootAttrs could apply the old
+		// root's ACL to dest.
+		dest := filepath.Join(root, "moved")
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha-data")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{
+			Dest:        dest,
+			CreatedDest: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:      resolvedSource,
+			CreatedDest: true,
+			Renamed:     []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("resumed MigrateSdkPath: %v", err)
+		}
+
+		gotRootACL, err := platformReadACL(dest, false)
+		if err != nil {
+			t.Fatalf("read ACL of %s: %v", dest, err)
+		}
+		if !slices.Equal(gotRootACL, wantRootACL) {
+			t.Errorf("resumed dest ACL = %x, want old root ACL %x", gotRootACL, wantRootACL)
+		}
+		movedBeta := filepath.Join(dest, "beta", "v-2.0.0", "beta-2.0.0", "keep.txt")
+		if leaked, err := platformReadACL(movedBeta, false); err != nil {
+			t.Fatalf("read ACL of %s: %v", movedBeta, err)
+		} else if leaked != nil {
+			t.Errorf("copied %s gained old root's inheritable ACL: %x", movedBeta, leaked)
+		}
+	})
+
+	t.Run("resumed migration to pre-existing dest keeps dest's own ACL", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "beta", "2.0.0", "beta-data")
+		chmodAddACL(t, "group:staff allow read", installs)
+		aclOf(t, installs)
+
+		dest := filepath.Join(root, "existing-dest")
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "alpha-data")
+		chmodAddACL(t, "user:root allow read,write", dest)
+		wantDestACL := aclOf(t, dest)
+
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{
+			Dest:        dest,
+			CreatedDest: false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:      resolvedSource,
+			CreatedDest: false,
+			Renamed:     []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		silenceInstallRootRewrite(t)
+
+		if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+			t.Fatalf("resumed MigrateSdkPath: %v", err)
+		}
+		gotDestACL, err := platformReadACL(dest, false)
+		if err != nil {
+			t.Fatalf("read ACL of %s: %v", dest, err)
+		}
+		if !slices.Equal(gotDestACL, wantDestACL) {
+			t.Errorf("pre-existing dest ACL = %x, want unchanged %x", gotDestACL, wantDestACL)
+		}
+	})
 }

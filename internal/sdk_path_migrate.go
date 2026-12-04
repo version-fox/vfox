@@ -18,7 +18,9 @@ package internal
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +78,10 @@ var migrateNotifyContext = func() (context.Context, context.CancelFunc) {
 // chmodEntry sets the mode of a path. Tests replace it to inspect ordering.
 var chmodEntry = os.Chmod
 
+// linkEntry creates a hard link. Tests replace it to simulate filesystems that
+// refuse hard links with EPERM or ENOTSUP.
+var linkEntry = os.Link
+
 // listXattrsEntry lists extended attribute names on path. Tests replace it to
 // exercise POSIX ACLs, capabilities, and unsupported-xattr paths.
 var listXattrsEntry = platformListXattrs
@@ -85,9 +91,6 @@ var getXattrEntry = platformGetXattr
 
 // setXattrEntry writes one extended attribute on path. Tests replace it.
 var setXattrEntry = platformSetXattr
-
-// removeXattrEntry removes one extended attribute from path. Tests replace it.
-var removeXattrEntry = platformRemoveXattr
 
 // readACLEntry reads the platform ACL (outside xattrs, e.g. macOS) of path.
 var readACLEntry = platformReadACL
@@ -130,14 +133,16 @@ func copyMode(mode fs.FileMode) fs.FileMode {
 }
 
 type migratingMarker struct {
-	Source  string   `json:"source"`
-	Renamed []string `json:"renamed,omitempty"`
-	Copied  []string `json:"copied,omitempty"`
+	Source      string   `json:"source"`
+	CreatedDest bool     `json:"createdDest,omitempty"`
+	Renamed     []string `json:"renamed,omitempty"`
+	Copied      []string `json:"copied,omitempty"`
 }
 
 type migratingToMarker struct {
 	Dest         string `json:"dest"`
 	ResolvedDest string `json:"resolvedDest,omitempty"`
+	CreatedDest  bool   `json:"createdDest,omitempty"`
 }
 
 type xattrPair struct {
@@ -311,7 +316,8 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		return err
 	}
 	if hasSrcMarker && !sameMigratingDest(srcMarker, resolvedDest) {
-		return fmt.Errorf("cannot migrate %s to %s: an interrupted migration to %s left %s behind; rerun `vfox migrate %s` to resume", source, dest, srcMarker.Dest, sdkRootMigratingToName, srcMarker.Dest)
+		markerPath := filepath.Join(source, sdkRootMigratingToName)
+		return fmt.Errorf("cannot migrate %s to %s: an interrupted migration to %s left %s behind; rerun `vfox migrate %s` to resume, or if %s is gone and %s is still complete, remove %s to abandon the migration", source, dest, srcMarker.Dest, sdkRootMigratingToName, srcMarker.Dest, srcMarker.Dest, source, markerPath)
 	}
 
 	sourceTimes := map[string]entryTimes{}
@@ -324,6 +330,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	staleCopiedSet := map[string]bool{}
 	prevRenamedSet := map[string]bool{}
 	var markerSource string
+	destCreatedByMigration := !destExists
 	if destExists {
 		marker, found, err := readMigratingMarker(dest)
 		if err != nil {
@@ -334,6 +341,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 				return fmt.Errorf("cannot migrate to %s: an interrupted migration from %s left %s behind", dest, marker.Source, sdkRootMigratingName)
 			}
 			markerSource = marker.Source
+			destCreatedByMigration = marker.CreatedDest
 			var conflicts []string
 			for _, entry := range marker.Renamed {
 				if !validMarkerEntry(entry) || prevRenamedSet[entry] {
@@ -366,6 +374,9 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 				staleCopiedSet[entry] = true
 			}
 		}
+		if !destCreatedByMigration && hasSrcMarker && srcMarker.CreatedDest {
+			destCreatedByMigration = true
+		}
 		for _, name := range names {
 			if staleCopiedSet[name] {
 				continue
@@ -390,7 +401,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if !destExists {
 		probeDir = destAncestor
 	}
-	if err := checkDestACLSupport(source, resolvedSource, names, !destExists && sourceInfo != nil, dest, probeDir, sourceTimes); err != nil {
+	if err := checkDestACLSupport(source, resolvedSource, names, destCreatedByMigration && sourceInfo != nil, dest, probeDir, sourceTimes); err != nil {
 		return err
 	}
 
@@ -437,14 +448,14 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			removeCreatedDirs(createdDirs)
 			return err
 		}
-		if sourceInfo != nil {
-			finalAttr, err := initDestRootAttrs(source, dest, sourceInfo)
-			if err != nil {
-				removeCreatedDirs(createdDirs)
-				return err
-			}
-			destFinalAttr = finalAttr
+	}
+	if destCreatedByMigration && sourceInfo != nil {
+		finalAttr, err := initDestRootAttrs(source, dest, sourceInfo)
+		if err != nil {
+			removeCreatedDirs(createdDirs)
+			return err
 		}
+		destFinalAttr = finalAttr
 	}
 
 	if err := removeMigratingTempFiles(source); err != nil {
@@ -476,6 +487,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := writeMigratingToMarker(source, migratingToMarker{
 		Dest:         dest,
 		ResolvedDest: resolvedDest,
+		CreatedDest:  destCreatedByMigration,
 	}); err != nil {
 		removeCreatedDirs(createdDirs)
 		return err
@@ -486,8 +498,9 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	// copies apart from complete renamed entries.
 	sort.Strings(prevRenamed)
 	markerState := migratingMarker{
-		Source:  resolvedSource,
-		Renamed: append([]string(nil), prevRenamed...),
+		Source:      resolvedSource,
+		CreatedDest: destCreatedByMigration,
+		Renamed:     append([]string(nil), prevRenamed...),
 	}
 	if err := writeMigratingMarker(dest, markerState); err != nil {
 		if len(prevRenamed) == 0 && !hasSrcMarker {
@@ -504,13 +517,13 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	var moved []movedEntry
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
-			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+			return undoMigration(nil, nil, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
 		// Record name in Renamed before attempting renameEntry so a SIGKILL
 		// right after the rename still marks dest/name as a complete rename.
 		markerState.Renamed = append(markerState.Renamed, name)
 		if err := writeMigratingMarker(dest, markerState); err != nil {
-			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+			return undoMigration(nil, nil, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 		}
 		beforeCopy := func() error {
 			// Rename failed across devices so src is untouched and dst does not
@@ -525,7 +538,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
 			}
-			return undoMigration(nil, nil, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+			return undoMigration(nil, nil, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 		}
 		moved = append(moved, movedEntry{name: name, copied: copied})
 	}
@@ -538,7 +551,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	var payloadChanges []payloadLinkChange
 	for _, name := range prevRenamed {
 		if err := ctx.Err(); err != nil {
-			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
 		got, err := rewritePayloadLinks(ctx, dest, name, oldRoots, dest, nil)
 		payloadChanges = append(payloadChanges, got...)
@@ -546,12 +559,12 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
 			}
-			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 		}
 	}
 	for _, entry := range moved {
 		if err := ctx.Err(); err != nil {
-			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 		}
 		got, err := rewritePayloadLinks(ctx, dest, entry.name, oldRoots, dest, lookupSourceTimes)
 		if !entry.copied {
@@ -561,39 +574,45 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			if errors.Is(err, context.Canceled) {
 				err = fmt.Errorf("migration interrupted: %w", err)
 			}
-			return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+			return undoMigration(nil, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 		}
 	}
 
 	if err := ctx.Err(); err != nil {
-		return undoMigration(nil, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+		return undoMigration(nil, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
 	changes, err := retargetInstallLinks(meta, oldRoots, dest)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 
 	if err := ctx.Err(); err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
 	file, err := config.LoadFile(meta.User.Config)
 	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 	if err := saveConfigFile(file); err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, resolvedSource, source, dest, resolvedDest, createdDirs, err)
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 
 	// The config is committed now. Remove the in-progress markers in dest and
-	// source before cleaning up the old root.
+	// source before applying final root permissions and cleaning up the old root.
 	if err := os.Remove(filepath.Join(dest, sdkRootMigratingName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		pterm.Warning.Printf("Failed to remove the migration marker of %s: %v\n", dest, err)
 	}
 	if err := os.Remove(filepath.Join(source, sdkRootMigratingToName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		pterm.Warning.Printf("Failed to remove the migration marker of %s: %v\n", source, err)
+	}
+	// The destination is the root the config names now, however many times the
+	// roots have swapped places: a marker it still carries from a migration
+	// that once moved it away would refuse every install into it, so it goes.
+	if err := os.Remove(filepath.Join(dest, sdk.SdkRootMigratedName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		pterm.Warning.Printf("Failed to remove the stale marker of %s: %v\n", dest, err)
 	}
 	if destFinalAttr.pending {
 		if err := finishDestRootAttrs(dest, destFinalAttr); err != nil {
@@ -613,12 +632,6 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := os.WriteFile(marker, []byte(dest+"\n"), 0666); err != nil {
 		_ = os.Remove(marker)
 		pterm.Warning.Printf("Failed to leave the marker that names %s in %s: %v\n", dest, source, err)
-	}
-	// The destination is the root the config names now, however many times the
-	// roots have swapped places: a marker it still carries from a migration
-	// that once moved it away would refuse every install into it, so it goes.
-	if err := os.Remove(filepath.Join(dest, sdk.SdkRootMigratedName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		pterm.Warning.Printf("Failed to remove the stale marker of %s: %v\n", dest, err)
 	}
 
 	// Remove copied source SDK directories only after every SDK is copied and
@@ -809,19 +822,41 @@ func validMarkerEntry(entry string) bool {
 }
 
 func writeMigratingMarker(dest string, marker migratingMarker) error {
-	return writeJSONMarkerAtomic(dest, sdkRootMigratingName, ".vfox-migrating-*", marker)
+	return writeJSONMarkerAtomic(dest, sdkRootMigratingName, ".vfox-migrating-", marker)
 }
 
 func writeMigratingToMarker(source string, marker migratingToMarker) error {
-	return writeJSONMarkerAtomic(source, sdkRootMigratingToName, ".vfox-migrating-to-*", marker)
+	return writeJSONMarkerAtomic(source, sdkRootMigratingToName, ".vfox-migrating-to-", marker)
 }
 
-func writeJSONMarkerAtomic(dir, targetName, tempPattern string, v any) error {
+func createTempMarkerFile(dir, prefix string, perm fs.FileMode) (*os.File, error) {
+	var randBuf [8]byte
+	for i := 0; i < 100; i++ {
+		if _, err := rand.Read(randBuf[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, prefix+hex.EncodeToString(randBuf[:]))
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return f, nil
+	}
+	return nil, fmt.Errorf("create temporary marker in %s: could not allocate file name", dir)
+}
+
+func writeJSONMarkerAtomic(dir, targetName, tempPrefix string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, tempPattern)
+	// Create with 0666 less the umask (matching .vfox-migrated and .root.lock)
+	// rather than os.CreateTemp's 0600, so other users sharing the root can
+	// read the marker.
+	tmp, err := createTempMarkerFile(dir, tempPrefix, 0666)
 	if err != nil {
 		return err
 	}
@@ -1328,7 +1363,7 @@ func removeCreatedDirs(dirs []string) {
 	}
 }
 
-func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []movedEntry, prevRenamed []string, resolvedSource, source, dest, resolvedDest string, createdDirs []string, cause error) error {
+func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, moved []movedEntry, prevRenamed []string, destCreatedByMigration bool, resolvedSource, source, dest, resolvedDest string, createdDirs []string, cause error) error {
 	var errs []error
 	if err := restorePayloadLinks(dest, payloadChanges); err != nil {
 		errs = append(errs, err)
@@ -1344,10 +1379,10 @@ func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, mov
 	keepRenamed = append(keepRenamed, unrestoredRenamed...)
 	sort.Strings(keepRenamed)
 	if len(keepRenamed) > 0 {
-		if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource, Renamed: keepRenamed}); err != nil {
+		if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource, CreatedDest: destCreatedByMigration, Renamed: keepRenamed}); err != nil {
 			errs = append(errs, fmt.Errorf("restore migration marker: %w", err))
 		}
-		if err := writeMigratingToMarker(source, migratingToMarker{Dest: dest, ResolvedDest: resolvedDest}); err != nil {
+		if err := writeMigratingToMarker(source, migratingToMarker{Dest: dest, ResolvedDest: resolvedDest, CreatedDest: destCreatedByMigration}); err != nil {
 			errs = append(errs, fmt.Errorf("restore source migration marker: %w", err))
 		}
 	} else {
@@ -1578,19 +1613,11 @@ func initDestRootAttrs(source, dest string, sourceInfo fs.FileInfo) (destRootFin
 		}
 		return destRootFinalAttrs{}, nil
 	}
-	// Strip any ACL dest inherited from its parent directory before copying
-	// entries into dest so copies never inherit ACLs their sources lack.
-	if err := clearInheritedACL(dest); err != nil {
-		return destRootFinalAttrs{}, err
-	}
-	if err := removeInheritedPOSIXACLs(dest, nil); err != nil {
-		return destRootFinalAttrs{}, err
-	}
 	// Defer POSIX ACLs (including default ACLs), capabilities, macOS ACLs, and
 	// read-only mode bits until finishDestRootAttrs runs after every entry is
 	// copied and markers are removed: entries copied into dest must not inherit
-	// the root's default/inheritable ACLs, and dest must stay writable during
-	// the migration.
+	// the old root's own default/inheritable ACLs, and dest must stay writable
+	// during the migration. Any ACL that dest's parent granted is kept intact.
 	ordinary, postChmod := splitXattrs(xattrs)
 	workingMode := mode
 	if workingMode.Perm()&0200 == 0 {
@@ -1909,61 +1936,9 @@ func writeXattrs(dst string, xattrs []xattrPair, isSymlink bool, mode fs.FileMod
 	return nil
 }
 
-func hasXattr(xattrs []xattrPair, name string) bool {
-	for _, attr := range xattrs {
-		if attr.name == name {
-			return true
-		}
-	}
-	return false
-}
-
-// removeInheritedPOSIXACLs strips any POSIX access/default ACL xattr that dst
-// inherited from its parent directory when the source does not have that ACL.
-func removeInheritedPOSIXACLs(dst string, want []xattrPair) error {
-	have, err := listXattrsEntry(dst, false)
-	if err != nil {
-		return err
-	}
-	for _, name := range have {
-		if !isPOSIXACLXattr(name) || hasXattr(want, name) {
-			continue
-		}
-		if err := removeXattrEntry(dst, name, false); err != nil && !isXattrNotFoundErr(err) && !isXattrUnsupportedErr(err) {
-			return fmt.Errorf("remove inherited POSIX ACL %s from %s: %w", name, dst, err)
-		}
-	}
-	return nil
-}
-
-// clearInheritedACL strips any macOS ACL that dst inherited from its parent
-// directory so the copy does not gain access rules its source lacks and an
-// inherited deny entry cannot block setting attributes or times.
-func clearInheritedACL(dst string) error {
-	have, err := readACLEntry(dst, false)
-	if err != nil {
-		return fmt.Errorf("read ACL of %s: %w", dst, err)
-	}
-	if have == nil {
-		return nil
-	}
-	if err := writeACLEntry(dst, nil, false); err != nil {
-		return fmt.Errorf("remove inherited ACL from %s: %w", dst, err)
-	}
-	return nil
-}
-
 func applyModeAndXattrs(dst string, mode fs.FileMode, xattrs []xattrPair, isSymlink bool) error {
 	if isSymlink {
 		return writeXattrs(dst, xattrs, true, 0)
-	}
-	if runtime.GOOS != "windows" {
-		if err := clearInheritedACL(dst); err != nil {
-			return err
-		}
-		if err := removeInheritedPOSIXACLs(dst, xattrs); err != nil {
-			return err
-		}
 	}
 	ordinary, postChmod := splitXattrs(xattrs)
 	if runtime.GOOS != "windows" && mode.Perm()&0200 == 0 && len(ordinary) > 0 {
@@ -2080,16 +2055,6 @@ func copyEntry(ctx context.Context, src, dst string, state *copyState) error {
 		if err := os.Mkdir(dst, mode.Perm()|0700); err != nil {
 			return err
 		}
-		if runtime.GOOS != "windows" {
-			// Strip any ACL inherited from dst's parent before copying children
-			// so children never inherit ACLs their sources lack.
-			if err := clearInheritedACL(dst); err != nil {
-				return err
-			}
-			if err := removeInheritedPOSIXACLs(dst, nil); err != nil {
-				return err
-			}
-		}
 		entries, err := os.ReadDir(src)
 		if err != nil {
 			return err
@@ -2125,7 +2090,7 @@ func copyEntry(ctx context.Context, src, dst string, state *copyState) error {
 	id, isMultiLink := hardLinkID(info)
 	if isMultiLink {
 		if firstDst, seen := state.hardLinks[id]; seen {
-			err := os.Link(firstDst, dst)
+			err := linkEntry(firstDst, dst)
 			if err == nil {
 				return nil
 			}

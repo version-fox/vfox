@@ -57,5 +57,5 @@ func hardLinkID(info fs.FileInfo) (fileID, bool) {
 }
 
 func isHardLinkUnsupportedErr(err error) bool {
-	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EMLINK)
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EMLINK) || errors.Is(err, syscall.EPERM)
 }

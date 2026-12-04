@@ -693,23 +693,27 @@ func TestInstallOfPreInstallResolvedAlreadyInstalledVersionSucceedsOnReadOnlyRoo
 }
 
 // Regression test for interrupted migration marker (.vfox-migrating-to):
-// install, link, use, and adopt refuse to write into a root with an
-// interrupted migration, naming the destination and `vfox migrate <dest>`,
-// while uninstall remains allowed so a conflicting version can be removed.
+// install, link, and adopt refuse to write into a root with an interrupted
+// migration, naming the destination, `vfox migrate <dest>`, and how to abandon
+// by removing .vfox-migrating-to, while use and uninstall remain allowed.
 func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T) {
+	stubShellAndRegistry(t)
+	t.Setenv(env.HookFlag, "bash")
+
 	p := (&testPlugin{}).withCommand(t, "tool")
 	s := newTestSDK(t, p)
 	mustInstall(t, s, "1.0")
 
 	root := s.envContext.PathMeta.Shared.Installs
 	dest := filepath.Join(filepath.Dir(root), "new-installs")
+	markerPath := filepath.Join(root, SdkRootMigratingToName)
 	markerData, err := json.Marshal(struct {
 		Dest string `json:"dest"`
 	}{Dest: dest})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, SdkRootMigratingToName), markerData, 0666); err != nil {
+	if err := os.WriteFile(markerPath, markerData, 0666); err != nil {
 		t.Fatal(err)
 	}
 
@@ -718,7 +722,7 @@ func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T)
 		if err == nil {
 			t.Fatalf("%s succeeded on root carrying %s, want refusal", op, SdkRootMigratingToName)
 		}
-		for _, want := range []string{dest, "vfox migrate " + dest} {
+		for _, want := range []string{dest, "vfox migrate " + dest, markerPath, "abandon"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("%s error %q does not mention %q", op, err.Error(), want)
 			}
@@ -757,7 +761,13 @@ func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T)
 		t.Fatalf("ext link was created despite %s marker", SdkRootMigratingToName)
 	}
 
-	assertRefused("UseWithConfig(1.0, global)", s.UseWithConfig("1.0", env.Global, false))
+	_, err = s.Adopt("1.0")
+	assertRefused("Adopt(1.0)", err)
+
+	// Use must still succeed so versions remaining in the old root can be used.
+	if err := s.UseWithConfig("1.0", env.Global, false); err != nil {
+		t.Fatalf("UseWithConfig(1.0, global) on root carrying %s = %v, want nil", SdkRootMigratingToName, err)
+	}
 
 	// Uninstall must still succeed so the user can remove a conflicting entry
 	// before rerunning `vfox migrate <dest>`.

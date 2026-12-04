@@ -49,10 +49,6 @@ func platformSetXattr(string, string, []byte, bool) error {
 	return nil
 }
 
-func platformRemoveXattr(string, string, bool) error {
-	return nil
-}
-
 func isXattrNotFoundErr(error) bool {
 	return false
 }

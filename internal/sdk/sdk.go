@@ -1775,10 +1775,6 @@ func (b *impl) Use(version Version, scope env.UseScope) error {
 func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
 	logger.Debugf("Use SDK version: %s, scope: %v, unlink: %v\n", string(version), scope, unlink)
 
-	if err := checkMigratingToSdkRoot(b.envContext.PathMeta.Shared.Installs); err != nil {
-		return fmt.Errorf("cannot use %s: %w", b.Label(version), err)
-	}
-
 	// Verify hook environment is available
 	hookEnv := env.IsHookEnv()
 	if !hookEnv {

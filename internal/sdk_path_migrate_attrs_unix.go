@@ -154,13 +154,6 @@ func platformSetXattr(path, name string, data []byte, isSymlink bool) error {
 	return unix.Setxattr(path, name, data, 0)
 }
 
-func platformRemoveXattr(path, name string, isSymlink bool) error {
-	if isSymlink {
-		return unix.Lremovexattr(path, name)
-	}
-	return unix.Removexattr(path, name)
-}
-
 func isXattrUnsupportedErr(err error) bool {
 	return errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP)
 }
