@@ -470,7 +470,7 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return version, nil
 	}
 
-	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
 		return "", fmt.Errorf("failed to load config: %w", err)
 	}
