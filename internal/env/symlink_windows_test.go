@@ -63,3 +63,15 @@ func TestIsDirSymlinkRecognizesWindowsJunctions(t *testing.T) {
 		})
 	}
 }
+
+func TestStripExtendedPathPrefix(t *testing.T) {
+	for in, want := range map[string]string{
+		`\\?\C:\Users\me\cache`:    `C:\Users\me\cache`,
+		`\\?\UNC\host\share\cache`: `\\host\share\cache`,
+		`C:\plain`:                 `C:\plain`,
+	} {
+		if got := stripExtendedPathPrefix(in); got != want {
+			t.Errorf("stripExtendedPathPrefix(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

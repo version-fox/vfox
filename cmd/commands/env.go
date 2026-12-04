@@ -198,11 +198,13 @@ func envFlag(cmd *cli.Command) error {
 	}
 	// What the tools resolve to also depends on files configPaths does not
 	// track: legacy version files (.nvmrc and the like) read into the project
-	// scope, the project SDK directory, the installed versions and plugins, and
-	// the links the output points at. All of them go into the resolution key.
+	// scope, the project SDK directory, the installed versions and plugins, the
+	// install root they live under, and the links the output points at. All of
+	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
 	installs := installsStamp(runtimeEnvContext, chain)
-	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain))) {
+	installRoot := installRootStamp(runtimeEnvContext)
+	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
 		changed = true
 	}
 
@@ -349,7 +351,7 @@ func envFlag(cmd *cli.Command) error {
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
 	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain)))
+	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -377,8 +379,32 @@ func projectToolsKey(chain env.VfoxTomlChain, projectSdkDir string) string {
 }
 
 // resolutionKey joins the parts of the key the cached output is stored under.
-func resolutionKey(projectKey, installs, links string) string {
-	return projectKey + "\n--\n" + installs + "\n--\n" + links
+func resolutionKey(projectKey, installs, links, installRoot string) string {
+	return projectKey + "\n--\n" + installs + "\n--\n" + links + "\n--\n" + installRoot
+}
+
+// installRootStamp names the install root the cached output was resolved
+// against: `storage.sdkPath` when it is set, `$VFOX_HOME/cache` otherwise,
+// with symlinks resolved. `vfox migrate` moves the installs to another root
+// and retargets the links of the invoking project, but the links of other
+// projects keep pointing at the old root, and nothing else the key describes
+// changes: a moved directory keeps its modification time, and a link pointing
+// at the old root still exists. With the root in the key, the next `vfox env`
+// in any project drops the cached output and relinks.
+func installRootStamp(ctx *env.RuntimeEnvContext) string {
+	root := ctx.PathMeta.Shared.Installs
+	if root == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	// A root that does not exist yet holds nothing installed, and one that
+	// cannot be resolved is still named best by its absolute path.
+	if abs, err := filepath.Abs(root); err == nil {
+		return abs
+	}
+	return root
 }
 
 // stampNames returns the lower-cased names of all configured tools, sorted.
