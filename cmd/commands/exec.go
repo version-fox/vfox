@@ -24,7 +24,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -490,10 +489,6 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if source == nil {
 		return resolved, nil
 	}
-	// A legacy version file can spell a version the way a person types one
-	// (`v2.0.0`), so the name goes through the same resolution a typed version
-	// does before it is compared with what is installed.
-	resolved = manager.ResolveVersionName(sdkSpec.Name, source, resolved)
 	if source.CheckRuntimeExist(resolved) {
 		return resolved, nil
 	}
@@ -512,6 +507,13 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			sdkSpec.Name, version, installed)
 		return installed, nil
 	}
+	// A leading v is only a spelling of the same version, so a legacy file that
+	// says v2.0.0 can run an installed 2.0.0. Only the v is dropped: an alias in a
+	// version file must not resolve, and a version from .vfox.toml is used as
+	// written, which is why this runs after the legacy file check above.
+	if stripped := sdk.StripVersionPrefix(source, resolved); stripped != resolved && source.CheckRuntimeExist(stripped) {
+		return stripped, nil
+	}
 	// No lower-priority scope asks for an installed version. The version the file
 	// names can still stand for one that is installed, the way a typed version
 	// does: `20` for an installed 20.19.5, or a range the plugin resolves. Without
@@ -528,38 +530,45 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			sdkSpec.Name, version, extended)
 		return extended, nil
 	}
-	// Nothing installed matches. A full x.y.z is the one shape `vfox install` both
-	// acts on and leaves installed under the name the file holds, so it is the only
-	// one that gets a command. An install of `latest`, a range or a partial version
-	// lands under a version the file still does not name, which is how the advice
-	// used to send the user round in a circle; those say which versions are
-	// installed and to write one of them in the file instead.
-	if fullVersionName.MatchString(version) {
+	// Nothing installed matches. Everything except the few names an install cannot
+	// settle gets the install command: a full version, a partial, a range, a
+	// prerelease or build metadata, and a v-prefixed one all leave a version that
+	// the file resolves to afterwards, so the advice leads out. The rest get what
+	// to do instead of a command that would not.
+	if installCommandLeadsOut(version) {
 		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'",
 			sdkSpec.Name, version, sdkSpec.Name, version)
 	}
 	if installed := installedVersionNames(source); len(installed) > 0 {
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Write an installed version in the file instead: %s",
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
 			sdkSpec.Name, version, strings.Join(installed, ", "))
 	}
-	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Write an installed version in the file instead",
+	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
 		sdkSpec.Name, version)
 }
 
-// fullVersionName is the shape `vfox install` acts on and leaves installed under
-// the name it was given, so a legacy version file that holds one can be pointed
-// at the install and the advice leads out.
-var fullVersionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+// installCommandLeadsOut reports whether `vfox install <tool>@<version>` leaves the
+// file's version installed under a name exec resolves afterwards, which is the only
+// case the advice may name a command for. `latest` and `node` are not versions to
+// install, and an install of `lts/latest` or a dotted wildcard such as `20.x` does
+// not leave anything the file then names.
+func installCommandLeadsOut(version string) bool {
+	lower := strings.ToLower(version)
+	switch lower {
+	case "latest", "node", "lts/latest":
+		return false
+	}
+	return !strings.HasSuffix(lower, ".x")
+}
 
-// installedVersionNames lists what is installed for the SDK, for the message that
-// asks the user to write one of those versions in the version file.
+// installedVersionNames lists what is installed for the SDK, in the order
+// InstalledList keeps them, newest first, which is the order `vfox list` shows.
 func installedVersionNames(source sdk.Sdk) []string {
 	installed := source.InstalledList()
 	names := make([]string, 0, len(installed))
 	for _, version := range installed {
 		names = append(names, string(version))
 	}
-	slices.Sort(names)
 	return names
 }
 

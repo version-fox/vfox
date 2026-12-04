@@ -546,11 +546,14 @@ func TestExecExplainsALegacyVersionFileWithNothingToFallBackTo(t *testing.T) {
 }
 
 // legacyRangePlugin is the legacy version file plugin the exec tests use for a
-// file whose version only a resolution step can turn into something installed: a
-// partial version, a range, a name such as `latest`, or text that names no version.
+// file whose version needs an install or a resolution step, the way vfox-nodejs
+// turns 1 into 1.0.0 and lts/* into a release.
 const legacyRangePlugin = `PLUGIN = {name="legacyrange", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0", legacyFilenames={".legacy-version"}}
 function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
-function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "1" or ctx.version == "lts/*" then return {version="1.0.0"} end
+  return {version=ctx.version}
+end
 function PLUGIN:PreUse(ctx)
   if ctx.version == "lts/*" then return {version="1.0.0"} end
 end
@@ -594,6 +597,11 @@ func writeLegacyVersion(t *testing.T, f *cliFixture, version string) {
 	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte(version+"\n"), 0644))
 }
 
+func writeGlobalVersion(t *testing.T, f *cliFixture, sdk, version string) {
+	t.Helper()
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\n"+sdk+" = \""+version+"\"\n"), 0644))
+}
+
 // runnableVersion puts a command that says which version ran into the directory a
 // fake install leaves behind.
 func runnableVersion(t *testing.T, f *cliFixture, sdk, version, command string) {
@@ -607,55 +615,125 @@ func runnableVersion(t *testing.T, f *cliFixture, sdk, version, command string) 
 	must(t, os.WriteFile(filepath.Join(dir, commandFile(command)), []byte(content), 0755))
 }
 
-// A full x.y.z is the one shape `vfox install` both acts on and leaves installed
-// under the name the file holds, so the advice has to work end to end: fail, run
-// the command the message names, run exec again, and it runs what was installed.
+// The install command has to lead out for every shape an install can settle: a full
+// version, a partial one and a range. Each row runs the failing exec, runs the exact
+// command the message names, then runs exec again and asserts the installed version
+// runs (#896 review, point 2).
 func TestExecRunsTheVersionTheSuggestedInstallBrings(t *testing.T) {
-	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
-	writeLegacyVersion(t, f, "1.0.0")
+	for _, file := range []string{"1.0.0", "1", "lts/*"} {
+		t.Run(file, func(t *testing.T) {
+			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+			writeLegacyVersion(t, f, file)
 
-	before := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec before the install")
-	mustContain(t, "exec stderr before the install", before.stderr,
-		"legacyrange@1.0.0 comes from a legacy version file and is not installed. Install it with 'vfox install legacyrange@1.0.0'")
+			before := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec before the install")
+			mustContain(t, "exec stderr before the install", before.stderr,
+				"legacyrange@"+file+" comes from a legacy version file and is not installed. Install it with 'vfox install legacyrange@"+file+"'")
 
-	f.run(t, "install", "legacyrange@1.0.0").mustSucceed(t, "the install the error suggests")
-	runnableVersion(t, f, "legacyrange", "1.0.0", "legacytool")
+			f.run(t, "install", "legacyrange@"+file).mustSucceed(t, "the install the error suggests")
+			runnableVersion(t, f, "legacyrange", "1.0.0", "legacytool")
 
-	after := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec after the install")
-	mustContain(t, "exec stdout after the install", after.stdout, "ran 1.0.0")
-	mustNotContain(t, "exec stderr after the install", after.stderr, "from a legacy version file")
+			after := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec after the install")
+			mustContain(t, "exec stdout after the install", after.stdout, "ran 1.0.0")
+		})
+	}
 }
 
-// Everything that is not a full x.y.z gets no install command. An install of
-// `latest`, a range or a partial version lands under a version the file still does
-// not name, which is how the advice sent the user round in a circle (#896 review,
-// point 1). The message names what is installed, so the user has something
-// concrete to write in the file.
+// Every shape an install can settle gets the command, including a prerelease, build
+// metadata and a v-prefixed version: after that install exec resolves the file and
+// runs what it brought.
+func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
+	for _, file := range []string{"3.0.0-rc.1", "21.0.5+11", "v3.0.0"} {
+		t.Run(file, func(t *testing.T) {
+			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+			writeLegacyVersion(t, f, file)
+
+			res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with a version nothing installed matches")
+			mustContain(t, "exec stderr", res.stderr, "Install it with 'vfox install legacyrange@"+file+"'")
+		})
+	}
+}
+
+// The names an install cannot settle get no command: installing `latest`, `node`,
+// `lts/latest` or a dotted wildcard does not leave a version the file then names, so
+// the message says to install a version and write it in the file.
 func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
-	for _, file := range []string{"1", "1.x", "lts/*", "latest", "node", "lts/latest"} {
+	for _, file := range []string{"1.x", "latest", "node", "lts/latest"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
 			writeLegacyVersion(t, f, file)
 
-			res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with a version no install can settle")
+			res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with a name an install cannot settle")
 			mustContain(t, "exec stderr", res.stderr,
-				"legacyrange@"+file+" comes from a legacy version file and is not installed. Write an installed version in the file instead: 2.0.0")
+				"legacyrange@"+file+" comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: 2.0.0")
 			mustNotContain(t, "exec stderr", res.stderr, "vfox install")
 		})
 	}
 }
 
-// A leading v is the way a person spells a version, so the file's name goes
-// through the same resolution a typed one does: `v2.0.0` runs the installed 2.0.0,
-// as `vfox exec legacyrange@v2.0.0` does.
-func TestExecResolvesAVPrefixedLegacyVersionLikeATypedOne(t *testing.T) {
+// The versions the message names come in the order `vfox list` shows, newest first,
+// because InstalledList already keeps them that way.
+func TestExecListsInstalledVersionsNewestFirst(t *testing.T) {
+	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+	for _, version := range []string{"9.11.2", "10.24.1", "20.19.5"} {
+		f.installOnDisk(t, "legacyrange", version, "legacytool")
+	}
+	writeLegacyVersion(t, f, "latest")
+
+	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with latest in the file")
+	mustContain(t, "exec stderr", res.stderr, "installed: 20.19.5, 10.24.1, 9.11.2")
+}
+
+// A leading v is only a spelling of the same version, so a legacy file that says
+// v2.0.0 runs an installed 2.0.0.
+func TestExecResolvesAVPrefixedLegacyVersion(t *testing.T) {
 	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 	f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
 	writeLegacyVersion(t, f, "v2.0.0")
 
 	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec with a v-prefixed legacy version")
 	mustNotContain(t, "exec stderr", res.stderr, "from a legacy version file")
+}
+
+// A v in .vfox.toml is used as written, and the lower-priority fallback runs first:
+// with a global 1.0.0 and v2.0.0 in the legacy file, exec runs the global version and
+// says so, the way `vfox env` does.
+func TestExecUsesTheGlobalVersionWhenALegacyFileHasALeadingV(t *testing.T) {
+	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+	f.installOnDisk(t, "legacyrange", "1.0.0", "legacytool")
+	f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
+	writeGlobalVersion(t, f, "legacyrange", "1.0.0")
+	writeLegacyVersion(t, f, "v2.0.0")
+
+	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustSucceed(t, "exec with a global version and a v-prefixed legacy file")
+	mustContain(t, "exec stderr", res.stderr, "legacyrange@v2.0.0 from a legacy version file is not installed, using 1.0.0 instead")
+}
+
+// An alias is a name in the user's config, not a version: a legacy version file that
+// holds one is left alone, and exec does not run the version the alias points at.
+func TestExecLeavesAnAliasInALegacyFileAlone(t *testing.T) {
+	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+	f.installOnDisk(t, "legacyrange", "1.0.0", "legacytool")
+	f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
+	f.run(t, "alias", "set", "legacyrange", "work", "1.0.0").mustSucceed(t, "alias set")
+	writeLegacyVersion(t, f, "work")
+
+	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with an alias in the legacy file")
+	mustNotContain(t, "exec stderr", res.stderr, "using 1.0.0 instead")
+	mustNotContain(t, "exec stdout", res.stdout, "ran 1.0.0")
+}
+
+// The same for a version .vfox.toml holds: a version file names versions, and an
+// alias there is not resolved either.
+func TestExecLeavesAnAliasInTheProjectConfigAlone(t *testing.T) {
+	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+	f.installOnDisk(t, "legacyrange", "1.0.0", "legacytool")
+	f.run(t, "alias", "set", "legacyrange", "work", "1.0.0").mustSucceed(t, "alias set")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacyrange = \"work\"\n"), 0644))
+
+	res := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with an alias in the project config")
+	mustNotContain(t, "exec stderr", res.stderr, "using 1.0.0 instead")
+	mustNotContain(t, "exec stdout", res.stdout, "ran 1.0.0")
 }
 
 // A PreUse hook that fails has a reason of its own, and AGENTS.md says hook errors
