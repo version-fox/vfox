@@ -538,12 +538,13 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// does not move afterwards. Text that is plainly not a version gets no command.
 	installedVersions := installedVersionNames(source)
 	if installCommandLeadsOut(version) {
+		command := installCommandFor(sdkSpec.Name, version)
 		if len(installedVersions) > 0 {
-			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
-				sdkSpec.Name, version, sdkSpec.Name, version, strings.Join(installedVersions, ", "))
+			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+				sdkSpec.Name, version, command, strings.Join(installedVersions, ", "))
 		}
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with 'vfox install %s@%s'; if that fails or exec still does not run it, install a version and write it in the file",
-			sdkSpec.Name, version, sdkSpec.Name, version)
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+			sdkSpec.Name, version, command)
 	}
 	if len(installedVersions) > 0 {
 		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
@@ -586,8 +587,19 @@ func resolveInstalledLegacyVersion(source sdk.Sdk, resolved sdk.Version) (sdk.Ve
 // reach bash. So the text has to be made of letters, digits, '.', '+', '-' and '_',
 // it has to contain a digit, and it must have no `x` part, which is the wildcard
 // that names no version. `lts/*` is the one exception: it is a range the install
-// resolves, and it cannot reach the shell. The message says what to do when the
-// install does not settle the file.
+// resolves, and the message quotes it, because its asterisk is a glob in zsh and
+// fish. The message says what to do when the install does not settle the file.
+// installCommandFor returns the install command the message names for a version. The
+// `lts/*` range is the one text it quotes: the asterisk is a glob in zsh and fish, so
+// an unquoted `vfox install nodejs@lts/*` never reaches vfox in those shells and the
+// next exec gives the same message.
+func installCommandFor(sdk, version string) string {
+	if strings.EqualFold(version, "lts/*") {
+		return fmt.Sprintf("vfox install \"%s@%s\"", sdk, version)
+	}
+	return fmt.Sprintf("vfox install %s@%s", sdk, version)
+}
+
 func installCommandLeadsOut(version string) bool {
 	if strings.EqualFold(version, "lts/*") {
 		return true

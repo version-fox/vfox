@@ -640,9 +640,16 @@ func TestExecRunsTheVersionTheSuggestedInstallBrings(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			writeLegacyVersion(t, f, file)
 
+			// The lts range is the one command the message quotes, because its
+			// asterisk is a glob in zsh and fish.
+			command := "vfox install legacyrange@" + file
+			if file == "lts/*" {
+				command = `vfox install "legacyrange@lts/*"`
+			}
+
 			before := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec before the install")
 			mustContain(t, "exec stderr before the install", before.stderr,
-				"legacyrange@"+file+" comes from a legacy version file and is not installed. Install it with 'vfox install legacyrange@"+file+"'")
+				"legacyrange@"+file+" comes from a legacy version file and is not installed. Install it with '"+command+"'")
 
 			f.run(t, "install", "legacyrange@"+file).mustSucceed(t, "the install the error suggests")
 			runnableVersion(t, f, "legacyrange", "1.0.0", "legacytool")
@@ -703,6 +710,22 @@ func TestExecNeverPutsFileTextIntoASuggestedCommand(t *testing.T) {
 			mustNotContain(t, "exec stderr", res.stderr, "install '")
 		})
 	}
+}
+
+// The lts range is the one command the message quotes: unquoted, its asterisk is a
+// glob in zsh and fish, so the command never reaches vfox in those shells and the next
+// exec gives the same message. Every other shape stays unquoted (#896 review, point 1).
+func TestExecQuotesTheLtsRangeAndNothingElse(t *testing.T) {
+	f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
+	writeLegacyVersion(t, f, "lts/*")
+
+	quoted := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with an lts range")
+	mustContain(t, "exec stderr", quoted.stderr, `Install it with 'vfox install "legacyrange@lts/*"'`)
+
+	writeLegacyVersion(t, f, "20.19.5")
+	plain := f.run(t, "exec", "legacyrange", "--", "legacytool").mustFail(t, "exec with a plain version")
+	mustContain(t, "exec stderr", plain.stderr, "Install it with 'vfox install legacyrange@20.19.5'")
+	mustNotContain(t, "exec stderr", plain.stderr, `"legacyrange@20.19.5"`)
 }
 
 // The versions the message names come in the order `vfox list` shows, newest first,
