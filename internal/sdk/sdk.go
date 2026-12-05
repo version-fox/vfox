@@ -382,7 +382,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
 	exact := version
-	if reinstall && name == "" {
+	// A request such as lts/* is for PreInstall to resolve and names no directory of
+	// the SDK, so nothing is looked up under it: as a path it could reach outside of
+	// the SDK. What PreInstall resolves it to is checked before anything is written.
+	plain := checkPathElement("version", string(version)) == nil
+	if reinstall && name == "" && plain {
 		if receipt := b.copyReceipt(version); receipt != nil {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
@@ -394,11 +398,6 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			}
 			return "", fmt.Errorf("cannot reinstall %s, a copy made with `vfox install --as`: %w; fix the permissions of %s or remove it", b.Label(version), err, b.packagePath(version))
 		}
-	}
-	// The version names directories and files of the SDK, so it must not reach
-	// outside of it.
-	if err := checkPathElement("version", string(version)); err != nil {
-		return "", err
 	}
 	named := name != ""
 	label := b.Label(version)
@@ -414,11 +413,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if !reinstall && b.nameTaken(name) {
 			return "", b.nameTakenError(name)
 		}
-	} else if reinstall {
+	} else if reinstall && plain {
 		if target, linked := b.linkedTarget(version); linked {
 			return "", fmt.Errorf("%s is linked to %s and was not installed by vfox; `vfox uninstall %s` removes the link", label, target, label)
 		}
-	} else if b.CheckRuntimeExist(version) {
+	} else if plain && b.CheckRuntimeExist(version) {
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists\n", label)
 		return version, nil
@@ -430,7 +429,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if named {
 		typed = name
 	}
-	if b.hasPendingInstall(typed) {
+	if (named || plain) && b.hasPendingInstall(typed) {
 		lock, err := acquireInstallLock(b.versionLockPath(typed))
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
@@ -1002,7 +1001,7 @@ func checkPathElement(what, value string) error {
 // checkPreInstallPaths checks the version PreInstall resolved to and the names and
 // versions of its additions, which name directories of the installation.
 func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
-	if err := checkPathElement("version", info.PreInstallPackageItem.Version); err != nil {
+	if err := checkPathElement("version", info.Version); err != nil {
 		return err
 	}
 	for _, add := range info.Addition {

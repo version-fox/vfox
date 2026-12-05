@@ -371,3 +371,26 @@ func TestIsDirectChild(t *testing.T) {
 		}
 	}
 }
+
+// A request that is not a version, such as nvm's lts/*, is for PreInstall to
+// resolve, so only the version it resolves to has to name a directory.
+func TestInstallResolvesARequestWithASlash(t *testing.T) {
+	root, notes := pathVersionHome(t)
+	s := newInstallTestSDK(root, nil)
+	s.plugin.Plugin.(*installTestPlugin).preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		if ctx.Version != "lts/*" {
+			t.Errorf("PreInstall was asked for %q, want lts/*", ctx.Version)
+		}
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "1.0"}}, nil
+	}
+	installed, err := s.install("lts/*", "", InstallOptions{})
+	if err != nil || installed != "1.0" {
+		t.Fatalf("install(lts/*) = %q, %v, want 1.0", installed, err)
+	}
+	if !s.CheckRuntimeExist("1.0") {
+		t.Error("1.0 is not installed")
+	}
+	if _, err := os.Stat(notes); err != nil {
+		t.Errorf("a folder outside the SDK is gone: %v", err)
+	}
+}
