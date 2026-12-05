@@ -1072,6 +1072,11 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	label := b.Label(version)
 	logger.Debugf("Uninstalling SDK: %s\n", label)
+	// The version names the directory that is removed, so it must not reach outside
+	// of the SDK.
+	if err := checkPathElement("version", string(version)); err != nil {
+		return err
+	}
 
 	// Without the global config there is no telling whether it names the version, or
 	// one that is linked into its directory.

@@ -882,3 +882,32 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 		})
 	}
 }
+
+// A version with more ".." than the SDK has parent directories reaches a directory
+// anywhere, so Uninstall refuses it rather than take that directory for an
+// installation and remove it.
+func TestUninstallRefusesAVersionThatIsAPath(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	documents := filepath.Join(t.TempDir(), "Documents")
+	notes := filepath.Join(documents, "notes.txt")
+	if err := os.MkdirAll(documents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	abs := strings.TrimPrefix(documents, filepath.VolumeName(documents))
+	version := Version("x" + strings.Repeat("/..", 64) + filepath.ToSlash(abs))
+	if !s.CheckRuntimeExist(version) {
+		t.Fatalf("%s does not look installed, so the test proves nothing", documents)
+	}
+	err := s.Uninstall(version)
+	if err == nil || !strings.Contains(err.Error(), "invalid version") {
+		t.Errorf("Uninstall(%s) = %v, want an error about the invalid version", version, err)
+	}
+	if _, statErr := os.Stat(notes); statErr != nil {
+		t.Errorf("a folder outside the SDK is gone: %v", statErr)
+	}
+}
