@@ -265,3 +265,109 @@ func TestInstallRecoversAfterProcessTermination(t *testing.T) {
 		t.Fatal("interrupted install was not retried successfully")
 	}
 }
+
+// pathVersionHome lays out a home whose Documents folder holds a file, with the
+// SDK deep enough under it that nothing a version reaches leaves the temporary
+// directory. It returns the install path of the SDK and the file.
+func pathVersionHome(t *testing.T) (root, notes string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "a", "home")
+	root = filepath.Join(home, ".vfox", "cache", "test-sdk")
+	notes = filepath.Join(home, "Documents", "notes.txt")
+	for _, dir := range []string{root, filepath.Dir(notes)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root, notes
+}
+
+func TestInstallRefusesAVersionThatIsAPath(t *testing.T) {
+	for _, version := range []string{
+		"x/../../../../Documents",
+		"..",
+		".",
+		`x\..\..\..\..\Documents`,
+		"x\x00y",
+	} {
+		t.Run(version, func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			_, err := newInstallTestSDK(root, nil).install(Version(version), "", InstallOptions{})
+			if err == nil {
+				t.Error("Install accepted a version that is a path")
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v (Install returned %v)", statErr, err)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Errorf("Install left %d entries in the SDK directory", len(entries))
+			}
+		})
+	}
+}
+
+func TestInstallRefusesAPreInstallResultThatIsAPath(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		version  string
+		addition *plugin.PreInstallPackageItem
+	}{
+		{name: "resolved version", version: "x/../../../../Documents"},
+		{name: "resolved version with backslash", version: `x\..\Documents`},
+		{name: "resolved version ..", version: ".."},
+		{name: "addition version", version: "1.0", addition: &plugin.PreInstallPackageItem{Name: "tool", Version: "x/../../../../../Documents"}},
+		{name: "addition name", version: "1.0", addition: &plugin.PreInstallPackageItem{Name: "../../../../Documents", Version: "1.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			s := newInstallTestSDK(root, nil)
+			s.plugin.Plugin.(*installTestPlugin).preInstall = func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+				result := &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: tc.version}}
+				if tc.addition != nil {
+					result.Addition = []*plugin.PreInstallPackageItem{tc.addition}
+				}
+				return result, nil
+			}
+			err := s.Install("1.0")
+			if err == nil || !strings.Contains(err.Error(), "plugin [PreInstall] method error: invalid") {
+				t.Errorf("Install returned %v, want an error about the invalid result", err)
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v", statErr)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Errorf("Install left %d entries in the SDK directory", len(entries))
+			}
+		})
+	}
+}
+
+func TestCheckPathElementAcceptsVersions(t *testing.T) {
+	for _, value := range []string{"", "1.0.0", "21.0.5+11-tem", "3.12.0-rc.1", "v1..2", "latest"} {
+		if err := checkPathElement("version", value); err != nil {
+			t.Errorf("checkPathElement(%q) = %v, want nil", value, err)
+		}
+	}
+}
+
+func TestIsDirectChild(t *testing.T) {
+	dir := filepath.Join("home", "u", ".vfox", "cache", "sdk")
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{filepath.Join(dir, "v-1.0"), true},
+		{dir + string(filepath.Separator), false},
+		{dir, false},
+		{filepath.Join(dir, "v-1.0", "sdk-1.0"), false},
+		{filepath.Join(dir, "v-x", "..", "..", "..", "..", "Documents"), false},
+		{filepath.Join("home", "u", "Documents"), false},
+	} {
+		if got := isDirectChild(dir, tc.path); got != tc.want {
+			t.Errorf("isDirectChild(%q, %q) = %v, want %v", dir, tc.path, got, tc.want)
+		}
+	}
+}

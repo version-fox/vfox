@@ -395,6 +395,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("cannot reinstall %s, a copy made with `vfox install --as`: %w; fix the permissions of %s or remove it", b.Label(version), err, b.packagePath(version))
 		}
 	}
+	// The version names directories and files of the SDK, so it must not reach
+	// outside of it.
+	if err := checkPathElement("version", string(version)); err != nil {
+		return "", err
+	}
 	named := name != ""
 	label := b.Label(version)
 	if named {
@@ -506,6 +511,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("plugin [PreInstall] method error: no version number provided")
 		}
 
+		if err := checkPreInstallPaths(installInfo); err != nil {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		}
+
 		sdkVersion = Version(mainSdk.Version)
 		// The installation is kept under its name, or under the version it resolved to.
 		key = sdkVersion
@@ -596,6 +605,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}()
 	newDirPath := b.packagePath(key)
+	// The directory is removed below, so it has to be one of the SDK's own.
+	if !isDirectChild(b.InstallPath, newDirPath) {
+		return "", fmt.Errorf("cannot install %s: %s is not a directory of %s", label, newDirPath, b.InstallPath)
+	}
 	// Rechecked while holding the lock, before cleaning an interrupted attempt; a
 	// plain install did so in the loop above.
 	if named {
@@ -972,6 +985,36 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	err = decompressor.Decompress(targetPath)
 	if err != nil {
 		return fmt.Errorf("unpack failed, err:%w", err)
+	}
+	return nil
+}
+
+// checkPathElement refuses a value that becomes part of a file name but would
+// reach another directory: ".", "..", or one with a path separator or a NUL byte.
+func checkPathElement(what, value string) error {
+	if value == "." || value == ".." || strings.ContainsAny(value, "/\\\x00") ||
+		value != "" && filepath.Base(value) != value {
+		return fmt.Errorf("invalid %s %q: it must not be \".\", \"..\" or contain '/' or '\\'", what, value)
+	}
+	return nil
+}
+
+// checkPreInstallPaths checks the version PreInstall resolved to and the names and
+// versions of its additions, which name directories of the installation.
+func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
+	if err := checkPathElement("version", info.PreInstallPackageItem.Version); err != nil {
+		return err
+	}
+	for _, add := range info.Addition {
+		if add == nil {
+			continue
+		}
+		if err := checkPathElement("addition name", add.Name); err != nil {
+			return err
+		}
+		if err := checkPathElement("addition version", add.Version); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1910,6 +1953,13 @@ func (b *impl) restoreLinks(links map[string]string, scope env.UseScope) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// isDirectChild reports whether path is an entry of dir, and not dir itself or
+// something further down or outside of it.
+func isDirectChild(dir, path string) bool {
+	path = filepath.Clean(path)
+	return filepath.Dir(path) == filepath.Clean(dir) && path != filepath.Clean(dir)
 }
 
 // isInside reports whether path is dir or something in it.
