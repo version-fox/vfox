@@ -507,6 +507,15 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 
 		sdkVersion = Version(mainSdk.Version)
+		// The installation is kept under the version it resolved to, so the
+		// version is one path element under the SDK's install path. A version
+		// that is itself a path — an answer like "x/../../../../Documents" —
+		// must be refused instead of being joined out of it, where a failed or
+		// interrupted installation cleans up with os.RemoveAll and deletes
+		// whatever it names (#899).
+		if !ValidVersionName(string(sdkVersion)) {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %s resolved to %q, which is not a usable version: use letters, digits, '.', '_', '+' and '-', and not \"latest\"", b.Label(version), sdkVersion)
+		}
 		// The installation is kept under its name, or under the version it resolved to.
 		key = sdkVersion
 		if named {

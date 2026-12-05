@@ -265,3 +265,33 @@ func TestInstallRecoversAfterProcessTermination(t *testing.T) {
 		t.Fatal("interrupted install was not retried successfully")
 	}
 }
+
+func TestInstallRefusesAVersionThatIsAPath(t *testing.T) {
+	// #899: the version an installation is kept under is one path element
+	// under the SDK's install path, so a version that is itself a path must
+	// be refused instead of being joined out of it, where the cleanup of a
+	// failed installation deletes whatever it names.
+	home := filepath.Join(t.TempDir(), "a", "home")
+	root := filepath.Join(home, ".vfox", "cache", "test-sdk")
+	notes := filepath.Join(home, "Documents", "notes.txt")
+	for _, dir := range []string{root, filepath.Dir(notes)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sdk := newInstallTestSDK(root, nil)
+
+	err := sdk.Install("x/../../../../Documents")
+	if err == nil {
+		t.Fatal("a version that is a path was installed")
+	}
+	if !strings.Contains(err.Error(), "not a usable version") {
+		t.Errorf("wrong error: %v", err)
+	}
+	if _, statErr := os.Stat(notes); statErr != nil {
+		t.Fatalf("the folder outside the SDK was deleted: %v", statErr)
+	}
+}
