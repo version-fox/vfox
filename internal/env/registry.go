@@ -55,11 +55,11 @@ var (
 // UndoRegistryChange returns current with the change from before to after
 // taken back, for a write with WriteRegistry. A variable the change set,
 // changed or deleted gets its value from before back, or goes if before did
-// not have it. A PATH entry the change took out goes back after the nearest
-// entry that preceded it in before and is still there, or in front if there is
-// none, so the PATH keeps the order it had before; entries the change added
-// come out. Every other value and PATH
-// entry keeps what current has, so changes made since after stay. It returns
+// not have it. A PATH entry the change took out, or moved in front of an entry
+// that preceded it, goes back after the nearest entry that preceded it in
+// before and is still there, or in front if there is none, so the PATH keeps
+// the order it had before; entries the change added come out. Every other value
+// and PATH entry keeps what current has, so changes made since after stay. It returns
 // nil, which WriteRegistry leaves alone, when any state is nil.
 func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 	if before == nil || after == nil || current == nil {
@@ -95,7 +95,11 @@ func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 	removed := removePaths(beforePaths, afterPaths)
 	added := removePaths(afterPaths, beforePaths)
 	currentPath, hasPath := pathEntry(current)
-	paths := restorePaths(beforePaths, removed, removePaths(splitSemicolonSeparated(currentPath.Data), added))
+	kept := removePaths(splitSemicolonSeparated(currentPath.Data), added)
+	// Applying a version that takes over also moves the entries both versions
+	// have to the front. Those go back by the same rule as the removed ones.
+	moved := slices.DeleteFunc(movedPaths(beforePaths, afterPaths), func(p string) bool { return indexOfPath(kept, p) < 0 })
+	paths := restorePaths(beforePaths, append(removed, moved...), removePaths(kept, moved))
 	if !hasPath {
 		if len(paths) == 0 {
 			return result
@@ -105,6 +109,19 @@ func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 	currentPath.Data = strings.Join(paths, ";")
 	result[pathName(current)] = currentPath
 	return result
+}
+
+// movedPaths returns the entries of before that after has in front of an entry
+// that preceded them in before.
+func movedPaths(before, after []string) []string {
+	var moved []string
+	for i, path := range before {
+		at := indexOfPath(after, path)
+		if at >= 0 && slices.ContainsFunc(before[:i], func(p string) bool { return indexOfPath(after, p) > at }) {
+			moved = append(moved, path)
+		}
+	}
+	return moved
 }
 
 // restorePaths puts each of removed back into paths after the nearest entry

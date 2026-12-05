@@ -79,6 +79,7 @@ func TestUndoRegistryChangeOfPath(t *testing.T) {
 // the same entries, leaves the PATH in its old order.
 func TestUndoRegistryChangeKeepsTheOrderOfPath(t *testing.T) {
 	bin, sbin, native, tools := `C:\vfox\sdks\test-sdk\bin`, `C:\vfox\sdks\test-sdk\sbin`, `C:\vfox\sdks\add-native\bin`, `C:\tools\bin`
+	other := `C:\vfox\sdks\other\bin`
 	for _, tt := range []struct {
 		name          string
 		before, after string
@@ -87,6 +88,12 @@ func TestUndoRegistryChangeKeepsTheOrderOfPath(t *testing.T) {
 		{"an addition only the released version has", bin + ";" + native + ";" + tools, bin + ";" + tools},
 		{"two entries in a row", bin + ";" + sbin + ";" + native + ";" + tools, bin + ";" + tools},
 		{"the first entry", sbin + ";" + bin + ";" + tools, bin + ";" + tools},
+		// The version that takes over moves the entries both versions have to
+		// the front, past the entry of another SDK.
+		{"a shared entry moved past another", other + ";" + bin + ";" + tools, bin + ";" + other + ";" + tools},
+		{"a shared entry moved, one before it taken out", other + ";" + sbin + ";" + bin + ";" + tools, bin + ";" + other + ";" + tools},
+		{"a shared entry moved, one after it taken out", other + ";" + bin + ";" + sbin + ";" + tools, bin + ";" + other + ";" + tools},
+		{"two shared entries moved", other + ";" + bin + ";" + native + ";" + tools, bin + ";" + native + ";" + other + ";" + tools},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			before := RegistryState{"Path": {Data: tt.before, Expand: true}}

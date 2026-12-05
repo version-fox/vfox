@@ -158,17 +158,46 @@ func TestAnAliasKeepsThePluginNameInTheHooks(t *testing.T) {
 
 // withAddition gives version of s an addition called add-native, and makes
 // the plugin put the bin directory of every runtime on PATH, as vfox-kotlin
-// does for Kotlin/Native.
+// does for Kotlin/Native. The main runtime comes first.
 func withAddition(t *testing.T, s *impl, version Version) {
+	t.Helper()
+	addAddition(t, s, version, false)
+}
+
+// withAdditionListedFirst is withAddition with the addition on PATH before the
+// main runtime.
+func withAdditionListedFirst(t *testing.T, s *impl, version Version) {
+	t.Helper()
+	addAddition(t, s, version, true)
+}
+
+// addAddition lists the entries in a fixed order, because ctx.SdkInfo is a map.
+func addAddition(t *testing.T, s *impl, version Version, additionFirst bool) {
 	t.Helper()
 	dir := filepath.Join(s.packagePath(version), "add-native-"+string(version), "bin")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
 	s.plugin.Plugin.(*testPlugin).envKeys = func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
-		var keys []*plugin.EnvKeysHookResultItem
+		var main string
+		var additions []string
 		for _, info := range ctx.SdkInfo {
-			keys = append(keys, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: filepath.Join(info.Path, "bin")})
+			if info.Path == ctx.Path {
+				main = info.Path
+			} else {
+				additions = append(additions, info.Path)
+			}
+		}
+		slices.Sort(additions)
+		paths := append([]string{main}, additions...)
+		if additionFirst {
+			paths = append(additions, main)
+		}
+		var keys []*plugin.EnvKeysHookResultItem
+		for _, path := range paths {
+			if path != "" {
+				keys = append(keys, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: filepath.Join(path, "bin")})
+			}
 		}
 		return keys, nil
 	}
@@ -598,29 +627,52 @@ func TestUninstallRollbackOfAnAliasRestoresTheEntriesOfTheOldLinks(t *testing.T)
 
 // A failed uninstall with a version to take over leaves PATH in the registry
 // in its old order, although the two versions share the entry of the main
-// runtime and only the released one has the entry of its addition.
+// runtime and only the released one has the entry of its addition. Applying
+// the version that takes over moves the shared entry to the front, also past
+// an entry of another SDK made global later.
 func TestUninstallRollbackKeepsTheOrderOfPathWhenAVersionTakesOver(t *testing.T) {
-	registry := newFakeRegistry(t)
-	s := installedSDK(t)
-	capturePterm(t)
-	mustInstall(t, s, "2.0.0")
-	withAddition(t, s, "2.0.0")
-	tools := `C:\tools\bin`
-	registry.paths = []string{tools}
-	mustMakeGlobal(t, s, "2.0.0")
-	wantPaths := slices.Clone(registry.paths)
-	if len(wantPaths) != 3 {
-		t.Fatalf("use -g of 2.0.0 wrote PATH %v, want the main runtime, the addition and %s", wantPaths, tools)
-	}
-	s.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
-		return errors.New("PreUninstall refused")
-	}
+	for _, tt := range []struct {
+		name          string
+		additionFirst bool
+		otherInFront  bool
+	}{
+		{"main runtime first", false, false},
+		{"addition first", true, false},
+		{"main runtime first, another SDK in front", false, true},
+		{"addition first, another SDK in front", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := newFakeRegistry(t)
+			s := installedSDK(t)
+			capturePterm(t)
+			mustInstall(t, s, "2.0.0")
+			if tt.additionFirst {
+				withAdditionListedFirst(t, s, "2.0.0")
+			} else {
+				withAddition(t, s, "2.0.0")
+			}
+			tools := `C:\tools\bin`
+			registry.paths = []string{tools}
+			mustMakeGlobal(t, s, "2.0.0")
+			if len(registry.paths) != 3 {
+				t.Fatalf("use -g of 2.0.0 wrote PATH %v, want the main runtime, the addition and %s", registry.paths, tools)
+			}
+			if tt.otherInFront {
+				// What use -g of another SDK leaves in the registry.
+				registry.paths = append([]string{`C:\vfox\other\bin`}, registry.paths...)
+			}
+			wantPaths := slices.Clone(registry.paths)
+			s.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+				return errors.New("PreUninstall refused")
+			}
 
-	if err := s.Uninstall("2.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
-		t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
-	}
-	if !slices.Equal(registry.paths, wantPaths) {
-		t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+			if err := s.Uninstall("2.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+				t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+			}
+			if !slices.Equal(registry.paths, wantPaths) {
+				t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+			}
+		})
 	}
 }
 

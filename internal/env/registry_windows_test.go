@@ -38,7 +38,7 @@ const testEnvironmentKey = `Software\vfox-registry-test`
 // afterwards, and runs only with VFOX_TEST_WINDOWS_REGISTRY=1.
 func TestRegistryUndoAndWrite(t *testing.T) {
 	if os.Getenv("VFOX_TEST_WINDOWS_REGISTRY") != "1" {
-		t.Skip("set VFOX_TEST_WINDOWS_REGISTRY=1 to change the user's environment in the registry")
+		t.Skip("set VFOX_TEST_WINDOWS_REGISTRY=1 to write a test key of its own under HKCU in the registry")
 	}
 	useTestEnvironmentKey(t)
 
