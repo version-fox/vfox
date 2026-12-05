@@ -19,6 +19,7 @@
 package internal
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/config"
 )
 
 // chmodAddACL runs chmod +a on path, the way a user adds an ACL entry.
@@ -315,6 +318,77 @@ func TestMigrateResumedCreatedDestAppliesDarwinACLAtFinish(t *testing.T) {
 		}
 		if !slices.Equal(gotDestACL, wantDestACL) {
 			t.Errorf("pre-existing dest ACL = %x, want unchanged %x", gotDestACL, wantDestACL)
+		}
+	})
+
+	t.Run("third run applies old root mode and Darwin ACL after interrupted run and failed rerun", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		if err := os.Chmod(installs, 0755); err != nil {
+			t.Fatal(err)
+		}
+		chmodAddACL(t, "group:staff allow read", installs)
+		wantRootACL := aclOf(t, installs)
+
+		dest := filepath.Join(root, "moved")
+		if err := os.Mkdir(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "partial-copy")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{
+			Dest:        dest,
+			CreatedDest: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:      resolvedSource,
+			CreatedDest: true,
+			Copied:      []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		m := migrateManager(t, installs)
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error { return errors.New("save failed on rerun") }
+		err = m.MigrateSdkPath(dest)
+		saveConfigFile = prevSave
+		if err == nil {
+			t.Fatal("expected rerun to fail on saveConfigFile")
+		}
+		if _, statErr := os.Lstat(dest); !os.IsNotExist(statErr) {
+			t.Fatalf("empty created dest %s survived rerun rollback: %v", dest, statErr)
+		}
+
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("third MigrateSdkPath: %v", err)
+		}
+		dstInfo, err := os.Stat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := dstInfo.Mode().Perm(); got != 0755 {
+			t.Errorf("final dest perm = %04o, want 0755 (no group write)", got)
+		}
+		gotRootACL, err := platformReadACL(dest, false)
+		if err != nil {
+			t.Fatalf("read ACL of %s: %v", dest, err)
+		}
+		if !slices.Equal(gotRootACL, wantRootACL) {
+			t.Errorf("final dest ACL = %x, want old root ACL %x", gotRootACL, wantRootACL)
 		}
 	})
 }

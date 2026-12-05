@@ -259,11 +259,17 @@ func (m *Manager) Remove(pluginName string) (err error) {
 	// Claim the installation root (shared lock + migrated-root check, as
 	// Uninstall does) before clearing config or deleting the plugin or SDK
 	// directory, so a removal cannot race with or write under a migrating root.
-	rootLock, err := sdk.ClaimSdkRootLock(m.RuntimeEnvContext.PathMeta.Shared.Installs)
+	installsRoot := m.RuntimeEnvContext.PathMeta.Shared.Installs
+	rootLock, err := sdk.ClaimSdkRootLock(installsRoot)
 	if err != nil {
 		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
+
+	sdkMetadata := source.Metadata()
+	if err := checkSdkNotMovedByInterruptedMigration(installsRoot, sdkMetadata); err != nil {
+		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
+	}
 
 	preparedUnuse, err := source.PrepareUnuse(env.Global)
 	if err != nil {
@@ -271,7 +277,6 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 
-	sdkMetadata := source.Metadata()
 	m.mu.Lock()
 	delete(m.openSdks, strings.ToLower(pluginName))
 	m.mu.Unlock()

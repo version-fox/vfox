@@ -387,7 +387,7 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 		}
 	})
 
-	t.Run("copies POSIX ACLs and security.capability after chown and chmod", func(t *testing.T) {
+	t.Run("copies POSIX access ACL before chmod and security.capability after chown and chmod", func(t *testing.T) {
 		root := t.TempDir()
 		installs := filepath.Join(root, "cache")
 		ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
@@ -483,9 +483,9 @@ func TestMigrateCrossDevicePreservesXattrsCapabilitiesAndACLs(t *testing.T) {
 
 		wantEvents := []string{
 			"chown",
-			"chmod",
 			"setxattr:user.note",
 			"setxattr:" + posixACLAccessXattr,
+			"chmod",
 			"setxattr:" + fileCapabilityXattr,
 		}
 		if !slices.Equal(progEvents, wantEvents) {
@@ -1602,6 +1602,419 @@ func TestMigrateResumedCreatedDestAppliesOldRootSettingsAtFinish(t *testing.T) {
 		}
 		if got := dstInfo.Mode().Perm(); got != 0700 {
 			t.Errorf("pre-existing dest mode = %o, want 0700 (unchanged)", got)
+		}
+	})
+}
+
+func TestMigrateCrossDeviceKeepsDestAndCopiedDirsOwnerOnlyWhileCopying(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+	subDir := filepath.Join(ver, "sub")
+	if err := os.MkdirAll(subDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	subFile := filepath.Join(subDir, "item.txt")
+	if err := os.WriteFile(subFile, []byte("item"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(subDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(installs, 0775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	srcRootInfo, err := os.Stat(installs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRootMode := copyMode(srcRootInfo.Mode())
+
+	dest := filepath.Join(root, "moved")
+	movedAlpha := filepath.Join(dest, "alpha")
+	movedSub := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0", "sub")
+	movedSubFile := filepath.Join(movedSub, "item.txt")
+
+	// ACL mask widens st_mode group bits to 7 (rwx), while ACL_GROUP_OBJ is 5 (r-x).
+	accessACL := buildTestPOSIXACL(5)
+	defaultACL := buildTestPOSIXACL(5)
+	fakePlatformACL := []byte("fake-platform-acl")
+
+	prevList := listXattrsEntry
+	listXattrsEntry = func(path string, _ bool) ([]string, error) {
+		if path == installs || path == subDir {
+			return []string{posixACLAccessXattr, posixACLDefaultXattr}, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { listXattrsEntry = prevList })
+
+	prevGet := getXattrEntry
+	getXattrEntry = func(path, name string, _ bool) ([]byte, bool, error) {
+		if path == installs || path == subDir {
+			switch name {
+			case posixACLAccessXattr:
+				return accessACL, true, nil
+			case posixACLDefaultXattr:
+				return defaultACL, true, nil
+			}
+		}
+		return nil, false, nil
+	}
+	t.Cleanup(func() { getXattrEntry = prevGet })
+
+	writtenXattrs := map[string]map[string][]byte{}
+	accessACLWritten := map[string]bool{}
+	prevSet := setXattrEntry
+	setXattrEntry = func(path, name string, data []byte, _ bool) error {
+		if writtenXattrs[path] == nil {
+			writtenXattrs[path] = map[string][]byte{}
+		}
+		writtenXattrs[path][name] = append([]byte(nil), data...)
+		if name == posixACLAccessXattr {
+			accessACLWritten[path] = true
+		}
+		return nil
+	}
+	t.Cleanup(func() { setXattrEntry = prevSet })
+
+	prevChmod := chmodEntry
+	chmodEntry = func(path string, mode fs.FileMode) error {
+		if (path == dest || path == movedSub) && mode.Perm()&0077 != 0 && !accessACLWritten[path] {
+			t.Errorf("chmod(%s, %04o) exposed group/other bits before %s was written", path, mode.Perm(), posixACLAccessXattr)
+		}
+		return prevChmod(path, mode)
+	}
+	t.Cleanup(func() { chmodEntry = prevChmod })
+
+	prevReadACL := readACLEntry
+	readACLEntry = func(path string, _ bool) ([]byte, error) {
+		if path == installs || path == subDir {
+			return fakePlatformACL, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { readACLEntry = prevReadACL })
+
+	writtenPlatformACL := map[string][]byte{}
+	prevWriteACL := writeACLEntry
+	writeACLEntry = func(path string, acl []byte, _ bool) error {
+		writtenPlatformACL[path] = append([]byte(nil), acl...)
+		return nil
+	}
+	t.Cleanup(func() { writeACLEntry = prevWriteACL })
+
+	observedDuringCopy := false
+	prevChown := chownEntry
+	chownEntry = func(path string, uid, gid int) error {
+		if path == movedSubFile {
+			observedDuringCopy = true
+			for _, checkPath := range []string{dest, movedAlpha, movedSub} {
+				info, statErr := os.Stat(checkPath)
+				if statErr != nil {
+					t.Errorf("stat %s while copying %s: %v", checkPath, movedSubFile, statErr)
+					continue
+				}
+				if got := info.Mode().Perm(); got&0077 != 0 {
+					t.Errorf("%s mode during copy = %04o, want no group/other permission bits (0700)", checkPath, got)
+				}
+			}
+		}
+		return prevChown(path, uid, gid)
+	}
+	t.Cleanup(func() { chownEntry = prevChown })
+
+	prevSameFS := sameFilesystem
+	sameFilesystem = func(string, string) bool { return false }
+	t.Cleanup(func() { sameFilesystem = prevSameFS })
+
+	prevRename := renameEntry
+	renameEntry = func(oldPath, newPath string) error {
+		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() { renameEntry = prevRename })
+	silenceInstallRootRewrite(t)
+
+	if err := migrateManager(t, installs).MigrateSdkPath(dest); err != nil {
+		t.Fatalf("MigrateSdkPath: %v", err)
+	}
+	if !observedDuringCopy {
+		t.Fatal("copy hook did not run for nested file")
+	}
+
+	dstRootInfo, err := os.Stat(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := copyMode(dstRootInfo.Mode()); got != wantRootMode {
+		t.Errorf("final dest mode = %v (%o), want %v (%o)", got, got, wantRootMode, wantRootMode)
+	}
+	dstSubInfo, err := os.Stat(movedSub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dstSubInfo.Mode().Perm(); got != 0775 {
+		t.Errorf("final copied dir mode = %04o, want 0775", got)
+	}
+	for _, p := range []string{dest, movedSub} {
+		if !slices.Equal(writtenXattrs[p][posixACLAccessXattr], accessACL) {
+			t.Errorf("%s %s = %x, want %x", p, posixACLAccessXattr, writtenXattrs[p][posixACLAccessXattr], accessACL)
+		}
+		if !slices.Equal(writtenXattrs[p][posixACLDefaultXattr], defaultACL) {
+			t.Errorf("%s %s = %x, want %x", p, posixACLDefaultXattr, writtenXattrs[p][posixACLDefaultXattr], defaultACL)
+		}
+		if !slices.Equal(writtenPlatformACL[p], fakePlatformACL) {
+			t.Errorf("%s platform ACL = %x, want %x", p, writtenPlatformACL[p], fakePlatformACL)
+		}
+	}
+}
+
+func TestMigrateResumedCreatedDestAppliesModeAndACLAfterFailedRerun(t *testing.T) {
+	t.Run("third run applies old root mode and ACL after interrupted first run and failed rerun", func(t *testing.T) {
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		if err := os.Chmod(installs, 0775|os.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+		srcInfo, err := os.Stat(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantMode := copyMode(srcInfo.Mode())
+
+		// Simulate an interrupted first run that created dest, started copying
+		// alpha (so nothing was renamed), and left markers with CreatedDest=true.
+		dest := filepath.Join(root, "moved")
+		if err := os.Mkdir(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "partial-copy")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{
+			Dest:        dest,
+			CreatedDest: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:      resolvedSource,
+			CreatedDest: true,
+			Copied:      []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Old root ACL: ACL_GROUP_OBJ=5 (r-x, no group write), ACL_MASK=7.
+		accessACL := buildTestPOSIXACL(5)
+		defaultACL := buildTestPOSIXACL(5)
+		fakePlatformACL := []byte("old-root-platform-acl")
+
+		prevList := listXattrsEntry
+		listXattrsEntry = func(path string, _ bool) ([]string, error) {
+			if path == installs {
+				return []string{posixACLAccessXattr, posixACLDefaultXattr}, nil
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() { listXattrsEntry = prevList })
+
+		prevGet := getXattrEntry
+		getXattrEntry = func(path, name string, _ bool) ([]byte, bool, error) {
+			if path == installs {
+				switch name {
+				case posixACLAccessXattr:
+					return accessACL, true, nil
+				case posixACLDefaultXattr:
+					return defaultACL, true, nil
+				}
+			}
+			return nil, false, nil
+		}
+		t.Cleanup(func() { getXattrEntry = prevGet })
+
+		writtenDestXattrs := map[string][]byte{}
+		prevSet := setXattrEntry
+		setXattrEntry = func(path, name string, data []byte, _ bool) error {
+			if path == dest {
+				writtenDestXattrs[name] = append([]byte(nil), data...)
+			}
+			return nil
+		}
+		t.Cleanup(func() { setXattrEntry = prevSet })
+
+		prevReadACL := readACLEntry
+		readACLEntry = func(path string, _ bool) ([]byte, error) {
+			if path == installs {
+				return fakePlatformACL, nil
+			}
+			return nil, nil
+		}
+		t.Cleanup(func() { readACLEntry = prevReadACL })
+
+		var writtenDestACL []byte
+		prevWriteACL := writeACLEntry
+		writeACLEntry = func(path string, acl []byte, _ bool) error {
+			if path == dest {
+				writtenDestACL = append([]byte(nil), acl...)
+			}
+			return nil
+		}
+		t.Cleanup(func() { writeACLEntry = prevWriteACL })
+
+		prevSameFS := sameFilesystem
+		sameFilesystem = func(string, string) bool { return false }
+		t.Cleanup(func() { sameFilesystem = prevSameFS })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		// Second run fails at saveConfigFile; undoMigration cleans up the
+		// markers and removes the empty destination directory that run 1 created.
+		m := migrateManager(t, installs)
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error { return errors.New("save failed on rerun") }
+		err = m.MigrateSdkPath(dest)
+		saveConfigFile = prevSave
+		if err == nil {
+			t.Fatal("expected rerun to fail on saveConfigFile")
+		}
+		if _, statErr := os.Lstat(dest); !os.IsNotExist(statErr) {
+			t.Fatalf("empty created dest %s survived rerun rollback: %v", dest, statErr)
+		}
+		if _, statErr := os.Lstat(filepath.Join(installs, sdkRootMigratingToName)); !os.IsNotExist(statErr) {
+			t.Fatalf("source marker survived rerun rollback: %v", statErr)
+		}
+
+		// Third run recreates dest and applies the old root's mode and ACL.
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("third MigrateSdkPath: %v", err)
+		}
+		dstInfo, err := os.Stat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := copyMode(dstInfo.Mode()); got != wantMode {
+			t.Errorf("final dest mode = %v (%o), want %v (%o)", got, got, wantMode, wantMode)
+		}
+		if !slices.Equal(writtenDestXattrs[posixACLAccessXattr], accessACL) {
+			t.Errorf("final dest %s = %x, want %x", posixACLAccessXattr, writtenDestXattrs[posixACLAccessXattr], accessACL)
+		}
+		if groupPerm, ok := parsePOSIXACLGroupPerm(writtenDestXattrs[posixACLAccessXattr]); !ok || groupPerm&2 != 0 {
+			t.Errorf("final dest ACL group perm = (%o, %v), want no group write", groupPerm, ok)
+		}
+		if !slices.Equal(writtenDestXattrs[posixACLDefaultXattr], defaultACL) {
+			t.Errorf("final dest %s = %x, want %x", posixACLDefaultXattr, writtenDestXattrs[posixACLDefaultXattr], defaultACL)
+		}
+		if !slices.Equal(writtenDestACL, fakePlatformACL) {
+			t.Errorf("final dest platform ACL = %x, want %x", writtenDestACL, fakePlatformACL)
+		}
+	})
+
+	t.Run("real POSIX ACL preserved after interrupted run and failed rerun", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("Linux POSIX ACL test runs only on Linux")
+		}
+		root := t.TempDir()
+		installs := filepath.Join(root, "cache")
+		writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "alpha-data")
+		if err := os.Chmod(installs, 0755); err != nil {
+			t.Fatal(err)
+		}
+		// ACL with ACL_GROUP_OBJ=5 (r-x, no group write) and ACL_MASK=7 (rwx).
+		wantAccessACL := buildTestPOSIXACL(5)
+		wantDefaultACL := buildTestPOSIXACL(5)
+		if err := platformSetXattr(installs, posixACLAccessXattr, wantAccessACL, false); err != nil {
+			if isXattrUnsupportedErr(err) || isXattrPermErr(err) {
+				t.Skipf("filesystem does not support POSIX ACL xattrs: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if err := platformSetXattr(installs, posixACLDefaultXattr, wantDefaultACL, false); err != nil {
+			if isXattrUnsupportedErr(err) || isXattrPermErr(err) {
+				t.Skipf("filesystem does not support POSIX default ACL xattrs: %v", err)
+			}
+			t.Fatal(err)
+		}
+		srcInfo, err := os.Stat(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantMode := copyMode(srcInfo.Mode())
+
+		dest := filepath.Join(root, "moved")
+		if err := os.Mkdir(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "partial-copy")
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{
+			Dest:        dest,
+			CreatedDest: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:      resolvedSource,
+			CreatedDest: true,
+			Copied:      []string{"alpha"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		prevSameFS := sameFilesystem
+		sameFilesystem = func(string, string) bool { return false }
+		t.Cleanup(func() { sameFilesystem = prevSameFS })
+
+		prevRename := renameEntry
+		renameEntry = func(oldPath, newPath string) error {
+			return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: syscall.EXDEV}
+		}
+		t.Cleanup(func() { renameEntry = prevRename })
+		silenceInstallRootRewrite(t)
+
+		m := migrateManager(t, installs)
+		prevSave := saveConfigFile
+		saveConfigFile = func(*config.File) error { return errors.New("save failed on rerun") }
+		err = m.MigrateSdkPath(dest)
+		saveConfigFile = prevSave
+		if err == nil {
+			t.Fatal("expected rerun to fail on saveConfigFile")
+		}
+		if _, statErr := os.Lstat(dest); !os.IsNotExist(statErr) {
+			t.Fatalf("empty created dest %s survived rerun rollback: %v", dest, statErr)
+		}
+
+		if err := m.MigrateSdkPath(dest); err != nil {
+			t.Fatalf("third MigrateSdkPath: %v", err)
+		}
+		dstInfo, err := os.Stat(dest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := copyMode(dstInfo.Mode()); got != wantMode {
+			t.Errorf("final dest mode = %v (%o), want %v (%o)", got, got, wantMode, wantMode)
+		}
+		gotAccess, found, err := platformGetXattr(dest, posixACLAccessXattr, false)
+		if err != nil || !found || !slices.Equal(gotAccess, wantAccessACL) {
+			t.Fatalf("final dest %s = (%x, %v, %v), want (%x, true, nil)", posixACLAccessXattr, gotAccess, found, err, wantAccessACL)
+		}
+		if groupPerm, ok := parsePOSIXACLGroupPerm(gotAccess); !ok || groupPerm&2 != 0 {
+			t.Errorf("final dest ACL group perm = (%o, %v), want no group write", groupPerm, ok)
+		}
+		gotDefault, found, err := platformGetXattr(dest, posixACLDefaultXattr, false)
+		if err != nil || !found || !slices.Equal(gotDefault, wantDefaultACL) {
+			t.Fatalf("final dest %s = (%x, %v, %v), want (%x, true, nil)", posixACLDefaultXattr, gotDefault, found, err, wantDefaultACL)
 		}
 	})
 }

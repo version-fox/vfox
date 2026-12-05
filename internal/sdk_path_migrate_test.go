@@ -1950,6 +1950,93 @@ func TestRemoveClaimsInstallRootBeforeDeletingPluginOrSdk(t *testing.T) {
 			t.Fatalf("SDK directory was deleted on migrated root: %v", err)
 		}
 	})
+
+	t.Run("refuses removing SDK already moved by interrupted migration and allows removing SDK still in old root", func(t *testing.T) {
+		stubRegistryForManagerTests(t)
+		f := newManagerFixture(t)
+		f.addSDK(t, "gadget")
+		gizmoSdk := f.addSDK(t, "gizmo")
+		widgetSdk := f.addSDK(t, "widget")
+		f.install(t, "gadget", "1.0.0")
+		f.install(t, "gizmo", "1.0.0")
+		f.install(t, "widget", "1.0.0")
+		gizmoMeta := gizmoSdk.Metadata()
+		widgetMeta := widgetSdk.Metadata()
+
+		if err := gizmoSdk.CreateSymlinksForScope("1.0.0", env.Global); err != nil {
+			t.Fatalf("CreateSymlinksForScope: %v", err)
+		}
+		toml, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+		if err != nil {
+			t.Fatal(err)
+		}
+		toml.SetTool("gizmo", "1.0.0")
+		if err := toml.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate a killed same-filesystem migration that already renamed
+		// gadget and gizmo into dest while leaving widget in the old root.
+		installs := f.meta.Shared.Installs
+		dest := filepath.Join(filepath.Dir(installs), "moved")
+		if err := os.MkdirAll(dest, 0755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"gadget", "gizmo"} {
+			if err := os.Rename(filepath.Join(installs, name), filepath.Join(dest, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resolvedSource, _, err := resolvePath(installs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingToMarker(installs, migratingToMarker{Dest: dest}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeMigratingMarker(dest, migratingMarker{
+			Source:  resolvedSource,
+			Renamed: []string{"gadget", "gizmo"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Removing gizmo (already moved to dest) must refuse and name dest and
+		// `vfox migrate <dest>`, leaving plugin, global config, and dest/gizmo intact.
+		err = f.Remove("gizmo")
+		if err == nil {
+			t.Fatal("Remove(gizmo) succeeded after gizmo was moved by an interrupted migration, want refusal")
+		}
+		for _, want := range []string{dest, "vfox migrate " + dest} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Remove(gizmo) error %q does not contain %q", err.Error(), want)
+			}
+		}
+		if _, statErr := os.Stat(gizmoMeta.PluginInstalledPath); statErr != nil {
+			t.Fatalf("gizmo plugin directory was deleted despite refusal: %v", statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(dest, "gizmo", "v-1.0.0")); statErr != nil {
+			t.Fatalf("moved gizmo installation missing in dest: %v", statErr)
+		}
+		toml, err = f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ver, ok := toml.GetToolVersion("gizmo"); !ok || ver != "1.0.0" {
+			t.Fatalf("global version for gizmo after refused Remove = (%q, %v), want (\"1.0.0\", true)", ver, ok)
+		}
+
+		// Removing widget (still in the old root) stays allowed while the marker exists.
+		if err := f.Remove("widget"); err != nil {
+			t.Fatalf("Remove(widget) while still in old root = %v, want nil", err)
+		}
+		if _, statErr := os.Stat(widgetMeta.PluginInstalledPath); !os.IsNotExist(statErr) {
+			t.Fatalf("widget plugin directory still exists after Remove: %v", statErr)
+		}
+		if _, statErr := os.Stat(widgetMeta.SdkInstalledPath); !os.IsNotExist(statErr) {
+			t.Fatalf("widget SDK directory still exists after Remove: %v", statErr)
+		}
+	})
 }
 
 // Point 4: copyEntry preserves setgid, sticky, and setuid mode bits on

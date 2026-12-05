@@ -171,6 +171,7 @@ func (s *copyState) timesFor(src string, info fs.FileInfo) entryTimes {
 
 type destRootFinalAttrs struct {
 	mode      fs.FileMode
+	accessACL *xattrPair
 	postChmod []xattrPair
 	acl       []byte
 	pending   bool
@@ -440,7 +441,17 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(dest, pathmeta.ReadWriteAuth); err != nil {
+		if parent := filepath.Dir(dest); parent != dest {
+			if err := os.MkdirAll(parent, pathmeta.ReadWriteAuth); err != nil {
+				removeCreatedDirs(createdDirs)
+				return err
+			}
+		}
+		destPerm := fs.FileMode(pathmeta.ReadWriteAuth)
+		if sourceInfo != nil && runtime.GOOS != "windows" {
+			destPerm = 0700
+		}
+		if err := os.Mkdir(dest, destPerm); err != nil {
 			removeCreatedDirs(createdDirs)
 			return err
 		}
@@ -815,6 +826,47 @@ func readMigratingToMarker(source string) (migratingToMarker, bool, error) {
 		return migratingToMarker{}, false, fmt.Errorf("read %s: missing destination", path)
 	}
 	return marker, true, nil
+}
+
+// checkSdkNotMovedByInterruptedMigration refuses removing an SDK whose
+// installations were already moved out of installsRoot into the destination
+// recorded by .vfox-migrating-to, so `vfox remove` does not claim success while
+// leaving installed versions behind in that destination.
+func checkSdkNotMovedByInterruptedMigration(installsRoot string, meta *sdk.Metadata) error {
+	dest, err := sdk.MigratingToSdkRoot(installsRoot)
+	if err != nil {
+		return err
+	}
+	if dest == "" {
+		return nil
+	}
+	dirName := strings.ToLower(meta.Name)
+	for _, oldPath := range uniquePaths(
+		meta.SdkInstalledPath,
+		filepath.Join(installsRoot, dirName),
+		filepath.Join(installsRoot, "cache", dirName),
+	) {
+		exists, err := pathExists(oldPath)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+	}
+	for _, newPath := range []string{
+		filepath.Join(dest, dirName),
+		filepath.Join(dest, "cache", dirName),
+	} {
+		exists, err := pathExists(newPath)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return fmt.Errorf("installations for %s were already moved to %s by an interrupted migration; finish the migration with `vfox migrate %s` first", meta.Name, dest, dest)
+		}
+	}
+	return nil
 }
 
 func validMarkerEntry(entry string) bool {
@@ -1394,6 +1446,13 @@ func undoMigration(changes []linkChange, payloadChanges []payloadLinkChange, mov
 		}
 	}
 	removeCreatedDirs(createdDirs)
+	if len(keepRenamed) == 0 && destCreatedByMigration {
+		// Best-effort cleanup of a destination directory created by an earlier
+		// interrupted run (when createdDirs is empty on this rerun): os.Remove
+		// only succeeds if dest is empty, so a later run recreates dest and
+		// applies the old root's mode and ACL.
+		_ = os.Remove(dest)
+	}
 	if len(errs) == 0 {
 		return cause
 	}
@@ -1614,15 +1673,14 @@ func initDestRootAttrs(source, dest string, sourceInfo fs.FileInfo) (destRootFin
 		return destRootFinalAttrs{}, nil
 	}
 	// Defer POSIX ACLs (including default ACLs), capabilities, macOS ACLs, and
-	// read-only mode bits until finishDestRootAttrs runs after every entry is
-	// copied and markers are removed: entries copied into dest must not inherit
-	// the old root's own default/inheritable ACLs, and dest must stay writable
-	// during the migration. Any ACL that dest's parent granted is kept intact.
-	ordinary, postChmod := splitXattrs(xattrs)
-	workingMode := mode
-	if workingMode.Perm()&0200 == 0 {
-		workingMode |= 0200
-	}
+	// group/other or read-only mode bits until finishDestRootAttrs runs after
+	// every entry is copied and markers are removed: entries copied into dest
+	// must not inherit the old root's own default/inheritable ACLs, dest must
+	// stay writable by its owner during the migration, and no group or other
+	// access is granted before final ACLs are in place (or if the run is
+	// killed). Any ACL that dest's parent granted is kept intact.
+	ordinary, accessACL, postChmod := splitXattrs(xattrs)
+	workingMode := (mode &^ 0077) | 0700
 	if len(ordinary) > 0 {
 		if err := writeXattrs(dest, ordinary, false, workingMode); err != nil {
 			return destRootFinalAttrs{}, err
@@ -1633,13 +1691,20 @@ func initDestRootAttrs(source, dest string, sourceInfo fs.FileInfo) (destRootFin
 	}
 	return destRootFinalAttrs{
 		mode:      mode,
+		accessACL: accessACL,
 		postChmod: postChmod,
 		acl:       srcACL,
-		pending:   workingMode != mode || len(postChmod) > 0 || srcACL != nil,
+		pending:   workingMode != mode || accessACL != nil || len(postChmod) > 0 || srcACL != nil,
 	}, nil
 }
 
 func finishDestRootAttrs(dest string, final destRootFinalAttrs) error {
+	if final.accessACL != nil {
+		workingMode := (final.mode &^ 0077) | 0700
+		if err := writeXattrs(dest, []xattrPair{*final.accessACL}, false, workingMode); err != nil {
+			return err
+		}
+	}
 	if err := chmodEntry(dest, final.mode); err != nil {
 		return err
 	}
@@ -1809,15 +1874,19 @@ func xattrOrder(name string) int {
 	}
 }
 
-func splitXattrs(xattrs []xattrPair) (ordinary, postChmod []xattrPair) {
+func splitXattrs(xattrs []xattrPair) (ordinary []xattrPair, accessACL *xattrPair, postChmod []xattrPair) {
 	for _, attr := range xattrs {
-		if isPOSIXACLXattr(attr.name) || attr.name == fileCapabilityXattr {
+		switch {
+		case attr.name == posixACLAccessXattr:
+			cp := attr
+			accessACL = &cp
+		case attr.name == posixACLDefaultXattr || attr.name == fileCapabilityXattr:
 			postChmod = append(postChmod, attr)
-		} else {
+		default:
 			ordinary = append(ordinary, attr)
 		}
 	}
-	return ordinary, postChmod
+	return ordinary, accessACL, postChmod
 }
 
 func readXattrs(path string, isSymlink bool) ([]xattrPair, error) {
@@ -1940,13 +2009,24 @@ func applyModeAndXattrs(dst string, mode fs.FileMode, xattrs []xattrPair, isSyml
 	if isSymlink {
 		return writeXattrs(dst, xattrs, true, 0)
 	}
-	ordinary, postChmod := splitXattrs(xattrs)
-	if runtime.GOOS != "windows" && mode.Perm()&0200 == 0 && len(ordinary) > 0 {
+	ordinary, accessACL, postChmod := splitXattrs(xattrs)
+	if runtime.GOOS != "windows" && (accessACL != nil || (mode.Perm()&0200 == 0 && len(ordinary) > 0)) {
 		// On Linux, setting user.* xattrs requires write permission on the
-		// entry; write them while dst still has owner write access, then apply
-		// the final read-only mode before setting POSIX ACLs and capabilities.
-		if err := writeXattrs(dst, ordinary, false, mode|0200); err != nil {
-			return err
+		// entry, and installing system.posix_acl_access before chmod avoids
+		// ever exposing group/other bits wider than the source's ACL granted.
+		// Write ordinary xattrs and any access ACL while dst is still
+		// owner-only and writable, then chmod to set special and final mode
+		// bits before setting default ACLs and capabilities.
+		workingMode := (mode &^ 0077) | 0600
+		if len(ordinary) > 0 {
+			if err := writeXattrs(dst, ordinary, false, workingMode); err != nil {
+				return err
+			}
+		}
+		if accessACL != nil {
+			if err := writeXattrs(dst, []xattrPair{*accessACL}, false, workingMode); err != nil {
+				return err
+			}
 		}
 		if err := chmodEntry(dst, mode); err != nil {
 			return err
@@ -1990,11 +2070,12 @@ func preserveEntryTimes(dst string, times entryTimes, isSymlink bool) error {
 
 // copyEntry copies src to dst without following links. Lstat, not Stat: Stat
 // would copy the directory a link points at and drop the link. Directories are
-// created with owner write access so children can be copied into read-only
-// directories, then chowned, chmod'd, given their extended attributes, stamped
-// with their original times, and given their platform ACL once their children
-// are done. Regular files with multiple hard links are linked to the first copy
-// so hard-link groups stay a single inode across devices.
+// created owner-only (0700) so children can be copied into read-only
+// directories without exposing group or other access early, then chowned,
+// given their extended attributes and final mode, stamped with their original
+// times, and given their platform ACL once their children are done. Regular
+// files with multiple hard links are linked to the first copy so hard-link
+// groups stay a single inode across devices.
 func copyEntry(ctx context.Context, src, dst string, state *copyState) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2052,7 +2133,7 @@ func copyEntry(ctx context.Context, src, dst string, state *copyState) error {
 			return fmt.Errorf("read ACL of %s: %w", src, err)
 		}
 		mode := copyMode(info.Mode())
-		if err := os.Mkdir(dst, mode.Perm()|0700); err != nil {
+		if err := os.Mkdir(dst, 0700); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(src)

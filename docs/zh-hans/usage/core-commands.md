@@ -411,6 +411,8 @@ vfox migrate <path>
 
 `vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
 
+迁移进行期间，`vfox` 会在旧根目录写入记录目标路径的 `.vfox-migrating-to`（同时在目标目录写入 `.vfox-migrating`），并在迁移完成或干净回滚后删除这两个标记文件。如果迁移在完成前被中断（例如收到 `SIGKILL` 被强制终止），`.vfox-migrating-to` 会留在旧根目录中。只要该文件存在，`vfox` 就会拒绝 `install`（包括 `--reinstall` 和 `--as`）、`link`、`doctor --adopt` 以及迁移到其他目标路径的 `migrate`，避免新条目写入处于半迁移状态的根目录或遗漏已搬移的 SDK；对于安装目录已经搬移到目标目录的 SDK，在迁移完成前也会拒绝 `vfox remove`。与此同时，`vfox use`、`vfox uninstall` 以及对仍在旧根目录中的 SDK 执行 `vfox remove` 仍然允许，以便你继续使用旧根目录里的 SDK 或移除冲突条目。重新使用记录的目标路径运行 `vfox migrate <path>` 即可继续并完成迁移；如果目标目录已经不存在且旧根目录仍然完整，可以删除旧根目录中的 `.vfox-migrating-to` 以放弃这次迁移。
+
 当 `VFOX_HOME` 指向的目录不是你自己的用户 vfox 主目录（`~/.vfox` 或 `~/.version-fox`），且你自己的 `config.yaml` 没有设置 `storage.sdkPath` 时，`vfox migrate` 会拒绝执行，因为它只更新你的用户 `config.yaml`，不会更新 `$VFOX_HOME/config.yaml`。请手动搬移该安装根目录，并在 `$VFOX_HOME/config.yaml` 中设置 `storage.sdkPath`。
 
 ## Upgrade
