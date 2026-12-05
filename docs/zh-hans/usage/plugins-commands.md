@@ -25,7 +25,7 @@ vfox add [options] <plugin-name> [<plugin-name2>...]
 `plugin-name`: 插件名称， 如`nodejs`。可以同时安装多个插件, 用空格分隔。
 
 **选项**
-- `-a, --alias`: 设置插件别名。
+- `-a, --alias`: 设置插件别名。以别名添加的插件是一个独立的 SDK：它的链接和 `PATH` 条目以别名命名，因此可以与以其他名称添加的同一插件同时使用。主运行时链接为 `sdks/<别名>`，插件安装的每个附加运行时链接为 `sdks/<别名>.<附加运行时名称>`。单纯改名也是如此：执行 `vfox add --alias node nodejs` 后，链接是 `sdks/node`，而不是 `sdks/nodejs`。
 - `-s, --source`: 安装指定路径下的插件（可以是远程文件也可以是本地文件）
 
 ::: warning 注意
