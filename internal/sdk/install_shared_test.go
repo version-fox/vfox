@@ -17,6 +17,8 @@
 package sdk
 
 import (
+	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,8 +27,139 @@ import (
 	"testing"
 	"time"
 
+	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin"
 )
+
+// A migration holds the lock of the installation root exclusively for its
+// whole move. An installation holds it only while it claims its version and an
+// uninstallation while it removes one, so one that starts while the root is
+// being migrated is refused instead of writing under a root that is moving.
+func TestInstallAndUninstallRefuseWhileTheRootLockIsHeld(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0")
+
+	held, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+
+	if err := s.Install("2.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Install(2.0) while the root lock is held = %v, want the installation-root refusal", err)
+	}
+	if exists(s.packagePath("2.0")) {
+		t.Error("2.0 was installed while the root lock was held")
+	}
+	if err := s.Uninstall("1.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Uninstall(1.0) while the root lock is held = %v, want the installation-root refusal", err)
+	}
+	if !s.CheckRuntimeExist("1.0") {
+		t.Error("1.0 was removed while the root lock was held")
+	}
+}
+
+// The lock of the installation root is shared by the installations and the
+// uninstallations, as it was before the root had a lock: a claim of another
+// SDK in the same root holds it shared, so installs and uninstalls of
+// different SDKs run side by side, and only a migration, which holds it
+// exclusively, keeps them out.
+func TestTheRootLockKeepsOutOnlyAMigration(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0")
+
+	// Another SDK that lives in the same installation root.
+	other := &impl{
+		Name:        "other-sdk",
+		InstallPath: filepath.Join(filepath.Dir(s.InstallPath), "other-sdk"),
+		envContext:  s.envContext,
+		plugin: &plugin.Wrapper{
+			Metadata: &plugin.Metadata{Name: "other-sdk"},
+			Plugin:   &testPlugin{},
+		},
+	}
+
+	// The claim of another installation or uninstallation in the root holds
+	// the lock shared: installs and uninstalls go ahead.
+	held, err := acquireInstallLock(s.rootLockPath(), sharedLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Install("2.0"); err != nil {
+		t.Errorf("Install of another SDK while the root lock is held shared: %v", err)
+	}
+	if !other.CheckRuntimeExist("2.0") {
+		t.Error("2.0 of the other SDK is not installed")
+	}
+	if err := s.Uninstall("1.0"); err != nil {
+		t.Errorf("Uninstall while the root lock is held shared: %v", err)
+	}
+	if err := held.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A migration holds the lock exclusively: an install is refused.
+	migrating, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrating.Close()
+	if err := other.Install("3.0"); err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Install while the root lock is held exclusively = %v, want the installation-root refusal", err)
+	}
+	if exists(other.packagePath("3.0")) {
+		t.Error("3.0 was installed under a root a migration holds")
+	}
+}
+
+// A migration that finishes while PreInstall runs is caught when the root is
+// claimed again: the claim is taken before the lock of the SDK is opened,
+// which is what creates the directory of the SDK and its `.install.lock`
+// under the root. Nothing but the lock of the root itself is left under the
+// root that was moved away from.
+func TestAnInstallCreatesNothingUnderARootMovedDuringPreInstall(t *testing.T) {
+	p := &testPlugin{}
+	s := newTestSDK(t, p)
+	root := s.envContext.PathMeta.Shared.Installs
+	newRoot := filepath.Join(filepath.Dir(root), "moved")
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		// The migration has finished and its marker names the new root, as
+		// one that ran while this install was between its checks does.
+		if err := os.WriteFile(filepath.Join(root, SdkRootMigratedName), []byte(newRoot+"\n"), 0666); err != nil {
+			return nil, err
+		}
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version}}, nil
+	}
+	err := s.Install("1.0")
+	if err == nil || !strings.Contains(err.Error(), newRoot) {
+		t.Fatalf("Install(1.0) with the root moved during PreInstall = %v; want the refusal naming %s", err, newRoot)
+	}
+	if exists(s.InstallPath) {
+		t.Errorf("the directory of the SDK was created under the old root at %s", s.InstallPath)
+	}
+	if exists(filepath.Join(s.InstallPath, sdkInstallLockName)) {
+		t.Errorf("the lock of the SDK was created under the old root at %s", filepath.Join(s.InstallPath, sdkInstallLockName))
+	}
+	// The old root holds only what vfox leaves in it: the lock of the root and
+	// the marker the migration wrote.
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, []string{SdkRootLockName, SdkRootMigratedName}) {
+		t.Fatalf("the old root holds %v, want only %s and %s", names, SdkRootLockName, SdkRootMigratedName)
+	}
+}
 
 // In a VFOX_HOME shared by a group, the lock files another member created may not
 // be writable. They are still opened for reading and locked, as flock and
@@ -55,12 +188,12 @@ func TestLockFilesThatCannotBeWrittenStillLock(t *testing.T) {
 		t.Fatalf("reinstall of 1.0 with read-only locks: %v", err)
 	}
 	// A read-only lock still keeps a second installation out.
-	held, err := acquireInstallLock(locks[0])
+	held, err := acquireInstallLock(locks[0], exclusiveLock)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if second, err := acquireInstallLock(locks[0]); err == nil {
+	if second, err := acquireInstallLock(locks[0], exclusiveLock); err == nil {
 		_ = second.Close()
 		t.Fatal("a read-only lock was taken twice")
 	}
@@ -342,5 +475,306 @@ func TestALockThatCannotBeOpened(t *testing.T) {
 	err := s.waitForInstallation("1", "1.0")
 	if err == nil || !strings.Contains(err.Error(), "cannot install 1: create installation root") {
 		t.Errorf("waitForInstallation = %v; want the error that kept the lock from opening", err)
+	}
+}
+
+// Installing an already-installed version on a root the user cannot write must
+// succeed without touching .root.lock, and installing a missing version there
+// must report the permission failure rather than claiming a migration is running.
+func TestInstallOfAlreadyInstalledVersionSucceedsOnReadOnlyRoot(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+	}
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0")
+
+	root := s.envContext.PathMeta.Shared.Installs
+	if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0755) })
+
+	if err := s.Install("1.0"); err != nil {
+		t.Fatalf("Install(1.0) on read-only root = %v, want nil", err)
+	}
+	if exists(s.rootLockPath()) {
+		t.Errorf(".root.lock was created in read-only root")
+	}
+
+	err := s.Install("2.0")
+	if err == nil {
+		t.Fatal("Install(2.0) on read-only root succeeded, want error")
+	}
+	if strings.Contains(err.Error(), "a migration of it may be running") || strings.Contains(err.Error(), "the installation root is locked") {
+		t.Errorf("Install(2.0) on read-only root reported a migration lock: %v", err)
+	}
+}
+
+// checkInstallRoot only reports a possible migration when the lock is actually
+// held; a missing .root.lock or an EACCES/read-only open error is treated as
+// not held, while .vfox-migrated is still checked.
+func TestCheckInstallRootTreatsMissingAndUnwritableOpenAsNotHeld(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	root := s.envContext.PathMeta.Shared.Installs
+	if err := os.MkdirAll(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing .root.lock is treated as not held and creates nothing.
+	if err := s.checkInstallRoot(); err != nil {
+		t.Fatalf("checkInstallRoot with missing .root.lock = %v, want nil", err)
+	}
+	if exists(s.rootLockPath()) {
+		t.Fatalf("checkInstallRoot created %s", s.rootLockPath())
+	}
+
+	// Permission error opening .root.lock (EACCES) is treated as not held.
+	prevOpen := openRootLockForCheck
+	openRootLockForCheck = func(string) (*os.File, error) {
+		return nil, fs.ErrPermission
+	}
+	t.Cleanup(func() { openRootLockForCheck = prevOpen })
+	if err := s.checkInstallRoot(); err != nil {
+		t.Fatalf("checkInstallRoot with EACCES = %v, want nil", err)
+	}
+
+	// Even when .root.lock cannot be opened, a .vfox-migrated marker is still honored.
+	moved := filepath.Join(filepath.Dir(root), "moved")
+	if err := os.WriteFile(filepath.Join(root, SdkRootMigratedName), []byte(moved+"\n"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkInstallRoot(); err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("checkInstallRoot with EACCES and migrated marker = %v, want refusal naming %s", err, moved)
+	}
+}
+
+// Regression test for review point 5: when PreInstall resolves a requested
+// version (such as "1") to an already-installed version (such as "1.0.0"),
+// installing it succeeds without creating or claiming .root.lock — including
+// on a read-only shared root filled by main — while a held .root.lock or a
+// .vfox-migrated marker still refuses.
+func TestInstallOfPreInstallResolvedAlreadyInstalledVersionSucceedsOnReadOnlyRoot(t *testing.T) {
+	resolvingPlugin := func() *testPlugin {
+		p := (&testPlugin{}).withCommand(t, "tool")
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			ver := ctx.Version
+			switch ver {
+			case "1":
+				ver = "1.0.0"
+			case "2":
+				ver = "2.0.0"
+			}
+			return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ver}}, nil
+		}
+		return p
+	}
+
+	t.Run("does not create .root.lock when resolved version is already installed", func(t *testing.T) {
+		s := newTestSDK(t, resolvingPlugin())
+		mustInstall(t, s, "1.0.0")
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+
+		got, err := s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) = %q, %v; want 1.0.0, nil", got, err)
+		}
+		if exists(s.rootLockPath()) {
+			t.Errorf(".root.lock was created when PreInstall resolved to an already-installed version")
+		}
+	})
+
+	t.Run("succeeds on read-only shared root without .root.lock", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+		}
+		s := newTestSDK(t, resolvingPlugin())
+		mustInstall(t, s, "1.0.0")
+
+		root := s.envContext.PathMeta.Shared.Installs
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(root, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(root, 0755) })
+
+		got, err := s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) on read-only root = %q, %v; want 1.0.0, nil", got, err)
+		}
+		if exists(s.rootLockPath()) {
+			t.Errorf(".root.lock was created in read-only root")
+		}
+
+		// Also succeeds when the SDK directory itself is read-only and has no lock files.
+		for _, lock := range []string{
+			filepath.Join(s.InstallPath, sdkInstallLockName),
+			s.versionLockPath("1.0.0"),
+		} {
+			if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(s.InstallPath, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s.InstallPath, 0755) })
+
+		got, err = s.InstallResolved("1", false)
+		if err != nil || got != "1.0.0" {
+			t.Fatalf("InstallResolved(1) on read-only root without SDK locks = %q, %v; want 1.0.0, nil", got, err)
+		}
+
+		// Installing a missing resolved version still fails with a lock/permission error, not migration.
+		_, err = s.InstallResolved("2", false)
+		if err == nil {
+			t.Fatal("InstallResolved(2) on read-only root succeeded, want error")
+		}
+		if strings.Contains(err.Error(), "a migration of it may be running") || strings.Contains(err.Error(), "the installation root is locked") {
+			t.Errorf("InstallResolved(2) on read-only root reported a migration lock: %v", err)
+		}
+	})
+
+	t.Run("still refuses when .root.lock is held by a migration during PreInstall", func(t *testing.T) {
+		p := resolvingPlugin()
+		s := newTestSDK(t, p)
+		mustInstall(t, s, "1.0.0")
+
+		var held *os.File
+		t.Cleanup(func() {
+			if held != nil {
+				_ = held.Close()
+			}
+		})
+		basePreInstall := p.preInstall
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			var err error
+			held, err = acquireInstallLock(s.rootLockPath(), exclusiveLock)
+			if err != nil {
+				return nil, err
+			}
+			return basePreInstall(ctx)
+		}
+
+		_, err := s.InstallResolved("1", false)
+		if err == nil || !strings.Contains(err.Error(), "the installation root is locked") {
+			t.Fatalf("InstallResolved(1) with .root.lock held during PreInstall = %v, want root-lock refusal", err)
+		}
+	})
+
+	t.Run("still refuses when root is migrated during PreInstall", func(t *testing.T) {
+		p := resolvingPlugin()
+		s := newTestSDK(t, p)
+		mustInstall(t, s, "1.0.0")
+		root := s.envContext.PathMeta.Shared.Installs
+		if err := os.Remove(s.rootLockPath()); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		moved := filepath.Join(filepath.Dir(root), "moved")
+		basePreInstall := p.preInstall
+		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			if err := os.WriteFile(filepath.Join(root, SdkRootMigratedName), []byte(moved+"\n"), 0666); err != nil {
+				return nil, err
+			}
+			return basePreInstall(ctx)
+		}
+
+		_, err := s.InstallResolved("1", false)
+		if err == nil || !strings.Contains(err.Error(), moved) {
+			t.Fatalf("InstallResolved(1) with root migrated during PreInstall = %v, want refusal naming %s", err, moved)
+		}
+	})
+}
+
+// Regression test for interrupted migration marker (.vfox-migrating-to):
+// install, link, and adopt refuse to write into a root with an interrupted
+// migration, naming the destination, `vfox migrate <dest>`, and how to abandon
+// by removing .vfox-migrating-to, while use and uninstall remain allowed.
+func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T) {
+	stubShellAndRegistry(t)
+	t.Setenv(env.HookFlag, "bash")
+
+	p := (&testPlugin{}).withCommand(t, "tool")
+	s := newTestSDK(t, p)
+	mustInstall(t, s, "1.0")
+
+	root := s.envContext.PathMeta.Shared.Installs
+	dest := filepath.Join(filepath.Dir(root), "new-installs")
+	markerPath := filepath.Join(root, SdkRootMigratingToName)
+	markerData, err := json.Marshal(struct {
+		Dest string `json:"dest"`
+	}{Dest: dest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(markerPath, markerData, 0666); err != nil {
+		t.Fatal(err)
+	}
+
+	assertRefused := func(op string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatalf("%s succeeded on root carrying %s, want refusal", op, SdkRootMigratingToName)
+		}
+		for _, want := range []string{dest, "vfox migrate " + dest, markerPath, "abandon"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s error %q does not mention %q", op, err.Error(), want)
+			}
+		}
+	}
+
+	assertRefused("Install(2.0)", s.Install("2.0"))
+	if exists(s.packagePath("2.0")) {
+		t.Fatalf("2.0 was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	_, err = s.InstallResolved("1.0", true)
+	assertRefused("InstallResolved(1.0, reinstall)", err)
+
+	_, err = s.InstallAs("1.0", "copy1")
+	assertRefused("InstallAs(1.0, copy1)", err)
+	if exists(s.packagePath("copy1")) {
+		t.Fatalf("copy1 was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	// Prepare a valid external directory to link so Link passes target validation
+	// and hits the root marker refusal.
+	extDir := filepath.Join(t.TempDir(), "ext-sdk")
+	if err := os.MkdirAll(filepath.Join(extDir, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cmdName := "tool"
+	if runtime.GOOS == "windows" {
+		cmdName = "tool.exe"
+	}
+	if err := os.WriteFile(filepath.Join(extDir, "bin", cmdName), []byte("stub"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	assertRefused("Link(ext)", s.Link("ext", extDir, LinkOptions{}))
+	if exists(s.packagePath("ext")) {
+		t.Fatalf("ext link was created despite %s marker", SdkRootMigratingToName)
+	}
+
+	_, err = s.Adopt("1.0")
+	assertRefused("Adopt(1.0)", err)
+
+	// Use must still succeed so versions remaining in the old root can be used.
+	if err := s.UseWithConfig("1.0", env.Global, false); err != nil {
+		t.Fatalf("UseWithConfig(1.0, global) on root carrying %s = %v, want nil", SdkRootMigratingToName, err)
+	}
+
+	// Uninstall must still succeed so the user can remove a conflicting entry
+	// before rerunning `vfox migrate <dest>`.
+	if err := s.Uninstall("1.0"); err != nil {
+		t.Fatalf("Uninstall(1.0) on root carrying %s = %v, want nil", SdkRootMigratingToName, err)
+	}
+	if exists(s.packagePath("1.0")) {
+		t.Fatalf("1.0 still exists after Uninstall")
 	}
 }

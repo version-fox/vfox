@@ -392,6 +392,28 @@ vfox cd [options] [<sdk-name>]
 
 - `-p, --plugin`: Launch a shell in the plugin directory.
 
+## Migrate
+
+Move the SDKs in the current install root to a new directory and record that directory as `storage.sdkPath`.
+
+**Usage**
+
+```shell
+vfox migrate <path>
+```
+
+`path`: Directory that becomes the install root. `vfox` creates it when it does not exist.
+
+The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves only SDK directories managed by `vfox` (directories containing `v-*` version directories or `vfox` install metadata/lock files) and refuses if the root contains any other files or directories. It also refuses while an SDK installation lock is held. Plugins, `config.yaml`, and the `sdks` link directory stay where they are.
+
+`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under the tmp directory in your vfox home (for example `~/.vfox/tmp`), as well as the current session directory that `__VFOX_CURTMPPATH` names when it is outside that tmp directory, and absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted; in other projects, rerun `vfox use` to relink. The old root is left with a marker file (`.vfox-migrated`) naming the root it was moved to. A root can be moved more than once, so the markers form a chain that is followed to its end. A vfox command that still resolves a moved root (one that read the config before the migration, or one whose `storage.sdkPath` names a moved root) refuses to install, uninstall or link there, names the root `storage.sdkPath` points to and says `storage.sdkPath` has to name the final root, the one at the end of the chain. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
+
+`vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
+
+While a migration is running, `vfox` writes `.vfox-migrating-to` in the old root naming the destination (and `.vfox-migrating` in the destination) and removes both once the migration finishes or rolls back cleanly. If a migration is interrupted before it finishes (for example, killed with `SIGKILL`), `.vfox-migrating-to` remains in the old root. While it is present, `vfox` refuses `install` (including `--reinstall` and `--as`), `link`, `doctor --adopt`, and `migrate` to a different destination so new entries do not land in a half-migrated root or strand already-moved SDKs, and refuses `vfox remove` for an SDK whose installations were already moved to the destination until the migration is finished; `vfox use`, `vfox uninstall`, and `vfox remove` for SDKs still in the old root stay allowed so you can keep using SDKs still in the old root or remove a conflicting entry. Rerun `vfox migrate <path>` with the recorded destination to resume and finish the migration, or if the destination is gone and the old root is still complete, remove `.vfox-migrating-to` from the old root to abandon it.
+
+When `VFOX_HOME` is set to a directory other than your own user vfox home (`~/.vfox` or `~/.version-fox`) and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your user `config.yaml` and not `$VFOX_HOME/config.yaml`. Move that install root by hand and set `storage.sdkPath` in `$VFOX_HOME/config.yaml` instead.
+
 ## Upgrade
 
 Upgrade `vfox` to the latest version.

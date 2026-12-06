@@ -22,6 +22,7 @@ package env
 
 import (
 	"os"
+	"path/filepath"
 )
 
 // CreateDirSymlink creates a directory symbolic link on Unix systems
@@ -52,4 +53,9 @@ func IsDirSymlink(path string) bool {
 // ReadDirSymlink reads the target of a directory symbolic link
 func ReadDirSymlink(link string) (string, error) {
 	return os.Readlink(link)
+}
+
+// EvalDirLinks returns path with every symlink in it resolved.
+func EvalDirLinks(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
 }

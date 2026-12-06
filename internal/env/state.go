@@ -52,8 +52,9 @@ type ConfigState struct {
 	// Key of the inputs the output was resolved from that are not tracked
 	// config files: the project SDK directory and the project tools, including
 	// those read from legacy version files (.nvmrc and the like), a stamp of
-	// the installed versions and plugins, and which of the links the output
-	// points at exist. A different key means the cached output is stale.
+	// the installed versions and plugins, the install root they live under,
+	// and which of the links the output points at exist. A different key
+	// means the cached output is stale.
 	CachedResolutionKey string `json:"cached_resolution_key,omitempty"`
 
 	// Target shell used to render CachedOutput. Empty for legacy cache files.
