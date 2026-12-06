@@ -109,7 +109,7 @@ func TestUpdateInstallsManifestUrlUpdate(t *testing.T) {
 	damaged := bytes.Replace(zipBuf.Bytes(), []byte(newPlugin), []byte(strings.ToUpper(newPlugin)), 1)
 	corrupt := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(damaged) }))
 	defer corrupt.Close()
-	if err := f.Add("", corrupt.URL+"/explicit.zip", ""); err == nil || !strings.Contains(err.Error(), "checksum") {
+	if _, err := f.Add("", corrupt.URL+"/explicit.zip", ""); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("explicit archive error = %v, want checksum mismatch", err)
 	}
 }

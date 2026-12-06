@@ -283,7 +283,7 @@ func installAll(autoConfirm bool) error {
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s installing...\033[K", index, count, "Plugin", plugin))
 		pluginsResult[plugin] = false
-		if err := manager.Add(plugin, "", ""); err != nil {
+		if _, err := manager.Add(plugin, "", ""); err != nil {
 			if errors.Is(err, internal.ErrManifestNotFound) {
 				failures = append(failures, fmt.Sprintf("%s: not found in remote registry, please check the name", plugin))
 			} else {
