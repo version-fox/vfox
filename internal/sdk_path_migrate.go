@@ -1876,11 +1876,11 @@ func xattrOrder(name string) int {
 
 func splitXattrs(xattrs []xattrPair) (ordinary []xattrPair, accessACL *xattrPair, postChmod []xattrPair) {
 	for _, attr := range xattrs {
-		switch {
-		case attr.name == posixACLAccessXattr:
+		switch attr.name {
+		case posixACLAccessXattr:
 			cp := attr
 			accessACL = &cp
-		case attr.name == posixACLDefaultXattr || attr.name == fileCapabilityXattr:
+		case posixACLDefaultXattr, fileCapabilityXattr:
 			postChmod = append(postChmod, attr)
 		default:
 			ordinary = append(ordinary, attr)
