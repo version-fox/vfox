@@ -64,6 +64,9 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 			version = manager.ResolveVersionName(name, source, version)
 		}
 	}
+	if err := sdk.CheckPathElement("version", string(version)); err != nil {
+		return err
+	}
 
 	if cmd.Bool("adopt") {
 		return doctorAdopt(cmd, manager, name, version)
