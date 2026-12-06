@@ -353,8 +353,8 @@ func TestInstallRefusesAPreInstallResultThatIsAPath(t *testing.T) {
 
 func TestCheckPathElementAcceptsVersions(t *testing.T) {
 	for _, value := range []string{"", "1.0.0", "21.0.5+11-tem", "3.12.0-rc.1", "v1..2", "latest"} {
-		if err := checkPathElement("version", value); err != nil {
-			t.Errorf("checkPathElement(%q) = %v, want nil", value, err)
+		if err := CheckPathElement("version", value); err != nil {
+			t.Errorf("CheckPathElement(%q) = %v, want nil", value, err)
 		}
 	}
 }

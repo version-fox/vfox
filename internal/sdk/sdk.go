@@ -385,7 +385,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// A request such as lts/* is for PreInstall to resolve and names no directory of
 	// the SDK, so nothing is looked up under it: as a path it could reach outside of
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
-	plain := checkPathElement("version", string(version)) == nil
+	plain := CheckPathElement("version", string(version)) == nil
 	if reinstall && name == "" && plain {
 		if receipt := b.copyReceipt(version); receipt != nil {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
@@ -1079,9 +1079,9 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	return nil
 }
 
-// checkPathElement refuses a value that becomes part of a file name but would
+// CheckPathElement refuses a value that becomes part of a file name but would
 // reach another directory: ".", "..", or one with a path separator or a NUL byte.
-func checkPathElement(what, value string) error {
+func CheckPathElement(what, value string) error {
 	if value == "." || value == ".." || strings.ContainsAny(value, "/\\\x00") ||
 		value != "" && filepath.Base(value) != value {
 		return fmt.Errorf("invalid %s %q: it must not be \".\", \"..\" or contain '/' or '\\'", what, value)
@@ -1092,17 +1092,17 @@ func checkPathElement(what, value string) error {
 // checkPreInstallPaths checks the version PreInstall resolved to and the names and
 // versions of its additions, which name directories of the installation.
 func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
-	if err := checkPathElement("version", info.Version); err != nil {
+	if err := CheckPathElement("version", info.Version); err != nil {
 		return err
 	}
 	for _, add := range info.Addition {
 		if add == nil {
 			continue
 		}
-		if err := checkPathElement("addition name", add.Name); err != nil {
+		if err := CheckPathElement("addition name", add.Name); err != nil {
 			return err
 		}
-		if err := checkPathElement("addition version", add.Version); err != nil {
+		if err := CheckPathElement("addition version", add.Version); err != nil {
 			return err
 		}
 	}
@@ -1165,7 +1165,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	logger.Debugf("Uninstalling SDK: %s\n", label)
 	// The version names the directory that is removed, so it must not reach outside
 	// of the SDK.
-	if err := checkPathElement("version", string(version)); err != nil {
+	if err := CheckPathElement("version", string(version)); err != nil {
 		return err
 	}
 

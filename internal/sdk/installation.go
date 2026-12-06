@@ -198,6 +198,9 @@ func sdkInfoOf(pkg *RuntimePackage) map[string]*plugin.InstalledPackageItem {
 // Adopt writes a receipt for a version that has none, taking its current state
 // as the baseline. It reports whether it wrote one.
 func (b *impl) Adopt(version Version) (bool, error) {
+	if err := CheckPathElement("version", string(version)); err != nil {
+		return false, err
+	}
 	if err := checkMigratingToSdkRoot(b.envContext.PathMeta.Shared.Installs); err != nil {
 		return false, fmt.Errorf("cannot adopt %s: %w", b.Label(version), err)
 	}
