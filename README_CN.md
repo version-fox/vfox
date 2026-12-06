@@ -27,7 +27,7 @@
 
 ## 演示
 
-[![asciicast](https://asciinema.org/a/650100.svg)](https://asciinema.org/a/650100)
+[在 asciinema 上观看演示](https://asciinema.org/a/650100)
 
 ## 快速入门
 

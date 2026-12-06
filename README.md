@@ -31,7 +31,7 @@ and switch between different environment you need via the command line.
 
 ## Demo
 
-[![asciicast](https://asciinema.org/a/650100.svg)](https://asciinema.org/a/650100)
+[Watch the demo on asciinema](https://asciinema.org/a/650100)
 
 ## Quickstart
 
