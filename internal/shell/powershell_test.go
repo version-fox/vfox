@@ -213,3 +213,61 @@ func TestPwshUnsetRemovesVariableInPowerShell(t *testing.T) {
 		}
 	}
 }
+
+// TestPowerShellEscapeEvaluatesToTheValueInPowerShell has each PowerShell on
+// this machine evaluate what PowerShellEscape writes, and checks that it gives
+// the value back. The tests above read the expression with a Go function that
+// follows PowerShell's rules; this one asks PowerShell, which also decides what
+// counts as a quote: it closes a single-quoted literal with a typographic quote
+// too. The values come back as base64 of their UTF-8 bytes, so the console's
+// code page does not matter on the way out either.
+func TestPowerShellEscapeEvaluatesToTheValueInPowerShell(t *testing.T) {
+	shells := powerShells(t)
+	values := []string{
+		"",
+		`C:\bin`,
+		"it's a 'quoted' value",
+		"'",
+		"''",
+		"a$b`c\"d",
+		"$(Get-Date) ${env:PATH} $env:PATH",
+		"{{ not an action }}",
+		"tab\tand\nnewline\rand control \x01 and \x7f",
+		"C:\\用户\\bin",
+		"emoji 😀",
+		"typographic ‘quotes’, ‚low‛ ones, “double” ones and a no-break\u00a0space",
+	}
+	var script strings.Builder
+	script.WriteString("$ErrorActionPreference = 'Stop';\n")
+	for _, value := range values {
+		script.WriteString("[Console]::Out.WriteLine([System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(" +
+			PowerShellEscape(value) + ")));\n")
+	}
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(script.String()))
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, stderr.String())
+			}
+			lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
+			if len(lines) != len(values)+1 || lines[len(values)] != "" { // the last line ends with a newline
+				t.Fatalf("%s printed %d lines for %d values:\n%s\nstderr: %s", shell, len(lines)-1, len(values), out, stderr.String())
+			}
+			for i, value := range values {
+				raw, err := base64.StdEncoding.DecodeString(lines[i])
+				if err != nil {
+					t.Errorf("%s printed %q for %q, which is not base64: %v", shell, lines[i], value, err)
+					continue
+				}
+				if string(raw) != value {
+					t.Errorf("%s reads %s as %q, want %q", shell, PowerShellEscape(value), raw, value)
+				}
+			}
+		})
+	}
+}
