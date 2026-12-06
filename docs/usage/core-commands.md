@@ -524,6 +524,12 @@ If the specified version is not installed, `exec` will automatically install it.
 
 :::
 
+::: tip Legacy version files
+
+When no version is given, `exec` reads the project's version files the way `env`, `activate` and `doctor` do, including legacy files such as `.nvmrc`. If such a file names a version that is not installed under that exact name (`20` while `20.19.0` is installed, or an `lts/*` range), `exec` runs the installed version of a lower-priority scope, as `env` does, and says on stderr which version runs instead. When no lower-priority scope asks for an installed version, `exec` runs the installed version the file's version stands for, the way a typed version resolves: `20` runs an installed `20.19.5`, `v2` runs an installed `2.0.0` or a linked `v2.0.0`, and a range runs the version the plugin resolves it to, with the same line on stderr. When nothing installed matches, `exec` stops. Where the file holds text that looks like a version it names the `vfox install` command, and says in the same message that an install that fails, or an `exec` that still does not run it, means installing a version and writing it in the file; where a version is installed, the message names those versions to write instead. Text that is not a version gets no command, only that second way out: the command is named only when the text is made of letters, digits, `.`, `+`, `-` and `_`, contains a digit and has no `x` part, with `lts/*` as the one exception. A range such as `>=18`, a name such as `default`, or text carrying a shell metacharacter such as `20;id` therefore never appears in a command the message suggests. The `lts/*` command is quoted (`vfox install "nodejs@lts/*"`), because its asterisk is a glob in zsh and fish. A version set in `.vfox.toml` is used as written: `exec` fails rather than run a different version, and an alias in a version file is not resolved either.
+
+:::
+
 ::: warning Environment Variables
 
 The `exec` command sets the correct environment variables (such as PATH, JAVA_HOME, etc.) in a subprocess, but does not affect your current Shell session.

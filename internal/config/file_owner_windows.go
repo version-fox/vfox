@@ -43,8 +43,7 @@ func linkCount(path string, _ fs.FileInfo) (uint64, error) {
 // keepOwner gives the temporary file the owner of the config it replaces and
 // refuses when Windows does not allow it. A user can make a file their own,
 // and an administrator can also give it to Administrators; any other owner
-// needs a privilege. The access list is not copied: the new file takes the one
-// its folder gives it.
+// needs a privilege. keepAttributes then copies the access list.
 func keepOwner(tmpName, target string, _ fs.FileInfo) error {
 	want, err := ownerSID(target)
 	if err != nil {

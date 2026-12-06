@@ -382,7 +382,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
 	exact := version
-	if reinstall && name == "" {
+	// A request such as lts/* is for PreInstall to resolve and names no directory of
+	// the SDK, so nothing is looked up under it: as a path it could reach outside of
+	// the SDK. What PreInstall resolves it to is checked before anything is written.
+	plain := checkPathElement("version", string(version)) == nil
+	if reinstall && name == "" && plain {
 		if receipt := b.copyReceipt(version); receipt != nil {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
@@ -409,11 +413,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if !reinstall && b.nameTaken(name) {
 			return "", b.nameTakenError(name)
 		}
-	} else if reinstall {
+	} else if reinstall && plain {
 		if target, linked := b.linkedTarget(version); linked {
 			return "", fmt.Errorf("%s is linked to %s and was not installed by vfox; `vfox uninstall %s` removes the link", label, target, label)
 		}
-	} else if b.CheckRuntimeExist(version) {
+	} else if plain && b.CheckRuntimeExist(version) {
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists\n", label)
 		return version, nil
@@ -436,7 +440,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if named {
 		typed = name
 	}
-	if b.hasPendingInstall(typed) {
+	if (named || plain) && b.hasPendingInstall(typed) {
 		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock)
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
@@ -533,6 +537,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			// Without a version there is nothing to name the installation after: it
 			// would land in v- and be recorded with an empty version.
 			return "", fmt.Errorf("plugin [PreInstall] method error: no version number provided")
+		}
+
+		if err := checkPreInstallPaths(installInfo); err != nil {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
 		}
 
 		sdkVersion = Version(mainSdk.Version)
@@ -687,6 +695,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}()
 	newDirPath := b.packagePath(key)
+	// The directory is removed below, so it has to be one of the SDK's own.
+	if !isDirectChild(b.InstallPath, newDirPath) {
+		return "", fmt.Errorf("cannot install %s: %s is not a directory of %s", label, newDirPath, b.InstallPath)
+	}
 	// Rechecked while holding the lock, before cleaning an interrupted attempt; a
 	// plain install did so in the loop above.
 	if named {
@@ -1067,6 +1079,36 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	return nil
 }
 
+// checkPathElement refuses a value that becomes part of a file name but would
+// reach another directory: ".", "..", or one with a path separator or a NUL byte.
+func checkPathElement(what, value string) error {
+	if value == "." || value == ".." || strings.ContainsAny(value, "/\\\x00") ||
+		value != "" && filepath.Base(value) != value {
+		return fmt.Errorf("invalid %s %q: it must not be \".\", \"..\" or contain '/' or '\\'", what, value)
+	}
+	return nil
+}
+
+// checkPreInstallPaths checks the version PreInstall resolved to and the names and
+// versions of its additions, which name directories of the installation.
+func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
+	if err := checkPathElement("version", info.Version); err != nil {
+		return err
+	}
+	for _, add := range info.Addition {
+		if add == nil {
+			continue
+		}
+		if err := checkPathElement("addition name", add.Name); err != nil {
+			return err
+		}
+		if err := checkPathElement("addition version", add.Version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // additionDirName names the directory of an additional runtime inside its version
 // directory: add-{name}-{version}, or add-{name} when it has no version. The main
 // runtime is named by mainRuntimePath.
@@ -1121,6 +1163,11 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	label := b.Label(version)
 	logger.Debugf("Uninstalling SDK: %s\n", label)
+	// The version names the directory that is removed, so it must not reach outside
+	// of the SDK.
+	if err := checkPathElement("version", string(version)); err != nil {
+		return err
+	}
 
 	// Without the global config there is no telling whether it names the version, or
 	// one that is linked into its directory.
@@ -2018,6 +2065,13 @@ func (b *impl) restoreLinks(links map[string]string, scope env.UseScope) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// isDirectChild reports whether path is an entry of dir, and not dir itself or
+// something further down or outside of it.
+func isDirectChild(dir, path string) bool {
+	path = filepath.Clean(path)
+	return filepath.Dir(path) == filepath.Clean(dir) && path != filepath.Clean(dir)
 }
 
 // isInside reports whether path is dir or something in it.
