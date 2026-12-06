@@ -74,7 +74,8 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 	}
 	fromLegacyFile := false
 	_ = manager.ParseLegacyFile(manager.RuntimeEnvContext.CurrentWorkingDir, func(sdkName, sdkVersion string) {
-		if sdkName == name && sdkVersion == version {
+		// SDK names are not case-sensitive, as in the version files above.
+		if strings.EqualFold(sdkName, name) && sdkVersion == version {
 			fromLegacyFile = true
 		}
 	})
