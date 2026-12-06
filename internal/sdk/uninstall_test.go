@@ -883,14 +883,14 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 	}
 }
 
-// A version with more ".." than the SDK has parent directories reaches a directory
-// anywhere, so Uninstall refuses it rather than take that directory for an
-// installation and remove it.
-func TestUninstallRefusesAVersionThatIsAPath(t *testing.T) {
+// A version that is a path resolves to a directory outside the SDK. When its
+// runtime path is a link whose target is gone, Uninstall would take it for a
+// broken link and remove that directory, so it refuses the version first.
+func TestUninstallRefusesAPathVersionBehindABrokenLink(t *testing.T) {
 	s := installedSDK(t)
 	stubShellAndRegistry(t)
 	capturePterm(t)
-	documents := filepath.Join(t.TempDir(), "Documents")
+	documents := filepath.Join(filepath.Dir(filepath.Dir(s.InstallPath)), "Documents")
 	notes := filepath.Join(documents, "notes.txt")
 	if err := os.MkdirAll(documents, 0o755); err != nil {
 		t.Fatal(err)
@@ -898,10 +898,13 @@ func TestUninstallRefusesAVersionThatIsAPath(t *testing.T) {
 	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	abs := strings.TrimPrefix(documents, filepath.VolumeName(documents))
-	version := Version("x" + strings.Repeat("/..", 64) + filepath.ToSlash(abs))
-	if !s.CheckRuntimeExist(version) {
-		t.Fatalf("%s does not look installed, so the test proves nothing", documents)
+	version := Version("x/../../../Documents")
+	// The runtime path the version resolves to is a link whose target is gone.
+	if err := env.CreateDirSymlink(filepath.Join(t.TempDir(), "nowhere"), s.mainRuntimePath(version)); err != nil {
+		t.Fatal(err)
+	}
+	if !s.brokenLink(version) {
+		t.Fatalf("%s is not taken for a broken link, so the test proves nothing", s.mainRuntimePath(version))
 	}
 	err := s.Uninstall(version)
 	if err == nil || !strings.Contains(err.Error(), "invalid version") {
