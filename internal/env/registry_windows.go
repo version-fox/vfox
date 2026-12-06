@@ -1,5 +1,19 @@
 //go:build windows
 
+// Copyright 2026 Han Li and contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 package env
 
 import (
@@ -55,6 +69,52 @@ func removeEnvsFromRegistry(envs *Envs) error {
 	}
 	if err := deleteEnvVariables(key, envs.Variables); err != nil {
 		return err
+	}
+	return broadcastEnvironmentChange()
+}
+
+// rewriteInstallRootInRegistry rewrites HKEY_CURRENT_USER\Environment values
+// that contain oldRoot as a full path segment, then broadcasts the change.
+func rewriteInstallRootInRegistry(oldRoot, newRoot string) error {
+	if oldRoot == "" || newRoot == "" {
+		return nil
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, registryEnvironmentKey, registry.SET_VALUE|registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = key.Close() }()
+
+	names, err := key.ReadValueNames(-1)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for _, name := range names {
+		value, typ, err := key.GetStringValue(name)
+		if err != nil {
+			if errors.Is(err, registry.ErrUnexpectedType) || errors.Is(err, registry.ErrNotExist) {
+				continue
+			}
+			return err
+		}
+		updated := ReplaceInstallRootPrefix(value, oldRoot, newRoot)
+		if updated == value {
+			continue
+		}
+		switch typ {
+		case registry.EXPAND_SZ:
+			err = key.SetExpandStringValue(name, updated)
+		default:
+			err = key.SetStringValue(name, updated)
+		}
+		if err != nil {
+			return err
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
 	}
 	return broadcastEnvironmentChange()
 }

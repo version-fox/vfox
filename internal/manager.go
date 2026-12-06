@@ -246,7 +246,7 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) Remove(pluginName string) error {
+func (m *Manager) Remove(pluginName string) (err error) {
 	logger.Debugf("Removing plugin: %s\n", pluginName)
 
 	// TODO: check write permission
@@ -256,13 +256,27 @@ func (m *Manager) Remove(pluginName string) error {
 		return err
 	}
 
+	// Claim the installation root (shared lock + migrated-root check, as
+	// Uninstall does) before clearing config or deleting the plugin or SDK
+	// directory, so a removal cannot race with or write under a migrating root.
+	installsRoot := m.RuntimeEnvContext.PathMeta.Shared.Installs
+	rootLock, err := sdk.ClaimSdkRootLock(installsRoot)
+	if err != nil {
+		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
+	}
+	defer func() { err = errors.Join(err, rootLock.Close()) }()
+
+	sdkMetadata := source.Metadata()
+	if err := checkSdkNotMovedByInterruptedMigration(installsRoot, sdkMetadata); err != nil {
+		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
+	}
+
 	preparedUnuse, err := source.PrepareUnuse(env.Global)
 	if err != nil {
 		logger.Debugf("Failed to prepare unuse for plugin %s: %v\n", pluginName, err)
 		return err
 	}
 
-	sdkMetadata := source.Metadata()
 	m.mu.Lock()
 	delete(m.openSdks, strings.ToLower(pluginName))
 	m.mu.Unlock()
@@ -609,8 +623,28 @@ func NormalizePluginName(name string) string {
 	return name
 }
 
-func ensureWritableDir(dir string) error {
+// dirNotReadableError reports a directory the user running vfox can write to
+// but cannot list. It is kept apart from a plain permission error so the
+// caller can report a read failure instead of a write failure.
+type dirNotReadableError struct {
+	err error
+}
+
+func (e *dirNotReadableError) Error() string { return e.err.Error() }
+func (e *dirNotReadableError) Unwrap() error { return e.err }
+
+// ensureManageableDir verifies that vfox can install into dir and manage what it
+// installs there. Listing matters as much as writing: `vfox remove` calls
+// os.RemoveAll on the plugin directory, and the standard library opens the
+// plugin home read-only before unlinking an entry, while `vfox list` reads the
+// home directly. A home the user running vfox cannot read would therefore
+// strand every plugin installed in it, so Add refuses the install before
+// anything is downloaded or moved into place.
+func ensureManageableDir(dir string) error {
 	if err := os.MkdirAll(dir, pathmeta.ReadWriteAuth); err != nil {
+		return err
+	}
+	if err := ensureReadableDir(dir); err != nil {
 		return err
 	}
 	probe, err := os.CreateTemp(dir, ".vfox-write-check-*")
@@ -630,6 +664,24 @@ func ensureWritableDir(dir string) error {
 	return nil
 }
 
+// ensureReadableDir opens dir and reads one entry, exercising the same
+// permission the listing and removal paths need. An empty directory is fine.
+func ensureReadableDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return &dirNotReadableError{err: err}
+	}
+	defer func() {
+		// The permission check already happened; a close failure on a
+		// read-only directory handle carries no useful signal.
+		_ = f.Close()
+	}()
+	if _, err := f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		return &dirNotReadableError{err: err}
+	}
+	return nil
+}
+
 func unwrapPathError(err error) error {
 	var pathErr *fs.PathError
 	if errors.As(err, &pathErr) {
@@ -641,7 +693,15 @@ func unwrapPathError(err error) error {
 func preparePluginDirError(pluginsDir string, err error) error {
 	reason := unwrapPathError(err)
 	verb := "failed"
-	if errors.Is(err, fs.ErrPermission) {
+	var notReadable *dirNotReadableError
+	switch {
+	case errors.As(err, &notReadable):
+		// Only a permission error means the directory is unreadable; any
+		// other failure from Open or Readdirnames keeps the generic wording.
+		if errors.Is(err, fs.ErrPermission) {
+			verb = "is not readable"
+		}
+	case errors.Is(err, fs.ErrPermission):
 		verb = "is not writable"
 	}
 	if vfoxHome := env.GetVfoxHome(); vfoxHome != "" {
@@ -708,7 +768,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
 			return fmt.Errorf("plugin named %s already exists", pname)
 		}
-		if err := ensureWritableDir(pluginsDir); err != nil {
+		if err := ensureManageableDir(pluginsDir); err != nil {
 			return preparePluginDirError(pluginsDir, err)
 		}
 		dirChecked = true
@@ -744,7 +804,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		}
 	}
 	if !dirChecked {
-		if err := ensureWritableDir(pluginsDir); err != nil {
+		if err := ensureManageableDir(pluginsDir); err != nil {
 			return preparePluginDirError(pluginsDir, err)
 		}
 	}

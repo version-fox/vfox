@@ -428,6 +428,27 @@ func TestCommandList(t *testing.T) {
 	}
 }
 
+func TestAdoptRefusesAVersionThatIsAPath(t *testing.T) {
+	for _, version := range []Version{
+		"x/../../../../Documents",
+		"..",
+		".",
+		`x\..\..\..\..\Documents`,
+	} {
+		t.Run(string(version), func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			s := newInstallTestSDK(root, nil)
+			adopted, err := s.Adopt(version)
+			if adopted || err == nil || !strings.Contains(err.Error(), "invalid version") {
+				t.Errorf("Adopt(%s) = (%v, %v), want an error about the invalid version", version, adopted, err)
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v", statErr)
+			}
+		})
+	}
+}
+
 func TestDiagnoseAVersionThatIsNotThere(t *testing.T) {
 	s := installedSDK(t)
 	if findings := s.Diagnose(DiagnoseOptions{Version: "9.9.9"}); len(findings) != 0 {

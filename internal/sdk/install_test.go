@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
@@ -55,6 +57,10 @@ func (p *installTestPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error {
 func newInstallTestSDK(root string, post func(*plugin.PostInstallHookCtx) error) *impl {
 	return &impl{
 		Name: "test-sdk", InstallPath: root,
+		envContext: &env.RuntimeEnvContext{
+			// The root whose lock an install and a migration take.
+			PathMeta: &pathmeta.PathMeta{Shared: pathmeta.SharedPaths{Installs: filepath.Dir(root)}},
+		},
 		plugin: &plugin.Wrapper{
 			Metadata: &plugin.Metadata{Name: "test-sdk"},
 			Plugin:   &installTestPlugin{postInstall: post},
@@ -263,5 +269,224 @@ func TestInstallRecoversAfterProcessTermination(t *testing.T) {
 	}
 	if !called || !s.CheckRuntimeExist("1.0") {
 		t.Fatal("interrupted install was not retried successfully")
+	}
+}
+
+// pathVersionHome lays out a home whose Documents folder holds a file, with the
+// SDK deep enough under it that nothing a version reaches leaves the temporary
+// directory. It returns the install path of the SDK and the file.
+func pathVersionHome(t *testing.T) (root, notes string) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "a", "home")
+	root = filepath.Join(home, ".vfox", "cache", "test-sdk")
+	notes = filepath.Join(home, "Documents", "notes.txt")
+	for _, dir := range []string{root, filepath.Dir(notes)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root, notes
+}
+
+func TestInstallRefusesAVersionThatIsAPath(t *testing.T) {
+	for _, version := range []string{
+		"x/../../../../Documents",
+		"..",
+		".",
+		`x\..\..\..\..\Documents`,
+		"x\x00y",
+	} {
+		t.Run(version, func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			_, err := newInstallTestSDK(root, nil).install(Version(version), "", InstallOptions{})
+			if err == nil {
+				t.Error("Install accepted a version that is a path")
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v (Install returned %v)", statErr, err)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Errorf("Install left %d entries in the SDK directory", len(entries))
+			}
+		})
+	}
+}
+
+func TestInstallRefusesAPreInstallResultThatIsAPath(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		version  string
+		addition *plugin.PreInstallPackageItem
+	}{
+		{name: "resolved version", version: "x/../../../../Documents"},
+		{name: "resolved version with backslash", version: `x\..\Documents`},
+		{name: "resolved version ..", version: ".."},
+		{name: "addition version", version: "1.0", addition: &plugin.PreInstallPackageItem{Name: "tool", Version: "x/../../../../../Documents"}},
+		{name: "addition name", version: "1.0", addition: &plugin.PreInstallPackageItem{Name: "../../../../Documents", Version: "1.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			s := newInstallTestSDK(root, nil)
+			s.plugin.Plugin.(*installTestPlugin).preInstall = func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+				result := &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: tc.version}}
+				if tc.addition != nil {
+					result.Addition = []*plugin.PreInstallPackageItem{tc.addition}
+				}
+				return result, nil
+			}
+			err := s.Install("1.0")
+			if err == nil || !strings.Contains(err.Error(), "plugin [PreInstall] method error: invalid") {
+				t.Errorf("Install returned %v, want an error about the invalid result", err)
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v", statErr)
+			}
+			if entries, _ := os.ReadDir(root); len(entries) != 0 {
+				t.Errorf("Install left %d entries in the SDK directory", len(entries))
+			}
+		})
+	}
+}
+
+func TestCheckPathElementAcceptsVersions(t *testing.T) {
+	for _, value := range []string{"", "1.0.0", "21.0.5+11-tem", "3.12.0-rc.1", "v1..2", "latest"} {
+		if err := CheckPathElement("version", value); err != nil {
+			t.Errorf("CheckPathElement(%q) = %v, want nil", value, err)
+		}
+	}
+}
+
+func TestIsDirectChild(t *testing.T) {
+	dir := filepath.Join("home", "u", ".vfox", "cache", "sdk")
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		{filepath.Join(dir, "v-1.0"), true},
+		{dir + string(filepath.Separator), false},
+		{dir, false},
+		{filepath.Join(dir, "v-1.0", "sdk-1.0"), false},
+		{filepath.Join(dir, "v-x", "..", "..", "..", "..", "Documents"), false},
+		{filepath.Join("home", "u", "Documents"), false},
+	} {
+		if got := isDirectChild(dir, tc.path); got != tc.want {
+			t.Errorf("isDirectChild(%q, %q) = %v, want %v", dir, tc.path, got, tc.want)
+		}
+	}
+}
+
+// A request that is not a version, such as nvm's lts/*, is for PreInstall to
+// resolve, so only the version it resolves to has to name a directory.
+func TestInstallResolvesARequestWithASlash(t *testing.T) {
+	root, notes := pathVersionHome(t)
+	s := newInstallTestSDK(root, nil)
+	s.plugin.Plugin.(*installTestPlugin).preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		if ctx.Version != "lts/*" {
+			t.Errorf("PreInstall was asked for %q, want lts/*", ctx.Version)
+		}
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "1.0"}}, nil
+	}
+	installed, err := s.install("lts/*", "", InstallOptions{})
+	if err != nil || installed != "1.0" {
+		t.Fatalf("install(lts/*) = %q, %v, want 1.0", installed, err)
+	}
+	if !s.CheckRuntimeExist("1.0") {
+		t.Error("1.0 is not installed")
+	}
+	if _, err := os.Stat(notes); err != nil {
+		t.Errorf("a folder outside the SDK is gone: %v", err)
+	}
+}
+
+// pathTo is a version that, joined to any directory of the SDK, reaches dir.
+func pathTo(dir string) Version {
+	return Version("x" + strings.Repeat("/..", 64) + filepath.ToSlash(strings.TrimPrefix(dir, filepath.VolumeName(dir))))
+}
+
+// A request that is not a plain name is only resolved by PreInstall: the lookups
+// install makes under it before that are skipped, so a path that reaches something
+// that looks like an installation, a running install, a link or a copy is still
+// refused as an invalid version.
+func TestInstallLooksNothingUpUnderAPathRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reinstall bool
+		// setup lays out what the version reaches and returns it.
+		setup func(t *testing.T, s *impl, documents string) string
+		check func(t *testing.T, documents string)
+	}{
+		{
+			name: "already installed",
+			setup: func(t *testing.T, s *impl, documents string) string {
+				if !s.CheckRuntimeExist(pathTo(documents)) {
+					t.Fatalf("%s does not look installed, so the test proves nothing", documents)
+				}
+				return documents
+			},
+		},
+		{
+			name: "pending install",
+			setup: func(t *testing.T, s *impl, documents string) string {
+				if err := os.WriteFile(documents+".installing", nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if !s.hasPendingInstall(pathTo(documents)) {
+					t.Fatalf("%s does not look pending, so the test proves nothing", documents)
+				}
+				return documents
+			},
+			check: func(t *testing.T, documents string) {
+				if _, err := os.Lstat(documents + ".lock"); err == nil {
+					t.Errorf("Install created a lock outside the SDK: %s.lock", documents)
+				}
+			},
+		},
+		{
+			name:      "reinstall of a link",
+			reinstall: true,
+			setup: func(t *testing.T, s *impl, documents string) string {
+				link := filepath.Join(filepath.Dir(documents), "linked")
+				if err := env.CreateDirSymlink(documents, link); err != nil {
+					t.Fatal(err)
+				}
+				if _, linked := s.linkedTarget(pathTo(link)); !linked {
+					t.Fatalf("%s does not look linked, so the test proves nothing", link)
+				}
+				return link
+			},
+		},
+		{
+			name:      "reinstall of a copy",
+			reinstall: true,
+			setup: func(t *testing.T, s *impl, documents string) string {
+				if err := writeReceipt(documents, &Receipt{Schema: receiptSchema, Version: "copy", Requested: "1.0", Resolved: "1.0", Origin: OriginInstalled}); err != nil {
+					t.Fatal(err)
+				}
+				if s.copyReceipt(pathTo(documents)) == nil {
+					t.Fatalf("%s does not look like a copy, so the test proves nothing", documents)
+				}
+				return documents
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, notes := pathVersionHome(t)
+			documents := filepath.Dir(notes)
+			s := newInstallTestSDK(root, nil)
+			version := pathTo(tc.setup(t, s, documents))
+			_, err := s.install(version, "", InstallOptions{Reinstall: tc.reinstall})
+			if err == nil || !strings.Contains(err.Error(), "invalid version") {
+				t.Errorf("install = %v, want an error about the invalid version", err)
+			}
+			if _, statErr := os.Stat(notes); statErr != nil {
+				t.Errorf("a folder outside the SDK is gone: %v", statErr)
+			}
+			if tc.check != nil {
+				tc.check(t, documents)
+			}
+		})
 	}
 }

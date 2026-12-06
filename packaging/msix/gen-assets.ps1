@@ -65,7 +65,8 @@ try {
         for ($y = 0; $y -lt $src.Height; $y++) {
             $rowBase = $y * $data.Stride
             for ($x = 0; $x -lt $src.Width; $x++) {
-                if ($bytes[$rowBase + $x * 4 + 3] -gt 8) { # BGRA: alpha at +3
+                if ($bytes[$rowBase + $x * 4 + 3] -gt 8) {
+                    # BGRA: alpha at +3
                     if ($x -lt $minX) { $minX = $x }
                     if ($y -lt $minY) { $minY = $y }
                     if ($x -gt $maxX) { $maxX = $x }

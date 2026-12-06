@@ -382,7 +382,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
 	exact := version
-	if reinstall && name == "" {
+	// A request such as lts/* is for PreInstall to resolve and names no directory of
+	// the SDK, so nothing is looked up under it: as a path it could reach outside of
+	// the SDK. What PreInstall resolves it to is checked before anything is written.
+	plain := CheckPathElement("version", string(version)) == nil
+	if reinstall && name == "" && plain {
 		if receipt := b.copyReceipt(version); receipt != nil {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
@@ -409,14 +413,25 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if !reinstall && b.nameTaken(name) {
 			return "", b.nameTakenError(name)
 		}
-	} else if reinstall {
+	} else if reinstall && plain {
 		if target, linked := b.linkedTarget(version); linked {
 			return "", fmt.Errorf("%s is linked to %s and was not installed by vfox; `vfox uninstall %s` removes the link", label, target, label)
 		}
-	} else if b.CheckRuntimeExist(version) {
+	} else if plain && b.CheckRuntimeExist(version) {
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists\n", label)
 		return version, nil
+	}
+
+	// The installation writes only under the installation root it resolved, so
+	// a root that a migration is moving or has moved away from is refused
+	// before anything is created, naming the root the SDKs are in now. Checked
+	// after the already-installed shortcut so installing an already-installed
+	// version on a root the user cannot write succeeds as on main. The claim
+	// in the loop below checks it again before the directory of the SDK is
+	// created, so a migration that finishes while this one runs is caught too.
+	if err := b.checkInstallRoot(); err != nil {
+		return "", fmt.Errorf("cannot install %s: %w", label, err)
 	}
 
 	// An installation of this very version that is running is reported at once, as
@@ -425,8 +440,8 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if named {
 		typed = name
 	}
-	if b.hasPendingInstall(typed) {
-		lock, err := acquireInstallLock(b.versionLockPath(typed))
+	if (named || plain) && b.hasPendingInstall(typed) {
+		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock)
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
@@ -445,6 +460,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, including one that a PostInstall installs, install side by side.
 	var (
 		sdkLock     *os.File
+		rootLock    *os.File
 		installInfo *plugin.PreInstallHookResult
 		mainSdk     *plugin.PreInstallPackageItem
 		sdkVersion  Version
@@ -463,8 +479,25 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 		return nil
 	}
+	// releaseRootLock is releaseSDKLock for the lock of the installation root,
+	// which an iteration of the loop below holds from before it opens the lock
+	// of the SDK until its version lock is taken.
+	releaseRootLock := func() error {
+		if rootLock == nil {
+			return nil
+		}
+		err := rootLock.Close()
+		rootLock = nil
+		if err != nil {
+			return fmt.Errorf("close installation root lock: %w", err)
+		}
+		return nil
+	}
 	defer func() {
 		if err := releaseSDKLock(); err != nil {
+			installErr = errors.Join(installErr, err)
+		}
+		if err := releaseRootLock(); err != nil {
 			installErr = errors.Join(installErr, err)
 		}
 	}()
@@ -506,6 +539,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("plugin [PreInstall] method error: no version number provided")
 		}
 
+		if err := checkPreInstallPaths(installInfo); err != nil {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		}
+
 		sdkVersion = Version(mainSdk.Version)
 		// The installation is kept under its name, or under the version it resolved to.
 		key = sdkVersion
@@ -526,6 +563,35 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("%s resolves to %s, so a copy of it cannot be named %s: name the copy differently", b.Label(version), sdkVersion, name)
 		}
 
+		// The list given to PreInstall leaves copies out, but a plugin can return any
+		// name. A copy is selected only by its own name, so it cannot stand for the
+		// version asked for.
+		if !named && (b.isCopy(sdkVersion) || b.copyBeingMade(sdkVersion)) {
+			return "", fmt.Errorf("plugin [PreInstall] method error: %s was resolved to %s, but %s is a copy made with `vfox install --as` and is selected only by its own name", b.Label(version), label, label)
+		}
+
+		// When PreInstall resolves a plain install to a version that is already
+		// installed (and not being installed), check the install root without
+		// creating .root.lock so read-only shared roots filled by older versions
+		// succeed as on main; a held lock or migrated marker still refuses.
+		alreadyInstalled := listed && !installing[key] && b.CheckRuntimeExist(key)
+		if alreadyInstalled {
+			rootLock, err = b.claimExistingRootLock()
+		} else {
+			// The lock of the installation root is taken before the lock of the
+			// SDK, because opening the latter creates the directory of the SDK
+			// under the root: a migration that finished while PreInstall ran left
+			// its marker, which the claim reads, so the root is refused before
+			// the SDK directory and its lock are created under one that was moved
+			// away from, and a migration that is still running, holding the root
+			// lock exclusively for its whole move, refuses this install instead.
+			// The root lock is held until the version lock is taken below, so a
+			// migration cannot start and move the root in between either.
+			rootLock, err = b.claimRootLockForWrite()
+		}
+		if err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", label, err)
+		}
 		sdkLock, err = waitForInstallLock(filepath.Join(b.InstallPath, sdkInstallLockName), func() {
 			pterm.Printf("Waiting for another installation of %s to finish...\n", b.Name)
 		})
@@ -533,6 +599,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("cannot install %s: another installation of %s is still running after %s; try again when it is done", label, b.Name, installLockWait)
 		}
 		if err != nil {
+			if alreadyInstalled && !IsInstallLockHeld(err) && b.CheckRuntimeExist(key) {
+				fmt.Printf("%s is already installed\n", label)
+				logger.Debugf("SDK %s already exists after version resolution\n", label)
+				return key, nil
+			}
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
 		if listed {
@@ -543,15 +614,16 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 				if err := releaseSDKLock(); err != nil {
 					return "", err
 				}
+				if err := releaseRootLock(); err != nil {
+					return "", err
+				}
 				continue
 			}
 			if afterInstallListRecheck != nil {
 				afterInstallListRecheck()
 			}
 		}
-		// The list given to PreInstall leaves copies out, but a plugin can return any
-		// name. A copy is selected only by its own name, so it cannot stand for the
-		// version asked for.
+		// Recheck after taking the SDK lock in case a copy was claimed meanwhile.
 		if !named && (b.isCopy(sdkVersion) || b.copyBeingMade(sdkVersion)) {
 			return "", fmt.Errorf("plugin [PreInstall] method error: %s was resolved to %s, but %s is a copy made with `vfox install --as` and is selected only by its own name", b.Label(version), label, label)
 		}
@@ -565,20 +637,47 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err := releaseSDKLock(); err != nil {
 				return "", err
 			}
+			if err := releaseRootLock(); err != nil {
+				return "", err
+			}
 			if err := b.waitForInstallation(requestLabel, key); err != nil {
 				return "", err
 			}
 			continue
 		}
-		lock, err = acquireInstallLock(b.versionLockPath(key))
+		// If we skipped creating .root.lock because key was already installed,
+		// but key disappeared before we took its version lock (for example,
+		// uninstalled concurrently), loop to claim .root.lock before installing.
+		if rootLock == nil && alreadyInstalled && !b.CheckRuntimeExist(key) {
+			if err := releaseSDKLock(); err != nil {
+				return "", err
+			}
+			continue
+		}
+		hadRootLock := rootLock != nil
+		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock)
+		// The version lock is what the installation holds from the claim on,
+		// so the root lock can go: a migration that starts now finds the
+		// version lock, as one that starts later during the download does.
+		rootErr := releaseRootLock()
 		if err != nil {
-			return "", fmt.Errorf("cannot install %s: %w", label, err)
+			if alreadyInstalled && !IsInstallLockHeld(err) && rootErr == nil && b.CheckRuntimeExist(key) {
+				fmt.Printf("%s is already installed\n", label)
+				logger.Debugf("SDK %s already exists after version resolution\n", label)
+				return key, nil
+			}
+			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), rootErr)
+		}
+		if rootErr != nil {
+			return "", rootErr
 		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
-		// Uninstall takes neither lock, so a version PreInstall was told is installed
-		// can be gone by now. The plugin may have answered with no more than its name,
-		// so it is asked again rather than installing that answer.
-		if _, given := installedSdks[string(key)]; listed && given && !keyExists {
+		// Uninstall takes no SDK or version lock, only the root lock, so a
+		// version PreInstall was told is installed can be gone by now. The
+		// plugin may have answered with no more than its name, so it is asked
+		// again rather than installing that answer. Also re-loop if we did not
+		// hold .root.lock and the version disappeared meanwhile.
+		if _, given := installedSdks[string(key)]; (listed && given && !keyExists) || (!hadRootLock && !keyExists) {
 			logger.Debugf("%s was uninstalled during the install of %s; asking again\n", label, requestLabel)
 			if err := lock.Close(); err != nil {
 				return "", fmt.Errorf("close installation lock: %w", err)
@@ -596,6 +695,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}()
 	newDirPath := b.packagePath(key)
+	// The directory is removed below, so it has to be one of the SDK's own.
+	if !isDirectChild(b.InstallPath, newDirPath) {
+		return "", fmt.Errorf("cannot install %s: %s is not a directory of %s", label, newDirPath, b.InstallPath)
+	}
 	// Rechecked while holding the lock, before cleaning an interrupted attempt; a
 	// plain install did so in the loop above.
 	if named {
@@ -835,7 +938,7 @@ func (b *impl) installationRunning(version Version) bool {
 		return false
 	}
 	defer func() { _ = file.Close() }() // Closing releases the lock if it was taken here.
-	err = lockInstallFile(file)
+	err = lockInstallFile(file, exclusiveLock)
 	return err != nil && installLockHeld(err)
 }
 
@@ -976,6 +1079,36 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	return nil
 }
 
+// CheckPathElement refuses a value that becomes part of a file name but would
+// reach another directory: ".", "..", or one with a path separator or a NUL byte.
+func CheckPathElement(what, value string) error {
+	if value == "." || value == ".." || strings.ContainsAny(value, "/\\\x00") ||
+		value != "" && filepath.Base(value) != value {
+		return fmt.Errorf("invalid %s %q: it must not be \".\", \"..\" or contain '/' or '\\'", what, value)
+	}
+	return nil
+}
+
+// checkPreInstallPaths checks the version PreInstall resolved to and the names and
+// versions of its additions, which name directories of the installation.
+func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
+	if err := CheckPathElement("version", info.Version); err != nil {
+		return err
+	}
+	for _, add := range info.Addition {
+		if add == nil {
+			continue
+		}
+		if err := CheckPathElement("addition name", add.Name); err != nil {
+			return err
+		}
+		if err := CheckPathElement("addition version", add.Version); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // additionDirName names the directory of an additional runtime inside its version
 // directory: add-{name}-{version}, or add-{name} when it has no version. The main
 // runtime is named by mainRuntimePath.
@@ -1030,6 +1163,11 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	label := b.Label(version)
 	logger.Debugf("Uninstalling SDK: %s\n", label)
+	// The version names the directory that is removed, so it must not reach outside
+	// of the SDK.
+	if err := CheckPathElement("version", string(version)); err != nil {
+		return err
+	}
 
 	// Without the global config there is no telling whether it names the version, or
 	// one that is linked into its directory.
@@ -1048,6 +1186,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 		files := b.leftovers(version)
 		if linksLeft || len(files) > 0 {
+			// The removal takes the lock of the installation root, so it does
+			// not race with a migration that moves the root.
+			rootLock, lockErr := b.claimRootLock()
+			if lockErr != nil {
+				return fmt.Errorf("cannot uninstall %s: %w", label, lockErr)
+			}
 			if linksLeft {
 				err = b.removeLinksTo(version)
 			}
@@ -1055,6 +1199,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 			if err == nil {
 				pterm.Printf("Removed what was left of %s.\n", label)
 			}
+			err = errors.Join(err, rootLock.Close())
 			return err
 		}
 		logger.Debugf("SDK %s not installed\n", label)
@@ -1140,6 +1285,16 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 		hookRan = ", but its PreUninstall hook has already run"
 	}
+
+	// The removal takes the lock of the installation root, shared as an
+	// installation takes it, so it excludes only a migration of the root and
+	// not another removal or claim. It is held from the rename on, so the
+	// PreUninstall hook above runs without it.
+	rootLock, err := b.claimRootLock()
+	if err != nil {
+		return undo(fmt.Errorf("cannot uninstall %s: %w", label, err))
+	}
+	defer func() { err = errors.Join(err, rootLock.Close()) }()
 
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
@@ -1910,6 +2065,13 @@ func (b *impl) restoreLinks(links map[string]string, scope env.UseScope) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// isDirectChild reports whether path is an entry of dir, and not dir itself or
+// something further down or outside of it.
+func isDirectChild(dir, path string) bool {
+	path = filepath.Clean(path)
+	return filepath.Dir(path) == filepath.Clean(dir) && path != filepath.Clean(dir)
 }
 
 // isInside reports whether path is dir or something in it.

@@ -6,7 +6,7 @@
 如果你是首次运行`vfox`, 则会自动创建一个空的 config.yaml 文件。
 :::
 
-## 兼容版本文件 
+## 兼容版本文件
 
 插件 **支持** 读取其他版本管理器的配置文件, 例如: Nodejs 的`nvm`的`.nvmrc`文件, Java 的`SDKMAN`的`.sdkmanrc`文件等。
 
@@ -67,6 +67,8 @@ storage:
 ```
 
 `storage.sdkPath` 表示 SDK 的根目录。例如当 `sdkPath` 为 `/tmp` 时，Node.js 会安装到 `/tmp/nodejs/`。
+
+`vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
 
 ::: warning 兼容性说明
 `v1.0.2` 到 `v1.0.7` 错误地将 `storage.sdkPath` 当成 shared root 使用，导致 SDK 被安装到 `sdkPath/cache/<sdk>`。
@@ -200,7 +202,7 @@ aliases:
     j21: 21.0.1-graal
 ```
 
-## Config 命令 
+## Config 命令
 
 设置，查看配置
 

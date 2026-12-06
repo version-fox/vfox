@@ -269,107 +269,107 @@ try {
     $aliasPath = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps\vfox.exe"
 
     Invoke-Test "Bundle identity uses the source release version" `
-        {
-            foreach ($entry in @(@{ Path = $bundlePath; Version = $TestVersion }, @{ Path = $upgradeBundlePath; Version = $UpgradeVersion })) {
-                $actual = Get-BundleVersion -Path $entry.Path
-                if ($actual -ne "$($entry.Version).0") {
-                    throw "Bundle version is $actual, expected $($entry.Version).0"
-                }
+    {
+        foreach ($entry in @(@{ Path = $bundlePath; Version = $TestVersion }, @{ Path = $upgradeBundlePath; Version = $UpgradeVersion })) {
+            $actual = Get-BundleVersion -Path $entry.Path
+            if ($actual -ne "$($entry.Version).0") {
+                throw "Bundle version is $actual, expected $($entry.Version).0"
             }
-            "BUNDLE_VERSION_OK"
-        } `
+        }
+        "BUNDLE_VERSION_OK"
+    } `
         "BUNDLE_VERSION_OK"
 
     Invoke-Test "Signed bundles carry a trusted timestamp" `
-        {
-            foreach ($path in @($bundlePath, $upgradeBundlePath)) {
-                $signature = Get-AuthenticodeSignature -FilePath $path
-                if ($signature.Status -ne "Valid") { throw "Invalid signature: $($signature.StatusMessage)" }
-                if ($null -eq $signature.TimeStamperCertificate) { throw "Signing timestamp is missing" }
-            }
-            "TIMESTAMP_OK"
-        } `
+    {
+        foreach ($path in @($bundlePath, $upgradeBundlePath)) {
+            $signature = Get-AuthenticodeSignature -FilePath $path
+            if ($signature.Status -ne "Valid") { throw "Invalid signature: $($signature.StatusMessage)" }
+            if ($null -eq $signature.TimeStamperCertificate) { throw "Signing timestamp is missing" }
+        }
+        "TIMESTAMP_OK"
+    } `
         "TIMESTAMP_OK"
 
     Invoke-Test "Per-architecture packages were produced" `
-        {
-            $missing = @(@("x86", "x64", "arm64") |
+    {
+        $missing = @(@("x86", "x64", "arm64") |
                 ForEach-Object { Join-Path $msixOutDir "vfox_${TestVersion}_windows_$_.msix" } |
                 Where-Object { -not (Test-Path $_) })
-            if ($missing.Count -gt 0) {
-                "MISSING: $($missing -join ', ')"
-            }
-            elseif (-not (Test-Path $bundlePath)) { "MISSING_BUNDLE" }
-            else { "ALL_PACKAGES_PRESENT" }
-        } `
+        if ($missing.Count -gt 0) {
+            "MISSING: $($missing -join ', ')"
+        }
+        elseif (-not (Test-Path $bundlePath)) { "MISSING_BUNDLE" }
+        else { "ALL_PACKAGES_PRESENT" }
+    } `
         "ALL_PACKAGES_PRESENT"
 
     Invoke-Test "Package registered with normalized version" `
-        {
-            $pkg = Get-AppxPackage -Name $PackageIdentityName
-            if ($null -eq $pkg) { "PACKAGE_NOT_FOUND" }
-            elseif ($pkg.Version -eq "$TestVersion.0" -and $pkg.Publisher -eq $PublisherSubject) {
-                "VERSION_OK"
-            }
-            else { "UNEXPECTED: $($pkg.Version) / $($pkg.Publisher)" }
-        } `
+    {
+        $pkg = Get-AppxPackage -Name $PackageIdentityName
+        if ($null -eq $pkg) { "PACKAGE_NOT_FOUND" }
+        elseif ($pkg.Version -eq "$TestVersion.0" -and $pkg.Publisher -eq $PublisherSubject) {
+            "VERSION_OK"
+        }
+        else { "UNEXPECTED: $($pkg.Version) / $($pkg.Publisher)" }
+    } `
         "VERSION_OK"
 
     Invoke-Test "App execution alias exists" `
-        {
-            $deadline = (Get-Date).AddSeconds(30)
-            while (-not (Test-Path $aliasPath) -and (Get-Date) -lt $deadline) {
-                Start-Sleep -Milliseconds 500
-            }
-            if (Test-Path $aliasPath) { "ALIAS_EXISTS" } else { "ALIAS_MISSING" }
-        } `
+    {
+        $deadline = (Get-Date).AddSeconds(30)
+        while (-not (Test-Path $aliasPath) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+        }
+        if (Test-Path $aliasPath) { "ALIAS_EXISTS" } else { "ALIAS_MISSING" }
+    } `
         "ALIAS_EXISTS"
 
     Invoke-Test "vfox runs through execution alias" `
-        {
-            $versionOutput = Invoke-PackagedVfox -Arguments @("--version")
-            if ($versionOutput -match "\b$([regex]::Escape($TestVersion))\b") { "CLI_OK: $($versionOutput.Trim())" } else { "BAD_OUTPUT: $versionOutput" }
-        } `
+    {
+        $versionOutput = Invoke-PackagedVfox -Arguments @("--version")
+        if ($versionOutput -match "\b$([regex]::Escape($TestVersion))\b") { "CLI_OK: $($versionOutput.Trim())" } else { "BAD_OUTPUT: $versionOutput" }
+    } `
         "CLI_OK"
 
     Invoke-Test "vfox --help through execution alias" `
-        {
-            $helpOutput = Invoke-PackagedVfox -Arguments @("--help")
-            if ($helpOutput -match 'Usage') { "HELP_OK" } else { "BAD_OUTPUT: $helpOutput" }
-        } `
+    {
+        $helpOutput = Invoke-PackagedVfox -Arguments @("--help")
+        if ($helpOutput -match 'Usage') { "HELP_OK" } else { "BAD_OUTPUT: $helpOutput" }
+    } `
         "HELP_OK"
 
     Invoke-Test "Packaged binary keeps user data outside WindowsApps" `
-        {
-            $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
-            $probeHome = Join-Path $tempRoot "vfox-msix-probe-home"
-            New-Item -ItemType Directory -Path $probeHome -Force | Out-Null
-            $originalProfile = $env:USERPROFILE
-            $env:USERPROFILE = $probeHome
-            try {
-                # `list` initializes SdkManager/pathmeta (unlike --version/--help,
-                # which are handled at CLI routing), so ~/.vfox gets created.
-                $output = & $runnerPath $aliasPath list 2>&1 | Out-String
-                if ($LASTEXITCODE -ne 1 -or $output -notmatch "you don't have any sdk installed yet") {
-                    throw "Unexpected result for an empty SDK directory: $output"
-                }
-                if (Test-Path (Join-Path $probeHome ".vfox")) { "USER_DATA_OK" } else { "NO_USER_DATA" }
+    {
+        $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+        $probeHome = Join-Path $tempRoot "vfox-msix-probe-home"
+        New-Item -ItemType Directory -Path $probeHome -Force | Out-Null
+        $originalProfile = $env:USERPROFILE
+        $env:USERPROFILE = $probeHome
+        try {
+            # `list` initializes SdkManager/pathmeta (unlike --version/--help,
+            # which are handled at CLI routing), so ~/.vfox gets created.
+            $output = & $runnerPath $aliasPath list 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 1 -or $output -notmatch "you don't have any sdk installed yet") {
+                throw "Unexpected result for an empty SDK directory: $output"
             }
-            finally {
-                $env:USERPROFILE = $originalProfile
-                Remove-Item -Path $probeHome -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        } `
+            if (Test-Path (Join-Path $probeHome ".vfox")) { "USER_DATA_OK" } else { "NO_USER_DATA" }
+        }
+        finally {
+            $env:USERPROFILE = $originalProfile
+            Remove-Item -Path $probeHome -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    } `
         "USER_DATA_OK"
 
     Invoke-Test "Packaged self-upgrade explains the installation method" `
-        {
-            $output = & $runnerPath $aliasPath upgrade 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 1 -or $output -notmatch 'MSIX package.*cannot self-upgrade') {
-                throw "Unexpected upgrade result: $output"
-            }
-            "SELF_UPGRADE_BLOCKED"
-        } `
+    {
+        $output = & $runnerPath $aliasPath upgrade 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 1 -or $output -notmatch 'MSIX package.*cannot self-upgrade') {
+            throw "Unexpected upgrade result: $output"
+        }
+        "SELF_UPGRADE_BLOCKED"
+    } `
         "SELF_UPGRADE_BLOCKED"
 
     # Keep all SDK files in a fresh profile and preserve the registry values
@@ -389,66 +389,66 @@ try {
             $exists = $key.GetValueNames() -contains $name
             $registrySnapshot[$name] = @{
                 Exists = $exists
-                Value = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-                Kind = if ($exists) { $key.GetValueKind($name) } else { $null }
+                Value  = $key.GetValue($name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                Kind   = if ($exists) { $key.GetValueKind($name) } else { $null }
             }
         }
     }
     finally { $key.Dispose() }
 
     Invoke-Test "Global SDK selection reaches the host registry and filesystem" `
-        {
-            $null = Invoke-PackagedVfox -Arguments @("install", "msix-probe@1.0.0")
-            $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
-            Assert-GlobalSdkState -Version "1.0.0"
-            "GLOBAL_SDK_OK"
-        } `
+    {
+        $null = Invoke-PackagedVfox -Arguments @("install", "msix-probe@1.0.0")
+        $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
+        Assert-GlobalSdkState -Version "1.0.0"
+        "GLOBAL_SDK_OK"
+    } `
         "GLOBAL_SDK_OK"
 
     Invoke-Test "Switching global SDK versions updates host state without duplicate PATH entries" `
-        {
-            $null = Invoke-PackagedVfox -Arguments @("install", "msix-probe@2.0.0")
-            $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@2.0.0")
-            Assert-GlobalSdkState -Version "2.0.0"
-            "GLOBAL_SWITCH_OK"
-        } `
+    {
+        $null = Invoke-PackagedVfox -Arguments @("install", "msix-probe@2.0.0")
+        $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@2.0.0")
+        Assert-GlobalSdkState -Version "2.0.0"
+        "GLOBAL_SWITCH_OK"
+    } `
         "GLOBAL_SWITCH_OK"
 
     Invoke-Test "An earlier-built newer release upgrades in place and preserves SDK state" `
-        {
-            $family = $InstalledPackage.PackageFamilyName
-            Add-AppxPackage -Path $upgradeBundlePath
-            $script:InstalledPackage = Get-AppxPackage -Name $PackageIdentityName
-            if ($InstalledPackage.Version -ne "$UpgradeVersion.0" -or $InstalledPackage.PackageFamilyName -ne $family) {
-                throw "Unexpected package identity after upgrade: $($InstalledPackage.PackageFullName)"
-            }
-            $output = Invoke-PackagedVfox -Arguments @("--version")
-            if ($output -notmatch "\b$([regex]::Escape($UpgradeVersion))\b") { throw "Old executable after upgrade: $output" }
-            Assert-GlobalSdkState -Version "2.0.0"
-            $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
-            Assert-GlobalSdkState -Version "1.0.0"
-            "IN_PLACE_UPGRADE_OK"
-        } `
+    {
+        $family = $InstalledPackage.PackageFamilyName
+        Add-AppxPackage -Path $upgradeBundlePath
+        $script:InstalledPackage = Get-AppxPackage -Name $PackageIdentityName
+        if ($InstalledPackage.Version -ne "$UpgradeVersion.0" -or $InstalledPackage.PackageFamilyName -ne $family) {
+            throw "Unexpected package identity after upgrade: $($InstalledPackage.PackageFullName)"
+        }
+        $output = Invoke-PackagedVfox -Arguments @("--version")
+        if ($output -notmatch "\b$([regex]::Escape($UpgradeVersion))\b") { throw "Old executable after upgrade: $output" }
+        Assert-GlobalSdkState -Version "2.0.0"
+        $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
+        Assert-GlobalSdkState -Version "1.0.0"
+        "IN_PLACE_UPGRADE_OK"
+    } `
         "IN_PLACE_UPGRADE_OK"
 
     Invoke-Test "SDK uninstall removes its host environment entries" `
-        {
-            $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
-            # Remove the inactive version first so the CLI cannot auto-switch
-            # to it when the active version is uninstalled.
-            $null = Invoke-PackagedVfox -Arguments @("uninstall", "msix-probe@2.0.0")
-            $null = Invoke-PackagedVfox -Arguments @("uninstall", "msix-probe@1.0.0")
-            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
-            try {
-                if ($null -ne $key.GetValue("VFOX_MSIX_E2E_HOME") -or $null -ne $key.GetValue("VFOX_MSIX_E2E_VERSION")) {
-                    throw "SDK environment variables remain in the host registry"
-                }
-                $expectedPath = Join-Path $env:USERPROFILE ".vfox\sdks\msix-probe"
-                if (($key.GetValue("Path") -split ';') -contains $expectedPath) { throw "SDK path remains in the host registry" }
+    {
+        $null = Invoke-PackagedVfox -Arguments @("use", "--global", "msix-probe@1.0.0")
+        # Remove the inactive version first so the CLI cannot auto-switch
+        # to it when the active version is uninstalled.
+        $null = Invoke-PackagedVfox -Arguments @("uninstall", "msix-probe@2.0.0")
+        $null = Invoke-PackagedVfox -Arguments @("uninstall", "msix-probe@1.0.0")
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment")
+        try {
+            if ($null -ne $key.GetValue("VFOX_MSIX_E2E_HOME") -or $null -ne $key.GetValue("VFOX_MSIX_E2E_VERSION")) {
+                throw "SDK environment variables remain in the host registry"
             }
-            finally { $key.Dispose() }
-            "SDK_UNINSTALL_OK"
-        } `
+            $expectedPath = Join-Path $env:USERPROFILE ".vfox\sdks\msix-probe"
+            if (($key.GetValue("Path") -split ';') -contains $expectedPath) { throw "SDK path remains in the host registry" }
+        }
+        finally { $key.Dispose() }
+        "SDK_UNINSTALL_OK"
+    } `
         "SDK_UNINSTALL_OK"
 
     # ------------------------------------------------------------------
@@ -457,19 +457,19 @@ try {
     Write-Banner "Step 5: Uninstalling MSIX bundle"
 
     Invoke-Test "Uninstall removes the package and alias" `
-        {
-            $pkg = Get-AppxPackage -Name $PackageIdentityName
-            if ($null -eq $pkg) { return "PACKAGE_NOT_FOUND_BEFORE_UNINSTALL" }
-            Remove-AppxPackage -Package $pkg.PackageFullName
-            $script:InstalledPackage = $null
-            $deadline = (Get-Date).AddSeconds(30)
-            while ((Get-AppxPackage -Name $PackageIdentityName) -and (Get-Date) -lt $deadline) {
-                Start-Sleep -Milliseconds 500
-            }
-            if ((Get-AppxPackage -Name $PackageIdentityName)) { return "PACKAGE_STILL_REGISTERED" }
-            if (Test-Path $aliasPath) { return "ALIAS_STILL_EXISTS" }
-            return "UNINSTALL_OK"
-        } `
+    {
+        $pkg = Get-AppxPackage -Name $PackageIdentityName
+        if ($null -eq $pkg) { return "PACKAGE_NOT_FOUND_BEFORE_UNINSTALL" }
+        Remove-AppxPackage -Package $pkg.PackageFullName
+        $script:InstalledPackage = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-AppxPackage -Name $PackageIdentityName) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+        }
+        if ((Get-AppxPackage -Name $PackageIdentityName)) { return "PACKAGE_STILL_REGISTERED" }
+        if (Test-Path $aliasPath) { return "ALIAS_STILL_EXISTS" }
+        return "UNINSTALL_OK"
+    } `
         "UNINSTALL_OK"
 }
 catch {

@@ -882,3 +882,35 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 		})
 	}
 }
+
+// A version that is a path resolves to a directory outside the SDK. When its
+// runtime path is a link whose target is gone, Uninstall would take it for a
+// broken link and remove that directory, so it refuses the version first.
+func TestUninstallRefusesAPathVersionBehindABrokenLink(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	documents := filepath.Join(filepath.Dir(filepath.Dir(s.InstallPath)), "Documents")
+	notes := filepath.Join(documents, "notes.txt")
+	if err := os.MkdirAll(documents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notes, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	version := Version("x/../../../Documents")
+	// The runtime path the version resolves to is a link whose target is gone.
+	if err := env.CreateDirSymlink(filepath.Join(t.TempDir(), "nowhere"), s.mainRuntimePath(version)); err != nil {
+		t.Fatal(err)
+	}
+	if !s.brokenLink(version) {
+		t.Fatalf("%s is not taken for a broken link, so the test proves nothing", s.mainRuntimePath(version))
+	}
+	err := s.Uninstall(version)
+	if err == nil || !strings.Contains(err.Error(), "invalid version") {
+		t.Errorf("Uninstall(%s) = %v, want an error about the invalid version", version, err)
+	}
+	if _, statErr := os.Stat(notes); statErr != nil {
+		t.Errorf("a folder outside the SDK is gone: %v", statErr)
+	}
+}
