@@ -26,9 +26,16 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
 
-var renamePath = os.Rename
+var (
+	renamePath    = os.Rename
+	removeTreeFn  = removeTree
+	warnCleanupFn = func(path string, err error) {
+		fmt.Fprintf(os.Stderr, "warning: failed to remove source %s after copy: %v\n", path, err)
+	}
+)
 
 func FileExists(filename string) bool {
 	_, err := os.Stat(filename)
@@ -109,29 +116,92 @@ func MoveFiles(src, targetDir string) error {
 	return nil
 }
 
+const copyModeMask = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+
+type deferredLink struct {
+	dst        string
+	target     string
+	isJunction bool
+}
+
+type deferredDir struct {
+	dst     string
+	mode    fs.FileMode
+	modTime time.Time
+}
+
+type copyPlan struct {
+	links []deferredLink
+	dirs  []deferredDir
+}
+
 // copyThenRemove copies each src to its dst and only then removes the
 // sources. If any copy fails, the copies made so far are removed and the
-// sources are left as they were.
+// sources are left as they were. Once every copy succeeds, a failure while
+// removing a source is logged as a warning so the completed copy is kept.
 func copyThenRemove(srcs, dsts []string) error {
 	var copied []string
+	var plan copyPlan
 	for i, src := range srcs {
 		if _, err := os.Lstat(dsts[i]); err == nil {
 			removeCopies(copied)
 			return &os.PathError{Op: "copy", Path: dsts[i], Err: os.ErrExist}
 		}
-		err := copyEntry(src, dsts[i])
+		err := copyEntry(src, dsts[i], &plan)
 		copied = append(copied, dsts[i])
 		if err != nil {
 			removeCopies(copied)
 			return err
 		}
 	}
-	for _, src := range srcs {
-		if err := removeTree(src); err != nil {
+	// Create links only after all directories and files exist so Windows
+	// creates directory symlinks when targets sort after the link name.
+	for _, link := range plan.links {
+		var err error
+		if link.isJunction {
+			err = copyJunction(link.target, link.dst)
+		} else {
+			err = os.Symlink(link.target, link.dst)
+		}
+		if err != nil {
+			removeCopies(copied)
 			return err
 		}
 	}
+	// Restore directory timestamps and final modes bottom-up after all
+	// children and deferred links are in place.
+	for _, dir := range plan.dirs {
+		if err := os.Chtimes(dir.dst, dir.modTime, dir.modTime); err != nil {
+			removeCopies(copied)
+			return err
+		}
+		if err := os.Chmod(dir.dst, dir.mode&copyModeMask); err != nil {
+			removeCopies(copied)
+			return err
+		}
+	}
+	for _, src := range srcs {
+		if err := removeTreeFn(src); err != nil {
+			warnCleanupFn(src, err)
+		}
+	}
 	return nil
+}
+
+func copyJunction(target, dst string) error {
+	if IsWindows() {
+		if FileExists(target) {
+			return MkSymlink(target, dst)
+		}
+		script := fmt.Sprintf("$p = Start-Process -FilePath cmd.exe -ArgumentList ('/c mklink /J \"' + %s + '\" \"' + %s + '\"') -NoNewWindow -Wait -PassThru; exit $p.ExitCode",
+			psSingleQuote(dst), psSingleQuote(target))
+		out, err := RunPowerShellScript(script)
+		if err != nil {
+			return fmt.Errorf("failed to create junction '%s' -> '%s': %w (%s)", dst, target, err, strings.TrimSpace(out))
+		}
+		return nil
+	}
+	return os.Symlink(target, dst)
 }
 
 func removeCopies(paths []string) {
@@ -158,10 +228,9 @@ func removeTree(path string) error {
 	return os.RemoveAll(path)
 }
 
-// copyEntry copies src to dst without following links, so a link is copied
-// as a link. A directory is written to while writable and gets its own mode
-// once its contents are in.
-func copyEntry(src, dst string) error {
+// copyEntry copies directories and regular files into dst while deferring
+// symlinks/junctions and final directory modes/timestamps into plan.
+func copyEntry(src, dst string, plan *copyPlan) error {
 	info, err := os.Lstat(src)
 	if err != nil {
 		return err
@@ -173,14 +242,16 @@ func copyEntry(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		return os.Symlink(target, dst)
+		plan.links = append(plan.links, deferredLink{dst: dst, target: target})
+		return nil
 	case mode&os.ModeIrregular != 0:
 		// A Windows junction is reported as irregular, and Readlink reads it.
 		target, err := os.Readlink(src)
 		if err != nil {
 			return fmt.Errorf("cannot copy %s: %w", src, err)
 		}
-		return MkSymlink(target, dst)
+		plan.links = append(plan.links, deferredLink{dst: dst, target: target, isJunction: true})
+		return nil
 	case mode.IsDir():
 		if err := os.Mkdir(dst, mode.Perm()|0700); err != nil {
 			return err
@@ -190,16 +261,21 @@ func copyEntry(src, dst string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := copyEntry(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name())); err != nil {
+			if err := copyEntry(filepath.Join(src, entry.Name()), filepath.Join(dst, entry.Name()), plan); err != nil {
 				return err
 			}
 		}
-		return os.Chmod(dst, mode.Perm())
+		// Append after children so plan.dirs is naturally deepest-first.
+		plan.dirs = append(plan.dirs, deferredDir{dst: dst, mode: mode, modTime: info.ModTime()})
+		return nil
 	case mode.IsRegular():
 		if err := CopyFile(src, dst); err != nil {
 			return err
 		}
-		return os.Chmod(dst, mode.Perm())
+		if err := os.Chtimes(dst, info.ModTime(), info.ModTime()); err != nil {
+			return err
+		}
+		return os.Chmod(dst, mode&copyModeMask)
 	default:
 		return fmt.Errorf("cannot copy %s: unsupported file type %s", src, mode.Type())
 	}

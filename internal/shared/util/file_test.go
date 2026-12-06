@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestMovePathFallsBackOnCrossDeviceRename(t *testing.T) {
@@ -219,6 +220,9 @@ func TestMoveFilesKeepsLinksAcrossDevices(t *testing.T) {
 	if content, err := os.ReadFile(filepath.Join(targetDir, "bin", "npm")); err != nil || string(content) != "cli" {
 		t.Errorf("bin/npm does not resolve to the copied script: %q, %v", content, err)
 	}
+	if content, err := os.ReadFile(filepath.Join(targetDir, "share", "current", "doc")); err != nil || string(content) != "doc" {
+		t.Errorf("share/current/doc does not resolve through directory link: %q, %v", content, err)
+	}
 	if entries, err := os.ReadDir(srcDir); err != nil || len(entries) != 0 {
 		t.Errorf("expected source to be emptied, got %v, %v", entries, err)
 	}
@@ -297,5 +301,92 @@ func TestMoveFilesCopiesReadOnlyDirectories(t *testing.T) {
 	}
 	if _, err := os.Lstat(roDir); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("expected read-only source to be removed, got err=%v", err)
+	}
+}
+
+func TestMoveFilesKeepsCopyWhenSourceRemovalFails(t *testing.T) {
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	mustWrite(t, filepath.Join(srcDir, "bin", "tool"), "tool", 0755)
+	mustWrite(t, filepath.Join(srcDir, "share", "notes"), "notes", 0644)
+	targetDir := t.TempDir()
+
+	prevRemove := removeTreeFn
+	prevWarn := warnCleanupFn
+	var warned []string
+	removeTreeFn = func(path string) error {
+		if filepath.Base(path) == "share" {
+			return os.ErrPermission
+		}
+		return removeTree(path)
+	}
+	warnCleanupFn = func(path string, err error) {
+		warned = append(warned, filepath.Base(path))
+	}
+	t.Cleanup(func() {
+		removeTreeFn = prevRemove
+		warnCleanupFn = prevWarn
+	})
+
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles returned error on source cleanup failure: %v", err)
+	}
+	if len(warned) != 1 || warned[0] != "share" {
+		t.Errorf("expected warning for share, got %v", warned)
+	}
+	for rel, want := range map[string]string{
+		filepath.Join("bin", "tool"):    "tool",
+		filepath.Join("share", "notes"): "notes",
+	} {
+		if content, err := os.ReadFile(filepath.Join(targetDir, rel)); err != nil || string(content) != want {
+			t.Errorf("copied %s missing or changed: %q, %v", rel, content, err)
+		}
+	}
+}
+
+func TestMoveFilesPreservesModTimeAndSpecialBits(t *testing.T) {
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	subDir := filepath.Join(srcDir, "sub")
+	filePath := filepath.Join(subDir, "item")
+	mustWrite(t, filePath, "payload", 0755)
+
+	oldTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(filePath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(subDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(subDir, 0777|fs.ModeSticky); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	targetDir := t.TempDir()
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles returned error: %v", err)
+	}
+
+	gotFile, err := os.Stat(filepath.Join(targetDir, "sub", "item"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotFile.ModTime().Truncate(time.Second).Equal(oldTime) {
+		t.Errorf("file mtime = %v, want %v", gotFile.ModTime(), oldTime)
+	}
+
+	gotDir, err := os.Stat(filepath.Join(targetDir, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotDir.ModTime().Truncate(time.Second).Equal(oldTime) {
+		t.Errorf("dir mtime = %v, want %v", gotDir.ModTime(), oldTime)
+	}
+	if runtime.GOOS != "windows" && gotDir.Mode()&fs.ModeSticky == 0 {
+		t.Errorf("expected sticky bit to be preserved on %s, got mode %v", gotDir.Name(), gotDir.Mode())
 	}
 }
