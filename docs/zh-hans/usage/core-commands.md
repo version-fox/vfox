@@ -414,6 +414,27 @@ vfox cd [options] [<sdk-name>]
 
 - `-p, --plugin`: 在插件目录下启动 shell。
 
+## Migrate
+
+把当前安装根目录里的 SDK 搬到一个新目录，并把该目录记为 `storage.sdkPath`。
+
+**用法**
+
+```shell
+vfox migrate <path>
+```
+
+`path`：新的安装根目录。目录不存在时 `vfox` 会创建它。
+
+当前安装根目录在设置了 `storage.sdkPath` 时就是该路径，否则是 `$VFOX_HOME/cache`。`vfox migrate` 只搬移由 `vfox` 管理的 SDK 目录（包含 `v-*` 版本目录或 `vfox` 安装元数据/锁文件的目录），如果根目录中存在其他文件或目录则会拒绝执行；在有 SDK 安装锁被持有时也会拒绝执行。插件、`config.yaml` 和 `sdks` 链接目录留在原地。
+
+`vfox migrate` 只会改指全局作用域（`sdks`）、当前执行命令所在项目的 `.vfox/sdks` 以及你的 vfox 主目录下 tmp 目录（例如 `~/.vfox/tmp`）中会话目录里的目录链接；当 `__VFOX_CURTMPPATH` 指向的当前会话目录不在该 tmp 目录中时，也会改指该目录中的目录链接；同时重写已搬移 SDK 内部指向旧根目录的绝对符号链接。其他项目中的链接不会被改指；请在其他项目中重新运行 `vfox use` 以重新链接。旧根目录会留下一个标记文件（`.vfox-migrated`），其中记录了它被搬移到的安装根目录。根目录可能被多次搬移，因此这些标记构成一条链，vfox 会沿着这条链找到链的末端。仍解析被搬移根目录的 vfox 命令（即在迁移前读取过配置的那个，或 `storage.sdkPath` 指向被搬移根目录的配置）会拒绝在那里安装、卸载或链接，并说明 `storage.sdkPath` 指向哪个根目录、必须改为指向链末端的最终根目录。用 [`vfox link`](#link) 登记的版本仍然是指向原来那个目录的链接。
+
+`vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
+
+迁移进行期间，`vfox` 会在旧根目录写入记录目标路径的 `.vfox-migrating-to`（同时在目标目录写入 `.vfox-migrating`），并在迁移完成或干净回滚后删除这两个标记文件。如果迁移在完成前被中断（例如收到 `SIGKILL` 被强制终止），`.vfox-migrating-to` 会留在旧根目录中。只要该文件存在，`vfox` 就会拒绝 `install`（包括 `--reinstall` 和 `--as`）、`link`、`doctor --adopt` 以及迁移到其他目标路径的 `migrate`，避免新条目写入处于半迁移状态的根目录或遗漏已搬移的 SDK；对于安装目录已经搬移到目标目录的 SDK，在迁移完成前也会拒绝 `vfox remove`。与此同时，`vfox use`、`vfox uninstall` 以及对仍在旧根目录中的 SDK 执行 `vfox remove` 仍然允许，以便你继续使用旧根目录里的 SDK 或移除冲突条目。重新使用记录的目标路径运行 `vfox migrate <path>` 即可继续并完成迁移；如果目标目录已经不存在且旧根目录仍然完整，可以删除旧根目录中的 `.vfox-migrating-to` 以放弃这次迁移。
+
+当 `VFOX_HOME` 指向的目录不是你自己的用户 vfox 主目录（`~/.vfox` 或 `~/.version-fox`），且你自己的 `config.yaml` 没有设置 `storage.sdkPath` 时，`vfox migrate` 会拒绝执行，因为它只更新你的用户 `config.yaml`，不会更新 `$VFOX_HOME/config.yaml`。请手动搬移该安装根目录，并在 `$VFOX_HOME/config.yaml` 中设置 `storage.sdkPath`。
 
 ## Upgrade
 
@@ -523,6 +544,12 @@ vfox x maven@3.9.1 -- mvn clean
 ::: tip 版本自动安装
 
 如果指定的版本尚未安装，`exec` 命令会自动安装它。
+
+:::
+
+::: tip 旧版本文件
+
+未指定版本时，`exec` 会像 `env`、`activate` 和 `doctor` 一样读取项目的版本文件，包括 `.nvmrc` 这类旧版本文件。如果这类文件给出的版本没有以该名称安装（例如已安装 `20.19.0`，文件写的是 `20`，或者文件写的是 `lts/*` 这类范围），`exec` 会像 `env` 一样运行优先级更低的作用域中已安装的版本，并在 stderr 上说明实际运行的是哪个版本。如果没有更低优先级的作用域指定已安装的版本，`exec` 会像处理直接输入的版本那样，运行该版本对应的已安装版本：文件写 `20` 就运行已安装的 `20.19.5`，写 `v2` 就运行已安装的 `2.0.0` 或链接进来的 `v2.0.0`，写范围就运行插件解析出的版本，并在 stderr 上说明。如果本机没有任何匹配的已安装版本，`exec` 会报错。如果文件里写的是看起来像版本的内容，错误里会给出相应的 `vfox install` 命令，并在同一条消息里说明：如果安装失败，或者安装之后 `exec` 仍然跑不起来，就安装一个版本并把它写入文件；如果本机已经安装了版本，消息中会列出这些版本供写入。对不是版本的内容，错误不给出安装命令，只给出后一种做法：只有当内容由字母、数字、`.`、`+`、`-` 和 `_` 组成、包含数字且没有 `x` 段时才给出命令，`lts/*` 是唯一的例外。因此像 `>=18` 这样的范围、像 `default` 这样的名称，或者像 `20;id` 这样带 shell 元字符的内容，都不会以命令的形式出现在错误信息里。`lts/*` 对应的命令会加双引号（`vfox install "nodejs@lts/*"`），因为其中的星号在 zsh 和 fish 中会被当作通配符。`.vfox.toml` 中设置的版本按原样使用：如果它没有安装，`exec` 会报错，而不会改用其他版本；版本文件中写的别名也不会被解析。
 
 :::
 

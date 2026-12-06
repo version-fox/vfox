@@ -22,6 +22,7 @@ vfox current [<sdk-name>]           Show the current version of SDK
 vfox include-path <sdk-name>[@<version>]  显示 SDK 版本的 include 目录，由插件报告
 vfox lib-path <sdk-name>[@<version>]      显示 SDK 版本的 lib 目录，由插件报告
 vfox config [<key>] [<value>]       Setup, view config
+vfox migrate <path>                 把 SDK 安装根目录搬到新位置，并设置 storage.sdkPath
 vfox cd [--plugin] [<sdk-name>]     Launch a shell in the VFOX_HOME, SDK directory, or plugin directory
 vfox upgrade                    Upgrade vfox to the latest version
 vfox --version                  显示当前安装的 vfox 版本

@@ -29,8 +29,8 @@ import (
 // loadToolChain loads the version files of the scopes, lowest priority first,
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
-// worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current` and
-// the path commands all use it.
+// worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
+// `vfox exec` and the path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
@@ -52,6 +52,33 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 		}
 	})
 	return chain, nil
+}
+
+// versionFromLegacyFile reports whether the version the chain holds for name can
+// only have come from a project legacy version file (.nvmrc and the like): the
+// project .vfox.toml does not name the tool, and the legacy file does, with that
+// version. A version named in .vfox.toml is the project's own request and is not
+// attributed to a legacy file, even when the two agree.
+func versionFromLegacyFile(manager *internal.Manager, name, version string) bool {
+	// Read the project scope again: loadToolChain writes the legacy versions into
+	// the project table it returns, so that chain cannot tell us whether the
+	// project file named the tool itself.
+	projectChain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Project)
+	if err != nil {
+		return false
+	}
+	if projectToml, ok := projectChain.GetTomlByScope(env.Project); ok && projectToml != nil {
+		if projectVersion, ok := projectToml.GetToolVersion(name); ok && projectVersion != "" {
+			return false
+		}
+	}
+	fromLegacyFile := false
+	_ = manager.ParseLegacyFile(manager.RuntimeEnvContext.CurrentWorkingDir, func(sdkName, sdkVersion string) {
+		if sdkName == name && sdkVersion == version {
+			fromLegacyFile = true
+		}
+	})
+	return fromLegacyFile
 }
 
 // versionInEffect tells `vfox doctor` which version of an SDK the shell uses:

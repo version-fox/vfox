@@ -413,6 +413,28 @@ vfox cd [options] [<sdk-name>]
 
 - `-p, --plugin`: Launch a shell in the plugin directory.
 
+## Migrate
+
+Move the SDKs in the current install root to a new directory and record that directory as `storage.sdkPath`.
+
+**Usage**
+
+```shell
+vfox migrate <path>
+```
+
+`path`: Directory that becomes the install root. `vfox` creates it when it does not exist.
+
+The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves only SDK directories managed by `vfox` (directories containing `v-*` version directories or `vfox` install metadata/lock files) and refuses if the root contains any other files or directories. It also refuses while an SDK installation lock is held. Plugins, `config.yaml`, and the `sdks` link directory stay where they are.
+
+`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under the tmp directory in your vfox home (for example `~/.vfox/tmp`), as well as the current session directory that `__VFOX_CURTMPPATH` names when it is outside that tmp directory, and absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted; in other projects, rerun `vfox use` to relink. The old root is left with a marker file (`.vfox-migrated`) naming the root it was moved to. A root can be moved more than once, so the markers form a chain that is followed to its end. A vfox command that still resolves a moved root (one that read the config before the migration, or one whose `storage.sdkPath` names a moved root) refuses to install, uninstall or link there, names the root `storage.sdkPath` points to and says `storage.sdkPath` has to name the final root, the one at the end of the chain. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
+
+`vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
+
+While a migration is running, `vfox` writes `.vfox-migrating-to` in the old root naming the destination (and `.vfox-migrating` in the destination) and removes both once the migration finishes or rolls back cleanly. If a migration is interrupted before it finishes (for example, killed with `SIGKILL`), `.vfox-migrating-to` remains in the old root. While it is present, `vfox` refuses `install` (including `--reinstall` and `--as`), `link`, `doctor --adopt`, and `migrate` to a different destination so new entries do not land in a half-migrated root or strand already-moved SDKs, and refuses `vfox remove` for an SDK whose installations were already moved to the destination until the migration is finished; `vfox use`, `vfox uninstall`, and `vfox remove` for SDKs still in the old root stay allowed so you can keep using SDKs still in the old root or remove a conflicting entry. Rerun `vfox migrate <path>` with the recorded destination to resume and finish the migration, or if the destination is gone and the old root is still complete, remove `.vfox-migrating-to` from the old root to abandon it.
+
+When `VFOX_HOME` is set to a directory other than your own user vfox home (`~/.vfox` or `~/.version-fox`) and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your user `config.yaml` and not `$VFOX_HOME/config.yaml`. Move that install root by hand and set `storage.sdkPath` in `$VFOX_HOME/config.yaml` instead.
+
 ## Upgrade
 
 Upgrade `vfox` to the latest version.
@@ -520,6 +542,12 @@ In VS Code, you can use the `exec` command to ensure your project uses the corre
 ::: tip Auto Install
 
 If the specified version is not installed, `exec` will automatically install it.
+
+:::
+
+::: tip Legacy version files
+
+When no version is given, `exec` reads the project's version files the way `env`, `activate` and `doctor` do, including legacy files such as `.nvmrc`. If such a file names a version that is not installed under that exact name (`20` while `20.19.0` is installed, or an `lts/*` range), `exec` runs the installed version of a lower-priority scope, as `env` does, and says on stderr which version runs instead. When no lower-priority scope asks for an installed version, `exec` runs the installed version the file's version stands for, the way a typed version resolves: `20` runs an installed `20.19.5`, `v2` runs an installed `2.0.0` or a linked `v2.0.0`, and a range runs the version the plugin resolves it to, with the same line on stderr. When nothing installed matches, `exec` stops. Where the file holds text that looks like a version it names the `vfox install` command, and says in the same message that an install that fails, or an `exec` that still does not run it, means installing a version and writing it in the file; where a version is installed, the message names those versions to write instead. Text that is not a version gets no command, only that second way out: the command is named only when the text is made of letters, digits, `.`, `+`, `-` and `_`, contains a digit and has no `x` part, with `lts/*` as the one exception. A range such as `>=18`, a name such as `default`, or text carrying a shell metacharacter such as `20;id` therefore never appears in a command the message suggests. The `lts/*` command is quoted (`vfox install "nodejs@lts/*"`), because its asterisk is a glob in zsh and fish. A version set in `.vfox.toml` is used as written: `exec` fails rather than run a different version, and an alias in a version file is not resolved either.
 
 :::
 

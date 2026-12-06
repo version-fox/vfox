@@ -132,8 +132,12 @@ func newTestSDK(t *testing.T, p *testPlugin) *impl {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
+	installs := filepath.Join(root, "installs")
 	meta := &pathmeta.PathMeta{
 		User: pathmeta.UserPaths{Home: home},
+		Shared: pathmeta.SharedPaths{
+			Installs: installs, // the root whose lock an install and a migration take
+		},
 		Working: pathmeta.WorkingPaths{
 			Directory:     filepath.Join(root, "project"),
 			ProjectSdkDir: filepath.Join(root, "project", ".vfox", "sdks"),
@@ -152,7 +156,7 @@ func newTestSDK(t *testing.T, p *testPlugin) *impl {
 	t.Setenv("CONDA_PREFIX", "")
 	return &impl{
 		Name:        "test-sdk",
-		InstallPath: filepath.Join(root, "installs", "test-sdk"),
+		InstallPath: filepath.Join(installs, "test-sdk"),
 		envContext: &env.RuntimeEnvContext{
 			UserConfig:        &config.Config{},
 			PathMeta:          meta,

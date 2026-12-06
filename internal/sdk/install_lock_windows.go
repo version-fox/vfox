@@ -20,17 +20,30 @@ package sdk
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 
 	"golang.org/x/sys/windows"
 )
 
-func lockInstallFile(file *os.File) error {
-	return windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+func lockInstallFile(file *os.File, mode installLockMode) error {
+	// Without LOCKFILE_EXCLUSIVE_LOCK the range is locked shared, as flock's
+	// LOCK_SH locks it on Unix.
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if mode == exclusiveLock {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+	return windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, &windows.Overlapped{})
 }
 
 // installLockHeld reports whether lockInstallFile failed because another
 // handle holds the lock.
 func installLockHeld(err error) bool {
 	return errors.Is(err, windows.ERROR_LOCK_VIOLATION)
+}
+
+// isReadOnlyOpenError reports whether opening a lock file failed because the
+// user cannot write it or the media is write-protected.
+func isReadOnlyOpenError(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, windows.ERROR_WRITE_PROTECT)
 }
