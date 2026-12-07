@@ -16,4 +16,4 @@
 
 package internal
 
-const RuntimeVersion = "1.1.0"
+const RuntimeVersion = "1.1.1"
