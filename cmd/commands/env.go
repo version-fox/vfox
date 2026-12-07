@@ -98,12 +98,7 @@ func outputJSON() error {
 		return err
 	}
 
-	names := make([]string, 0)
-	for name := range chain.GetAllTools() {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range chain.ToolNames() {
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
 			continue
@@ -222,7 +217,8 @@ func envFlag(cmd *cli.Command) error {
 
 	// 6. Slow path: recalculate env (full computation)
 	// Process each SDK concurrently (same logic as before)
-	allTools := chain.GetAllTools()
+	// Each tool once: two goroutines on one SDK would race on its plugin and links.
+	toolNames := chain.ToolNames()
 	envsByScope := map[env.UseScope]*env.Envs{
 		env.Project: env.NewEnvs(),
 		env.Session: env.NewEnvs(),
@@ -234,12 +230,12 @@ func envFlag(cmd *cli.Command) error {
 		scope env.UseScope
 		envs  *env.Envs
 	}
-	results := make(map[string]*sdkScopedEnvs, len(allTools))
+	results := make(map[string]*sdkScopedEnvs, len(toolNames))
 
 	// Process SDKs concurrently using errgroup
 	g, _ := errgroup.WithContext(context.Background())
 
-	for sdkName := range allTools {
+	for _, sdkName := range toolNames {
 		sdkName := sdkName // Capture loop variable
 
 		g.Go(func() error {

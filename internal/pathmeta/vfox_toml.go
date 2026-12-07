@@ -20,6 +20,7 @@ package pathmeta
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -81,8 +82,28 @@ func (t *ToolConfig) UnmarshalTOML(data interface{}) error {
 	return nil
 }
 
-// Tools is a map of tool name to tool configuration
+// Tools is a map of tool name to tool configuration. SDK names are not
+// case-sensitive (a plugin is looked up by the lower-cased name), so Get, Set
+// and Remove match a name however the file spells it.
 type Tools map[string]*ToolConfig
+
+// keys returns the keys of the entries for a tool, the one that counts first:
+// the lower-case spelling, which is what vfox writes, else the first in sorted
+// order. A file can hold several: vfox used to add its lower-case name next to
+// a capitalized one.
+func (t Tools) keys(name string) []string {
+	var keys []string
+	for _, key := range t.SortedKeys() {
+		switch {
+		case !strings.EqualFold(key, name):
+		case key == strings.ToLower(name):
+			keys = append([]string{key}, keys...)
+		default:
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // UnmarshalTOML implements the toml.Unmarshaler interface
 func (t *Tools) UnmarshalTOML(data interface{}) error {
@@ -120,15 +141,30 @@ func (t *Tools) MarshalTOML() ([]byte, error) {
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
 
-// Set adds or updates a tool configuration (simple version only)
-func (t *Tools) Set(name, version string) {
+// Entries returns a copy of every entry of a tool, under the spellings the
+// file has, for Restore to put back.
+func (t Tools) Entries(name string) Tools {
+	entries := make(Tools)
+	for _, key := range t.keys(name) {
+		if config := t[key]; config != nil {
+			entries[key] = &ToolConfig{Version: config.Version, Attr: maps.Clone(config.Attr)}
+		}
+	}
+	return entries
+}
+
+// Restore makes the entries of a tool the ones Entries returned.
+func (t *Tools) Restore(name string, entries Tools) {
+	t.Remove(name)
 	if *t == nil {
 		*t = make(Tools)
 	}
-	(*t)[name] = &ToolConfig{
-		Version: version,
-		Attr:    make(Attr),
-	}
+	maps.Copy(*t, entries)
+}
+
+// Set adds or updates a tool configuration (simple version only)
+func (t *Tools) Set(name, version string) {
+	t.SetWithAttr(name, version, nil)
 }
 
 // SetWithAttr adds or updates a tool configuration with attributes
@@ -143,19 +179,21 @@ func (t *Tools) SetWithAttr(name, version string, attr Attr) {
 	for k, v := range attr {
 		config.Attr[k] = v
 	}
+	// The tool keeps one entry, in the spelling of the one that counts.
+	if keys := t.keys(name); len(keys) > 0 {
+		t.Remove(name)
+		name = keys[0]
+	}
 	(*t)[name] = config
 }
 
 // Get retrieves a tool configuration
 func (t *Tools) Get(name string) (*ToolConfig, bool) {
-	if *t == nil {
+	keys := t.keys(name)
+	if len(keys) == 0 || (*t)[keys[0]] == nil {
 		return nil, false
 	}
-	config, ok := (*t)[name]
-	if !ok || config == nil {
-		return nil, false
-	}
-	return config, true
+	return (*t)[keys[0]], true
 }
 
 // GetVersion retrieves only the version of a tool
@@ -169,8 +207,8 @@ func (t *Tools) GetVersion(name string) (string, bool) {
 
 // Remove removes a tool from the collection
 func (t *Tools) Remove(name string) {
-	if *t != nil {
-		delete(*t, name)
+	for _, key := range t.keys(name) {
+		delete(*t, key)
 	}
 }
 

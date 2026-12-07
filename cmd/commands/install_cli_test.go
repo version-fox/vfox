@@ -159,7 +159,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		f.writePlugin(t, "beta", rewritingPlugin)
 		manager := f.manager(t)
 
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}
@@ -176,7 +176,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		f.run(t, "install", "beta@2.0.0").mustSucceed(t, "install beta@2.0.0")
 		manager := f.manager(t)
 
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}
@@ -192,7 +192,7 @@ func TestExecFollowsTheInstalledVersion(t *testing.T) {
 		manager := f.manager(t)
 
 		t.Setenv("BETA_LTS", "3.0.0")
-		envs, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
+		envs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: "beta", Version: "lts"})
 		if err != nil {
 			t.Fatalf("resolveExecSDKEnv(beta@lts) = %v, want nil", err)
 		}
@@ -314,6 +314,21 @@ function PLUGIN:EnvKeys(ctx) return {} end
 
 		if exists(filepath.Join(f.shared, "plugin", "ninja")) {
 			t.Fatalf("expected no plugin directory to be created on conflicting tool keys")
+		}
+	})
+
+	t.Run("lets the project win over a global spelling in another case", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		f.writePlugin(t, "ninja", fmt.Sprintf(pluginTpl, "ninja"))
+		must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nninja = \"1.11.1\"\n"), 0644))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\n"), 0644))
+
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes across scopes").output()
+		mustContain(t, "install --all output", out, "ninja@1.12.1")
+		mustNotContain(t, "install --all output", out, "ninja@1.11.1")
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatal("expected the project's version to be installed")
 		}
 	})
 

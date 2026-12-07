@@ -488,6 +488,24 @@ func TestExecFallsBackWhenALegacyVersionFileIsNotInstalled(t *testing.T) {
 	}
 }
 
+// SDK names are not case-sensitive, so `vfox exec Legacy` reads the same version
+// files as `vfox exec legacy`, and a version that only a legacy version file
+// names gets the same fallback whichever way the SDK is spelled.
+func TestExecFallsBackForALegacyVersionWhateverTheSDKNameCase(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "24.0.0")
+	f.installOnDisk(t, "legacy", "24.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("20\n"), 0644)) // not installed under that name
+	manager := f.manager(t)
+
+	for _, name := range []string{"legacy", "Legacy", "LEGACY"} {
+		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: name})
+		must(t, err)
+		if got != "24.0.0" {
+			t.Errorf("exec %s resolved %q, want the installed global 24.0.0", name, got)
+		}
+	}
+}
+
 // The substitution is announced on stderr, and a version that .vfox.toml asks
 // for keeps failing: the project named that version, so exec does not run
 // another one in its place.

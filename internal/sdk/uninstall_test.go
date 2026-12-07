@@ -883,6 +883,66 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 	}
 }
 
+// A global config that spells the SDK in several ways is left as it was when the
+// version stays installed, whether an uninstall or the removal of the plugin
+// gives up half way.
+func TestRollbackKeepsEverySpellingOfTheGlobalEntry(t *testing.T) {
+	const original = "[tools]\nTest-SDK = {version = \"9.9.9\", vendor = \"x\"}\ntest-sdk = \"2.0.0\"\n"
+	for _, tc := range []struct {
+		name      string
+		fallbacks []Version
+	}{
+		{"uninstall without a fallback", nil},
+		{"uninstall with a fallback", []Version{"1.0.0"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &testPlugin{preUninstall: func(*plugin.PreUninstallHookCtx) error {
+				return errors.New("PreUninstall refused")
+			}}
+			s := newTestSDK(t, p)
+			stubShellAndRegistry(t)
+			capturePterm(t)
+			mustInstall(t, s, "1.0.0")
+			mustInstall(t, s, "2.0.0")
+			mustMakeGlobal(t, s, "2.0.0")
+			config := filepath.Join(s.envContext.PathMeta.User.Home, ".vfox.toml")
+			if err := os.WriteFile(config, []byte(original), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := s.Uninstall("2.0.0", tc.fallbacks...); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+				t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+			}
+			if data, err := os.ReadFile(config); err != nil || string(data) != original {
+				t.Errorf("global config = %q (%v), want it as it was", data, err)
+			}
+		})
+	}
+
+	t.Run("removing the plugin", func(t *testing.T) {
+		s := newTestSDK(t, &testPlugin{})
+		stubShellAndRegistry(t)
+		capturePterm(t)
+		config := filepath.Join(s.envContext.PathMeta.User.Home, ".vfox.toml")
+		if err := os.WriteFile(config, []byte(original), 0644); err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := s.PrepareUnuse(env.Global)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := prepared.ClearConfig(); err != nil {
+			t.Fatal(err)
+		}
+		if err := prepared.RestoreConfig(); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(config); err != nil || string(data) != original {
+			t.Errorf("global config = %q (%v), want it as it was", data, err)
+		}
+	})
+}
+
 // A version that is a path resolves to a directory outside the SDK. When its
 // runtime path is a link whose target is gone, Uninstall would take it for a
 // broken link and remove that directory, so it refuses the version first.

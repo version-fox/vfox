@@ -547,3 +547,94 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// SDK names are not case-sensitive: a plugin is looked up by the lower-cased
+// name, so a version file may spell one as it likes.
+func TestToolNamesAreNotCaseSensitive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\nNodeJS = \"20.0.0\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if version, ok := config.GetToolVersion("nodejs"); !ok || version != "20.0.0" {
+		t.Errorf("GetToolVersion(nodejs) = %q, %t", version, ok)
+	}
+	// Setting the tool changes the entry the file has, in the file's spelling.
+	config.SetTool("nodejs", "22.0.0")
+	if got := config.GetAllTools(); len(got) != 1 || got["NodeJS"] != "22.0.0" {
+		t.Errorf("tools after SetTool = %v", got)
+	}
+	config.SetToolWithAttr("NODEJS", "23.0.0", Attr{"dist": "x"})
+	if got, ok := config.GetToolConfig("nodejs"); !ok || got.Version != "23.0.0" || got.Attr["dist"] != "x" || config.Tools.Len() != 1 {
+		t.Errorf("tools after SetToolWithAttr = %v", config.GetAllTools())
+	}
+	config.RemoveTool("nodejs")
+	if !config.IsEmpty() {
+		t.Errorf("tools after RemoveTool = %v", config.GetAllTools())
+	}
+}
+
+// A file can name one SDK in several spellings: `vfox use` used to add its
+// lower-case name next to a capitalized one. Every lookup then answers with the
+// same entry, the lower-case one if there is one, else the first in sorted
+// order, and both stay in the file until the tool is set or removed.
+func TestSeveralSpellingsOfOneTool(t *testing.T) {
+	for name, tt := range map[string]struct {
+		content, counts, version string
+	}{
+		"lower case counts":              {"[tools]\nNodeJS = \"1\"\nnodejs = \"2\"\nNODEJS = \"3\"\n", "nodejs", "2"},
+		"else the first in sorted order": {"[tools]\nNodejs = \"1\"\nNODEJS = \"3\"\n", "NODEJS", "3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries := config.Tools.Len()
+			if entries < 2 {
+				t.Fatalf("tools = %v, want every spelling kept", config.GetAllTools())
+			}
+			for _, spelling := range []string{"nodejs", "Nodejs", "NodeJS", "NODEJS"} {
+				if version, ok := config.GetToolVersion(spelling); !ok || version != tt.version {
+					t.Errorf("GetToolVersion(%s) = %q, %t, want %q", spelling, version, ok, tt.version)
+				}
+			}
+			config.SetTool("nodejs", "9")
+			if got := config.GetAllTools(); len(got) != 1 || got[tt.counts] != "9" {
+				t.Errorf("tools after SetTool = %v, want only %s = 9", got, tt.counts)
+			}
+
+			config, err = LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.RemoveTool("nodejs")
+			if !config.IsEmpty() {
+				t.Errorf("tools after RemoveTool = %v", config.GetAllTools())
+			}
+		})
+	}
+
+	// .tool-versions keeps its lines the same way, whatever their order.
+	for _, content := range []string{"NodeJS 1\nnodejs 2\n", "nodejs 2\nNodeJS 1\n"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		config, err := LoadConfig(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if version, ok := config.GetToolVersion("NodeJS"); !ok || version != "2" || config.Tools.Len() != 2 {
+			t.Errorf("%q: GetToolVersion = %q, %t, tools = %v", content, version, ok, config.GetAllTools())
+		}
+	}
+}
