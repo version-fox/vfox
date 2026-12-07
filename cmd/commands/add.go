@@ -82,7 +82,7 @@ func addCmd(ctx context.Context, cmd *cli.Command) error {
 		var failed []string
 		for index, sdkName := range uniqueArgs {
 			pterm.Printf("[%s/%d]: Adding %s plugin...\n", pterm.Green(index+1), len(uniqueArgs), pterm.Green(sdkName))
-			if err := manager.Add(sdkName, "", ""); err != nil {
+			if _, err := manager.Add(sdkName, "", ""); err != nil {
 				_, _ = fmt.Fprintf(errOut, "Add plugin(%s) failed: %s\n", sdkName, err.Error())
 				failed = append(failed, sdkName)
 			}
@@ -98,9 +98,9 @@ func addCmd(ctx context.Context, cmd *cli.Command) error {
 		sdkName := args.First()
 		source := cmd.String("source")
 		alias := cmd.String("alias")
-		err := manager.Add(sdkName, source, alias)
+		name, err := manager.Add(sdkName, source, alias)
 		if err == nil {
-			pterm.Printf("Please use `%s` to install the version you need.\n", pterm.LightBlue(fmt.Sprintf("vfox install %s@<version>", sdkName)))
+			pterm.Printf("Please use `%s` to install the version you need.\n", pterm.LightBlue(fmt.Sprintf("vfox install %s@<version>", name)))
 		}
 		return err
 	}

@@ -20,6 +20,7 @@ package env
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -411,4 +412,32 @@ func TestVfoxTomlChain(t *testing.T) {
 			t.Errorf("Expected nodejs@21.5.0, got %v", version)
 		}
 	})
+}
+
+// Scopes that spell one SDK differently configure the same tool: the higher
+// scope wins, and the tool is named once.
+func TestVfoxTomlChainMatchesToolNamesInAnyCase(t *testing.T) {
+	global, project := pathmeta.NewVfoxToml(), pathmeta.NewVfoxToml()
+	global.SetTool("nodejs", "20.0.0")
+	project.SetTool("NodeJS", "22.0.0")
+	chain := NewVfoxTomlChain()
+	chain.Add(global, Global)
+	chain.Add(project, Project)
+
+	if got := chain.ToolNames(); !slices.Equal(got, []string{"nodejs"}) {
+		t.Errorf("ToolNames = %v, want the tool once", got)
+	}
+	// Merging keeps what each file says, for `install --all` to compare.
+	if got := chain.GetAllTools(); got["nodejs"] != "20.0.0" || got["NodeJS"] != "22.0.0" {
+		t.Errorf("GetAllTools = %v", got)
+	}
+	for _, name := range []string{"nodejs", "NodeJS"} {
+		configs := chain.GetToolConfigsByPriority(name)
+		if len(configs) != 2 || configs[0].Scope != Project || configs[0].Config.Version != "22.0.0" {
+			t.Errorf("GetToolConfigsByPriority(%s) = %+v, want the project's version, then the global one", name, configs)
+		}
+		if version, scope, ok := chain.GetToolVersion(name); !ok || scope != Project || version != "22.0.0" {
+			t.Errorf("GetToolVersion(%s) = %q, %v, %t", name, version, scope, ok)
+		}
+	}
 }
