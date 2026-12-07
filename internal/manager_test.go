@@ -617,13 +617,13 @@ func TestAddFromMirroredManifest(t *testing.T) {
 		GitHub:   &config.GitHub{BaseURL: mirror.URL},
 	}
 
-	if err := f.Add("demo", "", ""); err != nil {
+	if _, err := f.Add("demo", "", ""); err != nil {
 		t.Fatalf("Add(demo) error = %v", err)
 	}
-	if err := f.Add("other", "", ""); err != nil {
+	if _, err := f.Add("other", "", ""); err != nil {
 		t.Fatalf("Add(other) error = %v", err)
 	}
-	if err := f.Add("explicit", thirdParty.URL+"/plugins/explicit.lua", ""); err != nil {
+	if _, err := f.Add("explicit", thirdParty.URL+"/plugins/explicit.lua", ""); err != nil {
 		t.Fatalf("Add(explicit) error = %v", err)
 	}
 
@@ -734,7 +734,7 @@ func TestAddRefusesPluginHomeThatCannotBeListed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := f.Add("ninja", source, "")
+	_, err := f.Add("ninja", source, "")
 	if err == nil {
 		t.Fatal("Add succeeded with a plugin home the user running vfox cannot read")
 	}
@@ -936,7 +936,7 @@ func TestAddRejectsInvalidAliasBeforeDownload(t *testing.T) {
 	f := newManagerFixture(t)
 	outside := filepath.Join(filepath.Dir(f.meta.Shared.Root), "outside")
 	for _, alias := range []string{"../../../outside", "..\\outside", "sub/dir", ".hidden", "1leadingdigit"} {
-		err := f.Add("demo", srv.URL+"/demo.zip", alias)
+		_, err := f.Add("demo", srv.URL+"/demo.zip", alias)
 		if err == nil {
 			t.Fatalf("Add(..., alias=%q) = nil, want error", alias)
 		}
@@ -979,14 +979,14 @@ func TestAddFromSourceURLWithQueryString(t *testing.T) {
 
 	f := newManagerFixture(t)
 	f.RuntimeEnvContext.UserConfig = &config.Config{Proxy: config.EmptyProxy}
-	if err := f.Add("demolua", srv.URL+"/demo.lua?raw=true&token=abc123", ""); err != nil {
+	if _, err := f.Add("demolua", srv.URL+"/demo.lua?raw=true&token=abc123", ""); err != nil {
 		t.Fatalf("Add(.lua?raw=true) error = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.meta.Shared.Plugins, "demolua", "main.lua")); err != nil {
 		t.Fatalf("expected demolua plugin to be installed: %v", err)
 	}
 
-	if err := f.Add("", srv.URL+"/demo.zip?raw=true", ""); err != nil {
+	if _, err := f.Add("", srv.URL+"/demo.zip?raw=true", ""); err != nil {
 		t.Fatalf("Add(.zip?raw=true) error = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.meta.Shared.Plugins, "demozip", "main.lua")); err != nil {
@@ -1016,7 +1016,7 @@ func TestAddMultiSlashLegacyNameKeepsMiddleSegment(t *testing.T) {
 		Registry: &config.Registry{Address: srv.URL},
 	}
 
-	if err := f.Add("a/b/c", "", ""); err != nil {
+	if _, err := f.Add("a/b/c", "", ""); err != nil {
 		t.Fatalf("Add(a/b/c) error = %v", err)
 	}
 	if got := strings.Join(requested, ","); got != "/b.json,/plugins/b.lua" {
