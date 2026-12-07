@@ -2746,7 +2746,9 @@ func (b *impl) unuse(scopes ...env.UseScope) error {
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
 func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, error) {
-	sdkName := filepath.Base(pluginPath)
+	// The plugin directory may be spelled with capital letters by an older vfox;
+	// the SDK, its install directory and the keys in .vfox.toml are lower case.
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
 	plugin, err := plugin.CreatePlugin(pluginPath, runtimeEnvContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create plugin: %w", err)
@@ -2755,12 +2757,12 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 	// SDK install path fixed to shared root (single location)
 	installPath := filepath.Join(
 		runtimeEnvContext.PathMeta.Shared.Installs,
-		strings.ToLower(sdkName),
+		sdkName,
 	)
 
 	if !util.FileExists(installPath) {
 		// compatibility bug path introduced in v1.0.2
-		newVar := filepath.Join(runtimeEnvContext.PathMeta.Shared.Installs, "cache", strings.ToLower(sdkName))
+		newVar := filepath.Join(runtimeEnvContext.PathMeta.Shared.Installs, "cache", sdkName)
 		if util.FileExists(newVar) {
 			installPath = newVar
 		}

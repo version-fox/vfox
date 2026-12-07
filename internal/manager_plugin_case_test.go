@@ -1,0 +1,167 @@
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package internal
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/sdk"
+)
+
+// legacyPlugin reads its version from a .samplerc file.
+const legacyPlugin = `PLUGIN = {name="Sample", version="0.0.1", description="test", author="test", legacyFilenames={".samplerc"}}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local content = f:read("*a")
+  f:close()
+  return {version=content:gsub("%s+", "")}
+end
+`
+
+// pluginDirs lists the plugin home as the file system spells its entries.
+func pluginDirs(t *testing.T, f *managerFixture) []string {
+	t.Helper()
+	entries, err := os.ReadDir(f.meta.Shared.Plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func TestAddStoresPluginUnderLowerCaseName(t *testing.T) {
+	cases := map[string]struct{ name, alias, pluginName, want string }{
+		"argument":    {name: "Demo", pluginName: "demo", want: "demo"},
+		"alias":       {alias: "Sample", pluginName: "demo", want: "sample"},
+		"PLUGIN.name": {pluginName: "Named", want: "named"},
+	}
+	for label, c := range cases {
+		t.Run(label, func(t *testing.T) {
+			f := newManagerFixture(t)
+			source := filepath.Join(t.TempDir(), "p.lua")
+			if err := os.WriteFile(source, fmt.Appendf(nil, fixturePlugin, c.pluginName, "0.0.0"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			name, err := f.Add(c.name, source, c.alias)
+			if err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			if got := pluginDirs(t, f); name != c.want || !slices.Equal(got, []string{c.want}) {
+				t.Fatalf("Add returned %q and made %v, want %q", name, got, c.want)
+			}
+		})
+	}
+}
+
+// An older vfox added a plugin as Sample: its directory keeps the capital,
+// .legacy_filenames records Sample, and versions are installed under sample.
+func TestPluginAddedWithCapitalLettersByAnOlderVfox(t *testing.T) {
+	stubRegistryForManagerTests(t)
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{
+		LegacyVersionFile: &config.LegacyVersionFile{Enable: true},
+	}
+	pluginDir := filepath.Join(f.meta.Shared.Plugins, "Sample")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(legacyPlugin), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.install(t, "sample", "1.0.0")
+	f.install(t, "sample", "2.0.0")
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Record["Sample"] = "true"
+	if err := record.Save(); err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project.SetTool("sample", "2.0.0")
+	if err := project.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"sample", "Sample"} {
+		s, err := f.LookupSdk(name)
+		if err != nil {
+			t.Fatalf("LookupSdk(%q): %v", name, err)
+		}
+		if got := s.Metadata().Name; got != "sample" {
+			t.Fatalf("LookupSdk(%q) gave the SDK the name %q, want sample", name, got)
+		}
+	}
+	s, err := f.LookupSdk("sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Current(); got != "2.0.0" {
+		t.Fatalf("Current() = %q, want the 2.0.0 of .vfox.toml", got)
+	}
+
+	if _, err := f.Add("sample", filepath.Join(pluginDir, "main.lua"), ""); err == nil {
+		t.Fatal("Add(sample) added a second plugin beside Sample")
+	}
+
+	if err := os.WriteFile(filepath.Join(f.RuntimeEnvContext.CurrentWorkingDir, ".samplerc"), []byte("1.0.0"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var parsed []string
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+		parsed = append(parsed, name+"@"+version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(parsed, []string{"sample@1.0.0"}) {
+		t.Fatalf("ParseLegacyFile reported %v, want [sample@1.0.0]", parsed)
+	}
+
+	if finding := findFinding(f.orphanedInstallFindings(), sdk.FindingPluginMissing, "sample"); finding != nil {
+		t.Fatalf("doctor says the plugin of sample is not added: %s", finding.Message)
+	}
+
+	if err := f.Remove("Sample"); err != nil {
+		t.Fatalf("Remove(Sample): %v", err)
+	}
+	if got := pluginDirs(t, f); len(got) != 0 {
+		t.Fatalf("Remove(Sample) left %v in the plugin home", got)
+	}
+	record, err = f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Record) != 0 {
+		t.Fatalf("Remove(Sample) left %v in .legacy_filenames", record.Record)
+	}
+}

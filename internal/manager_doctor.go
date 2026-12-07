@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
@@ -195,7 +196,7 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 	}
 	var findings []sdk.Finding
 	for _, entry := range entries {
-		if !entry.IsDir() || util.FileExists(filepath.Join(plugins, entry.Name())) {
+		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
 		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))

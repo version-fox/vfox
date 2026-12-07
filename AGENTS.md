@@ -43,6 +43,7 @@ go test ./... -coverprofile=coverage.out -covermode=atomic
 ## Responsibilities and imports
 
 - Commands obtain SDKs through `Manager.LookupSdk` or `LookupSdkWithInstall`, then call SDK methods such as `Install`, `UseWithConfig`, and `Uninstall`.
+- Plugin and SDK names are lower case. `Manager.Add` stores a plugin under the lower case of its argument, alias or `PLUGIN.name`, and `sdk.NewSdk` gives the SDK the lower case name of its directory. An older vfox kept the spelling it was given, so find a plugin directory with `plugin.DirPath`, which also finds one that differs only in case (as `LookupSdk`, `Add`, `doctor` and `installsStamp` do), and drop a plugin from `.legacy_filenames` in any case (`deleteLegacyRecord`).
 - `Manager` lives in the `internal` package. It owns SDK lookup and lifetime, plugin discovery/add/update/remove, and orchestration. Plugin loading and validation belong to that management work.
 - The SDK layer implements runtime installation, version resolution, scope links, and lifecycle hook calls. Keep these implementations out of Manager and commands.
 - The plugin layer loads Lua code and implements hook invocation. Commands and Manager delegate SDK lifecycle hooks through SDK methods.

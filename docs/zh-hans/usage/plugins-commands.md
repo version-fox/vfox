@@ -24,6 +24,8 @@ vfox add [options] <plugin-name> [<plugin-name2>...]
 ```
 `plugin-name`: 插件名称， 如`nodejs`。可以同时安装多个插件, 用空格分隔。
 
+插件名一律为小写：名称中的大写字母，无论来自 `plugin-name`、`--alias` 还是插件本身，添加时都会转为小写，例如 `vfox add --alias Node nodejs` 添加的是 `node`。
+
 **选项**
 - `-a, --alias`: 设置插件别名。
 - `-s, --source`: 安装指定路径下的插件（可以是远程文件也可以是本地文件）

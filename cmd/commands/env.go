@@ -426,7 +426,7 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 		pluginMark := "-"
 		installed := "-"
 		if plugin.IsValidName(name) {
-			if _, err := os.Stat(filepath.Join(shared.Plugins, name)); err == nil {
+			if _, err := os.Stat(plugin.DirPath(shared.Plugins, name)); err == nil {
 				pluginMark = "+"
 			}
 			// The same fallback as sdk.NewSdk.

@@ -98,7 +98,7 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	}
 
 	// Query plugin directly from shared root
-	pluginPath := filepath.Join(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
+	pluginPath := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
 	logger.Debugf("Checking plugin path: %s\n", pluginPath)
 
 	if !util.FileExists(pluginPath) {
@@ -314,7 +314,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		if err != nil {
 			return err
 		}
-		delete(lfr.Record, sdkMetadata.Name)
+		deleteLegacyRecord(lfr, sdkMetadata.Name)
 		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("remove legacy filenames failed: %w", err)
 		}
@@ -402,7 +402,7 @@ func (m *Manager) Update(pluginName string) error {
 		if err != nil {
 			return err
 		}
-		delete(lfr.Record, sdkMetadata.Name)
+		deleteLegacyRecord(lfr, sdkMetadata.Name)
 		lfr.Record[sdkMetadata.Name] = "true"
 		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("update legacy filenames failed: %w", err)
@@ -763,7 +763,8 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 	// so existing-plugin errors take precedence over read-only plugin/ probes.
 	dirChecked := false
 	if pname != "" {
-		installPath = filepath.Join(pluginsDir, pname)
+		pname = strings.ToLower(pname)
+		installPath = plugin.DirPath(pluginsDir, pname)
 		if util.FileExists(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
 			return "", fmt.Errorf("plugin named %s already exists", pname)
@@ -796,8 +797,8 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 	}()
 	// check plugin exist again as the plugin may be from custom source without plugin name and alias.
 	if pname == "" {
-		pname = tempPlugin.Name
-		installPath = filepath.Join(pluginsDir, pname)
+		pname = strings.ToLower(tempPlugin.Name)
+		installPath = plugin.DirPath(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
 		if util.FileExists(installPath) {
 			return "", fmt.Errorf("plugin named %s already exists", pname)
@@ -1031,6 +1032,16 @@ func (m *Manager) GetRegistryAddress(uri string) string {
 	return pluginRegistryAddress + "/" + uri
 }
 
+// deleteLegacyRecord removes the plugin called name from the record whatever
+// its case, as an older vfox recorded it under the spelling it was added with.
+func deleteLegacyRecord(lfr *pathmeta.FileRecord, name string) {
+	for key := range lfr.Record {
+		if strings.EqualFold(key, name) {
+			delete(lfr.Record, key)
+		}
+	}
+}
+
 // loadLegacyFileRecord load legacy file record which store the sdk-name
 func (m *Manager) loadLegacyFileRecord() (*pathmeta.FileRecord, error) {
 	file := filepath.Join(m.RuntimeEnvContext.PathMeta.User.Home, ".legacy_filenames")
@@ -1063,8 +1074,8 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 				//checking to see if the version information in the legacy file exists in the former,
 				// and updating to the former record (Don’t fall into the file!) if it doesn't.
 				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
-					logger.Debugf("Found %s@%s \n", sdkName, version)
-					output(sdkName, string(version))
+					logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
+					output(s.Metadata().Name, string(version))
 				}
 			}
 		}

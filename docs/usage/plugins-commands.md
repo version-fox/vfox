@@ -25,6 +25,8 @@ vfox add [options] <plugin-name> [<plugin-name2>...]
 
 `plugin-name`: Plugin name, such as `nodejs`. You can install multiple plugins at once, separated by spaces.
 
+Plugin names are lower case: a name with capital letters, whether given as `plugin-name`, with `--alias` or in the plugin itself, is added in lower case, so `vfox add --alias Node nodejs` adds `node`.
+
 **Options**
 
 - `-a, --alias`: Set the plugin alias.
