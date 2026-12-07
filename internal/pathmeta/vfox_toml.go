@@ -337,11 +337,82 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 		return nil, fmt.Errorf("failed to read vfox.toml: %w", err)
 	}
 
+	if err := checkVfoxTomlLimits(data); err != nil {
+		return nil, fmt.Errorf("failed to parse vfox.toml: %w", err)
+	}
+
 	if _, err := toml.Decode(string(data), config); err != nil {
 		return nil, fmt.Errorf("failed to parse vfox.toml: %w", err)
 	}
 
 	return config, nil
+}
+
+const (
+	// maxVfoxTomlSize is the largest vfox.toml that is parsed. A real file lists a few tools.
+	maxVfoxTomlSize = 1 << 20
+	// maxVfoxTomlDepth is the deepest nesting of tables, inline tables and arrays that is parsed.
+	// A real file nests three levels at most ([tools], a tool, its attributes).
+	maxVfoxTomlDepth = 32
+)
+
+// checkVfoxTomlLimits rejects a file that is too large or nested too deeply before it is decoded.
+// The file belongs to the project, not to the person who runs vfox in it, and the decoder takes
+// quadratic time for deeply nested inline tables, which would keep the shell prompt hook busy.
+func checkVfoxTomlLimits(data []byte) error {
+	if len(data) > maxVfoxTomlSize {
+		return fmt.Errorf("file is larger than %d bytes", maxVfoxTomlSize)
+	}
+
+	depth := 0
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '#':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			i = skipTomlString(data, i)
+		case '{', '[':
+			depth++
+			if depth > maxVfoxTomlDepth {
+				return fmt.Errorf("tables or arrays are nested deeper than %d levels", maxVfoxTomlDepth)
+			}
+		case '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+// skipTomlString returns the index of the last byte of the string that starts at data[start].
+// An unterminated string ends at the end of the data; the decoder reports it.
+func skipTomlString(data []byte, start int) int {
+	quote := data[start]
+	multiline := start+2 < len(data) && data[start+1] == quote && data[start+2] == quote
+	i := start + 1
+	if multiline {
+		i = start + 3
+	}
+	for ; i < len(data); i++ {
+		switch {
+		case data[i] == '\\' && quote == '"':
+			i++
+		case data[i] == quote && !multiline:
+			return i
+		case data[i] == quote && i+2 < len(data) && data[i+1] == quote && data[i+2] == quote:
+			// a run of more than three quotes ends the string at its last three
+			for i+3 < len(data) && data[i+3] == quote {
+				i++
+			}
+			return i + 2
+		case data[i] == '\n' && !multiline:
+			return i
+		}
+	}
+	return len(data)
 }
 
 // MarshalTOML serializes the configuration to TOML format

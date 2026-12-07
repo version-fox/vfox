@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadVfoxToml_NotExists(t *testing.T) {
@@ -636,5 +637,73 @@ func TestSeveralSpellingsOfOneTool(t *testing.T) {
 		if version, ok := config.GetToolVersion("NodeJS"); !ok || version != "2" || config.Tools.Len() != 2 {
 			t.Errorf("%q: GetToolVersion = %q, %t, tools = %v", content, version, ok, config.GetAllTools())
 		}
+	}
+}
+
+func TestLoadVfoxToml_RejectsDeeplyNestedFile(t *testing.T) {
+	// 8000 nested inline tables take seconds for the TOML decoder, so the file is refused before it.
+	depth := 8000
+	content := "[tools]\nx = " + strings.Repeat("{a=", depth) + "1" + strings.Repeat("}", depth) + "\n"
+	tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	start := time.Now()
+	_, err := LoadVfoxToml(tomlPath)
+	if err == nil {
+		t.Fatal("expected an error for a deeply nested file")
+	}
+	if !strings.Contains(err.Error(), "failed to parse vfox.toml") || !strings.Contains(err.Error(), "nested deeper than") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("the file should be refused at once, took %v", elapsed)
+	}
+}
+
+func TestLoadVfoxToml_RejectsOversizedFile(t *testing.T) {
+	content := "[tools]\nnodejs = \"21.5.1\"\n# " + strings.Repeat("x", maxVfoxTomlSize) + "\n"
+	tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	_, err := LoadVfoxToml(tomlPath)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("expected a size error, got: %v", err)
+	}
+}
+
+func TestCheckVfoxTomlLimits(t *testing.T) {
+	deep := strings.Repeat("[", maxVfoxTomlDepth+1)
+	limit := strings.Repeat("[", maxVfoxTomlDepth) + strings.Repeat("]", maxVfoxTomlDepth)
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"simple tools", "[tools]\nnodejs = \"21.5.1\"\n", false},
+		{"inline table", "[tools]\njava = { version = \"21\", vendor = \"openjdk\" }\n", false},
+		{"nested at the limit", "x = " + limit + "\n", false},
+		{"nested over the limit", "x = " + deep + "\n", true},
+		{"nested inline tables over the limit", "x = " + strings.Repeat("{a=", maxVfoxTomlDepth+1) + "1\n", true},
+		{"brackets in a basic string", "x = \"" + deep + "\"\n", false},
+		{"brackets in a literal string", "x = '" + deep + "'\n", false},
+		{"brackets in an escaped string", "x = \"a\\\"" + deep + "\"\n", false},
+		{"brackets in a multi-line string", "x = \"\"\"\n" + deep + "\n\"\"\"\n", false},
+		{"brackets in a multi-line literal string", "x = '''\n" + deep + "\n'''\n", false},
+		{"brackets in a comment", "# " + deep + "\nx = 1\n", false},
+		{"nesting after a multi-line string", "x = \"\"\"a\"\"\"\ny = " + deep + "\n", true},
+		{"multi-line string ending in quotes", "x = \"\"\"a\"\"\"\"\ny = " + deep + "\n", true},
+		{"nesting after a comment", "# c\ny = " + deep + "\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkVfoxTomlLimits([]byte(tt.content))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkVfoxTomlLimits() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
 	}
 }
