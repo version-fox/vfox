@@ -549,6 +549,56 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 	}
 }
 
+// Control characters (such as BEL, VT, SOH, DEL) in versions or attributes must
+// be written with valid TOML 1.0 escapes so saved files reload cleanly.
+func TestVfoxToml_ControlCharRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	initial := "[tools]\n" +
+		"java = { version = \"21\", vendor = \"a\\U00000007b\", note = \"x\\u0001\\u007Fy\" }\n" +
+		"nodejs = \"21\\U0000000B\"\n"
+	if err := os.WriteFile(path, []byte(initial), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatalf("initial LoadVfoxToml() error: %v", err)
+	}
+	if err := config.Save(); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, goOnly := range []string{`\a`, `\v`, `\x`} {
+		if strings.Contains(string(saved), goOnly) {
+			t.Errorf("saved .vfox.toml contains non-TOML-1.0 escape %q:\n%s", goOnly, saved)
+		}
+	}
+
+	reloaded, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatalf("LoadVfoxToml() after Save() error: %v", err)
+	}
+	nodeVer, ok := reloaded.GetToolVersion("nodejs")
+	if !ok || nodeVer != "21\x0b" {
+		t.Errorf("nodejs version = %q (%t), want %q", nodeVer, ok, "21\x0b")
+	}
+	javaCfg, ok := reloaded.GetToolConfig("java")
+	if !ok {
+		t.Fatal("java not found after reload")
+	}
+	if javaCfg.Attr["vendor"] != "a\x07b" {
+		t.Errorf("java vendor = %q, want %q", javaCfg.Attr["vendor"], "a\x07b")
+	}
+	if javaCfg.Attr["note"] != "x\x01\x7fy" {
+		t.Errorf("java note = %q, want %q", javaCfg.Attr["note"], "x\x01\x7fy")
+	}
+}
+
 // SDK names are not case-sensitive: a plugin is looked up by the lower-cased
 // name, so a version file may spell one as it likes.
 func TestToolNamesAreNotCaseSensitive(t *testing.T) {

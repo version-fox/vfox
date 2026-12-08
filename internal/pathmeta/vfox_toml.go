@@ -493,7 +493,7 @@ func (v *VfoxToml) GetAllTools() ToolVersions {
 func (t *ToolConfig) MarshalInline() string {
 	if len(t.Attr) == 0 {
 		// Simple format: "21.5.1"
-		return strconv.Quote(t.Version)
+		return quoteTOMLString(t.Version)
 	}
 
 	// Complex format: {version = "21", vendor = "openjdk"}
@@ -504,7 +504,7 @@ func (t *ToolConfig) MarshalInline() string {
 	sort.Strings(attrKeys)
 
 	parts := make([]string, 0, len(attrKeys)+1)
-	parts = append(parts, fmt.Sprintf("version = %s", strconv.Quote(t.Version)))
+	parts = append(parts, fmt.Sprintf("version = %s", quoteTOMLString(t.Version)))
 	for _, key := range attrKeys {
 		parts = append(parts, fmt.Sprintf("%s = %s", key, formatAttributeValue(t.Attr[key])))
 	}
@@ -525,5 +525,40 @@ func formatAttributeValue(value string) string {
 		return value
 	}
 
-	return strconv.Quote(value)
+	return quoteTOMLString(value)
+}
+
+// quoteTOMLString formats s as a TOML 1.0 basic string.
+// Unlike strconv.Quote, it never emits Go-only escapes (\a, \v, \xNN) that
+// TOML 1.0 parsers reject.
+func quoteTOMLString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
