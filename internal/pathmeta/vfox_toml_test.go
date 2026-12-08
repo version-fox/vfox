@@ -731,6 +731,8 @@ func TestCheckVfoxTomlLimits_DottedKeysAndHeaders(t *testing.T) {
 		{"dotted keys on separate lines", strings.Repeat(dotted(20)+" = 1\n", 3), false},
 		{"dotted key after a comment", "# c\n" + dotted(maxVfoxTomlDepth+1) + " = 1\n", true},
 		{"dotted keys separated by commas", "x = [" + strings.Repeat(dotted(20)+", ", 3) + "1]\n", false},
+		{"32-part key followed by a float value", "[tools]\n" + dotted(maxVfoxTomlDepth) + " = 1.5\n", false},
+		{"32-part key on the line after a float value", "x = 1.5\n" + dotted(maxVfoxTomlDepth) + " = 1\n", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

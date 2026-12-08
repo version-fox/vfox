@@ -328,9 +328,14 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	config := NewVfoxToml()
 	config.Path = path // Always set path so Save() knows where to save
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
 		// File doesn't exist, return empty config with path set
 		return config, nil
+	}
+	// Stat follows symlinks, so a link to a FIFO or a device such as /dev/ptmx is caught here.
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("failed to read vfox.toml: %s is not a regular file", path)
 	}
 
 	data, err := readVfoxTomlLimited(path)
@@ -402,9 +407,14 @@ func checkVfoxTomlLimits(data []byte) error {
 // readVfoxTomlLimited reads at most maxVfoxTomlSize+1 bytes, so a huge file or a symlink to an
 // endless source such as /dev/zero is refused without being read into memory.
 func readVfoxTomlLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openVfoxToml(path)
 	if err != nil {
 		return nil, err
+	}
+	// Check the opened file as well, in case the path changed after the stat in LoadVfoxToml.
+	if info, statErr := f.Stat(); statErr == nil && !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
 	if closeErr := f.Close(); err == nil {
