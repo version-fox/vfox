@@ -297,3 +297,42 @@ _vfox`,
 		})
 	}
 }
+
+// TestBashCompletionPassesWordsAsTyped checks that Bash completion hands the
+// words on the line to vfox without evaluating them: it runs before the user
+// presses Enter, so a command substitution among them must not run.
+func TestBashCompletionPassesWordsAsTyped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX completion adapters are tested with native Bash and Zsh on Unix")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "completions", "bash_autocomplete"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	program := `source "$1"
+shift
+_init_completion() { words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD; cur=${COMP_WORDS[COMP_CWORD]}; }
+COMP_WORDS=(vfox "$@")
+COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+__vfox_bash_autocomplete
+printf '%s\n' "${COMPREPLY[@]}"`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, bash, "-f", "-c", program, "completion-test", script, "use", "$(touch evaluated)", "--g")
+	command.Dir = dir
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bash completion: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "evaluated")); !os.IsNotExist(err) {
+		t.Errorf("bash completion evaluated a word on the command line (stat: %v)", err)
+	}
+	if !slices.Contains(strings.Split(strings.TrimSpace(string(output)), "\n"), "--global") {
+		t.Errorf("bash completion = %q, want --global", output)
+	}
+}

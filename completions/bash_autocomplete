@@ -36,11 +36,13 @@ __vfox_bash_autocomplete() {
     fi
     words=("${words[@]:0:$cword}")
     if [[ "$cur" == "-"* ]]; then
-      requestComp="${words[*]} ${cur} --generate-shell-completion"
+      requestComp=("${words[@]}" "${cur}" --generate-shell-completion)
     else
-      requestComp="${words[*]} --generate-shell-completion"
+      requestComp=("${words[@]}" --generate-shell-completion)
     fi
-    opts=$(SHELL=bash eval "${requestComp}" 2>/dev/null)
+    # Run the words as typed: eval would run what they contain, such as a
+    # command substitution, before the user presses Enter.
+    opts=$(SHELL=bash "${requestComp[@]}" 2>/dev/null)
     # A read loop rather than mapfile, which bash 3 doesn't have.
     while IFS='' read -r line; do
       COMPREPLY+=("${line}")
