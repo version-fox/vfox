@@ -20,6 +20,7 @@ package pathmeta
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"sort"
@@ -327,14 +328,23 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	config := NewVfoxToml()
 	config.Path = path // Always set path so Save() knows where to save
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
 		// File doesn't exist, return empty config with path set
 		return config, nil
 	}
+	// Stat follows symlinks, so a link to a FIFO or a device such as /dev/ptmx is caught here.
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("failed to read vfox.toml: %s is not a regular file", path)
+	}
 
-	data, err := os.ReadFile(path)
+	data, err := readVfoxTomlLimited(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read vfox.toml: %w", err)
+	}
+
+	if err := checkVfoxTomlLimits(data); err != nil {
+		return nil, fmt.Errorf("failed to parse vfox.toml: %w", err)
 	}
 
 	if _, err := toml.Decode(string(data), config); err != nil {
@@ -342,6 +352,103 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	}
 
 	return config, nil
+}
+
+const (
+	// maxVfoxTomlSize is the largest vfox.toml that is parsed. A real file lists a few tools.
+	maxVfoxTomlSize = 64 << 10
+	// maxVfoxTomlDepth is the deepest nesting of tables, inline tables and arrays that is parsed.
+	// A real file nests three levels at most ([tools], a tool, its attributes).
+	maxVfoxTomlDepth = 32
+)
+
+// checkVfoxTomlLimits rejects a file that is too large or nested too deeply before it is decoded.
+// The file belongs to the project, not to the person who runs vfox in it, and the decoder takes
+// quadratic time for deeply nested inline tables, which would keep the shell prompt hook busy.
+func checkVfoxTomlLimits(data []byte) error {
+	if len(data) > maxVfoxTomlSize {
+		return fmt.Errorf("file is larger than %d bytes", maxVfoxTomlSize)
+	}
+
+	depth := 0
+	// parts counts the dot-separated parts of the key or table header being read.
+	parts := 1
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '#':
+			for i+1 < len(data) && data[i+1] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			i = skipTomlString(data, i)
+		case '.':
+			parts++
+			if parts > maxVfoxTomlDepth {
+				return fmt.Errorf("a key or table header has more than %d dotted parts", maxVfoxTomlDepth)
+			}
+		case '=', ',', '\n':
+			parts = 1
+		case '{', '[':
+			parts = 1
+			depth++
+			if depth > maxVfoxTomlDepth {
+				return fmt.Errorf("tables or arrays are nested deeper than %d levels", maxVfoxTomlDepth)
+			}
+		case '}', ']':
+			parts = 1
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+// readVfoxTomlLimited reads at most maxVfoxTomlSize+1 bytes, so a huge file or a symlink to an
+// endless source such as /dev/zero is refused without being read into memory.
+func readVfoxTomlLimited(path string) ([]byte, error) {
+	f, err := openVfoxToml(path)
+	if err != nil {
+		return nil, err
+	}
+	// Check the opened file as well, in case the path changed after the stat in LoadVfoxToml.
+	if info, statErr := f.Stat(); statErr == nil && !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return data, err
+}
+
+// skipTomlString returns the index of the last byte of the string that starts at data[start].
+// An unterminated string ends at the end of the data; the decoder reports it.
+func skipTomlString(data []byte, start int) int {
+	quote := data[start]
+	multiline := start+2 < len(data) && data[start+1] == quote && data[start+2] == quote
+	i := start + 1
+	if multiline {
+		i = start + 3
+	}
+	for ; i < len(data); i++ {
+		switch {
+		case data[i] == '\\' && quote == '"':
+			i++
+		case data[i] == quote && !multiline:
+			return i
+		case data[i] == quote && i+2 < len(data) && data[i+1] == quote && data[i+2] == quote:
+			// a run of more than three quotes ends the string at its last three
+			for i+3 < len(data) && data[i+3] == quote {
+				i++
+			}
+			return i + 2
+		case data[i] == '\n' && !multiline:
+			return i
+		}
+	}
+	return len(data)
 }
 
 // MarshalTOML serializes the configuration to TOML format
