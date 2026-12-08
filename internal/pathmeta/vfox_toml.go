@@ -406,8 +406,11 @@ func readVfoxTomlLimited(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return data, err
 }
 
 // skipTomlString returns the index of the last byte of the string that starts at data[start].
