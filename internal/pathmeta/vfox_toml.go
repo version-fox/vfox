@@ -20,6 +20,7 @@ package pathmeta
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"sort"
@@ -332,7 +333,7 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 		return config, nil
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := readVfoxTomlLimited(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read vfox.toml: %w", err)
 	}
@@ -350,7 +351,7 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 
 const (
 	// maxVfoxTomlSize is the largest vfox.toml that is parsed. A real file lists a few tools.
-	maxVfoxTomlSize = 1 << 20
+	maxVfoxTomlSize = 64 << 10
 	// maxVfoxTomlDepth is the deepest nesting of tables, inline tables and arrays that is parsed.
 	// A real file nests three levels at most ([tools], a tool, its attributes).
 	maxVfoxTomlDepth = 32
@@ -365,26 +366,48 @@ func checkVfoxTomlLimits(data []byte) error {
 	}
 
 	depth := 0
+	// parts counts the dot-separated parts of the key or table header being read.
+	parts := 1
 	for i := 0; i < len(data); i++ {
 		switch c := data[i]; c {
 		case '#':
-			for i < len(data) && data[i] != '\n' {
+			for i+1 < len(data) && data[i+1] != '\n' {
 				i++
 			}
 		case '"', '\'':
 			i = skipTomlString(data, i)
+		case '.':
+			parts++
+			if parts > maxVfoxTomlDepth {
+				return fmt.Errorf("a key or table header has more than %d dotted parts", maxVfoxTomlDepth)
+			}
+		case '=', ',', '\n':
+			parts = 1
 		case '{', '[':
+			parts = 1
 			depth++
 			if depth > maxVfoxTomlDepth {
 				return fmt.Errorf("tables or arrays are nested deeper than %d levels", maxVfoxTomlDepth)
 			}
 		case '}', ']':
+			parts = 1
 			if depth > 0 {
 				depth--
 			}
 		}
 	}
 	return nil
+}
+
+// readVfoxTomlLimited reads at most maxVfoxTomlSize+1 bytes, so a huge file or a symlink to an
+// endless source such as /dev/zero is refused without being read into memory.
+func readVfoxTomlLimited(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
 }
 
 // skipTomlString returns the index of the last byte of the string that starts at data[start].

@@ -707,3 +707,64 @@ func TestCheckVfoxTomlLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckVfoxTomlLimits_DottedKeysAndHeaders(t *testing.T) {
+	dotted := func(parts int) string { return strings.TrimSuffix(strings.Repeat("a.", parts), ".") }
+	longString := strings.Repeat("a.", maxVfoxTomlDepth+5)
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"key with 32 parts", "[tools]\n" + dotted(maxVfoxTomlDepth) + " = 1\n", false},
+		{"key with 33 parts", "[tools]\n" + dotted(maxVfoxTomlDepth+1) + " = 1\n", true},
+		{"header with 32 parts", "[" + dotted(maxVfoxTomlDepth) + "]\nx = 1\n", false},
+		{"header with 33 parts", "[" + dotted(maxVfoxTomlDepth+1) + "]\nx = 1\n", true},
+		{"array of tables header with 33 parts", "[[" + dotted(maxVfoxTomlDepth+1) + "]]\n", true},
+		{"dotted key in an inline table", "x = { " + dotted(maxVfoxTomlDepth+1) + " = 1 }\n", true},
+		{"dots in a basic string", "x = \"" + longString + "\"\n", false},
+		{"dots in a literal string", "x = '" + longString + "'\n", false},
+		{"dots in a multi-line string", "x = \"\"\"\n" + longString + "\n\"\"\"\n", false},
+		{"dots in a quoted key", "\"" + longString + "\" = 1\n", false},
+		{"dots in a quoted key in a header", "['" + longString + "']\nx = 1\n", false},
+		{"dots in a comment", "# " + longString + "\nx = 1\n", false},
+		{"dotted keys on separate lines", strings.Repeat(dotted(20)+" = 1\n", 3), false},
+		{"dotted key after a comment", "# c\n" + dotted(maxVfoxTomlDepth+1) + " = 1\n", true},
+		{"dotted keys separated by commas", "x = [" + strings.Repeat(dotted(20)+", ", 3) + "1]\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkVfoxTomlLimits([]byte(tt.content))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkVfoxTomlLimits() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadVfoxToml_SizeLimit(t *testing.T) {
+	prefix := "[tools]\nnodejs = \"21.5.1\"\n#"
+	for _, tt := range []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{"exactly the limit", maxVfoxTomlSize, false},
+		{"one byte more", maxVfoxTomlSize + 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			content := prefix + strings.Repeat("x", tt.size-len(prefix))
+			if len(content) != tt.size {
+				t.Fatalf("bad test content length %d", len(content))
+			}
+			tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+				t.Fatalf("failed to write test file: %v", err)
+			}
+			_, err := LoadVfoxToml(tomlPath)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("LoadVfoxToml() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
