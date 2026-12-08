@@ -94,8 +94,13 @@ func TestPluginAddedWithCapitalLettersByAnOlderVfox(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(legacyPlugin), 0644); err != nil {
 		t.Fatal(err)
 	}
-	f.install(t, "sample", "1.0.0")
-	f.install(t, "sample", "2.0.0")
+	// The runtime directory is named after PLUGIN.name, so it keeps the capital.
+	for _, version := range []string{"1.0.0", "2.0.0"} {
+		runtime := filepath.Join(f.meta.Shared.Installs, "sample", "v-"+version, "Sample-"+version)
+		if err := os.MkdirAll(runtime, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	record, err := f.loadLegacyFileRecord()
 	if err != nil {
 		t.Fatal(err)
