@@ -390,3 +390,73 @@ func TestMoveFilesPreservesModTimeAndSpecialBits(t *testing.T) {
 		t.Errorf("expected sticky bit to be preserved on %s, got mode %v", gotDir.Name(), gotDir.Mode())
 	}
 }
+
+func TestMoveFilesKeepsSpecialBitsAndTimesAroundLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no setuid or setgid bits")
+	}
+	forceCrossDeviceRename(t)
+	src := filepath.Join(t.TempDir(), "payload")
+	mustWrite(t, filepath.Join(src, "bin", "suid"), "x", 0755)
+	mustWrite(t, filepath.Join(src, "bin", "sgid"), "x", 0755)
+	mustSymlink(t, "suid", filepath.Join(src, "bin", "alias"))
+	modes := map[string]fs.FileMode{
+		"bin/suid": 0755 | fs.ModeSetuid,
+		"bin/sgid": 0755 | fs.ModeSetgid,
+	}
+	for rel, mode := range modes {
+		if err := os.Chmod(filepath.Join(src, rel), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(src, "bin"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	dst := t.TempDir()
+	if err := MoveFiles(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range modes {
+		info, err := os.Stat(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode() & copyModeMask; got != want {
+			t.Errorf("%s: mode %v, want %v", rel, got, want)
+		}
+	}
+	info, err := os.Stat(filepath.Join(dst, "bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Errorf("bin: time %v, want %v", info.ModTime(), old)
+	}
+}
+
+func TestMoveFilesRemovesWhatItCopiedWhenACopyFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a file that cannot be read needs a Unix user that is not root")
+	}
+	forceCrossDeviceRename(t)
+	src := filepath.Join(t.TempDir(), "payload")
+	mustWrite(t, filepath.Join(src, "a", "file"), "a", 0644)
+	mustWrite(t, filepath.Join(src, "b", "secret"), "b", 0)
+	t.Cleanup(func() {
+		_ = os.Chmod(filepath.Join(src, "b", "secret"), 0644)
+	})
+	dst := t.TempDir()
+	if err := MoveFiles(src, dst); err == nil {
+		t.Fatal("expected MoveFiles to fail")
+	}
+	if entries, err := os.ReadDir(dst); err != nil || len(entries) != 0 {
+		t.Errorf("the failed move left %v in the target, %v", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "a", "file")); err != nil {
+		t.Errorf("the source changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(src, "b", "secret")); err != nil {
+		t.Errorf("the source changed: %v", err)
+	}
+}
