@@ -23,8 +23,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // FileRecord is a file that contains a map of string to string
@@ -55,10 +53,17 @@ func (m *FileRecord) Save() error {
 }
 
 // NewFileRecord creates a new FileRecord from a file
-// if the file does not exist, an empty FileRecord is returned
+// if the file does not exist, an empty FileRecord is returned.
+// A file that is not a regular file is refused before it is opened: the file
+// can come from a project, and opening a link to a FIFO or to a device such as
+// /dev/ptmx would never return.
 func NewFileRecord(path string) (*FileRecord, error) {
 	versionsMap := make(map[string]string)
-	if util.FileExists(path) {
+	// Stat follows symlinks, so a link to a FIFO or a device is caught here.
+	if info, err := os.Stat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file", path)
+		}
 		file, err := os.Open(path)
 		if err != nil {
 			return nil, err

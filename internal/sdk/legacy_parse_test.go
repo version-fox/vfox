@@ -19,6 +19,8 @@ package sdk
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/config"
@@ -55,5 +57,40 @@ func TestSdkParseLegacyFile_UsesDeclaredLegacyFilenames(t *testing.T) {
 	}
 	if version != "14.17.0" {
 		t.Fatalf("expected legacy file version 14.17.0, got %q", version)
+	}
+}
+
+// A project can hold a legacy version file that is a link to a FIFO or to a
+// device; its path is not given to the plugin, which would never finish reading it.
+func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.DevNull is not a device that a link can point to on Windows")
+	}
+	envContext := &env.RuntimeEnvContext{
+		UserConfig:     config.DefaultConfig,
+		RuntimeVersion: "test",
+	}
+
+	plug, err := plugin.CreatePlugin(filepath.Join("..", "plugin", "testdata", "plugins", "java_with_metadata"), envContext)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	defer plug.Close()
+
+	projectDir := t.TempDir()
+	legacyFile := filepath.Join(projectDir, ".node-version")
+	if err := os.Symlink(os.DevNull, legacyFile); err != nil {
+		t.Skipf("cannot create a symlink: %v", err)
+	}
+
+	sdk := &impl{
+		Name:       "java_with_metadata",
+		envContext: envContext,
+		plugin:     plug,
+	}
+
+	version, err := sdk.ParseLegacyFile(projectDir)
+	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
 	}
 }
