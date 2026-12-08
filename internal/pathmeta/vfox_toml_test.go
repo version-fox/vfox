@@ -548,6 +548,36 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVfoxToml_QuotedAttrKeyRoundTrip(t *testing.T) {
+	for _, key := range []string{"vendor.id", "vendor name"} {
+		t.Run(key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			content := "[tools]\njava = { version = \"21\", \"" + key + "\" = \"temurin\" }\n"
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("load original config: %v", err)
+			}
+			if err := config.Save(); err != nil {
+				t.Fatalf("save config: %v", err)
+			}
+			loaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("reload saved config: %v", err)
+			}
+			tool, ok := loaded.GetToolConfig("java")
+			if !ok {
+				t.Fatal("java not found after reload")
+			}
+			if got := tool.Attr[key]; got != "temurin" {
+				t.Errorf("attribute %q = %q after reload, want temurin", key, got)
+			}
+		})
+	}
+}
+
 // SDK names are not case-sensitive: a plugin is looked up by the lower-cased
 // name, so a version file may spell one as it likes.
 func TestToolNamesAreNotCaseSensitive(t *testing.T) {

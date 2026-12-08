@@ -399,7 +399,7 @@ func (t *ToolConfig) MarshalInline() string {
 	parts := make([]string, 0, len(attrKeys)+1)
 	parts = append(parts, fmt.Sprintf("version = %s", strconv.Quote(t.Version)))
 	for _, key := range attrKeys {
-		parts = append(parts, fmt.Sprintf("%s = %s", key, formatAttributeValue(t.Attr[key])))
+		parts = append(parts, fmt.Sprintf("%s = %s", toml.Key{key}, formatAttributeValue(t.Attr[key])))
 	}
 
 	return fmt.Sprintf("{%s}", strings.Join(parts, ", "))
