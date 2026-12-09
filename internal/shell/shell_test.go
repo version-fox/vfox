@@ -15,8 +15,12 @@
 package shell
 
 import (
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 func TestStripLoginShellDash(t *testing.T) {
@@ -135,6 +139,39 @@ func TestZshActivateReinitializesInheritedSession(t *testing.T) {
 		if !strings.Contains(script, snippet) {
 			t.Fatalf("zsh hook missing %q:\n%s", snippet, script)
 		}
+	}
+}
+
+// TestBashZshPathExportMeansTheValue has Bash and Zsh evaluate the PATH that
+// Export writes and checks that they read back the value. PATH is written
+// between double quotes, where $, `, " and \ are still special, and a directory
+// name may contain any of them.
+func TestBashZshPathExportMeansTheValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Bash and Zsh exports are tested with native shells on Unix")
+	}
+	value := "/usr/bin:/opt/$HOME/bin:/opt/$(echo x)/bin:/opt/`echo x`/bin:/opt/\"q\"/bin:/opt/back\\slash\\"
+	for _, shell := range []struct {
+		name   string
+		export func(env.Vars) string
+	}{
+		{"bash", Bash.Export},
+		{"zsh", Zsh.Export},
+	} {
+		t.Run(shell.name, func(t *testing.T) {
+			binary, err := exec.LookPath(shell.name)
+			if err != nil {
+				t.Skipf("%s is not installed", shell.name)
+			}
+			script := shell.export(env.Vars{"PATH": &value})
+			out, err := exec.Command(binary, "-f", "-c", script+` printf '%s' "$PATH"`).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", shell.name, err, out)
+			}
+			if string(out) != value {
+				t.Errorf("%s reads %s as %q, want %q", shell.name, script, out, value)
+			}
+		})
 	}
 }
 
