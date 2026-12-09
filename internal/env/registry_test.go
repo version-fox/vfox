@@ -112,3 +112,43 @@ func TestUndoRegistryChangeKeepsTheOrderOfPath(t *testing.T) {
 		t.Errorf("UndoRegistryChange() with the preceding entry gone = %v, want %v", got, want)
 	}
 }
+
+// When an entry is in the PATH from before the release twice and the second
+// copy is in front of the SDK's entry, the restored PATH is the old PATH minus
+// the later copy: the SDK's entry goes back behind the entry that preceded it
+// in the first reading, not in front of the later copy.
+func TestUndoRegistryChangeWithARepeatedEntry(t *testing.T) {
+	tools, other, bin, newBin := `C:\tools\bin`, `C:\other\bin`, `C:\vfox\sdks\test-sdk\bin`, `C:\vfox\sdks\test-sdk\1.0.0\bin`
+	for _, tt := range []struct {
+		name                string
+		before, after, want string
+	}{
+		{
+			name:   "no version to take over",
+			before: tools + ";" + other + ";" + tools + ";" + bin,
+			after:  tools + ";" + other + ";" + tools,
+			want:   tools + ";" + other + ";" + bin,
+		},
+		{
+			name:   "a version takes over",
+			before: tools + ";" + other + ";" + tools + ";" + bin,
+			after:  newBin + ";" + tools + ";" + other + ";" + tools,
+			want:   tools + ";" + other + ";" + bin,
+		},
+		{
+			name:   "the repeated entry is compared without regard to case",
+			before: `C:\Tools\bin;` + other + `;c:\tools\bin;` + bin,
+			after:  `C:\Tools\bin;` + other + `;c:\tools\bin`,
+			want:   `C:\Tools\bin;` + other + ";" + bin,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			before := RegistryState{"Path": {Data: tt.before, Expand: true}}
+			after := RegistryState{"Path": {Data: tt.after, Expand: true}}
+			want := RegistryState{"Path": {Data: tt.want, Expand: true}}
+			if got := UndoRegistryChange(before, after, after); !reflect.DeepEqual(got, want) {
+				t.Errorf("UndoRegistryChange() = %v, want %v", got, want)
+			}
+		})
+	}
+}

@@ -22,12 +22,15 @@ import (
 )
 
 // ApplyEnvsToRegistry writes envs to the user's environment in the Windows
-// registry, and RemoveEnvsFromRegistry takes them out again. Both do nothing
-// on other systems. They are variables so that a test can replace them and
-// leave the registry of whoever runs it alone.
+// registry, and RemoveEnvsFromRegistry takes them out again.
+// RewriteInstallRootInRegistry rewrites values under
+// HKEY_CURRENT_USER\Environment that contain the old install root as a full
+// path segment. All three do nothing on other systems. They are variables so
+// that a test can replace them and leave the registry of whoever runs it alone.
 var (
-	ApplyEnvsToRegistry    = applyEnvsToRegistry
-	RemoveEnvsFromRegistry = removeEnvsFromRegistry
+	ApplyEnvsToRegistry          = applyEnvsToRegistry
+	RemoveEnvsFromRegistry       = removeEnvsFromRegistry
+	RewriteInstallRootInRegistry = rewriteInstallRootInRegistry
 )
 
 // RegistryState is the user's environment in the Windows registry as
@@ -58,7 +61,9 @@ var (
 // not have it. A PATH entry the change took out, or moved in front of an entry
 // that preceded it, goes back after the nearest entry that preceded it in
 // before and is still there, or in front if there is none, so the PATH keeps
-// the order it had before; entries the change added come out. Every other value
+// the order it had before; entries the change added come out. Only the first
+// copy of each entry in before counts, so when an entry is in it twice, the
+// result is the old PATH minus the later copy. Every other value
 // and PATH entry keeps what current has, so changes made since after stay. It returns
 // nil, which WriteRegistry leaves alone, when any state is nil.
 func UndoRegistryChange(before, after, current RegistryState) RegistryState {
@@ -91,7 +96,10 @@ func UndoRegistryChange(before, after, current RegistryState) RegistryState {
 
 	beforePath, _ := pathEntry(before)
 	afterPath, _ := pathEntry(after)
-	beforePaths, afterPaths := splitSemicolonSeparated(beforePath.Data), splitSemicolonSeparated(afterPath.Data)
+	// Only the first copy of an entry in the reading from before counts, so when
+	// an entry is in it twice, the restored PATH is the old one minus the later
+	// copy.
+	beforePaths, afterPaths := dedupOrderedPaths(splitSemicolonSeparated(beforePath.Data)), splitSemicolonSeparated(afterPath.Data)
 	removed := removePaths(beforePaths, afterPaths)
 	added := removePaths(afterPaths, beforePaths)
 	currentPath, hasPath := pathEntry(current)

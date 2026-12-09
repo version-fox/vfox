@@ -954,3 +954,46 @@ func TestUninstallRollbackKeepsRegistryChangesTheUninstallDidNotMake(t *testing.
 		t.Errorf("registry variables after the rollback = %v, want %v", registry.vars, wantVars)
 	}
 }
+
+// When an entry is in the registry PATH twice and the second copy is in front
+// of the SDK's entry, a failed uninstall puts the SDK's entry back behind the
+// entry that preceded it in the reading from before the release. The result is
+// the old PATH minus the later copy, with or without a version to take over.
+func TestUninstallRollbackWithARepeatedPathEntry(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		fallbacks []Version
+	}{
+		{"a version takes over", []Version{"1.0.0"}},
+		{"with no version to take over", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			registry := newFakeRegistry(t)
+			s := installedSDK(t)
+			capturePterm(t)
+			mustInstall(t, s, "1.0.0")
+			mustInstall(t, s, "2.0.0")
+			tools, other := `C:\tools\bin`, `C:\other\bin`
+			registry.paths = []string{tools}
+			mustMakeGlobal(t, s, "2.0.0")
+			sdk := slices.DeleteFunc(slices.Clone(registry.paths), func(p string) bool { return p == tools })
+			if len(sdk) != 1 {
+				t.Fatalf("use -g of 2.0.0 wrote PATH %v, want one entry of the SDK and %s", registry.paths, tools)
+			}
+			// Edited outside vfox: tools is in the PATH a second time, in front
+			// of the SDK's entry.
+			registry.paths = []string{tools, other, tools, sdk[0]}
+			wantPaths := []string{tools, other, sdk[0]}
+			s.plugin.Plugin.(*testPlugin).preUninstall = func(*plugin.PreUninstallHookCtx) error {
+				return errors.New("PreUninstall refused")
+			}
+
+			if err := s.Uninstall("2.0.0", tt.fallbacks...); err == nil || !strings.Contains(err.Error(), "PreUninstall refused") {
+				t.Fatalf("Uninstall(2.0.0) = %v, want the PreUninstall error", err)
+			}
+			if !slices.Equal(registry.paths, wantPaths) {
+				t.Errorf("registry PATH after the rollback = %v, want %v", registry.paths, wantPaths)
+			}
+		})
+	}
+}
