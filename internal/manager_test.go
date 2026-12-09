@@ -994,6 +994,35 @@ func TestAddFromSourceURLWithQueryString(t *testing.T) {
 	}
 }
 
+func TestLookupSdkWithInstallUsesLowercaseRegistryName(t *testing.T) {
+	mux := http.NewServeMux()
+	registry := httptest.NewServer(mux)
+	defer registry.Close()
+	mux.HandleFunc("/demo.json", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"name":"demo","downloadUrl":%q}`, registry.URL+"/demo.lua")
+	})
+	mux.HandleFunc("/demo.lua", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, fixturePlugin, "demo", "")
+	})
+
+	for _, name := range []string{"Demo", "DEMO", "demo"} {
+		t.Run(name, func(t *testing.T) {
+			f := newManagerFixture(t)
+			f.RuntimeEnvContext.UserConfig = &config.Config{
+				Proxy:    config.EmptyProxy,
+				Registry: &config.Registry{Address: registry.URL},
+			}
+			s, err := f.LookupSdkWithInstall(name, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.Metadata().Name; got != "demo" {
+				t.Fatalf("SDK name = %q, want demo", got)
+			}
+		})
+	}
+}
+
 func TestAddMultiSlashLegacyNameKeepsMiddleSegment(t *testing.T) {
 	var requested []string
 	var srv *httptest.Server

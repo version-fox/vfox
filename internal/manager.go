@@ -164,7 +164,7 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 			}
 			// TODO: need to optimize
 			logger.Debugf("Fetching plugin manifest for: %s\n", name)
-			manifest, err := m.fetchPluginManifest(m.GetRegistryAddress(name + ".json"))
+			manifest, err := m.fetchPluginManifest(m.GetRegistryAddress(strings.ToLower(name) + ".json"))
 			if err != nil {
 				if errors.Is(err, ErrManifestNotFound) {
 					return nil, fmt.Errorf("[%s] not found in remote registry, please check the name", pterm.LightRed(name))
