@@ -1247,8 +1247,21 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		if before.links, err = b.linksOfScope(env.Global); err != nil {
 			return fmt.Errorf("could not read the global links, so nothing was removed: %w", err)
 		}
+		if registryEnabled {
+			if before.registry, err = env.ReadRegistry(); err != nil {
+				return fmt.Errorf("could not read the global registry environment, so nothing was removed: %w", err)
+			}
+		}
 		if takesOver, err = b.releaseGlobal(version, fallbacks); err != nil {
 			return err
+		}
+		if registryEnabled {
+			// A second reading tells what the release changed, so that a rollback
+			// undoes that and nothing that changed in the registry meanwhile.
+			if before.released, err = env.ReadRegistry(); err != nil {
+				pterm.Warning.Printf("Failed to read the global registry environment: %v\n", err)
+				before.released = nil
+			}
 		}
 	}
 	// undo puts the global setting back for a version that stays installed.
@@ -1345,11 +1358,15 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	return leftErr
 }
 
-// globalState is what the global scope holds for the SDK: its config entry and
-// the links of the scope.
+// globalState is what the global scope holds for the SDK: its config entry, the
+// links of the scope and, on Windows, the user's environment in the registry.
 type globalState struct {
 	entries pathmeta.Tools // every entry the config has for the SDK
 	links   map[string]string
+	// registry and released are the user's environment in the registry before
+	// and right after the release.
+	registry env.RegistryState
+	released env.RegistryState
 }
 
 // globalEntry returns the global entry of the SDK as it is, attributes included,
@@ -1383,16 +1400,22 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 	if len(fallbacks) > 0 {
 		return b.switchGlobal(version, fallbacks)
 	}
-	var registryEnvs *env.Envs
-	if runtime.GOOS == "windows" {
-		var err error
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
+	var registryEnvs, legacyEnvs *env.Envs
+	if err == nil && registryEnabled {
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
 		if registryEnvs, err = b.EnvKeysForScope(version, env.Global); err != nil {
 			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
 		}
+		// The uninstall removes every global link into the version, the ones an
+		// older vfox made for an alias too, so their entries go as well, as in
+		// use and unuse (see staleLinks).
+		if legacyEnvs, err = b.legacyEnvKeys(version, env.Global, b.staleLinksInto(version, vfoxToml)); err != nil {
+			logger.Debugf("Failed to get the registry environment of the old links of %s: %v\n", b.Label(version), err)
+		}
+		err = nil
 	}
-	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	if err == nil {
 		vfoxToml.RemoveTool(b.Name)
 		err = vfoxToml.Save()
@@ -1405,13 +1428,33 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 	if err := env.RemoveEnvsFromRegistry(registryEnvs); err != nil {
 		pterm.Warning.Printf("Failed to remove the global registry environment of %s: %v\n", b.Label(version), err)
 	}
+	if legacyEnvs != nil {
+		if err := env.RemoveEnvsFromRegistry(legacyEnvs); err != nil {
+			pterm.Warning.Printf("Failed to remove the global registry environment of the old links of %s: %v\n", b.Label(version), err)
+		}
+	}
 	return "", nil
+}
+
+// staleLinksInto is staleLinks for the global links into the directory of
+// version, the ones an uninstall of it removes. selected is the global config.
+func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []string {
+	if !b.aliased() {
+		return nil
+	}
+	targets, err := b.linksOfScope(env.Global)
+	if err != nil {
+		logger.Debugf("Failed to read the global links: %v\n", err)
+		return nil
+	}
+	return b.staleIn(targets, b.packagePath(version), env.Global, selected)
 }
 
 // restoreGlobal undoes releaseGlobal for version, which tookOver had replaced: the
 // links and the entry become what they were before. As in apply, the order is
 // links, config, registry, and if the links or the config fail, the links go to
-// what the config still asks for.
+// what the config still asks for. In the registry the change the release made is
+// undone, whatever links made its entries, and changes made since then stay.
 func (b *impl) restoreGlobal(version, tookOver Version, before globalState) error {
 	after, err := b.linksOfScope(env.Global)
 	if err != nil {
@@ -1427,27 +1470,27 @@ func (b *impl) restoreGlobal(version, tookOver Version, before globalState) erro
 		}
 		return errors.Join(err, b.restoreLinks(after, env.Global))
 	}
-	if runtime.GOOS == "windows" {
+	if registryEnabled {
 		// Best effort, as in apply: the registry only mirrors the config for
 		// programs that do not start from a shell with the hook.
-		if tookOver != "" {
-			envs, err := b.EnvKeysForScope(tookOver, env.Global)
-			if err == nil {
-				err = env.RemoveEnvsFromRegistry(envs)
-			}
-			if err != nil {
-				logger.Debugf("Failed to remove the registry environment of %s: %v\n", b.Label(tookOver), err)
-			}
-		}
-		envs, err := b.EnvKeysForScope(version, env.Global)
-		if err != nil {
-			// A broken version has no environment, so it had no entries to restore.
-			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
-		} else if err := env.ApplyEnvsToRegistry(envs); err != nil {
-			pterm.Warning.Printf("Failed to apply global registry environment: %v\n", err)
+		if err := undoRegistryRelease(before); err != nil {
+			pterm.Warning.Printf("Failed to set the global registry environment back: %v\n", err)
 		}
 	}
 	return nil
+}
+
+// undoRegistryRelease takes back what the release changed in the registry,
+// between the two readings in before, from the registry as it is now.
+func undoRegistryRelease(before globalState) error {
+	if before.registry != nil && before.released == nil {
+		return errors.New("the registry was not read after the release")
+	}
+	current, err := env.ReadRegistry()
+	if err != nil {
+		return err
+	}
+	return env.WriteRegistry(env.UndoRegistryChange(before.registry, before.released, current))
 }
 
 // restoreEntry writes entries back as the global entries of the SDK.
@@ -1867,6 +1910,11 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 	return nil
 }
 
+// registryEnabled reports whether global changes also go to the Windows
+// registry. It is a variable so that a test can run the registry branches of
+// use and unuse on any system.
+var registryEnabled = runtime.GOOS == "windows"
+
 // openShell runs a new shell as a child of vfox and waits for it to exit. It is
 // a variable so that a test can see whether it is called.
 var openShell = shell.Open
@@ -1978,6 +2026,16 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 		return false, errors.Join(fmt.Errorf("failed to create symlinks, err:%w", err), b.revertLinks(links, scope))
 	}
 
+	// An alias made before links were named after it still has links under the
+	// plugin's names, which nothing else would remove (see staleLinks).
+	stale, err := b.staleLinks(scope, vfoxToml)
+	if err != nil {
+		return false, errors.Join(fmt.Errorf("failed to read symlinks, err:%w", err), b.revertLinks(links, scope))
+	}
+	if err := removeAll(stale); err != nil {
+		return false, errors.Join(fmt.Errorf("failed to remove old symlinks, err:%w", err), b.revertLinks(links, scope))
+	}
+
 	// Determine link flag based on scope and unlink parameter
 	if scope == env.Project && unlink {
 		logger.Debugf("Setting unlink flag for project scope\n")
@@ -1996,12 +2054,18 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 	}
 
 	// On Windows, always update registry for global scope so GUI apps can pick up the PATH
-	if runtime.GOOS == "windows" && scope == env.Global {
+	if registryEnabled && scope == env.Global {
 		// Remove old version's registry entries before adding new ones
 		if hasPrevious && previous != string(version) {
 			oldEnvs, err := b.EnvKeysForScope(Version(previous), scope)
 			if err == nil && oldEnvs != nil {
 				logger.Debugf("Removing old version %s registry entries\n", previous)
+				_ = env.RemoveEnvsFromRegistry(oldEnvs)
+			}
+		}
+		if len(stale) > 0 && hasPrevious {
+			if oldEnvs, err := b.legacyEnvKeys(Version(previous), scope, stale); err == nil && oldEnvs != nil {
+				logger.Debugf("Removing the registry entries of the old links of %s\n", previous)
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
 			}
 		}
@@ -2064,7 +2128,7 @@ func (b *impl) restoreLinks(links map[string]string, scope env.UseScope) error {
 		if had == has && was == is {
 			continue
 		}
-		mine := name == b.sdkName() || had && isInside(b.InstallPath, was) || has && isInside(b.InstallPath, is)
+		mine := name == b.linkName() || had && isInside(b.InstallPath, was) || has && isInside(b.InstallPath, is)
 		if !mine {
 			continue
 		}
@@ -2311,13 +2375,17 @@ func (b *impl) createSymlinksForScope(runtimePackage *RuntimePackage, scope env.
 
 	// Determine target SDK directory based on scope
 	sdkDir := b.envContext.GetLinkDirPathByScope(scope)
-	// Create symlinks for main runtime
-	if err := b.createDirSymlinks(runtimePackage.Runtime, sdkDir); err != nil {
+	// Create the main runtime's link, named after the SDK (see linkName)
+	main := *runtimePackage.Runtime
+	main.Name = b.linkName()
+	if err := b.createDirSymlinks(&main, sdkDir); err != nil {
 		return err
 	}
 	// Create symlinks for all additions
 	for _, addition := range runtimePackage.Additions {
-		if err := b.createDirSymlinks(addition, sdkDir); err != nil {
+		link := *addition
+		link.Name = b.additionLinkName(addition.Name)
+		if err := b.createDirSymlinks(&link, sdkDir); err != nil {
 			// Log but continue with other additions
 			logger.Debugf("Failed to create symlink for addition %s: %v", addition.Name, err)
 		}
@@ -2346,7 +2414,7 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	// 2. Get the symlink directory for this scope
 	linkDir := b.envContext.GetLinkDirPathByScope(scope)
 	// 3. Return env keys with paths pointing to symlinks
-	symlinkPackage := runtimePackage.ReplacePath(linkDir)
+	symlinkPackage := b.linkedPackage(runtimePackage, linkDir)
 	return b.EnvKeys(symlinkPackage)
 }
 
@@ -2381,6 +2449,192 @@ func (b *impl) removeLinksInto(dir string, scope env.UseScope) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// staleLinks returns the links of scope that point into this SDK's install
+// directory under a name it no longer uses. A vfox without #873 linked an SDK
+// added under an alias as PLUGIN.name, and its additions under their own names;
+// those links stay behind after an upgrade, and a later use or unuse of the
+// alias would leave them pointing at the old version. A name is left alone while
+// the SDK that owns it is selected in scope: a selected SDK owns its own name
+// and, if it is the plugin's own SDK, the names of its additions
+// (pluginSDKTakes). Only an alias has stale links.
+func (b *impl) staleLinks(scope env.UseScope, selected *pathmeta.VfoxToml) ([]string, error) {
+	if !b.aliased() {
+		return nil, nil
+	}
+	targets, err := b.linksOfScope(scope)
+	if err != nil {
+		return nil, err
+	}
+	return b.staleIn(targets, b.InstallPath, scope, selected), nil
+}
+
+// staleIn is staleLinks for the links targets of scope, limited to the ones
+// that point into dir.
+func (b *impl) staleIn(targets map[string]string, dir string, scope env.UseScope, selected *pathmeta.VfoxToml) []string {
+	if !b.aliased() {
+		return nil
+	}
+	taken := b.pluginSDKTakes(selected)
+	linkDir := b.envContext.GetLinkDirPathByScope(scope)
+	own := b.linkName()
+	var stale []string
+	for name, target := range targets {
+		if name == own || strings.HasPrefix(name, own+".") || !isInside(dir, target) {
+			continue
+		}
+		if taken(name) {
+			continue
+		}
+		if _, owned := selectedTool(selected, name); owned {
+			continue
+		}
+		stale = append(stale, filepath.Join(linkDir, name))
+	}
+	sort.Strings(stale)
+	return stale
+}
+
+// selectedTool returns the entry of the SDK called name in selected. .vfox.toml
+// lists an SDK under its name in lower case, while an older vfox named the
+// links of an alias after PLUGIN.name as the plugin writes it, so a name is
+// also looked up in lower case.
+func selectedTool(selected *pathmeta.VfoxToml, name string) (*pathmeta.ToolConfig, bool) {
+	if selected == nil {
+		return nil, false
+	}
+	if cfg, ok := selected.GetToolConfig(name); ok {
+		return cfg, true
+	}
+	return selected.GetToolConfig(strings.ToLower(name))
+}
+
+// pluginSDKTakes reports which link names the plugin's own SDK holds in the
+// scope of selected: while it is selected there, the names of the additions of
+// its selected version are its links, as PLUGIN.name is. If those cannot be
+// read, every name counts as taken, so nothing is removed on a guess.
+func (b *impl) pluginSDKTakes(selected *pathmeta.VfoxToml) func(name string) bool {
+	none := func(string) bool { return false }
+	cfg, ok := selectedTool(selected, b.sdkName())
+	if !ok {
+		return none
+	}
+	sibling := &impl{
+		Name:        b.sdkName(),
+		envContext:  b.envContext,
+		plugin:      b.plugin,
+		InstallPath: filepath.Join(filepath.Dir(b.InstallPath), strings.ToLower(b.sdkName())),
+	}
+	pkg, err := sibling.GetRuntimePackage(Version(cfg.Version))
+	if err != nil {
+		logger.Debugf("Cannot read %s@%s, keeping every old link: %v\n", b.sdkName(), cfg.Version, err)
+		return func(string) bool { return true }
+	}
+	names := map[string]bool{}
+	for _, addition := range pkg.Additions {
+		names[addition.Name] = true
+	}
+	return func(name string) bool { return names[name] }
+}
+
+// removeAll removes the links at paths. It goes on after one that cannot be
+// removed, and returns the errors of all of them.
+func removeAll(links []string) error {
+	var errs []error
+	for _, link := range links {
+		if err := env.RemoveDirSymlink(link); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// legacyEnvKeys is the part of EnvKeysForScope, as a vfox without #873
+// computed it, that goes through removed, the old links being taken away: the
+// PATH entries and variables under one of them. It uses
+// RuntimePackage.ReplacePath on purpose, the one place that must not use
+// linkedPackage, because those links were named after the plugin and its
+// additions. Entries through an old link that stays (an SDK selected in scope
+// owns its name) are left in the registry.
+func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []string) (*env.Envs, error) {
+	if len(removed) == 0 {
+		return nil, nil
+	}
+	runtimePackage, err := b.GetRuntimePackage(version)
+	if err != nil {
+		return nil, err
+	}
+	all, err := b.EnvKeys(runtimePackage.ReplacePath(b.envContext.GetLinkDirPathByScope(scope)))
+	if err != nil || all == nil {
+		return nil, err
+	}
+	return entriesThrough(all, removed), nil
+}
+
+// entriesThrough returns the PATH entries and variables of envs that go
+// through one of links.
+func entriesThrough(envs *env.Envs, links []string) *env.Envs {
+	through := func(value string) bool {
+		for _, link := range links {
+			if value == link || isInside(link, value) {
+				return true
+			}
+		}
+		return false
+	}
+	picked := env.NewEnvs()
+	for _, path := range envs.Paths.Slice() {
+		if through(path) {
+			picked.Paths.Add(path)
+		}
+	}
+	for key, value := range envs.Variables {
+		if value != nil && through(*value) {
+			picked.Variables[key] = value
+		}
+	}
+	return picked
+}
+
+// aliased reports whether the SDK was added under a name other than
+// PLUGIN.name (vfox add --alias).
+func (b *impl) aliased() bool {
+	return b.Name != "" && !strings.EqualFold(b.Name, b.sdkName())
+}
+
+// linkName is the name of the main runtime's link in each scope. An SDK added
+// under the plugin's own name keeps PLUGIN.name. One added under an alias uses
+// the alias in lower case, its name in .vfox.toml, so two SDKs of one plugin
+// never share a link (#873). Runtime.Name, and so the ctx.sdkInfo keys the
+// hooks see, stays PLUGIN.name.
+func (b *impl) linkName() string {
+	if !b.aliased() {
+		return b.sdkName()
+	}
+	return strings.ToLower(b.Name)
+}
+
+// additionLinkName is the name of the link of the addition called name. An SDK
+// added under an alias puts its link name and a dot in front, and no SDK name
+// can contain a dot (plugin.IsValidName), so these links never meet the links
+// of another SDK.
+func (b *impl) additionLinkName(name string) string {
+	if !b.aliased() {
+		return name
+	}
+	return b.linkName() + "." + name
+}
+
+// linkedPackage is runtimePackage as seen through the links in linkDir (see
+// linkName and additionLinkName).
+func (b *impl) linkedPackage(runtimePackage *RuntimePackage, linkDir string) *RuntimePackage {
+	linked := runtimePackage.ReplacePath(linkDir)
+	linked.Path = filepath.Join(linkDir, b.linkName())
+	for _, addition := range linked.Additions {
+		addition.Path = filepath.Join(linkDir, b.additionLinkName(addition.Name))
+	}
+	return linked
 }
 
 // createDirSymlinks creates symlinks for runtime in the given paths
@@ -2654,6 +2908,10 @@ type pendingUnuseScope struct {
 	symlinkPkg  *RuntimePackage
 	symlinkErr  error
 	registryEnv *env.Envs
+	// staleLinks and staleRegistryEnv are what a vfox without #873 left for an
+	// alias (see staleLinks).
+	staleLinks       []string
+	staleRegistryEnv *env.Envs
 }
 
 // PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
@@ -2677,12 +2935,18 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
 			entry.hadEntry = true
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
-			if runtime.GOOS == "windows" && scope == env.Global {
+			if registryEnabled && scope == env.Global {
 				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
+			}
+			if stale, err := b.staleLinks(scope, vfoxtoml); err == nil && len(stale) > 0 {
+				entry.staleLinks = stale
+				if registryEnabled && scope == env.Global {
+					entry.staleRegistryEnv, _ = b.legacyEnvKeys(Version(toolCfg.Version), scope, stale)
+				}
 			}
 			sdkDir := b.envContext.GetLinkDirPathByScope(scope)
 			if pkg, err := b.GetRuntimePackage(Version(toolCfg.Version)); err == nil {
-				entry.symlinkPkg = pkg.ReplacePath(sdkDir)
+				entry.symlinkPkg = b.linkedPackage(pkg, sdkDir)
 			} else {
 				entry.symlinkErr = err
 			}
@@ -2726,6 +2990,14 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				if entry.registryEnv != nil {
 					if err := env.RemoveEnvsFromRegistry(entry.registryEnv); err != nil {
 						logger.Debugf("Failed to remove registry envs: %v\n", err)
+					}
+				}
+				if err := removeAll(entry.staleLinks); err != nil {
+					logger.Debugf("Failed to remove old symlinks: %v\n", err)
+				}
+				if entry.staleRegistryEnv != nil {
+					if err := env.RemoveEnvsFromRegistry(entry.staleRegistryEnv); err != nil {
+						logger.Debugf("Failed to remove old registry envs: %v\n", err)
 					}
 				}
 			}

@@ -608,6 +608,38 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 	}
 }
 
+// The same for a plugin added under an alias: its link is named after the
+// alias, which is the name linksStamp looks for (#873).
+func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	script, err := os.ReadFile(filepath.Join(f.home, "plugin", "alpha", "main.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.home, "plugin", "alpha-dev"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.home, "plugin", "alpha-dev", "main.lua"), script, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha-dev", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha-dev = \"2.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-dev")
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made: %v", link, err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.work, ".vfox")); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made again: %v", link, err)
+	}
+}
+
 // In the home directory the project link directory would be the global one;
 // a project config there must leave the global links alone.
 func TestEnvProjectInHomeKeepsGlobalLinks(t *testing.T) {
