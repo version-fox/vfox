@@ -42,6 +42,43 @@ type symlink struct {
 	oldname, newname string
 }
 
+// hardlink is a tar hard link entry: newname is another name for oldname, a
+// file that the archive lists before it.
+type hardlink struct {
+	oldname, newname string
+}
+
+// createHardLinks creates the hard links of a tar archive. It runs last, after
+// the symlinks, because a hard link may name a symlink as well as a file.
+func createHardLinks(links []hardlink) error {
+	for _, l := range links {
+		if err := os.MkdirAll(filepath.Dir(l.newname), 0755); err != nil {
+			return err
+		}
+		if err := os.Link(l.oldname, l.newname); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// tarEntryTarget returns where the gzip, xz and bzip2 tar extractors put the
+// entry or hard link target name: in dest, without its first path element.
+func tarEntryTarget(dest, name string) (string, error) {
+	// Split the file name into a slice
+	parts := strings.Split(name, "/")
+	if len(parts) > 1 {
+		// Remove the first element
+		parts = parts[1:]
+	}
+	// Join the remaining elements to get the new file name
+	target := filepath.Join(dest, strings.Join(parts, "/"))
+	if err := ensureWithinDest(dest, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
 type GzipTarDecompressor struct {
 	src string
 }
@@ -60,6 +97,7 @@ func (g *GzipTarDecompressor) Decompress(dest string) error {
 
 	tr := tar.NewReader(gzr)
 	var symlinks []symlink
+	var hardlinks []hardlink
 loop:
 	for {
 		header, err := tr.Next()
@@ -71,17 +109,8 @@ loop:
 		case header == nil:
 			continue
 		}
-		// Split the file name into a slice
-		parts := strings.Split(header.Name, "/")
-		if len(parts) > 1 {
-			// Remove the first element
-			parts = parts[1:]
-		}
-		// Join the remaining elements to get the new file name
-		fname := strings.Join(parts, "/")
-
-		target := filepath.Join(dest, fname)
-		if err := ensureWithinDest(dest, target); err != nil {
+		target, err := tarEntryTarget(dest, header.Name)
+		if err != nil {
 			return err
 		}
 		switch header.Typeflag {
@@ -107,6 +136,12 @@ loop:
 			}
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
+		case tar.TypeLink:
+			oldname, err := tarEntryTarget(dest, header.Linkname)
+			if err != nil {
+				return err
+			}
+			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
 	for _, s := range symlinks {
@@ -120,7 +155,7 @@ loop:
 			return err
 		}
 	}
-	return nil
+	return createHardLinks(hardlinks)
 }
 
 type XZTarDecompressor struct {
@@ -140,6 +175,7 @@ func (g *XZTarDecompressor) Decompress(dest string) error {
 
 	tr := tar.NewReader(xzr)
 	var symlinks []symlink
+	var hardlinks []hardlink
 loop:
 	for {
 		header, err := tr.Next()
@@ -151,17 +187,8 @@ loop:
 		case header == nil:
 			continue
 		}
-		// Split the file name into a slice
-		parts := strings.Split(header.Name, "/")
-		if len(parts) > 1 {
-			// Remove the first element
-			parts = parts[1:]
-		}
-		// Join the remaining elements to get the new file name
-		fname := strings.Join(parts, "/")
-
-		target := filepath.Join(dest, fname)
-		if err := ensureWithinDest(dest, target); err != nil {
+		target, err := tarEntryTarget(dest, header.Name)
+		if err != nil {
 			return err
 		}
 		switch header.Typeflag {
@@ -187,6 +214,12 @@ loop:
 			}
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
+		case tar.TypeLink:
+			oldname, err := tarEntryTarget(dest, header.Linkname)
+			if err != nil {
+				return err
+			}
+			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
 	for _, s := range symlinks {
@@ -200,7 +233,7 @@ loop:
 			return err
 		}
 	}
-	return nil
+	return createHardLinks(hardlinks)
 }
 
 type Bzip2TarDecompressor struct {
@@ -218,6 +251,7 @@ func (b *Bzip2TarDecompressor) Decompress(dest string) error {
 	tr := tar.NewReader(bzr)
 
 	var symlinks []symlink
+	var hardlinks []hardlink
 
 loop:
 	for {
@@ -231,13 +265,8 @@ loop:
 			continue
 		}
 
-		parts := strings.Split(header.Name, "/")
-		if len(parts) > 1 {
-			parts = parts[1:]
-		}
-		fname := strings.Join(parts, "/")
-		target := filepath.Join(dest, fname)
-		if err := ensureWithinDest(dest, target); err != nil {
+		target, err := tarEntryTarget(dest, header.Name)
+		if err != nil {
 			return err
 		}
 
@@ -263,6 +292,12 @@ loop:
 			}
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
+		case tar.TypeLink:
+			oldname, err := tarEntryTarget(dest, header.Linkname)
+			if err != nil {
+				return err
+			}
+			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
 
@@ -277,7 +312,7 @@ loop:
 			return err
 		}
 	}
-	return nil
+	return createHardLinks(hardlinks)
 }
 
 type ZstdTarDecompressor struct {
@@ -300,6 +335,7 @@ func (z *ZstdTarDecompressor) Decompress(dest string) error {
 
 	tr := tar.NewReader(zr)
 	var symlinks []symlink
+	var hardlinks []hardlink
 
 loop:
 	for {
@@ -342,6 +378,12 @@ loop:
 			}
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
+		case tar.TypeLink:
+			oldname, err := safeZstdTarTarget(dest, header.Linkname, rootFolderInTar)
+			if err != nil {
+				return err
+			}
+			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
 
@@ -356,7 +398,7 @@ loop:
 			return err
 		}
 	}
-	return nil
+	return createHardLinks(hardlinks)
 }
 
 func findRootFolderInZstdTar(tarFilePath string) string {

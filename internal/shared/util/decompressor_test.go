@@ -18,6 +18,8 @@ package util
 
 import (
 	"archive/tar"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -451,5 +453,114 @@ func TestEnsureWithinDestWrapsRelError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "Rel:") {
 		t.Errorf("raw filepath.Rel error leaked to caller: %v", err)
+	}
+}
+
+// tarFormats are the tar formats the tests can write; Go has no bzip2 writer.
+var tarFormats = []struct {
+	archive  string
+	compress func(io.Writer) (io.WriteCloser, error)
+}{
+	{"test.tar.gz", func(w io.Writer) (io.WriteCloser, error) { return gzip.NewWriter(w), nil }},
+	{"test.tar.xz", func(w io.Writer) (io.WriteCloser, error) { return xz.NewWriter(w) }},
+	{"test.tar.zst", func(w io.Writer) (io.WriteCloser, error) { return zstd.NewWriter(w) }},
+}
+
+type tarEntry struct {
+	header tar.Header
+	body   string
+}
+
+func writeTar(t *testing.T, archivePath string, compress func(io.Writer) (io.WriteCloser, error), entries []tarEntry) {
+	t.Helper()
+
+	file, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw, err := compress(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(cw)
+	for _, e := range entries {
+		header := e.header
+		header.Size = int64(len(e.body))
+		if err := tw.WriteHeader(&header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTarDecompressorsExtractHardLinks(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+
+			// Laid out like the Arm GNU Toolchain archives, which store
+			// bin/arm-none-eabi-c++ and arm-none-eabi/bin/nm as hard links.
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/bin/g++", Mode: 0755, Typeflag: tar.TypeReg}, body: "g++"},
+				{header: tar.Header{Name: "root/bin/nm", Mode: 0755, Typeflag: tar.TypeReg}, body: "nm"},
+				{header: tar.Header{Name: "root/bin/c++", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/bin/g++"}},
+				{header: tar.Header{Name: "root/target/bin/nm", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/bin/nm"}},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			for link, body := range map[string]string{
+				filepath.Join("bin", "c++"):          "g++",
+				filepath.Join("target", "bin", "nm"): "nm",
+			} {
+				content, err := os.ReadFile(filepath.Join(dest, link))
+				if err != nil {
+					t.Errorf("hard link %s was not extracted: %v", link, err)
+					continue
+				}
+				if string(content) != body {
+					t.Errorf("hard link %s: expected %q, got %q", link, body, string(content))
+				}
+			}
+		})
+	}
+}
+
+func TestTarDecompressorsRejectHardLinksOutsideDest(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+			if err := os.WriteFile(filepath.Join(tempDir, "outside.txt"), []byte("outside"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/link", Mode: 0600, Typeflag: tar.TypeLink, Linkname: "root/../outside.txt"}},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err == nil {
+				t.Fatal("Expected a hard link to a file outside the destination to fail")
+			}
+			if _, err := os.Lstat(filepath.Join(dest, "link")); !os.IsNotExist(err) {
+				t.Fatalf("Expected no link to a file outside the destination, got err %v", err)
+			}
+		})
 	}
 }
