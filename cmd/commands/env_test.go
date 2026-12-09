@@ -567,6 +567,49 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 	}
 }
 
+// A plugin whose PLUGIN.name contains capital letters creates a link with that
+// casing while linksStamp looks up configured tools in lower case; removing the
+// project or global link directory must still invalidate the cache on
+// case-sensitive file systems.
+func TestEnvCacheRepairsRemovedMixedCaseLinks(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	for _, pair := range []struct{ lower, mixed string }{
+		{"alpha", "Alpha"},
+		{"beta", "Beta"},
+	} {
+		pluginFile := filepath.Join(f.home, "plugin", pair.lower, "main.lua")
+		data, err := os.ReadFile(pluginFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := strings.Replace(string(data), fmt.Sprintf("name=%q", pair.lower), fmt.Sprintf("name=%q", pair.mixed), 1)
+		if err := os.WriteFile(pluginFile, []byte(updated), 0600); err != nil {
+			t.Fatal(err)
+		}
+		versionDir := filepath.Join(f.home, "cache", pair.lower, "v-1.0.0")
+		if err := os.Rename(filepath.Join(versionDir, pair.lower+"-1.0.0"), filepath.Join(versionDir, pair.mixed+"-1.0.0")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	for _, c := range []struct{ remove, link string }{
+		{filepath.Join(f.work, ".vfox"), filepath.Join(f.work, ".vfox", "sdks", "Alpha")},
+		{filepath.Join(f.home, "sdks"), filepath.Join(f.home, "sdks", "Beta")},
+	} {
+		if _, err := os.Lstat(c.link); err != nil {
+			t.Fatalf("the link %s was not made: %v", c.link, err)
+		}
+		if err := os.RemoveAll(c.remove); err != nil {
+			t.Fatal(err)
+		}
+		f.runOutput(t)
+		if _, err := os.Lstat(c.link); err != nil {
+			t.Fatalf("the link %s was not made again: %v", c.link, err)
+		}
+	}
+}
+
 // In the home directory the project link directory would be the global one;
 // a project config there must leave the global links alone.
 func TestEnvProjectInHomeKeepsGlobalLinks(t *testing.T) {

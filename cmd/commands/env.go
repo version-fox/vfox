@@ -445,22 +445,46 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 // linksStamp describes which of the links the output can point at exist, in
 // the project, session and global link directories. A cache hit does not make
 // them again, so a removed .vfox directory must count as a change.
+// Entries are matched case-insensitively because a plugin's runtime link uses
+// PLUGIN.name as written while stampNames lower-cases configured tool names.
 func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
+	names := stampNames(chain)
+	if len(names) == 0 {
+		return ""
+	}
 	scopes := []env.UseScope{env.Project, env.Session, env.Global}
+	dirs := make([][]os.DirEntry, len(scopes))
+	for i, scope := range scopes {
+		if entries, err := os.ReadDir(ctx.GetLinkDirPathByScope(scope)); err == nil {
+			dirs[i] = entries
+		}
+	}
 	var b strings.Builder
-	for _, name := range stampNames(chain) {
+	for _, name := range names {
 		b.WriteString(name)
 		validName := plugin.IsValidName(name)
-		for _, scope := range scopes {
-			mark := " -"
+		for _, entries := range dirs {
+			b.WriteByte(' ')
 			if validName {
-				if _, err := os.Lstat(filepath.Join(ctx.GetLinkDirPathByScope(scope), name)); err == nil {
-					mark = " +"
-				}
+				b.WriteString(matchingLinkNames(entries, name))
+			} else {
+				b.WriteByte('-')
 			}
-			b.WriteString(mark)
 		}
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func matchingLinkNames(entries []os.DirEntry, name string) string {
+	var matched []string
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), name) {
+			matched = append(matched, entry.Name())
+		}
+	}
+	if len(matched) == 0 {
+		return "-"
+	}
+	return strings.Join(matched, ",")
 }
