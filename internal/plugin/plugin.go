@@ -20,8 +20,10 @@ package plugin
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/version-fox/vfox/internal/env"
@@ -146,6 +148,27 @@ var validNamePattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_\-]*$`)
 func IsValidName(name string) bool {
 	// Start with a letter, followed by any number of letters, digits, underscores, or hyphens.
 	return validNamePattern.MatchString(name)
+}
+
+// DirPath returns the directory of the plugin called name in pluginsDir.
+// Plugins are added under their lower case name, but an older vfox kept the
+// spelling it was given, so a directory that differs only in case is found too.
+// When there is neither, it returns the lower case path.
+func DirPath(pluginsDir, name string) string {
+	path := filepath.Join(pluginsDir, strings.ToLower(name))
+	if util.FileExists(path) {
+		return path
+	}
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		return path
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && strings.EqualFold(entry.Name(), name) {
+			return filepath.Join(pluginsDir, entry.Name())
+		}
+	}
+	return path
 }
 
 func isLuaPluginDir(pluginDirPath string) bool {

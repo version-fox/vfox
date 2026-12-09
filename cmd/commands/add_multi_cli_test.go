@@ -114,13 +114,16 @@ func TestAddMultiplePluginsExitStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("category-qualified duplicate plugin names succeed once", func(t *testing.T) {
+	t.Run("duplicate plugin names in another category or case succeed once", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
 			args []string
 		}{
 			{name: "category_first", args: []string{"add", "cat/two", "two"}},
 			{name: "bare_first", args: []string{"add", "two", "cat/two"}},
+			{name: "capital_first", args: []string{"add", "Two", "two"}},
+			{name: "capitals_last", args: []string{"add", "two", "TWO"}},
+			{name: "category_and_capital", args: []string{"add", "cat/Two", "two"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newRegistryFixture(t)
