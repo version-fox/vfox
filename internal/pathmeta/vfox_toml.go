@@ -20,6 +20,8 @@ package pathmeta
 
 import (
 	"fmt"
+	"io"
+	"maps"
 	"os"
 	"sort"
 	"strconv"
@@ -81,8 +83,28 @@ func (t *ToolConfig) UnmarshalTOML(data interface{}) error {
 	return nil
 }
 
-// Tools is a map of tool name to tool configuration
+// Tools is a map of tool name to tool configuration. SDK names are not
+// case-sensitive (a plugin is looked up by the lower-cased name), so Get, Set
+// and Remove match a name however the file spells it.
 type Tools map[string]*ToolConfig
+
+// keys returns the keys of the entries for a tool, the one that counts first:
+// the lower-case spelling, which is what vfox writes, else the first in sorted
+// order. A file can hold several: vfox used to add its lower-case name next to
+// a capitalized one.
+func (t Tools) keys(name string) []string {
+	var keys []string
+	for _, key := range t.SortedKeys() {
+		switch {
+		case !strings.EqualFold(key, name):
+		case key == strings.ToLower(name):
+			keys = append([]string{key}, keys...)
+		default:
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
 
 // UnmarshalTOML implements the toml.Unmarshaler interface
 func (t *Tools) UnmarshalTOML(data interface{}) error {
@@ -120,15 +142,30 @@ func (t *Tools) MarshalTOML() ([]byte, error) {
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
 
-// Set adds or updates a tool configuration (simple version only)
-func (t *Tools) Set(name, version string) {
+// Entries returns a copy of every entry of a tool, under the spellings the
+// file has, for Restore to put back.
+func (t Tools) Entries(name string) Tools {
+	entries := make(Tools)
+	for _, key := range t.keys(name) {
+		if config := t[key]; config != nil {
+			entries[key] = &ToolConfig{Version: config.Version, Attr: maps.Clone(config.Attr)}
+		}
+	}
+	return entries
+}
+
+// Restore makes the entries of a tool the ones Entries returned.
+func (t *Tools) Restore(name string, entries Tools) {
+	t.Remove(name)
 	if *t == nil {
 		*t = make(Tools)
 	}
-	(*t)[name] = &ToolConfig{
-		Version: version,
-		Attr:    make(Attr),
-	}
+	maps.Copy(*t, entries)
+}
+
+// Set adds or updates a tool configuration (simple version only)
+func (t *Tools) Set(name, version string) {
+	t.SetWithAttr(name, version, nil)
 }
 
 // SetWithAttr adds or updates a tool configuration with attributes
@@ -143,19 +180,21 @@ func (t *Tools) SetWithAttr(name, version string, attr Attr) {
 	for k, v := range attr {
 		config.Attr[k] = v
 	}
+	// The tool keeps one entry, in the spelling of the one that counts.
+	if keys := t.keys(name); len(keys) > 0 {
+		t.Remove(name)
+		name = keys[0]
+	}
 	(*t)[name] = config
 }
 
 // Get retrieves a tool configuration
 func (t *Tools) Get(name string) (*ToolConfig, bool) {
-	if *t == nil {
+	keys := t.keys(name)
+	if len(keys) == 0 || (*t)[keys[0]] == nil {
 		return nil, false
 	}
-	config, ok := (*t)[name]
-	if !ok || config == nil {
-		return nil, false
-	}
-	return config, true
+	return (*t)[keys[0]], true
 }
 
 // GetVersion retrieves only the version of a tool
@@ -169,8 +208,8 @@ func (t *Tools) GetVersion(name string) (string, bool) {
 
 // Remove removes a tool from the collection
 func (t *Tools) Remove(name string) {
-	if *t != nil {
-		delete(*t, name)
+	for _, key := range t.keys(name) {
+		delete(*t, key)
 	}
 }
 
@@ -289,14 +328,23 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	config := NewVfoxToml()
 	config.Path = path // Always set path so Save() knows where to save
 
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
 		// File doesn't exist, return empty config with path set
 		return config, nil
 	}
+	// Stat follows symlinks, so a link to a FIFO or a device such as /dev/ptmx is caught here.
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("failed to read vfox.toml: %s is not a regular file", path)
+	}
 
-	data, err := os.ReadFile(path)
+	data, err := readVfoxTomlLimited(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read vfox.toml: %w", err)
+	}
+
+	if err := checkVfoxTomlLimits(data); err != nil {
+		return nil, fmt.Errorf("failed to parse vfox.toml: %w", err)
 	}
 
 	if _, err := toml.Decode(string(data), config); err != nil {
@@ -304,6 +352,103 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	}
 
 	return config, nil
+}
+
+const (
+	// maxVfoxTomlSize is the largest vfox.toml that is parsed. A real file lists a few tools.
+	maxVfoxTomlSize = 64 << 10
+	// maxVfoxTomlDepth is the deepest nesting of tables, inline tables and arrays that is parsed.
+	// A real file nests three levels at most ([tools], a tool, its attributes).
+	maxVfoxTomlDepth = 32
+)
+
+// checkVfoxTomlLimits rejects a file that is too large or nested too deeply before it is decoded.
+// The file belongs to the project, not to the person who runs vfox in it, and the decoder takes
+// quadratic time for deeply nested inline tables, which would keep the shell prompt hook busy.
+func checkVfoxTomlLimits(data []byte) error {
+	if len(data) > maxVfoxTomlSize {
+		return fmt.Errorf("file is larger than %d bytes", maxVfoxTomlSize)
+	}
+
+	depth := 0
+	// parts counts the dot-separated parts of the key or table header being read.
+	parts := 1
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '#':
+			for i+1 < len(data) && data[i+1] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			i = skipTomlString(data, i)
+		case '.':
+			parts++
+			if parts > maxVfoxTomlDepth {
+				return fmt.Errorf("a key or table header has more than %d dotted parts", maxVfoxTomlDepth)
+			}
+		case '=', ',', '\n':
+			parts = 1
+		case '{', '[':
+			parts = 1
+			depth++
+			if depth > maxVfoxTomlDepth {
+				return fmt.Errorf("tables or arrays are nested deeper than %d levels", maxVfoxTomlDepth)
+			}
+		case '}', ']':
+			parts = 1
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return nil
+}
+
+// readVfoxTomlLimited reads at most maxVfoxTomlSize+1 bytes, so a huge file or a symlink to an
+// endless source such as /dev/zero is refused without being read into memory.
+func readVfoxTomlLimited(path string) ([]byte, error) {
+	f, err := openVfoxToml(path)
+	if err != nil {
+		return nil, err
+	}
+	// Check the opened file as well, in case the path changed after the stat in LoadVfoxToml.
+	if info, statErr := f.Stat(); statErr == nil && !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return data, err
+}
+
+// skipTomlString returns the index of the last byte of the string that starts at data[start].
+// An unterminated string ends at the end of the data; the decoder reports it.
+func skipTomlString(data []byte, start int) int {
+	quote := data[start]
+	multiline := start+2 < len(data) && data[start+1] == quote && data[start+2] == quote
+	i := start + 1
+	if multiline {
+		i = start + 3
+	}
+	for ; i < len(data); i++ {
+		switch {
+		case data[i] == '\\' && quote == '"':
+			i++
+		case data[i] == quote && !multiline:
+			return i
+		case data[i] == quote && i+2 < len(data) && data[i+1] == quote && data[i+2] == quote:
+			// a run of more than three quotes ends the string at its last three
+			for i+3 < len(data) && data[i+3] == quote {
+				i++
+			}
+			return i + 2
+		case data[i] == '\n' && !multiline:
+			return i
+		}
+	}
+	return len(data)
 }
 
 // MarshalTOML serializes the configuration to TOML format
@@ -348,7 +493,7 @@ func (v *VfoxToml) GetAllTools() ToolVersions {
 func (t *ToolConfig) MarshalInline() string {
 	if len(t.Attr) == 0 {
 		// Simple format: "21.5.1"
-		return strconv.Quote(t.Version)
+		return quoteTOMLString(t.Version)
 	}
 
 	// Complex format: {version = "21", vendor = "openjdk"}
@@ -359,7 +504,7 @@ func (t *ToolConfig) MarshalInline() string {
 	sort.Strings(attrKeys)
 
 	parts := make([]string, 0, len(attrKeys)+1)
-	parts = append(parts, fmt.Sprintf("version = %s", strconv.Quote(t.Version)))
+	parts = append(parts, fmt.Sprintf("version = %s", quoteTOMLString(t.Version)))
 	for _, key := range attrKeys {
 		parts = append(parts, fmt.Sprintf("%s = %s", key, formatAttributeValue(t.Attr[key])))
 	}
@@ -380,5 +525,40 @@ func formatAttributeValue(value string) string {
 		return value
 	}
 
-	return strconv.Quote(value)
+	return quoteTOMLString(value)
+}
+
+// quoteTOMLString formats s as a TOML 1.0 basic string.
+// Unlike strconv.Quote, it never emits Go-only escapes (\a, \v, \xNN) that
+// TOML 1.0 parsers reject.
+func quoteTOMLString(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\f':
+			b.WriteString(`\f`)
+		case '\r':
+			b.WriteString(`\r`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

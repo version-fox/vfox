@@ -283,7 +283,7 @@ func installAll(autoConfirm bool) error {
 		index++
 		spinnerInfo.UpdateText(fmt.Sprintf("[%v/%v] %s: %s installing...\033[K", index, count, "Plugin", plugin))
 		pluginsResult[plugin] = false
-		if err := manager.Add(plugin, "", ""); err != nil {
+		if _, err := manager.Add(plugin, "", ""); err != nil {
 			if errors.Is(err, internal.ErrManifestNotFound) {
 				failures = append(failures, fmt.Sprintf("%s: not found in remote registry, please check the name", plugin))
 			} else {
@@ -339,36 +339,32 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 		return
 	}
 
-	// Get all tools from the chain
-	allTools := chain.GetAllTools()
-	sdks = make(map[string]string)
+	// A file that spells a tool in two ways with different versions contradicts
+	// itself. Across files the higher scope wins, as with a single spelling.
+	for i := range chain.Length() {
+		tools := chain.GetByIndex(i).GetAllTools()
+		names := slices.Sorted(maps.Keys(tools))
+		for _, name := range names {
+			spellings := slices.DeleteFunc(slices.Clone(names), func(other string) bool { return !strings.EqualFold(other, name) })
+			if slices.ContainsFunc(spellings, func(other string) bool { return tools[other] != tools[name] }) {
+				return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(spellings, ", ")), 1)
+			}
+		}
+	}
 
-	names := slices.Sorted(maps.Keys(allTools))
-	caseKeys := make(map[string][]string, len(names))
-	caseVersions := make(map[string]map[string]struct{}, len(names))
-	dedupedNames := make([]string, 0, len(names))
-	for _, rawName := range names {
-		lower := strings.ToLower(rawName)
-		if _, seen := caseKeys[lower]; !seen {
-			dedupedNames = append(dedupedNames, lower)
-			caseVersions[lower] = make(map[string]struct{}, 1)
-		}
-		caseKeys[lower] = append(caseKeys[lower], rawName)
-		caseVersions[lower][allTools[rawName]] = struct{}{}
+	sdks = make(map[string]string)
+	toolNames := chain.ToolNames()
+	for i, name := range toolNames {
+		toolNames[i] = strings.ToLower(name)
 	}
-	slices.Sort(dedupedNames)
-	for _, lower := range dedupedNames {
-		if len(caseVersions[lower]) > 1 {
-			return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(caseKeys[lower], ", ")), 1)
-		}
-	}
+	slices.Sort(toolNames)
 
 	var (
 		pluginEntries  []os.DirEntry
 		pluginReadDone bool
 	)
-	for _, name := range dedupedNames {
-		version := allTools[caseKeys[name][0]]
+	for _, name := range toolNames {
+		version, _, _ := chain.GetToolVersion(name)
 
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {

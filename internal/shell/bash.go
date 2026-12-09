@@ -18,6 +18,7 @@ package shell
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
 )
@@ -73,10 +74,14 @@ func (b bash) Export(envs env.Vars) (out string) {
 	return
 }
 
+// doubleQuoted escapes the characters that stay special between double quotes
+// in Bash and Zsh, so that the shell reads a PATH value as it is.
+var doubleQuoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\\`")
+
 func (b bash) export(key, value string) string {
 	// Use double quotes for PATH-like variables to avoid unnecessary ANSI-C quoting
 	if key == "PATH" {
-		return fmt.Sprintf("export %s=\"%s\";", key, value)
+		return fmt.Sprintf("export %s=\"%s\";", key, doubleQuoted.Replace(value))
 	}
 	return "export " + b.escape(key) + "=" + b.escape(value) + ";"
 }

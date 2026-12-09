@@ -35,3 +35,8 @@ func readRegistry() (RegistryState, error) {
 func writeRegistry(RegistryState) error {
 	return nil
 }
+
+// rewriteInstallRootInRegistry is a no-op outside Windows.
+func rewriteInstallRootInRegistry(oldRoot, newRoot string) error {
+	return nil
+}

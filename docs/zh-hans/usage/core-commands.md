@@ -269,7 +269,7 @@ vfox use java@j17
 ```
 
 ::: tip 别名只留在你的机器上
-别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec` 和 `doctor`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。
+别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec`、`doctor`、`include-path` 和 `lib-path`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。
 :::
 
 已安装的同名版本永远优先于别名，因此 `alias set` 会拒绝这样的名字。`vfox link` 和 `vfox install --as` 也会拒绝这样的名字，避免任何安装无声地遮住别名。卸载一个版本时，指向它的别名会一并删除。
@@ -377,6 +377,27 @@ vfox env --json
 
 对每个 SDK，`vfox env` 使用项目、会话和全局配置所要求的版本中第一个已安装的版本，项目优先。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效。配置了但未安装的版本会被跳过，改用下一个。使用 `--json` 时，每个路径都位于其版本的安装目录内，例如该目录下的 `bin`。
 
+## Include 与 lib 路径
+
+打印已安装 SDK 版本的 `include` 或 `lib` 目录，内容由插件报告。编译工具可以直接使用输出：标准输出只有这一个路径，插件或 `--debug` 打印的内容写到标准错误。
+
+**用法**
+
+```shell
+vfox include-path <sdk-name>[@<version>]
+vfox lib-path <sdk-name>[@<version>]
+```
+
+不带 `@<version>` 时，使用当前目录下 `vfox env` 放进 PATH 的版本，即优先级最高且已安装的那个。当前目录没有已安装的版本、指定的版本未安装、插件没有报告该目录，或目录不存在时，命令会失败。插件如何报告这些目录，见 [Paths](../plugins/create/howto.md#paths)。
+
+在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，而不是配置的版本；该命令再运行的 `exec` 里，没有被它指定的这些 SDK 也一样。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。
+
+```shell
+include_dir=$(vfox include-path python) &&
+  lib_dir=$(vfox lib-path python) &&
+  cc app.c -I"$include_dir" -L"$lib_dir" -o app
+```
+
 ## Cd
 
 在 `VFOX_HOME` 或 SDK 目录下启动 shell。
@@ -393,6 +414,27 @@ vfox cd [options] [<sdk-name>]
 
 - `-p, --plugin`: 在插件目录下启动 shell。
 
+## Migrate
+
+把当前安装根目录里的 SDK 搬到一个新目录，并把该目录记为 `storage.sdkPath`。
+
+**用法**
+
+```shell
+vfox migrate <path>
+```
+
+`path`：新的安装根目录。目录不存在时 `vfox` 会创建它。
+
+当前安装根目录在设置了 `storage.sdkPath` 时就是该路径，否则是 `$VFOX_HOME/cache`。`vfox migrate` 只搬移由 `vfox` 管理的 SDK 目录（包含 `v-*` 版本目录或 `vfox` 安装元数据/锁文件的目录），如果根目录中存在其他文件或目录则会拒绝执行；在有 SDK 安装锁被持有时也会拒绝执行。插件、`config.yaml` 和 `sdks` 链接目录留在原地。
+
+`vfox migrate` 只会改指全局作用域（`sdks`）、当前执行命令所在项目的 `.vfox/sdks` 以及你的 vfox 主目录下 tmp 目录（例如 `~/.vfox/tmp`）中会话目录里的目录链接；当 `__VFOX_CURTMPPATH` 指向的当前会话目录不在该 tmp 目录中时，也会改指该目录中的目录链接；同时重写已搬移 SDK 内部指向旧根目录的绝对符号链接。其他项目中的链接不会被改指；请在其他项目中重新运行 `vfox use` 以重新链接。旧根目录会留下一个标记文件（`.vfox-migrated`），其中记录了它被搬移到的安装根目录。根目录可能被多次搬移，因此这些标记构成一条链，vfox 会沿着这条链找到链的末端。仍解析被搬移根目录的 vfox 命令（即在迁移前读取过配置的那个，或 `storage.sdkPath` 指向被搬移根目录的配置）会拒绝在那里安装、卸载或链接，并说明 `storage.sdkPath` 指向哪个根目录、必须改为指向链末端的最终根目录。用 [`vfox link`](#link) 登记的版本仍然是指向原来那个目录的链接。
+
+`vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
+
+迁移进行期间，`vfox` 会在旧根目录写入记录目标路径的 `.vfox-migrating-to`（同时在目标目录写入 `.vfox-migrating`），并在迁移完成或干净回滚后删除这两个标记文件。如果迁移在完成前被中断（例如收到 `SIGKILL` 被强制终止），`.vfox-migrating-to` 会留在旧根目录中。只要该文件存在，`vfox` 就会拒绝 `install`（包括 `--reinstall` 和 `--as`）、`link`、`doctor --adopt` 以及迁移到其他目标路径的 `migrate`，避免新条目写入处于半迁移状态的根目录或遗漏已搬移的 SDK；对于安装目录已经搬移到目标目录的 SDK，在迁移完成前也会拒绝 `vfox remove`。与此同时，`vfox use`、`vfox uninstall` 以及对仍在旧根目录中的 SDK 执行 `vfox remove` 仍然允许，以便你继续使用旧根目录里的 SDK 或移除冲突条目。重新使用记录的目标路径运行 `vfox migrate <path>` 即可继续并完成迁移；如果目标目录已经不存在且旧根目录仍然完整，可以删除旧根目录中的 `.vfox-migrating-to` 以放弃这次迁移。
+
+当 `VFOX_HOME` 指向的目录不是你自己的用户 vfox 主目录（`~/.vfox` 或 `~/.version-fox`），且你自己的 `config.yaml` 没有设置 `storage.sdkPath` 时，`vfox migrate` 会拒绝执行，因为它只更新你的用户 `config.yaml`，不会更新 `$VFOX_HOME/config.yaml`。请手动搬移该安装根目录，并在 `$VFOX_HOME/config.yaml` 中设置 `storage.sdkPath`。
 
 ## Upgrade
 
@@ -428,7 +470,7 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 只指定单个 SDK 且 `<command>` 及其参数中不包含 `--` 时可以省略 `--`，跟在 `<command>` 之后的标志（如 `--version`、`--help`）会直接透传给 `<command>`。`exec` 自身的前置标志（`--help`/`-h`/`-help` 与 `--debug`/`-debug`）必须放在 `<sdk-name>` 之前（`--debug`/`-debug` 也可放在 SDK 与 `<command>` 或 `--` 之间）；`-v`、`-V` 和 `--version` 属于根命令选项，如需查看 `vfox` 版本请运行 `vfox --version`。但无论是带 `--` 还是不带 `--` 的调用，末尾用于 Shell 补全探测的 `--generate-shell-completion` 都会由 `vfox` 拦截并返回空输出，不会运行 `<command>`；使用 `--` 的形式也不再将该探测参数交给目标命令响应。如果目标工具自身需要接收 `--generate-shell-completion` 参数，可通过 Shell 包装调用，例如：`vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`。
 
-第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。
+第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。
 
 `command`: 要执行的命令
 
@@ -502,6 +544,12 @@ vfox x maven@3.9.1 -- mvn clean
 ::: tip 版本自动安装
 
 如果指定的版本尚未安装，`exec` 命令会自动安装它。
+
+:::
+
+::: tip 旧版本文件
+
+未指定版本时，`exec` 会像 `env`、`activate` 和 `doctor` 一样读取项目的版本文件，包括 `.nvmrc` 这类旧版本文件。如果这类文件给出的版本没有以该名称安装（例如已安装 `20.19.0`，文件写的是 `20`，或者文件写的是 `lts/*` 这类范围），`exec` 会像 `env` 一样运行优先级更低的作用域中已安装的版本，并在 stderr 上说明实际运行的是哪个版本。如果没有更低优先级的作用域指定已安装的版本，`exec` 会像处理直接输入的版本那样，运行该版本对应的已安装版本：文件写 `20` 就运行已安装的 `20.19.5`，写 `v2` 就运行已安装的 `2.0.0` 或链接进来的 `v2.0.0`，写范围就运行插件解析出的版本，并在 stderr 上说明。如果本机没有任何匹配的已安装版本，`exec` 会报错。如果文件里写的是看起来像版本的内容，错误里会给出相应的 `vfox install` 命令，并在同一条消息里说明：如果安装失败，或者安装之后 `exec` 仍然跑不起来，就安装一个版本并把它写入文件；如果本机已经安装了版本，消息中会列出这些版本供写入。对不是版本的内容，错误不给出安装命令，只给出后一种做法：只有当内容由字母、数字、`.`、`+`、`-` 和 `_` 组成、包含数字且没有 `x` 段时才给出命令，`lts/*` 是唯一的例外。因此像 `>=18` 这样的范围、像 `default` 这样的名称，或者像 `20;id` 这样带 shell 元字符的内容，都不会以命令的形式出现在错误信息里。`lts/*` 对应的命令会加双引号（`vfox install "nodejs@lts/*"`），因为其中的星号在 zsh 和 fish 中会被当作通配符。`.vfox.toml` 中设置的版本按原样使用：如果它没有安装，`exec` 会报错，而不会改用其他版本；版本文件中写的别名也不会被解析。
 
 :::
 

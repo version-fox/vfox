@@ -268,7 +268,7 @@ vfox use java@j17
 ```
 
 ::: tip Aliases stay on your machine
-Aliases are stored in your `config.yaml` and are resolved only for what you type on the command line: `use`, `uninstall`, `info`, `exec` and `doctor`. `vfox use -p java@j17` writes the real version into `.vfox.toml`, so the file keeps working for teammates who do not have the alias.
+Aliases are stored in your `config.yaml` and are resolved only for what you type on the command line: `use`, `uninstall`, `info`, `exec`, `doctor`, `include-path` and `lib-path`. `vfox use -p java@j17` writes the real version into `.vfox.toml`, so the file keeps working for teammates who do not have the alias.
 :::
 
 A version that is installed under the same name always wins over an alias, so `alias set` refuses such a name. `vfox link` and `vfox install --as` refuse such a name too, so that no installation hides an alias without a word. Uninstalling a version removes the aliases that name it.
@@ -376,6 +376,27 @@ vfox env --json
 
 For each SDK, `vfox env` uses the first installed version among those your project, session and global settings ask for, project first. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name. A version that is configured but not installed is skipped in favor of the next one. With `--json`, each path is inside the installation directory of its version, such as the `bin` directory under it.
 
+## Include and lib paths
+
+Print the `include` or `lib` directory of an installed SDK version, as its plugin reports it. Build tools can use the output directly: the path is the only thing written to standard output, and whatever a plugin or `--debug` prints goes to standard error.
+
+**Usage**
+
+```shell
+vfox include-path <sdk-name>[@<version>]
+vfox lib-path <sdk-name>[@<version>]
+```
+
+Without `@<version>`, the version that `vfox env` puts on PATH in the current directory is used: the highest-priority version set for the SDK that is installed. The command fails if no installed version is set there, if the version named is not installed, if the plugin reports no such directory, or if the directory is not on disk. See [Paths](../plugins/create/howto.md#paths) for how a plugin reports them.
+
+In a command run by [`vfox exec`](#exec), such as `vfox exec python@3.12.3 -- make`, the SDKs `exec` names resolve to the versions it selected instead of the configured ones, also in an `exec` run by that command that does not name them. This lasts until a shell started by that command activates `vfox` again.
+
+```shell
+include_dir=$(vfox include-path python) &&
+  lib_dir=$(vfox lib-path python) &&
+  cc app.c -I"$include_dir" -L"$lib_dir" -o app
+```
+
 ## Cd
 
 Launch a shell in the `VFOX_HOME` or SDK directory.
@@ -391,6 +412,28 @@ vfox cd [options] [<sdk-name>]
 **Options**
 
 - `-p, --plugin`: Launch a shell in the plugin directory.
+
+## Migrate
+
+Move the SDKs in the current install root to a new directory and record that directory as `storage.sdkPath`.
+
+**Usage**
+
+```shell
+vfox migrate <path>
+```
+
+`path`: Directory that becomes the install root. `vfox` creates it when it does not exist.
+
+The current install root is `storage.sdkPath` when that is set, and `$VFOX_HOME/cache` otherwise. `vfox migrate` moves only SDK directories managed by `vfox` (directories containing `v-*` version directories or `vfox` install metadata/lock files) and refuses if the root contains any other files or directories. It also refuses while an SDK installation lock is held. Plugins, `config.yaml`, and the `sdks` link directory stay where they are.
+
+`vfox migrate` retargets directory links in the global scope (`sdks`), the invoking project's `.vfox/sdks`, and session directories under the tmp directory in your vfox home (for example `~/.vfox/tmp`), as well as the current session directory that `__VFOX_CURTMPPATH` names when it is outside that tmp directory, and absolute symlinks inside the moved SDKs that point into the old root. Links in other projects are not retargeted; in other projects, rerun `vfox use` to relink. The old root is left with a marker file (`.vfox-migrated`) naming the root it was moved to. A root can be moved more than once, so the markers form a chain that is followed to its end. A vfox command that still resolves a moved root (one that read the config before the migration, or one whose `storage.sdkPath` names a moved root) refuses to install, uninstall or link there, names the root `storage.sdkPath` points to and says `storage.sdkPath` has to name the final root, the one at the end of the chain. A version added with [`vfox link`](#link) stays a link to the directory it was linked from.
+
+`vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
+
+While a migration is running, `vfox` writes `.vfox-migrating-to` in the old root naming the destination (and `.vfox-migrating` in the destination) and removes both once the migration finishes or rolls back cleanly. If a migration is interrupted before it finishes (for example, killed with `SIGKILL`), `.vfox-migrating-to` remains in the old root. While it is present, `vfox` refuses `install` (including `--reinstall` and `--as`), `link`, `doctor --adopt`, and `migrate` to a different destination so new entries do not land in a half-migrated root or strand already-moved SDKs, and refuses `vfox remove` for an SDK whose installations were already moved to the destination until the migration is finished; `vfox use`, `vfox uninstall`, and `vfox remove` for SDKs still in the old root stay allowed so you can keep using SDKs still in the old root or remove a conflicting entry. Rerun `vfox migrate <path>` with the recorded destination to resume and finish the migration, or if the destination is gone and the old root is still complete, remove `.vfox-migrating-to` from the old root to abandon it.
+
+When `VFOX_HOME` is set to a directory other than your own user vfox home (`~/.vfox` or `~/.version-fox`) and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your user `config.yaml` and not `$VFOX_HOME/config.yaml`. Move that install root by hand and set `storage.sdkPath` in `$VFOX_HOME/config.yaml` instead.
 
 ## Upgrade
 
@@ -426,7 +469,7 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 For a single SDK, `--` is optional unless `<command>` or its arguments contain `--`: flags after `<command>` (such as `--version` or `--help`) are passed directly to `<command>`, except a trailing `--generate-shell-completion` probe. Any `vfox` flags for `exec` itself (`--help`/`-h`/`-help` and `--debug`/`-debug`) must come before `<sdk-name>` (`--debug`/`-debug` are also accepted right after the SDK specs and before `<command>` or `--`); `-v`, `-V`, and `--version` are root flags—use `vfox --version` to print the `vfox` version. In both the `--` and non-`--` forms, `vfox` intercepts a trailing `--generate-shell-completion` with empty output instead of running `<command>`, so the `--` form no longer lets `<command>` answer completion probes. A tool that itself needs the `--generate-shell-completion` flag can be invoked through a shell, for example `vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`.
 
-The first `--` always separates SDK specs from `<command>`, so anything before the first `--` is read as an SDK spec. Multiple SDKs require `--` before `<command>`, and if `<command>` itself takes `--`, place `--` before `<command>` (for example, `vfox exec nodejs@24.14.0 -- npm run build -- --watch`). Multiple SDKs are merged from left to right, and the leftmost SDK has higher priority when PATH or environment variables overlap.
+The first `--` always separates SDK specs from `<command>`, so anything before the first `--` is read as an SDK spec. Multiple SDKs require `--` before `<command>`, and if `<command>` itself takes `--`, place `--` before `<command>` (for example, `vfox exec nodejs@24.14.0 -- npm run build -- --watch`). Multiple SDKs are merged from left to right, and the leftmost SDK has higher priority when PATH or environment variables overlap. When a command run by `exec` runs `exec` again, the SDKs of the first one that the second does not name stay on `PATH`, behind its own.
 
 `command`: The command to execute
 
@@ -499,6 +542,12 @@ In VS Code, you can use the `exec` command to ensure your project uses the corre
 ::: tip Auto Install
 
 If the specified version is not installed, `exec` will automatically install it.
+
+:::
+
+::: tip Legacy version files
+
+When no version is given, `exec` reads the project's version files the way `env`, `activate` and `doctor` do, including legacy files such as `.nvmrc`. If such a file names a version that is not installed under that exact name (`20` while `20.19.0` is installed, or an `lts/*` range), `exec` runs the installed version of a lower-priority scope, as `env` does, and says on stderr which version runs instead. When no lower-priority scope asks for an installed version, `exec` runs the installed version the file's version stands for, the way a typed version resolves: `20` runs an installed `20.19.5`, `v2` runs an installed `2.0.0` or a linked `v2.0.0`, and a range runs the version the plugin resolves it to, with the same line on stderr. When nothing installed matches, `exec` stops. Where the file holds text that looks like a version it names the `vfox install` command, and says in the same message that an install that fails, or an `exec` that still does not run it, means installing a version and writing it in the file; where a version is installed, the message names those versions to write instead. Text that is not a version gets no command, only that second way out: the command is named only when the text is made of letters, digits, `.`, `+`, `-` and `_`, contains a digit and has no `x` part, with `lts/*` as the one exception. A range such as `>=18`, a name such as `default`, or text carrying a shell metacharacter such as `20;id` therefore never appears in a command the message suggests. The `lts/*` command is quoted (`vfox install "nodejs@lts/*"`), because its asterisk is a glob in zsh and fish. A version set in `.vfox.toml` is used as written: `exec` fails rather than run a different version, and an alias in a version file is not resolved either.
 
 :::
 

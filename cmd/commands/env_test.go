@@ -421,6 +421,47 @@ func TestProjectToolsKey(t *testing.T) {
 	}
 }
 
+// A link is named after PLUGIN.name, which may have capital letters, while the
+// stamp knows the tool by its name in lower case.
+func TestLinksStampFindsLinkNamedInAnyCase(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "project")
+	ctx := &env.RuntimeEnvContext{
+		PathMeta:          pathmeta.NewPathMeta(filepath.Join(root, "home"), filepath.Join(root, "shared"), work, 12345),
+		CurrentWorkingDir: work,
+	}
+	chain := env.NewVfoxTomlChain()
+	project := pathmeta.NewVfoxToml()
+	project.Tools.Set("ninja", "1.0.0")
+	chain.Add(project, env.Project)
+	const none = "ninja - - -\n"
+	if got := linksStamp(ctx, chain); got != none {
+		t.Fatalf("without link directories: linksStamp() = %q, want %q", got, none)
+	}
+	for _, c := range []struct {
+		scope env.UseScope
+		want  string
+	}{
+		{env.Project, "ninja + - -\n"},
+		{env.Session, "ninja - + -\n"},
+		{env.Global, "ninja - - +\n"},
+	} {
+		dir := ctx.GetLinkDirPathByScope(c.scope)
+		if err := os.MkdirAll(filepath.Join(dir, "Ninja"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksStamp(ctx, chain); got != c.want {
+			t.Errorf("with %s/Ninja: linksStamp() = %q, want %q", dir, got, c.want)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksStamp(ctx, chain); got != none {
+			t.Errorf("after removing %s: linksStamp() = %q, want %q", dir, got, none)
+		}
+	}
+}
+
 // converge runs env until the PATH it exports is the one it was given, as at
 // the prompts of a shell that evals the output, and returns the last output.
 func (f *envCommandFixture) converge(t *testing.T) string {

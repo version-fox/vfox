@@ -426,3 +426,37 @@ func TestUseUnderTheBaselineMode(t *testing.T) {
 	out := f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use").output()
 	mustContain(t, "use", out, "comes before vfox", "already in PATH when vfox was activated", "`path.mode` is `legacy`", "path.mode baseline")
 }
+
+func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	notes := filepath.Join(f.root, "Documents", "notes.txt")
+	must(t, os.MkdirAll(filepath.Dir(notes), 0755))
+	must(t, os.WriteFile(notes, []byte("keep me"), 0644))
+	f.writeUserConfig(t, "aliases:\n  alpha:\n    stable: x/../../../../Documents\n")
+
+	outside := filepath.Dir(notes)
+	for _, version := range []string{
+		"stable",
+		"x/../../../../Documents",
+		"..",
+		".",
+		`x\..\..\..\..\Documents`,
+	} {
+		for _, adopt := range []bool{false, true} {
+			what := "doctor alpha@" + version
+			args := []string{"doctor", "alpha@" + version}
+			if adopt {
+				what = "doctor --adopt alpha@" + version
+				args = []string{"doctor", "--adopt", "alpha@" + version}
+			}
+			t.Run(what, func(t *testing.T) {
+				r := f.run(t, args...).mustFail(t, what)
+				mustContain(t, what, r.stderr, "invalid version", `it must not be ".", ".." or contain '/' or '\'`)
+				mustNotContain(t, what, r.output(), "sdk.payload-empty", "Remove that directory", "runtime not found", "Could not adopt", "receipt", outside)
+				if _, err := os.Stat(notes); err != nil {
+					t.Errorf("a folder outside the SDK is gone: %v", err)
+				}
+			})
+		}
+	}
+}

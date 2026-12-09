@@ -41,6 +41,7 @@ type testPlugin struct {
 	envKeys      func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
 	fingerprint  func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
 	detect       func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
+	paths        func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
 	available    func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
 	envNames     []string
 
@@ -71,6 +72,8 @@ func (p *testPlugin) HasFunction(name string) bool {
 		return p.fingerprint != nil
 	case "Detect":
 		return p.detect != nil
+	case "Paths":
+		return p.paths != nil
 	}
 	return false
 }
@@ -109,6 +112,10 @@ func (p *testPlugin) Detect(ctx *plugin.DetectHookCtx) ([]*plugin.DetectHookResu
 	return p.detect(ctx)
 }
 
+func (p *testPlugin) Paths(ctx *plugin.PathsHookCtx) (*plugin.PathsHookResult, error) {
+	return p.paths(ctx)
+}
+
 // withCommand makes PostInstall put a command into the installed SDK's bin
 // directory, so that the installation looks like a real one.
 func (p *testPlugin) withCommand(t *testing.T, name string) *testPlugin {
@@ -125,8 +132,12 @@ func newTestSDK(t *testing.T, p *testPlugin) *impl {
 	t.Helper()
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
+	installs := filepath.Join(root, "installs")
 	meta := &pathmeta.PathMeta{
 		User: pathmeta.UserPaths{Home: home},
+		Shared: pathmeta.SharedPaths{
+			Installs: installs, // the root whose lock an install and a migration take
+		},
 		Working: pathmeta.WorkingPaths{
 			Directory:     filepath.Join(root, "project"),
 			ProjectSdkDir: filepath.Join(root, "project", ".vfox", "sdks"),
@@ -145,7 +156,7 @@ func newTestSDK(t *testing.T, p *testPlugin) *impl {
 	t.Setenv("CONDA_PREFIX", "")
 	return &impl{
 		Name:        "test-sdk",
-		InstallPath: filepath.Join(root, "installs", "test-sdk"),
+		InstallPath: filepath.Join(installs, "test-sdk"),
 		envContext: &env.RuntimeEnvContext{
 			UserConfig:        &config.Config{},
 			PathMeta:          meta,

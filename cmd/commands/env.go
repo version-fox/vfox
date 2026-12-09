@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -98,12 +99,7 @@ func outputJSON() error {
 		return err
 	}
 
-	names := make([]string, 0)
-	for name := range chain.GetAllTools() {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range chain.ToolNames() {
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
 			continue
@@ -198,11 +194,13 @@ func envFlag(cmd *cli.Command) error {
 	}
 	// What the tools resolve to also depends on files configPaths does not
 	// track: legacy version files (.nvmrc and the like) read into the project
-	// scope, the project SDK directory, the installed versions and plugins, and
-	// the links the output points at. All of them go into the resolution key.
+	// scope, the project SDK directory, the installed versions and plugins, the
+	// install root they live under, and the links the output points at. All of
+	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
 	installs := installsStamp(runtimeEnvContext, chain)
-	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain))) {
+	installRoot := installRootStamp(runtimeEnvContext)
+	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
 		changed = true
 	}
 
@@ -220,7 +218,8 @@ func envFlag(cmd *cli.Command) error {
 
 	// 6. Slow path: recalculate env (full computation)
 	// Process each SDK concurrently (same logic as before)
-	allTools := chain.GetAllTools()
+	// Each tool once: two goroutines on one SDK would race on its plugin and links.
+	toolNames := chain.ToolNames()
 	envsByScope := map[env.UseScope]*env.Envs{
 		env.Project: env.NewEnvs(),
 		env.Session: env.NewEnvs(),
@@ -232,12 +231,12 @@ func envFlag(cmd *cli.Command) error {
 		scope env.UseScope
 		envs  *env.Envs
 	}
-	results := make(map[string]*sdkScopedEnvs, len(allTools))
+	results := make(map[string]*sdkScopedEnvs, len(toolNames))
 
 	// Process SDKs concurrently using errgroup
 	g, _ := errgroup.WithContext(context.Background())
 
-	for sdkName := range allTools {
+	for _, sdkName := range toolNames {
 		sdkName := sdkName // Capture loop variable
 
 		g.Go(func() error {
@@ -349,7 +348,7 @@ func envFlag(cmd *cli.Command) error {
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
 	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain)))
+	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -377,8 +376,32 @@ func projectToolsKey(chain env.VfoxTomlChain, projectSdkDir string) string {
 }
 
 // resolutionKey joins the parts of the key the cached output is stored under.
-func resolutionKey(projectKey, installs, links string) string {
-	return projectKey + "\n--\n" + installs + "\n--\n" + links
+func resolutionKey(projectKey, installs, links, installRoot string) string {
+	return projectKey + "\n--\n" + installs + "\n--\n" + links + "\n--\n" + installRoot
+}
+
+// installRootStamp names the install root the cached output was resolved
+// against: `storage.sdkPath` when it is set, `$VFOX_HOME/cache` otherwise,
+// with symlinks resolved. `vfox migrate` moves the installs to another root
+// and retargets the links of the invoking project, but the links of other
+// projects keep pointing at the old root, and nothing else the key describes
+// changes: a moved directory keeps its modification time, and a link pointing
+// at the old root still exists. With the root in the key, the next `vfox env`
+// in any project drops the cached output and relinks.
+func installRootStamp(ctx *env.RuntimeEnvContext) string {
+	root := ctx.PathMeta.Shared.Installs
+	if root == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	// A root that does not exist yet holds nothing installed, and one that
+	// cannot be resolved is still named best by its absolute path.
+	if abs, err := filepath.Abs(root); err == nil {
+		return abs
+	}
+	return root
 }
 
 // stampNames returns the lower-cased names of all configured tools, sorted.
@@ -424,21 +447,42 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 // the project, session and global link directories. A cache hit does not make
 // them again, so a removed .vfox directory must count as a change.
 func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
-	scopes := []env.UseScope{env.Project, env.Session, env.Global}
+	var linked []func(name string) bool
+	for _, scope := range []env.UseScope{env.Project, env.Session, env.Global} {
+		linked = append(linked, linkFinder(ctx.GetLinkDirPathByScope(scope)))
+	}
 	var b strings.Builder
 	for _, name := range stampNames(chain) {
 		b.WriteString(name)
 		validName := plugin.IsValidName(name)
-		for _, scope := range scopes {
+		for _, exists := range linked {
 			mark := " -"
-			if validName {
-				if _, err := os.Lstat(filepath.Join(ctx.GetLinkDirPathByScope(scope), name)); err == nil {
-					mark = " +"
-				}
+			if validName && exists(name) {
+				mark = " +"
 			}
 			b.WriteString(mark)
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// linkFinder lists dir once and reports whether it holds a link for a tool,
+// whatever the case of its name: the link of a runtime is named after
+// PLUGIN.name, while stampNames lower-cases the tool names.
+func linkFinder(dir string) func(name string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// A directory that cannot be listed may still be searchable (execute
+		// without read permission), so look the name up as given.
+		return func(name string) bool {
+			_, err := os.Lstat(filepath.Join(dir, name))
+			return err == nil
+		}
+	}
+	return func(name string) bool {
+		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return strings.EqualFold(entry.Name(), name)
+		})
+	}
 }

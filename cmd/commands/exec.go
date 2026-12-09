@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -321,8 +322,10 @@ func execUsageError() error {
 	return fmt.Errorf("%s", execUsageLine())
 }
 
-// redirectStdoutToStderr routes setup, auto-install, and plugin output to
-// stderr and restores the caller's stdout before running the target command.
+// redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
+// stderr until the returned function restores the caller's stdout. exec restores
+// it before running the target command; include-path and lib-path write their
+// path to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
@@ -353,8 +356,9 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	defer restore()
 
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
+	selected := make(map[string]env.ExecSelection, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
-		specEnvs, err := resolveExecSDKEnv(manager, sdkSpec)
+		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
 			if hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
 				return nil, fmt.Errorf("%w\nnote: arguments before the first '--' are read as SDK names, so %q was treated as an SDK", err, sdkSpec.Name)
@@ -362,9 +366,26 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 			return nil, err
 		}
 		sdkEnvs = append(sdkEnvs, specEnvs)
+		// The first spec of an SDK is the one whose paths come first.
+		name := strings.ToLower(sdkSpec.Name)
+		selection, again := selected[name]
+		if !again {
+			selection.Version = string(version)
+		}
+		selection.Paths = append(selection.Paths, filepath.SplitList(buildExecPath(specEnvs.Paths))...)
+		selected[name] = selection
 	}
 
 	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
+	// An outer exec's selection stays for the SDKs this one does not name, and
+	// so do their directories on PATH, which splitting the system PATH takes out
+	// along with the rest of vfox's.
+	outer := env.ExecSelections()
+	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
+		_, named := selected[name]
+		return named
+	})
+	mergedEnvs.Paths.Merge(env.SelectedPaths(os.Getenv("PATH"), outer))
 	applyExecSystemPaths(manager.RuntimeEnvContext, mergedEnvs)
 
 	envMap := make(map[string]string, len(mergedEnvs.Variables)+1)
@@ -374,6 +395,8 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		}
 	}
 	envMap["PATH"] = buildExecPath(mergedEnvs.Paths)
+	maps.Copy(outer, selected)
+	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
 }
 
@@ -416,38 +439,40 @@ func buildExecPath(paths *env.Paths) string {
 	return strings.Join(paths.Slice(), string(os.PathListSeparator))
 }
 
-func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, error) {
+// resolveExecSDKEnv returns the environment of the version a spec selects, and
+// that version.
+func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, sdk.Version, error) {
 	restore := redirectStdoutToStderr()
 	defer restore()
 
 	sdkSource, err := manager.LookupSdk(sdkSpec.Name)
 	if err != nil {
-		return nil, fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
+		return nil, "", fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
 	}
 
 	resolvedVersion, err := resolveExecSDKVersion(manager, sdkSpec)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 		}
 		resolvedVersion = installedVersion
 	}
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
 	envKeys, err := sdkSource.EnvKeys(runtimePackage)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
-	return envKeys, nil
+	return envKeys, resolvedVersion, nil
 }
 
 func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
@@ -470,7 +495,12 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return version, nil
 	}
 
-	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	// Read the chain the way the other commands do, so the project's legacy
+	// version files (.nvmrc and the like) fill in the tools .vfox.toml does not
+	// name. Loading the scopes directly here would skip them, and exec is the
+	// command CI, Docker and IDEs rely on, where no shell has been activated to
+	// hide the difference.
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
 		return "", fmt.Errorf("failed to load config: %w", err)
 	}
@@ -479,7 +509,158 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if !ok || version == "" {
 		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
-	return sdk.Version(version), nil
+	resolved := sdk.Version(version)
+	source, _ := manager.LookupSdk(sdkSpec.Name)
+	if source == nil {
+		return resolved, nil
+	}
+	if source.CheckRuntimeExist(resolved) {
+		return resolved, nil
+	}
+	// A version that only a legacy file names need not be installed under that
+	// exact name: `20` while 20.19.0 is installed, or an `lts/*` range. `vfox
+	// env`, `activate` and `doctor` fall back to the installed version of a
+	// lower-priority scope there, and exec does the same, so a project whose
+	// only version source is such a file keeps running the version it ran
+	// before legacy files were read here. A version from .vfox.toml keeps
+	// failing: the project asked for that version.
+	if !versionFromLegacyFile(manager, sdkSpec.Name, version) {
+		return resolved, nil
+	}
+	if _, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
+		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+			sdkSpec.Name, version, installed)
+		return installed, nil
+	}
+	// No lower-priority scope asks for an installed version. The version the file
+	// names can still stand for one that is installed, the way a typed version
+	// does: `20` for an installed 20.19.5, `v2` for an installed 2.0.0, or a range
+	// the plugin resolves. Without this, a file that says 20 keeps failing after the
+	// user installs 20.19.5, and the install command in the error leads in a circle.
+	// An alias in a version file still does not resolve, and a version from
+	// .vfox.toml is used as written, which is why this comes after the legacy file
+	// check above.
+	installed, found, err := resolveInstalledLegacyVersion(source, resolved)
+	if err != nil {
+		// A PreUse hook that fails has a reason of its own. Surface it, the way the
+		// typed path does, instead of reporting the version as not installed.
+		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
+	}
+	if found {
+		// The notice is for a version that differs from the one the file names, not
+		// for the same version spelled with a leading v.
+		if stripped := sdk.StripVersionPrefix(source, resolved); installed != stripped {
+			fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+				sdkSpec.Name, version, installed)
+		}
+		return installed, nil
+	}
+	// Nothing installed matches. The command is named for text that looks like a
+	// version, because an install of one usually settles the file. Whether it does
+	// is up to the plugin, and no reading of the text can tell: an install of
+	// `21.0.5` can land as `21.0.5+11` and leave the file unresolved. So the same
+	// message carries the other way out, for an install that fails or an exec that
+	// does not move afterwards. Text that is plainly not a version gets no command.
+	installedVersions := installedVersionNames(source)
+	if installCommandLeadsOut(version) {
+		command := installCommandFor(sdkSpec.Name, version)
+		if len(installedVersions) > 0 {
+			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+				sdkSpec.Name, version, command, strings.Join(installedVersions, ", "))
+		}
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+			sdkSpec.Name, version, command)
+	}
+	if len(installedVersions) > 0 {
+		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
+			sdkSpec.Name, version, strings.Join(installedVersions, ", "))
+	}
+	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
+		sdkSpec.Name, version)
+}
+
+// resolveInstalledLegacyVersion returns the installed version a legacy version file's
+// version stands for. The stripped name is tried first, so `v2` reaches an installed
+// 2.0.0, and the name as written second, because a linked version can be named with a
+// v and `v2` then reaches an installed v2.0.0. Each name gets the exact lookup and the
+// resolution a typed version gets. It reports false when nothing installed matches.
+func resolveInstalledLegacyVersion(source sdk.Sdk, resolved sdk.Version) (sdk.Version, bool, error) {
+	candidates := []sdk.Version{resolved}
+	if stripped := sdk.StripVersionPrefix(source, resolved); stripped != resolved {
+		candidates = []sdk.Version{stripped, resolved}
+	}
+	for _, candidate := range candidates {
+		if source.CheckRuntimeExist(candidate) {
+			return candidate, true, nil
+		}
+		installed, err := source.ResolveInstalledVersion(candidate)
+		if err != nil {
+			return "", false, err
+		}
+		if installed != candidate && source.CheckRuntimeExist(installed) {
+			return installed, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// installCommandFor returns the install command the message names for a version. The
+// `lts/*` range is the one text it quotes: the asterisk is a glob in zsh and fish, so
+// an unquoted `vfox install nodejs@lts/*` never reaches vfox in those shells and the
+// next exec gives the same message.
+func installCommandFor(sdk, version string) string {
+	if strings.EqualFold(version, "lts/*") {
+		return fmt.Sprintf("vfox install \"%s@%s\"", sdk, version)
+	}
+	return fmt.Sprintf("vfox install %s@%s", sdk, version)
+}
+
+// installCommandLeadsOut reports whether the version a legacy file holds is text an
+// install can act on, which is the only case that gets a command. The check runs the
+// other way round from a list of names to leave out, because the text ends up in a
+// command the user is told to run and a file can hold anything: a range such as
+// `>=18`, a name such as `default`, or a shell metacharacter as in `20;id` would
+// reach bash. So the text has to be made of letters, digits, '.', '+', '-' and '_',
+// it has to contain a digit, and it must have no `x` part, which is the wildcard
+// that names no version. `lts/*` is the one exception: it is a range the install
+// resolves, and the message quotes it, because its asterisk is a glob in zsh and
+// fish. The message says what to do when the install does not settle the file.
+func installCommandLeadsOut(version string) bool {
+	if strings.EqualFold(version, "lts/*") {
+		return true
+	}
+	hasDigit := false
+	for _, r := range version {
+		switch {
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '.', r == '+', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	if !hasDigit {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(version, func(r rune) bool {
+		return r == '.' || r == '+' || r == '-' || r == '_'
+	}) {
+		if strings.EqualFold(part, "x") {
+			return false
+		}
+	}
+	return true
+}
+
+// installedVersionNames lists what is installed for the SDK, in the order
+// InstalledList keeps them, newest first, which is the order `vfox list` shows.
+func installedVersionNames(source sdk.Sdk) []string {
+	installed := source.InstalledList()
+	names := make([]string, 0, len(installed))
+	for _, version := range installed {
+		names = append(names, string(version))
+	}
+	return names
 }
 
 func mergeExecEnvsByPriority(envsByPriority []*env.Envs) *env.Envs {
@@ -514,14 +695,16 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 
 	// First, clean vfox paths from PATH
 	cleanedEnvVars := make([]string, 0, len(envVars))
-	for _, env := range envVars {
+	for _, entry := range envVars {
 		// Skip environment variables containing vfox sdk paths (checked via PathMeta.IsVfoxRelatedPath)
-		if strings.HasPrefix(env, "PATH=") {
+		if strings.HasPrefix(entry, "PATH=") {
 			// Keep system PATH, vfox will add correct PATH via envMap
-			cleanedEnvVars = append(cleanedEnvVars, env)
-		} else if !strings.HasPrefix(env, "VFOX_") {
-			// Keep non-vfox related environment variables
-			cleanedEnvVars = append(cleanedEnvVars, env)
+			cleanedEnvVars = append(cleanedEnvVars, entry)
+		} else if !strings.HasPrefix(entry, "VFOX_") || strings.HasPrefix(entry, env.HomeFromEnv+"=") {
+			// Keep non-vfox related environment variables, and VFOX_HOME:
+			// without it a vfox that the command runs looks elsewhere for its
+			// plugins and SDKs.
+			cleanedEnvVars = append(cleanedEnvVars, entry)
 		}
 	}
 

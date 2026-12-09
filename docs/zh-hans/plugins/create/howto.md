@@ -47,6 +47,7 @@
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌       | 删除之前进行额外操作                    |
 | [hooks/fingerprint.lua](#fingerprint)           | ❌       | 报告能标识一次安装的事实，让对它的改动能被发现 |
 | [hooks/detect.lua](#detect)                     | ❌       | 查找本机上 `vfox` 没有安装的 SDK，供 `vfox link --detect` 使用 |
+| [hooks/paths.lua](#paths)                       | ❌       | 报告已安装 SDK 的目录，供 `vfox include-path` 和 `vfox lib-path` 使用 |
 
 ## 必须实现的钩子函数
 
@@ -57,6 +58,8 @@
 `vfox`默认从下载链接中获取文件名，如果下载链接最后一项不是有效的文件名，可以通过在链接末尾附加 Fragment 来指定文件名，以便于`vfox`识别文件格式并解压。 如：`https://example.com/1234567890#/filename.zip`
 
 如果版本的返回值为空，表示未找到版本，`vfox`会询问用户是否进行搜索操作。
+
+返回的版本，以及 `addition` 中每一项的 `name` 和 `version`，都会成为文件夹名的一部分，所以不能是 `.` 或 `..`，也不能包含 `/` 或 `\`。对这样的结果，`vfox` 会在写入任何内容之前拒绝，并报错，例如 `plugin [PreInstall] method error: invalid version "x/.."`（`addition` 中的项则为 `invalid addition name` 或 `invalid addition version`）。请求的版本可以包含斜杠（例如 `lts/*`），只要 `PreInstall` 把它解析成不含斜杠的版本即可。
 
 `ctx.installedSdks` 列出已安装的版本，以版本号为键，结构与 `PreUse` 中相同（用 `vfox install --as` 做出的副本不在其中）。另一个 `vfox` 此时正在安装或重新安装的版本也在其中；如果返回的是这样的版本，`vfox` 会等那次安装结束后再次调用 `PreInstall`。如果 `PreInstall` 运行期间另一次安装改变了这个列表，`vfox` 也会再次调用它，所以一次安装中 `PreInstall` 可能被调用不止一次。不要在其中做不能重复的事，例如下载或向用户提问：`vfox` 会下载它返回的内容。`PostInstall` 不能安装一个会被本插件的 `PreInstall` 映射到正在安装的版本上的版本：那次安装会等待运行它的这次安装，所以会立即失败并说明原因。在普通的 `vfox install` 中，如果返回的版本已经安装，`vfox` 会提示已安装，不再下载。插件更改了版本命名时，可以借此返回已有安装所用的名字，避免同一个版本以两个名字安装两次。`vfox install --as` 和 `vfox install --reinstall` 时该表为空，版本按输入的写法解析，副本或重新安装的版本的内容来自 `PreInstall` 为它返回的结果，与没有这个表时相同。插件不能返回副本的名字，`vfox` 会拒绝；`vfox install --as` 仍在制作该副本时也是如此。
 
@@ -353,6 +356,47 @@ function PLUGIN:Detect(ctx)
         end
     end
     return found
+end
+```
+
+### Paths
+
+编译工具需要 SDK 的头文件和库，而只有插件知道它们在已安装版本里的位置。这个 hook 告诉 `vfox` 这些位置：`vfox include-path <sdk>[@<version>]` 打印 `include` 目录，`vfox lib-path <sdk>[@<version>]` 打印 `lib` 目录，Makefile 或生成 ninja 文件的脚本可以直接使用。在 Makefile 中：
+
+```makefile
+PYTHON_INCLUDE := $(shell vfox include-path python)
+PYTHON_LIB := $(shell vfox lib-path python)
+ifndef PYTHON_INCLUDE
+$(error vfox include-path python failed)
+endif
+ifndef PYTHON_LIB
+$(error vfox lib-path python failed)
+endif
+CFLAGS += -I"$(PYTHON_INCLUDE)"
+LDFLAGS += -L"$(PYTHON_LIB)"
+```
+
+返回以名称为键的目录表。`vfox` 目前读取 `include` 和 `lib`；其他名称可以报告，但目前没有命令打印它们。每个值都必须是已存在目录的绝对路径。`vfox` 只检查被请求的那个目录。它会清理该路径；如果清理后的路径指向的是另一个目录（链接后面跟着 `..` 时可能如此），则保留原路径。没有可报告的内容时返回 `nil`。
+
+与其他 hook 文件不同，加载插件时不会运行 `hooks/paths.lua`：`vfox` 在第一次需要这个 hook 时才运行它，且只运行一次。因此插件自己用 `require` 使用的同名模块和这个 hook 出现之前一样工作，文件里的错误也只在用到这个 hook 的命令中出现。同样的原因，其他 hook 要调用定义在 `hooks/paths.lua` 里的 `PLUGIN:Paths`，需要先 `require("paths")`。不是函数的 `PLUGIN.Paths` 不会被当作这个 hook。
+
+::: tip
+只有 `vfox include-path` 和 `vfox lib-path` 会调用这个 hook，`vfox use`、`vfox env` 等其他命令都不会。它仍然只能读取文件，不能使用网络。
+:::
+
+**位置**: `hooks/paths.lua`
+
+```lua
+function PLUGIN:Paths(ctx)
+    --- 已安装版本的主运行时目录
+    local path = ctx.path
+
+    return {
+        paths = {
+            include = path .. "/include",
+            lib = path .. "/lib",
+        },
+    }
 end
 ```
 

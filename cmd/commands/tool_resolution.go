@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"strings"
+
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -27,8 +29,8 @@ import (
 // loadToolChain loads the version files of the scopes, lowest priority first,
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
-// worked out, so `vfox env`, `vfox activate`, `vfox doctor` and `vfox current`
-// all use it.
+// worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
+// `vfox exec` and the path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
@@ -52,6 +54,34 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 	return chain, nil
 }
 
+// versionFromLegacyFile reports whether the version the chain holds for name can
+// only have come from a project legacy version file (.nvmrc and the like): the
+// project .vfox.toml does not name the tool, and the legacy file does, with that
+// version. A version named in .vfox.toml is the project's own request and is not
+// attributed to a legacy file, even when the two agree.
+func versionFromLegacyFile(manager *internal.Manager, name, version string) bool {
+	// Read the project scope again: loadToolChain writes the legacy versions into
+	// the project table it returns, so that chain cannot tell us whether the
+	// project file named the tool itself.
+	projectChain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Project)
+	if err != nil {
+		return false
+	}
+	if projectToml, ok := projectChain.GetTomlByScope(env.Project); ok && projectToml != nil {
+		if projectVersion, ok := projectToml.GetToolVersion(name); ok && projectVersion != "" {
+			return false
+		}
+	}
+	fromLegacyFile := false
+	_ = manager.ParseLegacyFile(manager.RuntimeEnvContext.CurrentWorkingDir, func(sdkName, sdkVersion string) {
+		// SDK names are not case-sensitive, as in the version files above.
+		if strings.EqualFold(sdkName, name) && sdkVersion == version {
+			fromLegacyFile = true
+		}
+	})
+	return fromLegacyFile
+}
+
 // versionInEffect tells `vfox doctor` which version of an SDK the shell uses:
 // the one `vfox env` exports, which is the first configured version, highest
 // priority first, that is installed (see resolveInstalledToolConfig). The
@@ -71,6 +101,31 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 		}
 		return ""
 	}
+}
+
+// pathCommandVersion is the version include-path and lib-path use when none is
+// named: the one `vfox exec` selected for this process, whose commands are the
+// ones on PATH then, or else installedVersionInEffect.
+func pathCommandVersion(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
+	if selection, ok := env.ExecSelections()[strings.ToLower(s.Metadata().Name)]; ok {
+		return sdk.Version(selection.Version), nil
+	}
+	return installedVersionInEffect(manager, s)
+}
+
+// installedVersionInEffect is the version of an SDK that a shell in this
+// directory uses, as `vfox env` puts it on PATH: the first configured version,
+// highest priority first, that is installed. It is "" when there is none, and an
+// error when the version files cannot be read. Sdk.Current is not used, because
+// it stops at the highest-priority version and finds none when that one is not
+// installed.
+func installedVersionInEffect(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	if err != nil {
+		return "", err
+	}
+	_, _, version, _ := resolveInstalledToolConfig(chain, s, s.Metadata().Name)
+	return version, nil
 }
 
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {

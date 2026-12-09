@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 /*
  *    Copyright 2026 Han Li and contributors
@@ -19,9 +19,8 @@
 package config
 
 // keepAttributes keeps the ACLs and extended attributes of the config on Linux
-// and macOS only. Elsewhere they are not copied: the BSDs keep ACLs outside the
-// extended attributes, and Windows keeps its access list in the file's security
-// descriptor (#868).
+// and macOS, and the access list on Windows (file_dacl_windows.go). Elsewhere
+// they are not copied: the BSDs keep ACLs outside the extended attributes.
 func keepAttributes(_, _ string) (func(remove bool), error) {
 	return func(bool) {}, nil
 }
