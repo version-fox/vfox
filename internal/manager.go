@@ -315,6 +315,11 @@ func (m *Manager) Remove(pluginName string) (err error) {
 			return err
 		}
 		deleteLegacyRecord(lfr, sdkMetadata.Name)
+		// A plugin an older vfox kept beside this one in another case still
+		// reads its legacy files.
+		if util.FileExists(plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, sdkMetadata.Name)) {
+			lfr.Record[sdkMetadata.Name] = "true"
+		}
 		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("remove legacy filenames failed: %w", err)
 		}
@@ -745,6 +750,8 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 		pluginName = normalized
 		logger.Debugf("Normalized plugin name to: %s\n", pluginName)
 	}
+	// The registry and the plugin home use lower case names.
+	pluginName = strings.ToLower(pluginName)
 	pluginPath := url
 	pname := pluginName
 	if len(alias) > 0 {

@@ -18,9 +18,12 @@ package internal
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/config"
@@ -168,5 +171,86 @@ func TestPluginAddedWithCapitalLettersByAnOlderVfox(t *testing.T) {
 	}
 	if len(record.Record) != 0 {
 		t.Fatalf("Remove(Sample) left %v in .legacy_filenames", record.Record)
+	}
+}
+
+// The registry only has lower case names, so a name with capitals is looked
+// up in lower case.
+func TestAddLooksUpTheRegistryInLowerCase(t *testing.T) {
+	plugins := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, fixturePlugin, "demo", "0.0.0")
+	}))
+	defer plugins.Close()
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/demo.json" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"name":"demo","downloadUrl":%q}`, plugins.URL+"/demo.lua")
+	}))
+	defer registry.Close()
+
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{
+		Proxy:    config.EmptyProxy,
+		Registry: &config.Registry{Address: registry.URL},
+	}
+	name, err := f.Add("Demo", "", "")
+	if err != nil {
+		t.Fatalf("Add(Demo): %v", err)
+	}
+	if got := pluginDirs(t, f); name != "demo" || !slices.Equal(got, []string{"demo"}) {
+		t.Fatalf("Add(Demo) returned %q and made %v, want demo", name, got)
+	}
+}
+
+// An older vfox could leave both Sample and sample in the plugin home. Removing
+// sample keeps Sample's legacy files working.
+func TestRemoveKeepsTheLegacyFilesOfAPluginInAnotherCase(t *testing.T) {
+	stubRegistryForManagerTests(t)
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{
+		LegacyVersionFile: &config.LegacyVersionFile{Enable: true},
+	}
+	for _, name := range []string{"Sample", "sample"} {
+		dir := filepath.Join(f.meta.Shared.Plugins, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		lua := strings.Replace(legacyPlugin, `name="Sample"`, fmt.Sprintf("name=%q", name), 1)
+		if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte(lua), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pluginDirs(t, f); len(got) != 2 {
+		t.Skip("the file system does not tell Sample from sample")
+	}
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Record["Sample"] = "true"
+	record.Record["sample"] = "true"
+	if err := record.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Remove("sample"); err != nil {
+		t.Fatalf("Remove(sample): %v", err)
+	}
+	if got := pluginDirs(t, f); !slices.Equal(got, []string{"Sample"}) {
+		t.Fatalf("Remove(sample) left %v, want [Sample]", got)
+	}
+	if err := os.WriteFile(filepath.Join(f.RuntimeEnvContext.CurrentWorkingDir, ".samplerc"), []byte("1.0.0"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var parsed []string
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+		parsed = append(parsed, name+"@"+version)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(parsed, []string{"sample@1.0.0"}) {
+		t.Fatalf("ParseLegacyFile reported %v, want [sample@1.0.0]", parsed)
 	}
 }
