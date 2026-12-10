@@ -1614,3 +1614,33 @@ func TestTarDecompressorsRemoveLinksUnderALinkTheyMade(t *testing.T) {
 		})
 	}
 }
+
+// A hard link can be the copy that fails: the names the earlier ones gave to a
+// link are only known once linkAll returns, so a hard link that fails part way
+// leaves those copies in the tree unless each name is listed as it is made.
+func TestTarDecompressorsLeaveNoLinksBehindWhenAHardLinkFails(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/d1/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/d1/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/d1/s"}},
+				{header: tar.Header{Name: "root/z", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/y"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to fail on a hard link to a file the archive does not hold, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}

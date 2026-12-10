@@ -54,8 +54,8 @@ type hardlink struct {
 // a file. The links are made through an os.Root, which refuses a name or a
 // target that leaves dest through one of those symlinks. The files that
 // setAside moved for the links are removed once the links are made.
-func createHardLinks(dest string, links []hardlink, asides []string) error {
-	if err := linkAll(dest, links); err != nil {
+func createHardLinks(dest string, links []hardlink, asides []string, made *[]string) error {
+	if err := linkAll(dest, links, made); err != nil {
 		return err
 	}
 	for _, aside := range asides {
@@ -66,7 +66,7 @@ func createHardLinks(dest string, links []hardlink, asides []string) error {
 	return nil
 }
 
-func linkAll(dest string, links []hardlink) error {
+func linkAll(dest string, links []hardlink, made *[]string) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -99,6 +99,13 @@ func linkAll(dest string, links []hardlink) error {
 		}
 		if err := root.Link(oldname, newname); err != nil {
 			return err
+		}
+		// A hard link to a link is that link under a second name, and it goes
+		// with the others when the archive is refused. It is listed here rather
+		// than after this loop, because a later hard link in the loop can be the
+		// one that fails.
+		if fi, err := root.Lstat(newname); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			*made = append(*made, l.newname)
 		}
 	}
 	return nil
@@ -239,17 +246,13 @@ loop:
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
-		return err
-	}
 	// A tar hard link may name a symlink, and then it is the same link under
 	// another name, with its target read from the directory the new name is in
-	// rather than the one the link was written to. Those names are links too, so
-	// they go through the check that runs once the archive is unpacked.
-	for _, hard := range hardlinks {
-		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			links = append(links, hard.newname)
-		}
+	// rather than the one the link was written to. linkAll lists those names as
+	// it makes them, so they are checked here and removed if the archive is
+	// refused.
+	if err := createHardLinks(dest, hardlinks, asides, &links); err != nil {
+		return err
 	}
 	return checkLinksWithinDest(dest, links)
 }
@@ -347,17 +350,13 @@ loop:
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
-		return err
-	}
 	// A tar hard link may name a symlink, and then it is the same link under
 	// another name, with its target read from the directory the new name is in
-	// rather than the one the link was written to. Those names are links too, so
-	// they go through the check that runs once the archive is unpacked.
-	for _, hard := range hardlinks {
-		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			links = append(links, hard.newname)
-		}
+	// rather than the one the link was written to. linkAll lists those names as
+	// it makes them, so they are checked here and removed if the archive is
+	// refused.
+	if err := createHardLinks(dest, hardlinks, asides, &links); err != nil {
+		return err
 	}
 	return checkLinksWithinDest(dest, links)
 }
@@ -456,17 +455,13 @@ loop:
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
-		return err
-	}
 	// A tar hard link may name a symlink, and then it is the same link under
 	// another name, with its target read from the directory the new name is in
-	// rather than the one the link was written to. Those names are links too, so
-	// they go through the check that runs once the archive is unpacked.
-	for _, hard := range hardlinks {
-		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			links = append(links, hard.newname)
-		}
+	// rather than the one the link was written to. linkAll lists those names as
+	// it makes them, so they are checked here and removed if the archive is
+	// refused.
+	if err := createHardLinks(dest, hardlinks, asides, &links); err != nil {
+		return err
 	}
 	return checkLinksWithinDest(dest, links)
 }
@@ -572,17 +567,13 @@ loop:
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
-		return err
-	}
 	// A tar hard link may name a symlink, and then it is the same link under
 	// another name, with its target read from the directory the new name is in
-	// rather than the one the link was written to. Those names are links too, so
-	// they go through the check that runs once the archive is unpacked.
-	for _, hard := range hardlinks {
-		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
-			links = append(links, hard.newname)
-		}
+	// rather than the one the link was written to. linkAll lists those names as
+	// it makes them, so they are checked here and removed if the archive is
+	// refused.
+	if err := createHardLinks(dest, hardlinks, asides, &links); err != nil {
+		return err
 	}
 	return checkLinksWithinDest(dest, links)
 }
