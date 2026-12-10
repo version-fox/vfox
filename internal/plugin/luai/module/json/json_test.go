@@ -167,14 +167,24 @@ func TestDecodeArrayKeepsPositionsAfterNull(t *testing.T) {
 		assert(count(got) == count(want), name .. " has " .. count(got) .. " values, want " .. count(want))
 	end
 
-	check("[1,null,3]", json.decode('[1,null,3]'), {1, nil, 3}, 3)
-	check('[null,"b"]', json.decode('[null,"b"]'), {nil, "b"}, 2)
-	check('["a",null]', json.decode('["a",null]'), {"a", nil}, 2)
-	check("[null,null,3,null,5]", json.decode('[null,null,3,null,5]'), {nil, nil, 3, nil, 5}, 5)
-	check("[null,null]", json.decode('[null,null]'), {nil, nil}, 2)
+	local keep = { keepPositions = true }
+	check("[1,null,3]", json.decode('[1,null,3]', keep), {1, nil, 3}, 3)
+	check('[null,"b"]', json.decode('[null,"b"]', keep), {nil, "b"}, 2)
+	check('["a",null]', json.decode('["a",null]', keep), {"a", nil}, 2)
+	check("[null,null,3,null,5]", json.decode('[null,null,3,null,5]', keep), {nil, nil, 3, nil, 5}, 5)
+	check("[null,null]", json.decode('[null,null]', keep), {nil, nil}, 2)
 
-	local list = json.decode('{"list":[null,{"x":1}]}').list
+	local list = json.decode('{"list":[null,{"x":1}]}', keep).list
 	assert(list[1] == nil and type(list[2]) == "table" and list[2].x == 1, "nested list[2] is " .. tostring(list[2]))
+
+	-- Without the option, a null is dropped as before, so the array stays a sequence.
+	check("default [1,null,3]", json.decode('[1,null,3]'), {1, 3}, 3)
+	check("keepPositions = false", json.decode('[null,"b"]', { keepPositions = false }), {"b"}, 2)
+	check("nil options", json.decode('[null,"b"]', nil), {"b"}, 2)
+	local rows = json.decode('[{"v":"1.0.0"},null,{"v":"2.0.0"}]')
+	table.sort(rows, function(a, b) return a.v > b.v end)
+	assert(#rows == 2 and rows[1].v == "2.0.0" and rows[2].v == "1.0.0", "default rows sort as a sequence")
+	assert(not pcall(json.decode, '[1]', "keepPositions"), "options that are not a table are refused")
 	`
 	s := lua.NewState()
 	defer s.Close()
