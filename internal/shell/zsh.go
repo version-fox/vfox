@@ -56,7 +56,10 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
     chpwd_functions=( _vfox_hook ${chpwd_functions[@]} )
   fi
 
-  trap 'vfox env --cleanup' EXIT
+  _vfox_cleanup() {
+    "{{.SelfPath}}" env --cleanup;
+  }
+  trap -- '_vfox_cleanup' EXIT
 fi
 `
 

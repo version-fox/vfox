@@ -51,7 +51,10 @@ if ! [[ "${PROMPT_COMMAND[*]:-}" =~ _vfox_hook ]]; then
   fi
 fi
 
-trap 'vfox env --cleanup' EXIT
+_vfox_cleanup() {
+  "{{.SelfPath}}" env --cleanup;
+};
+trap -- '_vfox_cleanup' EXIT
 `
 
 type bash struct{}
