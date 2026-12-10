@@ -18,9 +18,11 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -694,6 +696,94 @@ func TestDoctorNamesTheVersionInstallRenamedTo(t *testing.T) {
 	// Named as installed, it is found.
 	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nepsilon = \"21.0.5+11-tem\"\n"), 0644))
 	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A leading v and a partial version together: once install has put 22.1.0
+// there, doctor names it instead of the same install again.
+func TestDoctorReportsAPartialVersionWithALeadingV(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"v22\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "v22",
+		"The project scope asks for alpha@v22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 22. "+
+			"vfox install may resolve 22 to another version, which the project version file then has to name.",
+		"vfox install alpha@22")
+
+	f.installOnDisk(t, "alpha", "22.1.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "v22",
+		"The project scope asks for alpha@v22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve v22 to a full version: alpha@22.1.0 is installed, so the project version file must name 22.1.0.",
+		"")
+}
+
+// hookPlugin has a PreUse hook that prints a line and leaves a file behind,
+// neither of which doctor, which only reads, may cause.
+func hookPlugin(mark string) string {
+	return `PLUGIN = {name="theta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:PreUse(ctx)
+  print("PREUSE RAN")
+  local file = io.open(` + strconv.Quote(mark) + `, "a")
+  file:write(ctx.version .. "\n")
+  file:close()
+  return nil
+end
+`
+}
+
+func TestDoctorDoesNotRunPreUse(t *testing.T) {
+	f := newCLIFixture(t, false)
+	mark := filepath.Join(f.root, "preuse-ran")
+	f.writePlugin(t, "theta", hookPlugin(mark))
+	f.installOnDisk(t, "theta", "22.1.0", "thetatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ntheta = \"22\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "theta", "22",
+		"The project scope asks for theta@22, which is not installed; no version of theta is in use. "+
+			"vfox env does not resolve 22 to a full version: theta@22.1.0 is installed, so the project version file must name 22.1.0.",
+		"")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").output(), "PREUSE RAN")
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Errorf("doctor ran the PreUse hook of the plugin, which wrote %s (stat: %v)", mark, err)
+	}
+}
+
+// The version comes from a file anyone can write: doctor must not turn one
+// that is not a version name into a fix line, or print it as it is.
+func TestDoctorDoesNotPrintAnUnsafeVersionAsIs(t *testing.T) {
+	for _, version := range []string{"1.0.0; touch PWNED", "$(touch PWNED)", "1.0.0\nvfox uninstall alpha@1.0.0", "1.0.0\x1b[2K\x1b[1A", ">=18 <20"} {
+		t.Run(strconv.Quote(version), func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+strconv.Quote(version)+"\n"), 0644))
+
+			out := f.run(t, "doctor", "alpha").mustSucceed(t, "doctor alpha").stdout
+			want := fmt.Sprintf("The project scope asks for version %q of alpha, which is not a version vfox can install; no version of alpha is in use.", version)
+			mustContain(t, "doctor alpha", out, "warn   sdk.not-installed  alpha\n", want)
+			mustNotContain(t, "doctor alpha", out, "fix:", "\x1b", "PWNED;", "alpha@1.0.0;")
+			for _, line := range strings.Split(out, "\n") {
+				if strings.TrimSpace(line) == "vfox uninstall alpha@1.0.0" {
+					t.Errorf("doctor printed the text after the newline as a line of its own:\n%s", out)
+				}
+			}
+
+			report := parseDoctor(t, f.run(t, "doctor", "alpha", "--json").mustSucceed(t, "doctor alpha --json"))
+			found := false
+			for _, finding := range report.Findings {
+				if finding.ID == "sdk.not-installed" {
+					found = true
+					if finding.Version != "" || finding.Message != want || len(finding.Fix) != 0 {
+						t.Errorf("doctor --json reported %+v", finding)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("doctor --json = %+v, want a sdk.not-installed finding", report)
+			}
+		})
+	}
 }
 
 func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
