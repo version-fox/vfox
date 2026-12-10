@@ -643,6 +643,15 @@ func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
 		// Concatenated rather than joined: Join cancels a name against a
 		// following "..", and the name it cancels may be a link.
 		resolved = parent + string(os.PathSeparator) + resolved
+	} else if destAbs, absErr := filepath.Abs(dest); absErr == nil {
+		// A target spelled from the destination is resolved from the
+		// destination as the filesystem spells it, for the same reason as in
+		// checkLinksWithinDest. A target that is not under dest lexically
+		// keeps the spelling it came with and is refused below.
+		if rel, relErr := filepath.Rel(destAbs, resolved); relErr == nil && rel != ".." &&
+			!strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			resolved = destReal + string(os.PathSeparator) + rel
+		}
 	}
 	targetPath, err := resolveEntryPath(resolved)
 	if err != nil {
@@ -727,20 +736,16 @@ func isRootedTarget(target string) bool {
 // to the place it points at all the same, because that place is where a later
 // entry written through the link would land.
 func checkLinksWithinDest(dest string, links []string) error {
-	destAbs, err := filepath.Abs(dest)
-	if err != nil {
-		return nil
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
-	if err != nil {
-		return nil
-	}
 	for _, link := range links {
-		linkAbs, err := filepath.Abs(link)
-		if err != nil {
+		// The link is resolved from the destination as the filesystem spells
+		// it, not from the path the archive named it with: on Windows the
+		// resolved destination can be the long name of a short one, and two
+		// spellings of the same directory do not compare as one.
+		destReal, parts, ok := splitFromDest(dest, link)
+		if !ok {
 			continue
 		}
-		resolved, resolveErr := resolveEntryPath(linkAbs)
+		resolved, resolveErr := resolveEntryPath(destReal + string(os.PathSeparator) + strings.Join(parts, string(os.PathSeparator)))
 		if resolveErr != nil {
 			return resolveErr
 		}

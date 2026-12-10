@@ -1372,3 +1372,70 @@ func TestZipDecompressorRejectsLinkToMissingPathOutsideDest(t *testing.T) {
 		t.Errorf("escaping symbolic link was created at %s", filepath.Join(dest, "a", "c"))
 	}
 }
+
+// The destination can be reached through a link, and then the filesystem
+// resolves it to the directory the link points at. A link inside it is still
+// inside: a check that compares the resolved destination with a link path built
+// from the path the archive was given refuses every link. Windows takes this
+// path whenever a short name such as RUNNER~1 resolves to the long one.
+func TestZipDecompressorAcceptsInsideLinkWhenDestIsReachedThroughLink(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(alias, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(base, "inside.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name   string
+		body   string
+		isLink bool
+	}{
+		{"root/lib/libfoo.so.1", "the library\n", false},
+		{"root/lib/libfoo.so", "libfoo.so.1", true},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		if e.isLink {
+			hdr.SetMode(os.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewDecompressor(archive).Decompress(dest); err != nil {
+		t.Fatalf("Decompress refused a link that stays inside a destination reached through a link: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(dest, "lib", "libfoo.so"))
+	if err != nil {
+		t.Fatalf("link was not created: %v", err)
+	}
+	if target != "libfoo.so.1" {
+		t.Errorf("link target = %q, want libfoo.so.1", target)
+	}
+}
