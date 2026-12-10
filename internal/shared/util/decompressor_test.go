@@ -2100,3 +2100,64 @@ func mustMkdirDest(t *testing.T, path string) {
 		t.Fatal(err)
 	}
 }
+
+// A link the destination already holds can be given a target by an entry of the
+// archive. It did not resolve before the archive started, so where it leads
+// afterwards is the archive's doing and the archive is refused for it.
+func TestDecompressorsRefuseALinkThatOnlyLeadsOutOnceAnEntryFillsIt(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			// c does not resolve, because there is no a. The archive supplies one.
+			mustSymlink(t, "a/../c", filepath.Join(dest, "c"))
+
+			archive := filepath.Join(base, "fill."+format)
+			entries := []struct{ name, target string }{{"root/a", "."}}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+
+			err := NewDecompressor(archive).Decompress(dest)
+			if err == nil {
+				t.Fatal("expected the archive to be refused, got nil")
+			}
+			if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("the refusal does not say the link leaves the destination: %v", err)
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != "a/../c" {
+				t.Errorf("the link the destination already held changed: target %q, err %v", target, err)
+			}
+		})
+	}
+}
+
+// The snapshot of what the destination already holds walks the tree the
+// destination resolves to. Walking the name given finds nothing when that name
+// is itself a link, and a link the destination held then looks like the
+// archive's own.
+func TestDestLinksWalkADestinationGivenAsALink(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	mustMkdirDest(t, real)
+	mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(real, "conf"))
+	linked := filepath.Join(base, "linked")
+	mustSymlink(t, real, linked)
+
+	archive := filepath.Join(base, "plain.zip")
+	writeZipPlainFile(t, archive, "root/a.txt", "plain\n")
+	if err := NewDecompressor(archive).Decompress(linked); err != nil {
+		t.Fatalf("Decompress refused an archive of one plain file next to a link the destination already held: %v", err)
+	}
+	if target, err := os.Readlink(filepath.Join(real, "conf")); err != nil || target != string(os.PathSeparator)+"etc" {
+		t.Errorf("the link the destination already held is gone: target %q, err %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(real, "a.txt")); err != nil {
+		t.Errorf("the archive's own file did not land: %v", err)
+	}
+}

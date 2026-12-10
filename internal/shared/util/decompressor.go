@@ -782,11 +782,15 @@ func isRootedTarget(target string) bool {
 	return filepath.IsAbs(target) || filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0])
 }
 
-// destLink is a symbolic link a destination already holds: where it points, and
-// whether it led out of the destination before the archive started.
+// destLink is a symbolic link a destination already holds: where it points,
+// whether it led out of the destination before the archive started, and whether
+// it could be resolved at all then. A link that did not resolve is not the same
+// as one that led out: an entry of the archive can give it a target, and then
+// where it leads is the archive's doing.
 type destLink struct {
-	target string
-	ledOut bool
+	target     string
+	ledOut     bool
+	unresolved bool
 }
 
 // destLinks returns the symbolic links a destination holds, keyed by their path
@@ -818,7 +822,7 @@ func destLinks(dest string) map[string]destLink {
 		}
 		link := destLink{target: target}
 		if resolved, err := resolveEntryPath(path); err != nil {
-			link.ledOut = true
+			link.unresolved = true
 		} else if err := ensureLexicalWithin(destReal, resolved); err != nil {
 			link.ledOut = true
 		}
@@ -889,7 +893,9 @@ func removeNewLinks(dest string, pre map[string]destLink) {
 // itself a link is checked as the tree it points at. A link the destination
 // already held is skipped only while it still points where it did and already
 // led out before the archive started: then its state is the destination's and
-// not the archive's doing. A link the archive replaced, or one an entry of the
+// not the archive's doing. A link that did not resolve before is skipped only
+// while it still does not resolve, because an entry that gives it a target
+// decides where it leads. A link the archive replaced, or one an entry of the
 // archive made lead out, is checked like any other.
 func verifyLinksWithinDest(dest string, pre map[string]destLink) error {
 	destAbs, err := filepath.Abs(dest)
@@ -912,9 +918,18 @@ func verifyLinksWithinDest(dest string, pre map[string]destLink) error {
 		if err != nil {
 			return nil
 		}
-		if old, existed := pre[rel]; existed && old.ledOut {
+		if old, existed := pre[rel]; existed && (old.ledOut || old.unresolved) {
 			if target, err := os.Readlink(path); err == nil && target == old.target {
-				return nil
+				if !old.unresolved {
+					return nil
+				}
+				// A link that did not resolve when the archive started is the
+				// destination's only while it still does not resolve. An entry
+				// that gives it a target makes where it leads the archive's to
+				// answer for, so it is checked like a new one.
+				if _, err := resolveEntryPath(path); err != nil {
+					return nil
+				}
 			}
 		}
 		resolved, resolveErr := resolveEntryPath(path)
