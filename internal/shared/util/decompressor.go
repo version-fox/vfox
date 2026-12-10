@@ -222,10 +222,26 @@ loop:
 	if err != nil {
 		return err
 	}
+	// Checked once before the hard links are made, so a link that already leads
+	// out of dest is refused before anything is linked through it, and again
+	// afterwards, because a hard link can give a link a second name and a
+	// second meaning.
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	return createHardLinks(dest, hardlinks, asides)
+	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+		return err
+	}
+	// A tar hard link may name a symlink, and then it is the same link under
+	// another name, with its target read from the directory the new name is in
+	// rather than the one the link was written to. Those names are links too, so
+	// they go through the check that runs once the archive is unpacked.
+	for _, hard := range hardlinks {
+		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			links = append(links, hard.newname)
+		}
+	}
+	return checkLinksWithinDest(dest, links)
 }
 
 type XZTarDecompressor struct {
@@ -304,10 +320,26 @@ loop:
 	if err != nil {
 		return err
 	}
+	// Checked once before the hard links are made, so a link that already leads
+	// out of dest is refused before anything is linked through it, and again
+	// afterwards, because a hard link can give a link a second name and a
+	// second meaning.
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	return createHardLinks(dest, hardlinks, asides)
+	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+		return err
+	}
+	// A tar hard link may name a symlink, and then it is the same link under
+	// another name, with its target read from the directory the new name is in
+	// rather than the one the link was written to. Those names are links too, so
+	// they go through the check that runs once the archive is unpacked.
+	for _, hard := range hardlinks {
+		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			links = append(links, hard.newname)
+		}
+	}
+	return checkLinksWithinDest(dest, links)
 }
 
 type Bzip2TarDecompressor struct {
@@ -387,10 +419,26 @@ loop:
 	if err != nil {
 		return err
 	}
+	// Checked once before the hard links are made, so a link that already leads
+	// out of dest is refused before anything is linked through it, and again
+	// afterwards, because a hard link can give a link a second name and a
+	// second meaning.
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	return createHardLinks(dest, hardlinks, asides)
+	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+		return err
+	}
+	// A tar hard link may name a symlink, and then it is the same link under
+	// another name, with its target read from the directory the new name is in
+	// rather than the one the link was written to. Those names are links too, so
+	// they go through the check that runs once the archive is unpacked.
+	for _, hard := range hardlinks {
+		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			links = append(links, hard.newname)
+		}
+	}
+	return checkLinksWithinDest(dest, links)
 }
 
 type ZstdTarDecompressor struct {
@@ -477,10 +525,26 @@ loop:
 	if err != nil {
 		return err
 	}
+	// Checked once before the hard links are made, so a link that already leads
+	// out of dest is refused before anything is linked through it, and again
+	// afterwards, because a hard link can give a link a second name and a
+	// second meaning.
 	if err := checkLinksWithinDest(dest, links); err != nil {
 		return err
 	}
-	return createHardLinks(dest, hardlinks, asides)
+	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+		return err
+	}
+	// A tar hard link may name a symlink, and then it is the same link under
+	// another name, with its target read from the directory the new name is in
+	// rather than the one the link was written to. Those names are links too, so
+	// they go through the check that runs once the archive is unpacked.
+	for _, hard := range hardlinks {
+		if fi, statErr := os.Lstat(hard.newname); statErr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			links = append(links, hard.newname)
+		}
+	}
+	return checkLinksWithinDest(dest, links)
 }
 
 func findRootFolderInZstdTar(tarFilePath string) string {

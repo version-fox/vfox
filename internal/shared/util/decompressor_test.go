@@ -1439,3 +1439,101 @@ func TestZipDecompressorAcceptsInsideLinkWhenDestIsReachedThroughLink(t *testing
 		t.Errorf("link target = %q, want libfoo.so.1", target)
 	}
 }
+
+// A tar hard link can name a symlink, and then it is the same link under a
+// second name whose target is read from the directory the second name is in. A
+// link that stays inside where it was written leaves the destination under the
+// new name, and the hard links are made after the links were checked.
+func TestTarDecompressorsRejectHardLinkToSymlinkOutsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/a/b/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/a/b/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/a/b/s"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a hard link that gives a symlink a name outside the destination, got nil")
+			} else if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("expected an outside destination error, got: %v", err)
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+// The same shape the other way round: the link is checked while the name it
+// points through does not exist yet, and the hard link makes it exist.
+func TestTarDecompressorsRejectSymlinkRepointedByHardLink(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/up", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "h/.."}},
+				{header: tar.Header{Name: "root/a/b/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/a/b/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/a/b/s"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link a hard link repoints outside the destination, got nil")
+			} else if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("expected an outside destination error, got: %v", err)
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+// A hard link to a symlink that stays inside the destination still works, and
+// the second name is the same link.
+func TestTarDecompressorsKeepHardLinkToSymlinkInsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/lib/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/lib/libfoo.so.1", Mode: 0o644, Typeflag: tar.TypeReg}, body: "the library\n"},
+				{header: tar.Header{Name: "root/lib/libfoo.so", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "libfoo.so.1"}},
+				{header: tar.Header{Name: "root/lib/libfoo-alias.so", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/lib/libfoo.so"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("Decompress refused a hard link to a link that stays inside the destination: %v", err)
+			}
+			target, err := os.Readlink(filepath.Join(dest, "lib", "libfoo-alias.so"))
+			if err != nil {
+				t.Fatalf("hard link to the link was not created: %v", err)
+			}
+			if target != "libfoo.so.1" {
+				t.Errorf("hard link target = %q, want libfoo.so.1", target)
+			}
+		})
+	}
+}
