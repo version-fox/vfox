@@ -70,12 +70,18 @@ func NewFileRecord(path string) (*FileRecord, error) {
 		}
 		defer func() { _ = file.Close() }()
 		scanner := bufio.NewScanner(file)
-		for scanner.Scan() {
+		for first := true; scanner.Scan(); first = false {
+			text := scanner.Text()
+			if first {
+				// Windows editors and PowerShell can save the file with a
+				// UTF-8 byte order mark, which is not part of the first name.
+				text = strings.TrimPrefix(text, "\ufeff")
+			}
 			// A '#' starts a comment and fields may be separated by any run of
 			// spaces or tabs. A line with several versions is skipped: asdf
 			// runs the first of them that is installed, which can't be known
 			// here, and saving the wrong one would pin it in .vfox.toml.
-			line, _, _ := strings.Cut(scanner.Text(), "#")
+			line, _, _ := strings.Cut(text, "#")
 			parts := strings.Fields(line)
 			if len(parts) == 2 {
 				versionsMap[parts[0]] = parts[1]
