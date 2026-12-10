@@ -1644,3 +1644,96 @@ func TestTarDecompressorsLeaveNoLinksBehindWhenAHardLinkFails(t *testing.T) {
 		})
 	}
 }
+
+// The tree is what is checked, so these are built on disk rather than unpacked:
+// the pass refuses a link that reaches outside however it came to be there, and
+// accepts the links a real archive leaves inside.
+func TestVerifyLinksWithinDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	cases := []struct {
+		name    string
+		build   func(t *testing.T, dest string)
+		refused bool
+	}{
+		{
+			name: "link to a file inside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "lib"))
+				mustWrite(t, filepath.Join(dest, "lib", "libfoo.so.1"), "x\n", 0o644)
+				mustSymlink(t, "libfoo.so.1", filepath.Join(dest, "lib", "libfoo.so"))
+			},
+		},
+		{
+			name: "link to a missing name inside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "lib"))
+				mustSymlink(t, "libfoo.so.2", filepath.Join(dest, "lib", "libfoo.so"))
+			},
+		},
+		{
+			name: "link to an absolute path outside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(dest, "z"))
+			},
+			refused: true,
+		},
+		{
+			name: "link above the destination",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, ".."+string(os.PathSeparator)+"x", filepath.Join(dest, "up"))
+			},
+			refused: true,
+		},
+		{
+			name: "link that leaves once a second link exists",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, ".", filepath.Join(dest, "d"))
+				mustSymlink(t, "m"+string(os.PathSeparator)+"..", filepath.Join(dest, "d", "x"))
+				mustSymlink(t, ".", filepath.Join(dest, "d", "m"))
+			},
+			refused: true,
+		},
+		{
+			name: "hard link that copies a link outside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "a", "b"))
+				mustSymlink(t, ".."+string(os.PathSeparator)+".."+string(os.PathSeparator)+"x", filepath.Join(dest, "a", "b", "s"))
+				if err := os.Link(filepath.Join(dest, "a", "b", "s"), filepath.Join(dest, "h")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			refused: true,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			mustMkdirDest(t, dest)
+			testCase.build(t, dest)
+
+			err := verifyLinksWithinDest(dest)
+			if testCase.refused && err == nil {
+				t.Fatal("expected the tree to be refused, got nil")
+			}
+			if !testCase.refused && err != nil {
+				t.Fatalf("expected the tree to be accepted, got: %v", err)
+			}
+		})
+	}
+}
+
+func mustMkdirDest(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
