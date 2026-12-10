@@ -55,7 +55,7 @@ type hardlink struct {
 // a file. The links are made through an os.Root, which refuses a name or a
 // target that leaves dest through one of those symlinks. The files that
 // setAside moved for the links are removed once the links are made.
-func createHardLinks(dest string, links []hardlink, asides []string, made *[]string) error {
+func createHardLinks(dest string, links []hardlink, asides []string, made *[]madeLink) error {
 	if err := linkAll(dest, links, made); err != nil {
 		return err
 	}
@@ -67,7 +67,7 @@ func createHardLinks(dest string, links []hardlink, asides []string, made *[]str
 	return nil
 }
 
-func linkAll(dest string, links []hardlink, made *[]string) error {
+func linkAll(dest string, links []hardlink, made *[]madeLink) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -106,7 +106,7 @@ func linkAll(dest string, links []hardlink, made *[]string) error {
 		// than after this loop, because a later hard link in the loop can be the
 		// one that fails.
 		if fi, err := root.Lstat(newname); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			*made = append(*made, l.newname)
+			*made = append(*made, newMadeLink(l.newname))
 		}
 	}
 	return nil
@@ -158,7 +158,7 @@ type GzipTarDecompressor struct {
 }
 
 func (g *GzipTarDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -255,7 +255,7 @@ type XZTarDecompressor struct {
 }
 
 func (g *XZTarDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -351,7 +351,7 @@ type Bzip2TarDecompressor struct {
 }
 
 func (b *Bzip2TarDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -448,7 +448,7 @@ type ZstdTarDecompressor struct {
 }
 
 func (z *ZstdTarDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -792,10 +792,35 @@ func isRootedTarget(target string) bool {
 	return filepath.IsAbs(target) || filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0])
 }
 
+// madeLink is a link an archive made: the name the archive spelled, and the
+// path the link lives at, worked out when it was created. A later entry can
+// change what the spelled name reaches, by replacing a directory on the way to
+// it with a link, and then the name no longer reaches the link that was
+// written; the path resolved at creation still does.
+type madeLink struct {
+	name string
+	real string
+}
+
+// newMadeLink records a link that was just created at name.
+func newMadeLink(name string) madeLink {
+	real := ""
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(name)); err == nil {
+		real = filepath.Join(dir, filepath.Base(name))
+	}
+	return madeLink{name: name, real: real}
+}
+
 // removeLinks removes the symbolic links an archive made, newest first.
-func removeLinks(links []string) {
+func removeLinks(links []madeLink) {
 	for index := len(links) - 1; index >= 0; index-- {
-		_ = os.Remove(links[index])
+		link := links[index]
+		if err := os.Remove(link.name); err == nil {
+			continue
+		}
+		if link.real != "" && link.real != link.name {
+			_ = os.Remove(link.real)
+		}
 	}
 }
 
@@ -850,8 +875,8 @@ func verifyLinksWithinDest(dest string) error {
 // archive. A link whose target resolves outside dest is refused, because a
 // later write through it would land outside the destination. It returns the
 // links it made, so they can be checked again once the archive is unpacked.
-func writeTarSymlinks(dest string, symlinks []symlink) ([]string, error) {
-	links := make([]string, 0, len(symlinks))
+func writeTarSymlinks(dest string, symlinks []symlink) ([]madeLink, error) {
+	links := make([]madeLink, 0, len(symlinks))
 	for _, s := range symlinks {
 		if err := ensureSymlinkTargetWithinDest(dest, s.newname, s.oldname); err != nil {
 			return links, err
@@ -865,7 +890,7 @@ func writeTarSymlinks(dest string, symlinks []symlink) ([]string, error) {
 		if err := os.Symlink(s.oldname, s.newname); err != nil {
 			return links, err
 		}
-		links = append(links, s.newname)
+		links = append(links, newMadeLink(s.newname))
 	}
 	return links, nil
 }
@@ -908,7 +933,7 @@ type ZipDecompressor struct {
 }
 
 func (z *ZipDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -966,7 +991,7 @@ func isDir(path string) bool {
 	return strings.HasSuffix(path, "/")
 }
 
-func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZip string, links *[]string) error {
+func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZip string, links *[]madeLink) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -1007,7 +1032,7 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
 			return err
 		}
-		*links = append(*links, fpath)
+		*links = append(*links, newMadeLink(fpath))
 		return nil
 	} else {
 		err = os.MkdirAll(filepath.Dir(fpath), os.ModePerm)
@@ -1091,7 +1116,7 @@ func findRootFolderIn7Zip(zipFilePath string) string {
 }
 
 func (s *SevenZipDecompressor) Decompress(dest string) (err error) {
-	var links []string
+	var links []madeLink
 	// A refused archive leaves nothing behind: a link made before the entry that
 	// was refused would otherwise stay, and one of them can lead out of dest. They
 	// go newest first, because removing a directory makes the links under it
@@ -1117,7 +1142,7 @@ func (s *SevenZipDecompressor) Decompress(dest string) (err error) {
 	return verifyLinksWithinDest(dest)
 }
 
-func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFolderInZip string, links *[]string) error {
+func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFolderInZip string, links *[]madeLink) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -1158,7 +1183,7 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
 			return err
 		}
-		*links = append(*links, fpath)
+		*links = append(*links, newMadeLink(fpath))
 		return nil
 	} else {
 		var fdir string

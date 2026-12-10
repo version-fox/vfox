@@ -1737,6 +1737,65 @@ func TestVerifyLinksWithinDest(t *testing.T) {
 	}
 }
 
+func TestZipDecompressorRefusesALinkRepointedThroughItsDirectory(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	archive := filepath.Join(base, "redirect.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	// d is a link to the destination itself, so d/x is written at dest/x; the
+	// last entry gives d a different meaning, and then the name d/x reaches
+	// nothing while the link written at dest/x still leads out.
+	for _, e := range []struct{ name, target string }{
+		{"root/d", "."},
+		{"root/d/x", "m/.."},
+		{"root/d/m", "."},
+		{"root/d", "sub"},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(base, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecompressor(archive).Decompress(dest); err == nil {
+		t.Fatal("expected the archive to be refused, got nil")
+	}
+	var left []string
+	_ = filepath.WalkDir(dest, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(path)
+			rel, _ := filepath.Rel(dest, path)
+			left = append(left, rel+" -> "+target)
+		}
+		return nil
+	})
+	if len(left) != 0 {
+		t.Fatalf("a refused archive left links behind: %v", left)
+	}
+}
+
 func mustMkdirDest(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {
