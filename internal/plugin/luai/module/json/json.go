@@ -51,7 +51,9 @@ var api = map[string]lua.LGFunction{
 func apiDecode(L *lua.LState) int {
 	str := L.CheckString(1)
 	keepPositions := false
-	if opts := L.OptTable(2, nil); opts != nil {
+	// Only a table is read as options. Any other second argument is ignored, as
+	// before: json.decode(s:gsub(...)) passes the count of replacements there.
+	if opts, ok := L.Get(2).(*lua.LTable); ok {
 		keepPositions = lua.LVAsBool(opts.RawGetString("keepPositions"))
 	}
 

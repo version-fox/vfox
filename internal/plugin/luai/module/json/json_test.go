@@ -184,7 +184,9 @@ func TestDecodeArrayKeepsPositionsAfterNull(t *testing.T) {
 	local rows = json.decode('[{"v":"1.0.0"},null,{"v":"2.0.0"}]')
 	table.sort(rows, function(a, b) return a.v > b.v end)
 	assert(#rows == 2 and rows[1].v == "2.0.0" and rows[2].v == "1.0.0", "default rows sort as a sequence")
-	assert(not pcall(json.decode, '[1]', "keepPositions"), "options that are not a table are refused")
+	-- A second argument that is not a table is ignored, as the count gsub returns.
+	check("gsub result", json.decode(('[null,\r\n"b"]'):gsub("\r", "")), {"b"}, 2)
+	check("string second argument", json.decode('[null,"b"]', "keepPositions"), {"b"}, 2)
 	`
 	s := lua.NewState()
 	defer s.Close()
