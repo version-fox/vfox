@@ -50,8 +50,14 @@ var api = map[string]lua.LGFunction{
 
 func apiDecode(L *lua.LState) int {
 	str := L.CheckString(1)
+	keepPositions := false
+	// Only a table is read as options. Any other second argument is ignored, as
+	// before: json.decode(s:gsub(...)) passes the count of replacements there.
+	if opts, ok := L.Get(2).(*lua.LTable); ok {
+		keepPositions = lua.LVAsBool(opts.RawGetString("keepPositions"))
+	}
 
-	value, err := Decode(L, []byte(str))
+	value, err := decode(L, []byte(str), keepPositions)
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(err.Error()))
@@ -316,12 +322,16 @@ func quotedLen(s string) int {
 
 // Decode converts the JSON encoded data to Lua values.
 func Decode(L *lua.LState, data []byte) (lua.LValue, error) {
+	return decode(L, data, false)
+}
+
+func decode(L *lua.LState, data []byte, keepPositions bool) (lua.LValue, error) {
 	var value interface{}
 	err := json.Unmarshal(data, &value)
 	if err != nil {
 		return nil, err
 	}
-	return DecodeValue(L, value), nil
+	return decodeValue(L, value, keepPositions), nil
 }
 
 // DecodeValue converts the value to a Lua value.
@@ -329,6 +339,13 @@ func Decode(L *lua.LState, data []byte) (lua.LValue, error) {
 // This function only converts values that the encoding/json package decodes to.
 // All other values will return lua.LNil.
 func DecodeValue(L *lua.LState, value interface{}) lua.LValue {
+	return decodeValue(L, value, false)
+}
+
+// decodeValue is DecodeValue. With keepPositions, each array item is set at its
+// JSON index, so a null leaves a hole; without it, a null is dropped and the
+// items after it move down one index, which keeps the array a sequence.
+func decodeValue(L *lua.LState, value interface{}, keepPositions bool) lua.LValue {
 	switch converted := value.(type) {
 	case bool:
 		return lua.LBool(converted)
@@ -340,14 +357,19 @@ func DecodeValue(L *lua.LState, value interface{}) lua.LValue {
 		return lua.LString(converted)
 	case []interface{}:
 		arr := L.CreateTable(len(converted), 0)
-		for _, item := range converted {
-			arr.Append(DecodeValue(L, item))
+		for i, item := range converted {
+			if keepPositions {
+				arr.RawSetInt(i+1, decodeValue(L, item, true))
+			} else {
+				// Append skips nil.
+				arr.Append(decodeValue(L, item, false))
+			}
 		}
 		return arr
 	case map[string]interface{}:
 		tbl := L.CreateTable(0, len(converted))
 		for key, item := range converted {
-			tbl.RawSetH(lua.LString(key), DecodeValue(L, item))
+			tbl.RawSetH(lua.LString(key), decodeValue(L, item, keepPositions))
 		}
 		return tbl
 	case nil:
