@@ -54,13 +54,22 @@ func (d *Downloader) Download(url *url.URL) (string, error) {
 
 	path := filepath.Join(d.LocalPath, filepath.Base(url.Path))
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
+	// O_TRUNC: a file of the same name left by an earlier download must not keep
+	// its bytes past the end of this one.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return "", err
 	}
 
 	// Only for the error paths: the success path closes it and checks the error.
-	defer func() { _ = f.Close() }()
+	// The file of a download that failed is removed, so it is not left behind.
+	saved := false
+	defer func() {
+		if !saved {
+			_ = f.Close()
+			_ = os.Remove(path)
+		}
+	}()
 
 	bar := progressbar.DefaultBytes(
 		resp.ContentLength,
@@ -73,6 +82,7 @@ func (d *Downloader) Download(url *url.URL) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	saved = true
 	return path, nil
 }
 

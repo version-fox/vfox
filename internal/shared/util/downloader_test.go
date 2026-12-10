@@ -83,6 +83,55 @@ func TestDownloaderSavesSuccessfulResponse(t *testing.T) {
 	}
 }
 
+// A file of the same name left by an earlier download is replaced, not
+// overwritten in place, and a download that breaks off leaves no file.
+func TestDownloaderReplacesExistingFileAndRemovesPartialFile(t *testing.T) {
+	const body = "new archive"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken.zip" {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("the first bytes"))
+			w.(http.Flusher).Flush()
+			// Drop the connection before the rest of the body is sent.
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	localPath := t.TempDir()
+	d := NewDownloader(localPath)
+	if err := os.WriteFile(filepath.Join(localPath, "repro.zip"), []byte("a longer archive of an earlier download"), 0644); err != nil {
+		t.Fatalf("write earlier file: %v", err)
+	}
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	path, err := d.Download(u)
+	if err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if string(got) != body {
+		t.Fatalf("downloaded content = %q, want %q", got, body)
+	}
+
+	u, err = url.Parse(srv.URL + "/broken.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err := d.Download(u); err == nil {
+		t.Fatal("Download() error = nil, want an error for the broken off body")
+	}
+	if _, err := os.Lstat(filepath.Join(localPath, "broken.zip")); !os.IsNotExist(err) {
+		t.Fatalf("Download() left the partial file behind (Lstat error = %v), want it removed", err)
+	}
+}
+
 // The errors returned for a failed request must not echo the credentials or
 // the query tokens of the URL, whether the request fails to parse or to
 // connect.

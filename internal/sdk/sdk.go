@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pterm/pterm"
 	"github.com/schollz/progressbar/v3"
@@ -1054,8 +1055,9 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 		return fmt.Errorf("failed to download %s file, err:%w", label, err)
 	}
 	defer func() {
-		// del cache file
+		// del cache file and the directory it was downloaded to
 		_ = os.Remove(filePath)
+		_ = os.Remove(filepath.Dir(filePath))
 	}()
 	checksum := info.Checksum()
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
@@ -2790,6 +2792,32 @@ func (b *impl) packagePath(version Version) string {
 	return filepath.Join(b.InstallPath, packageInstalledPrefix+string(version))
 }
 
+// downloadDirPrefix starts the name of the directory each download is saved in.
+const downloadDirPrefix = ".download-"
+
+// staleDownloadAge is how old a download directory must be before the next
+// download removes it. A download that is stopped, for example with Ctrl+C,
+// never removes its own.
+const staleDownloadAge = 24 * time.Hour
+
+// removeStaleDownloads removes the download directories in installPath that
+// are older than staleDownloadAge. Newer ones may belong to a download that is
+// still running.
+func removeStaleDownloads(installPath string) {
+	entries, err := os.ReadDir(installPath)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), downloadDirPrefix) {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleDownloadAge {
+			_ = os.RemoveAll(filepath.Join(installPath, entry.Name()))
+		}
+	}
+}
+
 func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	req, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
@@ -2844,15 +2872,31 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 		}
 		fileName = filepath.Base(finalURL.Path)
 	}
-	path := filepath.Join(b.InstallPath, fileName)
+	// Each download gets a directory of its own. Installs are locked per
+	// version, so two versions whose archives have the same name can download
+	// at once, and a file left by an earlier download is never written over.
+	removeStaleDownloads(b.InstallPath)
+	dir, err := os.MkdirTemp(b.InstallPath, downloadDirPrefix)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fileName)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		return "", err
 	}
 
 	// Only for the error paths: the success path closes it and checks the error.
-	defer func() { _ = f.Close() }()
+	// The directory of a download that failed is removed with its file.
+	saved := false
+	defer func() {
+		if !saved {
+			_ = f.Close()
+			_ = os.RemoveAll(dir)
+		}
+	}()
 
 	bar := progressbar.NewOptions64(
 		resp.ContentLength,
@@ -2881,6 +2925,7 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
+	saved = true
 	return path, nil
 }
 
