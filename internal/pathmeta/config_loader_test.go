@@ -204,6 +204,32 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("read .tool-versions with a UTF-8 byte order mark", func(t *testing.T) {
+		testDir := t.TempDir()
+		content := "\ufeffnodejs 21.5.0\r\njava 21\r\n"
+		if err := os.WriteFile(filepath.Join(testDir, ".tool-versions"), []byte(content), 0644); err != nil {
+			t.Fatalf("Failed to create .tool-versions: %v", err)
+		}
+
+		// The second load reads the .vfox.toml the first one migrated to.
+		for _, load := range []string{"first", "second"} {
+			config, err := LoadConfig(testDir)
+			if err != nil {
+				t.Fatalf("%s load: expected no error, got: %v", load, err)
+			}
+			expected := map[string]string{"nodejs": "21.5.0", "java": "21"}
+			for name, want := range expected {
+				version, ok := config.Tools.GetVersion(name)
+				if !ok || version != want {
+					t.Errorf("%s load: expected %s %s, got %q (found: %v)", load, name, want, version, ok)
+				}
+			}
+			if config.Tools.Len() != len(expected) {
+				t.Errorf("%s load: expected %d tools, got %q", load, len(expected), config.Tools.List())
+			}
+		}
+	})
+
 	t.Run("save new config", func(t *testing.T) {
 		emptyDir := t.TempDir()
 		config, err := LoadConfig(emptyDir)
