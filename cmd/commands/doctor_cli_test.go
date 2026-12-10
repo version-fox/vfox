@@ -866,3 +866,29 @@ func TestDoctorGivesNoFixForAnAliasOfNoVersion(t *testing.T) {
 			"vfox env does not resolve aliases: work is an alias for \"1.0.0; touch PWNED\", which is not a version vfox can install.",
 		"")
 }
+
+// An alias from a hand-edited or shared config may stand for latest, a version
+// with a leading v or a partial version, which env does not resolve either:
+// doctor gives it the advice of a version written in the version file.
+func TestDoctorAdvisesOnWhatAnAliasStandsFor(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+	const asks = "The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "
+
+	for _, tc := range []struct{ target, advice string }{
+		{"1", "vfox env does not resolve aliases: work is an alias for 1. vfox env does not resolve 1 to a full version: alpha@1.0.0 is installed, so the project version file must name 1.0.0."},
+		{"v1.0.0", "vfox env does not resolve aliases: work is an alias for v1.0.0. vfox env does not drop the leading v: the project version file must name 1.0.0."},
+		{"latest", "vfox env does not resolve aliases: work is an alias for latest. vfox env does not resolve latest: the project version file needs a concrete version of alpha."},
+	} {
+		f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \""+tc.target+"\"\n")
+		mustFindNotInstalledWithFix(t, f, "alpha", "work", asks+tc.advice, "")
+	}
+
+	// A partial version with nothing installed for it is installed.
+	must(t, os.RemoveAll(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")))
+	f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \"2\"\n")
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		asks+"vfox env does not resolve aliases: work is an alias for 2. vfox install may resolve 2 to another version, which the project version file then has to name.",
+		"vfox install alpha@2")
+}
