@@ -131,6 +131,65 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	}
 }
 
+// A file left in the SDK directory by an earlier download, for example one
+// that was cut off or of another version whose archive has the same name, must
+// not keep its bytes past the end of the new download.
+func TestSdk_Download_ReplacesExistingFile(t *testing.T) {
+	const body = "new archive"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	stale := filepath.Join(sdk.InstallPath, "repro.zip")
+	if err := os.WriteFile(stale, []byte("a longer archive of an earlier download"), 0644); err != nil {
+		t.Fatalf("write earlier file: %v", err)
+	}
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+
+	path, err := sdk.Download(u, nil)
+	if err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if string(got) != body {
+		t.Fatalf("downloaded content = %q, want %q", got, body)
+	}
+}
+
+// A download that breaks off returns an error and leaves no partial file in
+// the SDK directory.
+func TestSdk_Download_RemovesPartialFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("the first bytes"))
+		w.(http.Flusher).Flush()
+		// Drop the connection before the rest of the body is sent.
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+
+	if _, err := sdk.Download(u, nil); err == nil {
+		t.Fatal("Download() error = nil, want an error for the broken off body")
+	}
+	if _, err := os.Lstat(filepath.Join(sdk.InstallPath, "repro.zip")); !os.IsNotExist(err) {
+		t.Fatalf("Download() left the partial file behind (Lstat error = %v), want it removed", err)
+	}
+}
+
 func TestSdk_Download_ErrorStatusRedactsPassword(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
