@@ -149,7 +149,17 @@ type GzipTarDecompressor struct {
 	src string
 }
 
-func (g *GzipTarDecompressor) Decompress(dest string) error {
+func (g *GzipTarDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	file, err := os.Open(g.src)
 	if err != nil {
 		return err
@@ -218,7 +228,7 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	links, err := writeTarSymlinks(dest, symlinks)
+	links, err = writeTarSymlinks(dest, symlinks)
 	if err != nil {
 		return err
 	}
@@ -248,7 +258,17 @@ type XZTarDecompressor struct {
 	src string
 }
 
-func (g *XZTarDecompressor) Decompress(dest string) error {
+func (g *XZTarDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	file, err := os.Open(g.src)
 	if err != nil {
 		return err
@@ -316,7 +336,7 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	links, err := writeTarSymlinks(dest, symlinks)
+	links, err = writeTarSymlinks(dest, symlinks)
 	if err != nil {
 		return err
 	}
@@ -346,7 +366,17 @@ type Bzip2TarDecompressor struct {
 	src string
 }
 
-func (b *Bzip2TarDecompressor) Decompress(dest string) error {
+func (b *Bzip2TarDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	file, err := os.Open(b.src)
 	if err != nil {
 		return err
@@ -415,7 +445,7 @@ loop:
 		}
 	}
 
-	links, err := writeTarSymlinks(dest, symlinks)
+	links, err = writeTarSymlinks(dest, symlinks)
 	if err != nil {
 		return err
 	}
@@ -445,7 +475,17 @@ type ZstdTarDecompressor struct {
 	src string
 }
 
-func (z *ZstdTarDecompressor) Decompress(dest string) error {
+func (z *ZstdTarDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	rootFolderInTar := findRootFolderInZstdTar(z.src)
 	file, err := os.Open(z.src)
 	if err != nil {
@@ -521,7 +561,7 @@ loop:
 		}
 	}
 
-	links, err := writeTarSymlinks(dest, symlinks)
+	links, err = writeTarSymlinks(dest, symlinks)
 	if err != nil {
 		return err
 	}
@@ -792,6 +832,13 @@ func isRootedTarget(target string) bool {
 	return filepath.IsAbs(target) || filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0])
 }
 
+// removeLinks removes the symbolic links an archive made, newest first.
+func removeLinks(links []string) {
+	for index := len(links) - 1; index >= 0; index-- {
+		_ = os.Remove(links[index])
+	}
+}
+
 // checkLinksWithinDest re-resolves every link the archive created once all its
 // entries are in place, and refuses one that now leads out of dest. A target is
 // a path, not a string: "a/.." stays inside dest while a is missing and leaves
@@ -814,12 +861,6 @@ func checkLinksWithinDest(dest string, links []string) error {
 			return resolveErr
 		}
 		if err := ensureLexicalWithin(destReal, resolved); err != nil {
-			// The links this archive made are the way out, so they go before
-			// the archive is refused; a caller that cleans up the tree should
-			// not have to know that one of them pointed elsewhere.
-			for _, l := range links {
-				_ = os.Remove(l)
-			}
 			return fmt.Errorf("archive entry %q links to %q, which is outside destination", link, resolved)
 		}
 	}
@@ -887,14 +928,23 @@ type ZipDecompressor struct {
 	src string
 }
 
-func (z *ZipDecompressor) Decompress(dest string) error {
+func (z *ZipDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	rootFolderInZip := findRootFolderInZip(z.src)
 	r, err := zip.OpenReader(z.src)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	var links []string
 	for _, f := range r.File {
 		err := z.processZipFile(f, dest, rootFolderInZip, &links)
 		if err != nil {
@@ -1061,7 +1111,17 @@ func findRootFolderIn7Zip(zipFilePath string) string {
 	return firstElement
 }
 
-func (s *SevenZipDecompressor) Decompress(dest string) error {
+func (s *SevenZipDecompressor) Decompress(dest string) (err error) {
+	var links []string
+	// A refused archive leaves nothing behind: a link made before the entry that
+	// was refused would otherwise stay, and one of them can lead out of dest. They
+	// go newest first, because removing a directory makes the links under it
+	// impossible to name.
+	defer func() {
+		if err != nil {
+			removeLinks(links)
+		}
+	}()
 	rootFolderInZip := findRootFolderIn7Zip(s.src)
 	r, err := sevenzip.OpenReader(s.src)
 	if err != nil {
@@ -1069,7 +1129,6 @@ func (s *SevenZipDecompressor) Decompress(dest string) error {
 	}
 	defer func() { _ = r.Close() }()
 
-	var links []string
 	for _, f := range r.File {
 		if err = s.extractFile(f, dest, rootFolderInZip, &links); err != nil {
 			return err

@@ -1537,3 +1537,80 @@ func TestTarDecompressorsKeepHardLinkToSymlinkInsideDest(t *testing.T) {
 		})
 	}
 }
+
+// assertNoLinkUnder fails when the tree holds a symbolic link, or a directory
+// reached through one, after a refused archive.
+func assertNoLinkUnder(t *testing.T, dest string) {
+	t.Helper()
+	err := filepath.Walk(dest, func(path string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(path)
+			t.Errorf("symbolic link left behind at %s -> %s", path, target)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking the destination: %v", err)
+	}
+}
+
+// The links an archive made before the entry that was refused go with it: they
+// can lead out of dest on their own, and a caller that keeps the tree would keep
+// them.
+func TestTarDecompressorsLeaveNoLinksBehindWhenAnEntryIsRefused(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/x", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "y/.."}},
+				{header: tar.Header{Name: "root/y", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+				{header: tar.Header{Name: "root/z", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "/etc"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link to an absolute path, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}
+
+// Removing the links in the order they were made stops at the first one that is
+// gone: once the link a second one lives under is removed, the second one cannot
+// be named. They go newest first.
+func TestTarDecompressorsRemoveLinksUnderALinkTheyMade(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/d", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+				{header: tar.Header{Name: "root/d/x", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "m/.."}},
+				{header: tar.Header{Name: "root/d/m", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link that leaves the destination once a second link exists, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}
