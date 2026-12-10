@@ -25,6 +25,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"os"
+	"strings"
 
 	"github.com/pterm/pterm"
 )
@@ -60,7 +61,9 @@ func (c *Checksum) Verify(path string) bool {
 		return false
 	}
 	checksum := hex.EncodeToString(hash)
-	return checksum == c.Value
+	// Hex digits name the same bytes in either case, and a digest is often
+	// published in upper case (Get-FileHash on Windows prints it so).
+	return strings.EqualFold(checksum, c.Value)
 }
 
 var NoneChecksum = &Checksum{
