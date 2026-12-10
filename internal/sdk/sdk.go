@@ -77,6 +77,7 @@ type Sdk interface {
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
 	CheckRuntimeExist(version Version) bool                                           // Check if a specific runtime version is installed
 	ResolveInstalledVersion(version Version) (Version, error)                         // The installed version a typed one stands for, as `vfox use` selects it
+	MatchInstalledVersion(version Version) Version                                    // The same without the PreUse hook of the plugin
 	InstalledList() []Version
 
 	// HasVersion reports whether anything is on disk under the version's name, whole or not: an
@@ -1830,29 +1831,31 @@ func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
 	// If the plugin does not return a version (or doesn't have PreUse),
 	// fuzzy match the version based on the input version.
 	if newVersion == "" {
-		// Before fuzzy matching, perform exact matching first.
-		if b.CheckRuntimeExist(version) {
-			return version, nil
-		}
-		installedVersions := make([]Version, 0, len(installedSdks))
-		for v := range installedSdks {
-			installedVersions = append(installedVersions, Version(v))
-		}
-		sortNewestFirst(installedVersions)
-		version := string(version)
-		prefix := version + "."
-		for _, v := range installedVersions {
-			if name := string(v); name == version || strings.HasPrefix(name, prefix) {
-				newVersion = name
-				break
-			}
-		}
-	}
-	if newVersion == "" {
-		return version, nil
+		return b.MatchInstalledVersion(version), nil
 	}
 
 	return Version(newVersion), nil
+}
+
+// MatchInstalledVersion returns the installed version that version stands for
+// without asking the plugin: an exact match, else the newest installed version
+// that extends it (4.5.0 for 4.5), leaving out copies made with `install --as`.
+// It is what ResolveInstalledVersion falls back to when PreUse gives no answer,
+// and it comes back as given when nothing installed matches. It runs no hook,
+// so it has no side effects.
+func (b *impl) MatchInstalledVersion(version Version) Version {
+	if b.CheckRuntimeExist(version) {
+		return version
+	}
+	installedVersions := b.matchableVersions()
+	sortNewestFirst(installedVersions)
+	prefix := string(version) + "."
+	for _, v := range installedVersions {
+		if v == version || strings.HasPrefix(string(v), prefix) {
+			return v
+		}
+	}
+	return version
 }
 
 // ResolveInstalledVersion returns the installed version that version stands for,

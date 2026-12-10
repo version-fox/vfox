@@ -72,7 +72,7 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return doctorAdopt(cmd, manager, name, version)
 	}
 
-	findings, err := manager.Diagnose(name, version, versionInEffect(manager))
+	findings, err := manager.Diagnose(name, version, versionInEffect(manager), versionRequired(manager))
 	if err != nil {
 		return err
 	}
