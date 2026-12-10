@@ -148,6 +148,43 @@ func TestDecodeValue_jsonNumber(t *testing.T) {
 	}
 }
 
+// A null in a JSON array decodes to nil at its own index, as nil does in the
+// table constructor {1, nil, 3}; the values after it keep their positions.
+func TestDecodeArrayKeepsPositionsAfterNull(t *testing.T) {
+	const str = `
+	local json = require("json")
+
+	local function count(t)
+		local n = 0
+		for _ in pairs(t) do n = n + 1 end
+		return n
+	end
+
+	local function check(name, got, want, size)
+		for i = 1, size do
+			assert(got[i] == want[i], name .. "[" .. i .. "] is " .. tostring(got[i]) .. ", want " .. tostring(want[i]))
+		end
+		assert(count(got) == count(want), name .. " has " .. count(got) .. " values, want " .. count(want))
+	end
+
+	check("[1,null,3]", json.decode('[1,null,3]'), {1, nil, 3}, 3)
+	check('[null,"b"]', json.decode('[null,"b"]'), {nil, "b"}, 2)
+	check('["a",null]', json.decode('["a",null]'), {"a", nil}, 2)
+	check("[null,null,3,null,5]", json.decode('[null,null,3,null,5]'), {nil, nil, 3, nil, 5}, 5)
+	check("[null,null]", json.decode('[null,null]'), {nil, nil}, 2)
+
+	local list = json.decode('{"list":[null,{"x":1}]}').list
+	assert(list[1] == nil and type(list[2]) == "table" and list[2].x == 1, "nested list[2] is " .. tostring(list[2]))
+	`
+	s := lua.NewState()
+	defer s.Close()
+
+	Preload(s)
+	if err := s.DoString(str); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestEncodeSharedSubtableIsNotRecursion(t *testing.T) {
 	const str = `
 	local json = require("JSON")

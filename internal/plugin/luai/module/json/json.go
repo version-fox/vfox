@@ -340,8 +340,9 @@ func DecodeValue(L *lua.LState, value interface{}) lua.LValue {
 		return lua.LString(converted)
 	case []interface{}:
 		arr := L.CreateTable(len(converted), 0)
-		for _, item := range converted {
-			arr.Append(DecodeValue(L, item))
+		for i, item := range converted {
+			// Append skips nil, which would move every later value down one index.
+			arr.RawSetInt(i+1, DecodeValue(L, item))
 		}
 		return arr
 	case map[string]interface{}:
