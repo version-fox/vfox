@@ -625,6 +625,69 @@ func TestTarDecompressorsReplaceExistingHardLinkNames(t *testing.T) {
 	}
 }
 
+// GNU tar appends a changed copy of a hard linked file as a new entry:
+//
+//	echo old > tool; ln tool tool-alias; tar -cf a.tar tool tool-alias
+//	rm tool-alias; echo new > tool-alias; tar -rf a.tar tool-alias
+//
+// The later entry wins, as it does with GNU tar.
+func TestTarDecompressorsLetLaterFilesReplaceHardLinks(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "old"},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/tool"}},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeReg}, body: "new"},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			for name, body := range map[string]string{"tool": "old", "tool-alias": "new"} {
+				content, err := os.ReadFile(filepath.Join(dest, name))
+				if err != nil {
+					t.Errorf("%s was not extracted: %v", name, err)
+					continue
+				}
+				if string(content) != body {
+					t.Errorf("%s: expected %q, got %q", name, body, string(content))
+				}
+			}
+		})
+	}
+}
+
+func TestTarDecompressorsLetLaterSymlinksReplaceHardLinks(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "root/other", Mode: 0644, Typeflag: tar.TypeReg}, body: "other"},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/tool"}},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: "other"}},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			got, err := os.Readlink(filepath.Join(dest, "tool-alias"))
+			if err != nil {
+				t.Fatalf("tool-alias is not the later symlink: %v", err)
+			}
+			if got != "other" {
+				t.Errorf("tool-alias: expected a symlink to %q, got one to %q", "other", got)
+			}
+		})
+	}
+}
+
 // skipWithoutSymlinks skips a test where this process may not create
 // symlinks, such as on Windows without Developer Mode.
 func skipWithoutSymlinks(t *testing.T) {

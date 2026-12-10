@@ -27,6 +27,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/bodgit/sevenzip"
@@ -141,6 +142,10 @@ loop:
 		if err != nil {
 			return err
 		}
+		if header.Typeflag != tar.TypeLink {
+			// A later entry takes the name over from an earlier hard link.
+			hardlinks = slices.DeleteFunc(hardlinks, func(l hardlink) bool { return l.newname == target })
+		}
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
@@ -219,6 +224,10 @@ loop:
 		if err != nil {
 			return err
 		}
+		if header.Typeflag != tar.TypeLink {
+			// A later entry takes the name over from an earlier hard link.
+			hardlinks = slices.DeleteFunc(hardlinks, func(l hardlink) bool { return l.newname == target })
+		}
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
@@ -296,6 +305,10 @@ loop:
 		target, err := tarEntryTarget(dest, header.Name)
 		if err != nil {
 			return err
+		}
+		if header.Typeflag != tar.TypeLink {
+			// A later entry takes the name over from an earlier hard link.
+			hardlinks = slices.DeleteFunc(hardlinks, func(l hardlink) bool { return l.newname == target })
 		}
 
 		switch header.Typeflag {
@@ -380,6 +393,10 @@ loop:
 		target, err := safeZstdTarTarget(dest, header.Name, rootFolderInTar)
 		if err != nil {
 			return err
+		}
+		if header.Typeflag != tar.TypeLink {
+			// A later entry takes the name over from an earlier hard link.
+			hardlinks = slices.DeleteFunc(hardlinks, func(l hardlink) bool { return l.newname == target })
 		}
 
 		switch header.Typeflag {
