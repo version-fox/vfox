@@ -35,6 +35,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pterm/pterm"
 	"github.com/schollz/progressbar/v3"
@@ -2791,6 +2792,32 @@ func (b *impl) packagePath(version Version) string {
 	return filepath.Join(b.InstallPath, packageInstalledPrefix+string(version))
 }
 
+// downloadDirPrefix starts the name of the directory each download is saved in.
+const downloadDirPrefix = ".download-"
+
+// staleDownloadAge is how old a download directory must be before the next
+// download removes it. A download that is stopped, for example with Ctrl+C,
+// never removes its own.
+const staleDownloadAge = 24 * time.Hour
+
+// removeStaleDownloads removes the download directories in installPath that
+// are older than staleDownloadAge. Newer ones may belong to a download that is
+// still running.
+func removeStaleDownloads(installPath string) {
+	entries, err := os.ReadDir(installPath)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), downloadDirPrefix) {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > staleDownloadAge {
+			_ = os.RemoveAll(filepath.Join(installPath, entry.Name()))
+		}
+	}
+}
+
 func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	req, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
@@ -2848,7 +2875,8 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	// Each download gets a directory of its own. Installs are locked per
 	// version, so two versions whose archives have the same name can download
 	// at once, and a file left by an earlier download is never written over.
-	dir, err := os.MkdirTemp(b.InstallPath, ".download-")
+	removeStaleDownloads(b.InstallPath)
+	dir, err := os.MkdirTemp(b.InstallPath, downloadDirPrefix)
 	if err != nil {
 		return "", err
 	}

@@ -300,6 +300,51 @@ func TestSdk_moveRemoteFile_LeavesNoDownloadBehind(t *testing.T) {
 	}
 }
 
+// A download that was stopped, for example with Ctrl+C, leaves its directory
+// behind. The next download removes those older than a day and keeps newer
+// ones, which may belong to a download that is still running.
+func TestSdk_Download_RemovesStaleDownloadDirs(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	stale := filepath.Join(sdk.InstallPath, ".download-stale")
+	recent := filepath.Join(sdk.InstallPath, ".download-recent")
+	other := filepath.Join(sdk.InstallPath, "v-1.0.0")
+	for _, dir := range []string{stale, recent, other} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("make %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "repro.zip"), []byte("partial"), 0644); err != nil {
+			t.Fatalf("write into %s: %v", dir, err)
+		}
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	for _, dir := range []string{stale, other} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatalf("age %s: %v", dir, err)
+		}
+	}
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+
+	if _, err := sdk.Download(u, nil); err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Errorf("Download() kept the download directory from a day ago (Lstat error = %v)", err)
+	}
+	for _, dir := range []string{recent, other} {
+		if _, err := os.Stat(filepath.Join(dir, "repro.zip")); err != nil {
+			t.Errorf("Download() removed %s: %v", dir, err)
+		}
+	}
+}
+
 // waitForDownloadedBytes waits until a file of the given name under dir holds
 // at least size bytes.
 func waitForDownloadedBytes(t *testing.T, dir, name string, size int64) {
