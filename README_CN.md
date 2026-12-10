@@ -7,6 +7,7 @@
 [![Go Report Card](https://img.shields.io/badge/go%20report-A+-brightgreen.svg?style=for-the-badge)](https://goreportcard.com/report/github.com/version-fox/vfox)
 [![GitHub License](https://img.shields.io/github/license/version-fox/vfox?style=for-the-badge)](LICENSE)
 [![GitHub Release](https://img.shields.io/github/v/release/version-fox/vfox?display_name=tag&style=for-the-badge)](https://github.com/version-fox/vfox/releases)
+[![组织动态](https://img.shields.io/badge/askworld.dev-org%20activity-A61487?style=for-the-badge)](https://askworld.dev/s/4d6n1q0u)
 
 
 [[English]](./README.md)  [[中文文档]](./README_CN.md)
