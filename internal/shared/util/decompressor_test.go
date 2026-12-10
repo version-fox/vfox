@@ -564,3 +564,154 @@ func TestTarDecompressorsRejectHardLinksOutsideDest(t *testing.T) {
 		})
 	}
 }
+
+func TestTarDecompressorsReplaceExistingHardLinkNames(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []tarEntry
+		want    map[string]string
+	}{
+		{
+			// tar -czf a.tar.gz root root/bin/tool stores root/bin/tool
+			// twice, the second time as a hard link to itself.
+			name: "self link",
+			entries: []tarEntry{
+				{header: tar.Header{Name: "root/bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/bin/tool"}},
+			},
+			want: map[string]string{filepath.Join("bin", "tool"): "tool"},
+		},
+		{
+			// GNU tar replaces an earlier file whose name a hard link takes.
+			name: "name of an earlier file",
+			entries: []tarEntry{
+				{header: tar.Header{Name: "root/bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "root/bin/alias", Mode: 0755, Typeflag: tar.TypeReg}, body: "old"},
+				{header: tar.Header{Name: "root/bin/alias", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/bin/tool"}},
+			},
+			want: map[string]string{
+				filepath.Join("bin", "tool"):  "tool",
+				filepath.Join("bin", "alias"): "tool",
+			},
+		},
+	}
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+					writeTar(t, archivePath, format.compress, c.entries)
+
+					if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+						t.Fatalf("Failed to decompress: %v", err)
+					}
+					for name, body := range c.want {
+						content, err := os.ReadFile(filepath.Join(dest, name))
+						if err != nil {
+							t.Errorf("%s was not extracted: %v", name, err)
+							continue
+						}
+						if string(content) != body {
+							t.Errorf("%s: expected %q, got %q", name, body, string(content))
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// skipWithoutSymlinks skips a test where this process may not create
+// symlinks, such as on Windows without Developer Mode.
+func skipWithoutSymlinks(t *testing.T) {
+	t.Helper()
+	if err := os.Symlink("target", filepath.Join(t.TempDir(), "link")); err != nil {
+		t.Skipf("symlink creation is not permitted here: %v", err)
+	}
+}
+
+func TestTarDecompressorsRejectHardLinksThroughSymlinksOutsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			t.Run("link name", func(t *testing.T) {
+				tempDir := t.TempDir()
+				archivePath := filepath.Join(tempDir, format.archive)
+				dest := filepath.Join(tempDir, "dest")
+
+				// dest/up points at tempDir, outside dest.
+				writeTar(t, archivePath, format.compress, []tarEntry{
+					{header: tar.Header{Name: "root/payload", Mode: 0644, Typeflag: tar.TypeReg}, body: "payload"},
+					{header: tar.Header{Name: "root/up", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: ".."}},
+					{header: tar.Header{Name: "root/up/planted", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/payload"}},
+				})
+
+				if err := NewDecompressor(archivePath).Decompress(dest); err == nil {
+					t.Error("Expected a hard link named through a symlink out of the destination to fail")
+				}
+				if _, err := os.Lstat(filepath.Join(tempDir, "planted")); !os.IsNotExist(err) {
+					t.Errorf("Expected no hard link outside the destination, got err %v", err)
+				}
+			})
+			t.Run("link target", func(t *testing.T) {
+				tempDir := t.TempDir()
+				archivePath := filepath.Join(tempDir, format.archive)
+				dest := filepath.Join(tempDir, "dest")
+				if err := os.WriteFile(filepath.Join(tempDir, "secret"), []byte("secret"), 0600); err != nil {
+					t.Fatal(err)
+				}
+
+				// dest/up points at tempDir, outside dest.
+				writeTar(t, archivePath, format.compress, []tarEntry{
+					{header: tar.Header{Name: "root/up", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: ".."}},
+					{header: tar.Header{Name: "root/stolen", Mode: 0600, Typeflag: tar.TypeLink, Linkname: "root/up/secret"}},
+				})
+
+				if err := NewDecompressor(archivePath).Decompress(dest); err == nil {
+					t.Error("Expected a hard link to a file reached through a symlink out of the destination to fail")
+				}
+				if _, err := os.Lstat(filepath.Join(dest, "stolen")); !os.IsNotExist(err) {
+					t.Errorf("Expected no link to a file outside the destination, got err %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestTarDecompressorsExtractHardLinksThroughSymlinksInsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+
+			// alias is a symlink to the real directory, inside dest.
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/real/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/real/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "root/alias", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: "real"}},
+				{header: tar.Header{Name: "root/alias/named", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/real/tool"}},
+				{header: tar.Header{Name: "root/copy", Mode: 0755, Typeflag: tar.TypeLink, Linkname: "root/alias/tool"}},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			for _, name := range []string{filepath.Join("real", "named"), "copy"} {
+				content, err := os.ReadFile(filepath.Join(dest, name))
+				if err != nil {
+					t.Errorf("hard link %s was not extracted: %v", name, err)
+					continue
+				}
+				if string(content) != "tool" {
+					t.Errorf("hard link %s: expected %q, got %q", name, "tool", string(content))
+				}
+			}
+		})
+	}
+}

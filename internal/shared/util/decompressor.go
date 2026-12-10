@@ -48,14 +48,42 @@ type hardlink struct {
 	oldname, newname string
 }
 
-// createHardLinks creates the hard links of a tar archive. It runs last, after
-// the symlinks, because a hard link may name a symlink as well as a file.
-func createHardLinks(links []hardlink) error {
+// createHardLinks creates the hard links of a tar archive in dest. It runs
+// last, after the symlinks, because a hard link may name a symlink as well as
+// a file. The links are made through an os.Root, which refuses a name or a
+// target that leaves dest through one of those symlinks.
+func createHardLinks(dest string, links []hardlink) error {
+	if len(links) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for _, l := range links {
-		if err := os.MkdirAll(filepath.Dir(l.newname), 0755); err != nil {
+		oldname, err := filepath.Rel(dest, l.oldname)
+		if err != nil {
 			return err
 		}
-		if err := os.Link(l.oldname, l.newname); err != nil {
+		newname, err := filepath.Rel(dest, l.newname)
+		if err != nil {
+			return err
+		}
+		if err := root.MkdirAll(filepath.Dir(newname), 0755); err != nil {
+			return err
+		}
+		// Like GNU tar, skip a hard link to itself, which tar writes when it
+		// is given a file twice, and replace any other file of that name.
+		if existing, err := root.Lstat(newname); err == nil {
+			if target, err := root.Lstat(oldname); err == nil && os.SameFile(target, existing) {
+				continue
+			}
+			if err := root.Remove(newname); err != nil {
+				return err
+			}
+		}
+		if err := root.Link(oldname, newname); err != nil {
 			return err
 		}
 	}
@@ -155,7 +183,7 @@ loop:
 			return err
 		}
 	}
-	return createHardLinks(hardlinks)
+	return createHardLinks(dest, hardlinks)
 }
 
 type XZTarDecompressor struct {
@@ -233,7 +261,7 @@ loop:
 			return err
 		}
 	}
-	return createHardLinks(hardlinks)
+	return createHardLinks(dest, hardlinks)
 }
 
 type Bzip2TarDecompressor struct {
@@ -312,7 +340,7 @@ loop:
 			return err
 		}
 	}
-	return createHardLinks(hardlinks)
+	return createHardLinks(dest, hardlinks)
 }
 
 type ZstdTarDecompressor struct {
@@ -398,7 +426,7 @@ loop:
 			return err
 		}
 	}
-	return createHardLinks(hardlinks)
+	return createHardLinks(dest, hardlinks)
 }
 
 func findRootFolderInZstdTar(tarFilePath string) string {
