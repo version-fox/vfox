@@ -660,6 +660,77 @@ func TestTarDecompressorsLetLaterFilesReplaceHardLinks(t *testing.T) {
 	}
 }
 
+// GNU tar appends a changed copy of the file that a hard link points to:
+//
+//	echo old > tool; ln tool tool-alias; tar -cf a.tar tool tool-alias
+//	rm tool; echo new > tool; tar -rf a.tar tool
+//
+// The link keeps the content it had, and nothing set aside is left behind.
+func TestTarDecompressorsKeepHardLinkContentWhenTargetIsReplaced(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []tarEntry
+		want    map[string]string
+	}{
+		{
+			name: "later file at the link target",
+			entries: []tarEntry{
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "old"},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/tool"}},
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "new"},
+			},
+			want: map[string]string{"tool": "new", "tool-alias": "old"},
+		},
+		{
+			name: "later files at the link target and the link name",
+			entries: []tarEntry{
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "old"},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/tool"}},
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "new"},
+				{header: tar.Header{Name: "root/tool-alias", Mode: 0644, Typeflag: tar.TypeReg}, body: "own"},
+			},
+			want: map[string]string{"tool": "new", "tool-alias": "own"},
+		},
+	}
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+					writeTar(t, archivePath, format.compress, c.entries)
+
+					if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+						t.Fatalf("Failed to decompress: %v", err)
+					}
+					for name, body := range c.want {
+						content, err := os.ReadFile(filepath.Join(dest, name))
+						if err != nil {
+							t.Errorf("%s was not extracted: %v", name, err)
+							continue
+						}
+						if string(content) != body {
+							t.Errorf("%s: expected %q, got %q", name, body, string(content))
+						}
+					}
+					entries, err := os.ReadDir(dest)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(entries) != len(c.want) {
+						var names []string
+						for _, e := range entries {
+							names = append(names, e.Name())
+						}
+						t.Errorf("expected only %d files in dest, got %v", len(c.want), names)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestTarDecompressorsLetLaterSymlinksReplaceHardLinks(t *testing.T) {
 	skipWithoutSymlinks(t)
 	for _, format := range tarFormats {
