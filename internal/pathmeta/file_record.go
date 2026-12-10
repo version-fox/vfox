@@ -30,6 +30,8 @@ type FileRecord struct {
 	Record      map[string]string
 	Path        string
 	isInitEmpty bool
+	// order holds the keys of Record in the order the file first lists them.
+	order []string
 }
 
 func (m *FileRecord) Save() error {
@@ -59,6 +61,7 @@ func (m *FileRecord) Save() error {
 // /dev/ptmx would never return.
 func NewFileRecord(path string) (*FileRecord, error) {
 	versionsMap := make(map[string]string)
+	var order []string
 	// Stat follows symlinks, so a link to a FIFO or a device is caught here.
 	if info, err := os.Stat(path); err == nil {
 		if !info.Mode().IsRegular() {
@@ -78,6 +81,9 @@ func NewFileRecord(path string) (*FileRecord, error) {
 			line, _, _ := strings.Cut(scanner.Text(), "#")
 			parts := strings.Fields(line)
 			if len(parts) == 2 {
+				if _, seen := versionsMap[parts[0]]; !seen {
+					order = append(order, parts[0])
+				}
 				versionsMap[parts[0]] = parts[1]
 			}
 		}
@@ -90,5 +96,6 @@ func NewFileRecord(path string) (*FileRecord, error) {
 		Record:      versionsMap,
 		Path:        path,
 		isInitEmpty: len(versionsMap) == 0,
+		order:       order,
 	}, nil
 }

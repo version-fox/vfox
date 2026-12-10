@@ -1,0 +1,225 @@
+/*
+ *
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ *
+ */
+
+package pathmeta
+
+import (
+	"maps"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+// editTools returns source with the [tools] entries changed from saved to tools,
+// touching only the lines of the tools that changed: a changed tool gets its
+// new value on its own line, a removed tool loses its line, and a new tool is
+// added after the last tool of [tools]. Every other line, comment and blank
+// line stays as it is. It returns false when the tools in source are not
+// written one per line in a [tools] table (a [tools.java] table, a dotted key
+// or a value over several lines), so that the caller writes the file anew.
+func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
+	lines := strings.SplitAfter(string(source), "\n")
+	eol := "\n"
+	if strings.Contains(string(source), "\r\n") {
+		eol = "\r\n"
+	}
+
+	lineOf := make(map[string]int, len(saved))
+	nameAt := make(map[int]string, len(saved))
+	inTools := false
+	// insertAt is the line after which new tools go: the last tool of
+	// [tools], else its header; -1 while there is no [tools] table.
+	insertAt := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
+		case strings.HasPrefix(trimmed, "["):
+			md, err := toml.Decode(line, &map[string]interface{}{})
+			if err != nil {
+				return nil, false
+			}
+			keys := md.Keys()
+			inTools = !strings.HasPrefix(trimmed, "[[") && len(keys) == 1 && len(keys[0]) == 1 && keys[0][0] == "tools"
+			if inTools {
+				insertAt = i
+			}
+		case inTools:
+			name, ok := toolLineName(line)
+			if !ok {
+				return nil, false
+			}
+			if _, dup := lineOf[name]; dup {
+				return nil, false
+			}
+			lineOf[name] = i
+			nameAt[i] = name
+			insertAt = i
+		}
+	}
+	if len(lineOf) != len(saved) {
+		return nil, false
+	}
+	for name := range saved {
+		if _, ok := lineOf[name]; !ok {
+			return nil, false
+		}
+	}
+
+	// Another spelling of a tool the file has goes right before its entry,
+	// where an older vfox, which wrote the tools sorted, put it (a rollback
+	// writes it back); other new tools go after the last tool.
+	var added []string
+	addedBefore := make(map[int][]string)
+	for _, name := range tools.SortedKeys() {
+		if _, ok := saved[name]; ok {
+			continue
+		}
+		line := toolLine(name, tools[name]) + eol
+		if i, ok := spellingLine(name, lineOf, tools); ok {
+			addedBefore[i] = append(addedBefore[i], line)
+		} else {
+			added = append(added, line)
+		}
+	}
+
+	var b strings.Builder
+	for i, line := range lines {
+		if name, ok := nameAt[i]; ok {
+			current, kept := tools[name]
+			switch {
+			case !kept:
+				line = ""
+			case !sameToolConfig(current, saved[name]):
+				line = replaceToolValue(line, current.MarshalInline())
+			}
+		}
+		b.WriteString(strings.Join(addedBefore[i], ""))
+		b.WriteString(line)
+		if i == insertAt && len(added) > 0 {
+			endLine(&b, eol)
+			b.WriteString(strings.Join(added, ""))
+		}
+	}
+	if insertAt == -1 && len(added) > 0 {
+		// Without a [tools] table, new tools go into one at the end of the file.
+		endLine(&b, eol)
+		b.WriteString("[tools]" + eol + strings.Join(added, ""))
+	}
+	return []byte(b.String()), true
+}
+
+// endLine ends the last line written to b, if it has no line ending yet.
+func endLine(b *strings.Builder, eol string) {
+	if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
+		b.WriteString(eol)
+	}
+}
+
+// spellingLine returns the line of the entry that tools keeps for another
+// spelling of name, if the file has one.
+func spellingLine(name string, lineOf map[string]int, tools Tools) (int, bool) {
+	for _, key := range tools.keys(name) {
+		if i, ok := lineOf[key]; ok && key != name {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// toolLineName returns the name of the tool that line sets, if line is a
+// whole `name = value` entry with a name that is not dotted.
+func toolLineName(line string) (string, bool) {
+	entry := map[string]interface{}{}
+	md, err := toml.Decode(line, &entry)
+	if err != nil || len(entry) != 1 {
+		return "", false
+	}
+	// A dotted key such as java.version = "21" names a tool too, but its line
+	// holds only part of the tool's value.
+	key, err := toml.Decode(line[:equalsSign(line)]+"= 0", &map[string]interface{}{})
+	if err != nil || len(key.Keys()) != 1 {
+		return "", false
+	}
+	return md.Keys()[0][0], true
+}
+
+// equalsSign returns the index of the `=` that ends the key of an entry line.
+func equalsSign(line string) int {
+	i := 0
+	for ; i < len(line) && line[i] != '='; i++ {
+		if line[i] == '"' || line[i] == '\'' {
+			i = skipTomlString([]byte(line), i)
+		}
+	}
+	return i
+}
+
+// replaceToolValue returns line with the value after its `=` replaced by
+// value, keeping the key, the spacing and a comment after the value.
+func replaceToolValue(line, value string) string {
+	data := []byte(line)
+	i := equalsSign(line) + 1
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t') {
+		i++
+	}
+	start := i
+	depth := 0
+	for ; i < len(data); i++ {
+		c := data[i]
+		if c == '"' || c == '\'' {
+			i = skipTomlString(data, i)
+			if depth == 0 {
+				i++
+				break
+			}
+			continue
+		}
+		if c == '{' || c == '[' {
+			depth++
+		} else if c == '}' || c == ']' {
+			depth--
+			if depth == 0 {
+				i++
+				break
+			}
+		} else if depth == 0 && (c == ' ' || c == '\t' || c == '#' || c == '\r' || c == '\n') {
+			break
+		}
+	}
+	return line[:start] + value + line[min(i, len(line)):]
+}
+
+// sameToolConfig reports whether a and b configure the same version and attributes.
+func sameToolConfig(a, b *ToolConfig) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Version == b.Version && maps.Equal(a.Attr, b.Attr)
+}
+
+// clone returns a copy of the tools that changing t does not change.
+func (t Tools) clone() Tools {
+	c := make(Tools, len(t))
+	for name, config := range t {
+		if config != nil {
+			c[name] = &ToolConfig{Version: config.Version, Attr: maps.Clone(config.Attr)}
+		}
+	}
+	return c
+}

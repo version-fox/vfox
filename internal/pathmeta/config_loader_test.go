@@ -204,6 +204,22 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("migrate from .tool-versions in its order", func(t *testing.T) {
+		testDir := t.TempDir()
+		content := "nodejs 20.0.0\nerlang 26.2\nelixir 1.16.0\n"
+		if err := os.WriteFile(filepath.Join(testDir, ".tool-versions"), []byte(content), 0644); err != nil {
+			t.Fatalf("Failed to create .tool-versions: %v", err)
+		}
+		if _, err := LoadConfig(testDir); err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+
+		want := "[tools]\nnodejs = \"20.0.0\"\nerlang = \"26.2\"\nelixir = \"1.16.0\"\n"
+		if got, err := os.ReadFile(filepath.Join(testDir, ".vfox.toml")); err != nil || string(got) != want {
+			t.Errorf(".vfox.toml = %q (%v), want %q", got, err, want)
+		}
+	})
+
 	t.Run("save new config", func(t *testing.T) {
 		emptyDir := t.TempDir()
 		config, err := LoadConfig(emptyDir)

@@ -820,3 +820,90 @@ func TestLoadVfoxToml_SizeLimit(t *testing.T) {
 		})
 	}
 }
+
+// Saving a .vfox.toml that was read from a file changes only the lines of the
+// tools that were set or removed. A new tool goes after the last tool of
+// [tools], and every other line stays as it was written.
+func TestVfoxToml_SaveKeepsTheFileAsWritten(t *testing.T) {
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*VfoxToml)
+		want    string
+	}{
+		"a changed tool keeps its key, spacing and comment": {
+			content: "[tools]\n# the API server\n  \"NodeJS\"  =  \"20.0.0\"   # LTS\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\n# the API server\n  \"NodeJS\"  =  \"22.0.0\"   # LTS\nerlang = \"26.2\"\n",
+		},
+		"inline tables of other tools stay as written": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"20.0.0\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"22.0.0\"\n",
+		},
+		"a changed inline table": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\n",
+			change:  func(v *VfoxToml) { v.SetToolWithAttr("java", "22", Attr{"vendor": "openjdk"}) },
+			want:    "[tools]\njava = {version = \"22\", vendor = \"openjdk\"} # JDK\n",
+		},
+		"a new tool goes after the last tool of [tools]": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+		},
+		"a removed tool takes only its own lines": {
+			content: "[tools]\nNodeJS = \"1\"\n# kept\nnodejs = \"2\"\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
+			want:    "[tools]\n# kept\nerlang = \"26.2\"\n",
+		},
+		"no newline at the end": {
+			content: "[tools]\nnodejs = \"20.0.0\"",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"no newline at the end, after a removed tool": {
+			content: "[tools]\nnodejs = \"20.0.0\"\nerlang = \"26.2\"",
+			change: func(v *VfoxToml) {
+				v.RemoveTool("erlang")
+				v.SetTool("alpha", "1.0.0")
+			},
+			want: "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"CRLF line endings": {
+			content: "[tools]\r\nnodejs = \"20.0.0\"\r\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\r\nnodejs = \"20.0.0\"\r\nalpha = \"1.0.0\"\r\n",
+		},
+		"no [tools] table yet": {
+			content: "# project tools\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "# project tools\n[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a tool in a table of its own is written anew": {
+			content: "[tools.java]\nversion = \"21\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "20.0.0") },
+			want:    "[tools]\njava = \"21\"\nnodejs = \"20.0.0\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+		})
+	}
+}
