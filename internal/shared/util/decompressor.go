@@ -218,16 +218,12 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	for _, s := range symlinks {
-		dir := filepath.Dir(s.newname)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				return err
-			}
-		}
-		if err = os.Symlink(s.oldname, s.newname); err != nil {
-			return err
-		}
+	links, err := writeTarSymlinks(dest, symlinks)
+	if err != nil {
+		return err
+	}
+	if err := checkLinksWithinDest(dest, links); err != nil {
+		return err
 	}
 	return createHardLinks(dest, hardlinks, asides)
 }
@@ -304,16 +300,12 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	for _, s := range symlinks {
-		dir := filepath.Dir(s.newname)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				return err
-			}
-		}
-		if err = os.Symlink(s.oldname, s.newname); err != nil {
-			return err
-		}
+	links, err := writeTarSymlinks(dest, symlinks)
+	if err != nil {
+		return err
+	}
+	if err := checkLinksWithinDest(dest, links); err != nil {
+		return err
 	}
 	return createHardLinks(dest, hardlinks, asides)
 }
@@ -391,16 +383,12 @@ loop:
 		}
 	}
 
-	for _, s := range symlinks {
-		dir := filepath.Dir(s.newname)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				return err
-			}
-		}
-		if err = os.Symlink(s.oldname, s.newname); err != nil {
-			return err
-		}
+	links, err := writeTarSymlinks(dest, symlinks)
+	if err != nil {
+		return err
+	}
+	if err := checkLinksWithinDest(dest, links); err != nil {
+		return err
 	}
 	return createHardLinks(dest, hardlinks, asides)
 }
@@ -485,16 +473,12 @@ loop:
 		}
 	}
 
-	for _, s := range symlinks {
-		dir := filepath.Dir(s.newname)
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				return err
-			}
-		}
-		if err = os.Symlink(s.oldname, s.newname); err != nil {
-			return err
-		}
+	links, err := writeTarSymlinks(dest, symlinks)
+	if err != nil {
+		return err
+	}
+	if err := checkLinksWithinDest(dest, links); err != nil {
+		return err
 	}
 	return createHardLinks(dest, hardlinks, asides)
 }
@@ -540,9 +524,20 @@ func findRootFolderInZstdTar(tarFilePath string) string {
 	return firstElement
 }
 
-// ensureWithinDest verifies that target does not escape dest via ".." path
-// components, guarding against archive path traversal (Zip Slip).
+// ensureWithinDest verifies that target does not escape dest, guarding against
+// archive path traversal (Zip Slip). The check is lexical, for ".." path
+// components, and physical, for symbolic links that earlier entries of the same
+// archive put on the way to target.
 func ensureWithinDest(dest, target string) error {
+	if err := ensureLexicalWithin(dest, target); err != nil {
+		return err
+	}
+	return ensureNoSymlinkEscape(dest, target)
+}
+
+// ensureLexicalWithin verifies that target does not escape dest via ".." path
+// components.
+func ensureLexicalWithin(dest, target string) error {
 	rel, err := filepath.Rel(dest, target)
 	if err != nil {
 		// filepath.Rel fails when the paths share no common base (for
@@ -554,6 +549,236 @@ func ensureWithinDest(dest, target string) error {
 		return fmt.Errorf("archive entry %q is outside destination", target)
 	}
 	return nil
+}
+
+// splitFromDest returns the physical path of dest and the components of target
+// below it. The last result is false when dest does not exist yet or target is
+// dest itself, in which case nothing below dest can be a symbolic link.
+func splitFromDest(dest, target string) (string, []string, bool) {
+	destAbs, err := filepath.Abs(dest)
+	if err != nil {
+		return "", nil, false
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return "", nil, false
+	}
+	rel, err := filepath.Rel(destAbs, targetAbs)
+	if err != nil || rel == "." {
+		return "", nil, false
+	}
+	destReal, err := filepath.EvalSymlinks(destAbs)
+	if err != nil {
+		return "", nil, false
+	}
+	return destReal, strings.Split(rel, string(os.PathSeparator)), true
+}
+
+// resolveWithin walks parts below destReal and resolves every component that
+// already exists on disk through symbolic links, so a chain of links is
+// followed to its end. A component that resolves outside destReal is refused.
+// Components that do not exist yet are appended as they are, because a missing
+// path cannot hold a link.
+func resolveWithin(destReal string, parts []string) (string, error) {
+	current := destReal
+	for _, part := range parts {
+		current = filepath.Join(current, part)
+		if fi, err := os.Lstat(current); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			resolved, evalErr := filepath.EvalSymlinks(current)
+			if evalErr != nil {
+				return "", fmt.Errorf("archive entry %q is outside destination", current)
+			}
+			current = resolved
+		}
+		if err := ensureLexicalWithin(destReal, current); err != nil {
+			return "", fmt.Errorf("archive entry %q is outside destination", current)
+		}
+	}
+	return current, nil
+}
+
+// ensureNoSymlinkEscape verifies that the part of target that already exists on
+// disk does not resolve outside dest through a symbolic link. An archive can
+// create a link inside dest that points out of it and then write later entries
+// through that link, which a lexical check alone cannot see. Links may also be
+// chained, so every existing component is resolved rather than the first one.
+func ensureNoSymlinkEscape(dest, target string) error {
+	destReal, parts, ok := splitFromDest(dest, target)
+	if !ok {
+		return nil
+	}
+	if _, err := resolveWithin(destReal, parts); err != nil {
+		return fmt.Errorf("archive entry %q is outside destination", target)
+	}
+	return nil
+}
+
+// ensureSymlinkTargetWithinDest verifies that a symbolic link created at
+// linkPath with the given target cannot resolve outside dest. The directory
+// that will hold the link is resolved first, so a link created through another
+// link is checked at the place it actually lands, and a relative target is
+// resolved against that directory the way the filesystem resolves it.
+func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
+	outside := fmt.Errorf("archive entry %q links to %q, which is outside destination", linkPath, target)
+	if target == "" {
+		return fmt.Errorf("archive entry %q is an empty symbolic link", linkPath)
+	}
+	destReal, parts, ok := splitFromDest(dest, linkPath)
+	if !ok {
+		resolved := target
+		if !filepath.IsAbs(resolved) {
+			resolved = filepath.Join(filepath.Dir(linkPath), resolved)
+		}
+		if err := ensureLexicalWithin(dest, resolved); err != nil {
+			return outside
+		}
+		return nil
+	}
+	parent, err := resolveWithin(destReal, parts[:len(parts)-1])
+	if err != nil {
+		return outside
+	}
+	resolved := target
+	if !isRootedTarget(resolved) {
+		// Concatenated rather than joined: Join cancels a name against a
+		// following "..", and the name it cancels may be a link.
+		resolved = parent + string(os.PathSeparator) + resolved
+	}
+	targetPath, err := resolveEntryPath(resolved)
+	if err != nil {
+		return err
+	}
+	if err := ensureLexicalWithin(destReal, targetPath); err != nil {
+		return outside
+	}
+	return nil
+}
+
+// maxLinkFollows bounds how many symbolic links [resolveEntryPath] follows, as
+// the kernel bounds the links one lookup may follow.
+const maxLinkFollows = 255
+
+// resolveEntryPath returns the path an entry at path reaches, resolving every
+// component the way the filesystem does: a component that is a link is replaced
+// by the place the link points at, a ".." steps up from the place it was
+// reached rather than cancelling a name that is a link, and a component that
+// does not exist is appended as it is, because a missing path holds no link.
+// [filepath.EvalSymlinks] cannot answer this for a link whose own target does
+// not exist yet: it fails, and a caller that reads that failure as "nothing to
+// resolve" leaves the link it was asked about. path must be absolute.
+func resolveEntryPath(path string) (string, error) {
+	return resolveEntryParts(path, 0)
+}
+
+func resolveEntryParts(path string, followed int) (string, error) {
+	if followed > maxLinkFollows {
+		return "", fmt.Errorf("archive entry %q follows more than %d symbolic links", path, maxLinkFollows)
+	}
+	volume := filepath.VolumeName(path)
+	rest := strings.TrimPrefix(path, volume)
+	if !isRootedTarget(rest) {
+		return "", fmt.Errorf("archive entry %q is not an absolute path", path)
+	}
+	resolved := volume + string(os.PathSeparator)
+	for _, part := range strings.Split(rest, string(os.PathSeparator)) {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, part)
+		if fi, err := os.Lstat(next); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			target, readErr := os.Readlink(next)
+			if readErr == nil {
+				if !isRootedTarget(target) {
+					target = filepath.Dir(next) + string(os.PathSeparator) + target
+				}
+				var err error
+				resolved, err = resolveEntryParts(target, followed+1)
+				if err != nil {
+					return "", err
+				}
+				continue
+			}
+		}
+		resolved = next
+	}
+	return resolved, nil
+}
+
+// isRootedTarget reports whether target is resolved from a root rather than
+// from the directory holding the link. On Windows a path such as "/Users" has
+// no drive letter, so filepath.IsAbs is false for it, but a link made with it
+// points at the root of the current volume.
+func isRootedTarget(target string) bool {
+	if target == "" {
+		return false
+	}
+	return filepath.IsAbs(target) || filepath.VolumeName(target) != "" || os.IsPathSeparator(target[0])
+}
+
+// checkLinksWithinDest re-resolves every link the archive created once all its
+// entries are in place, and refuses one that now leads out of dest. A target is
+// a path, not a string: "a/.." stays inside dest while a is missing and leaves
+// it as soon as a is a link to ".", so a link can be given a new meaning by an
+// entry that comes after it. A link whose final name does not exist is resolved
+// to the place it points at all the same, because that place is where a later
+// entry written through the link would land.
+func checkLinksWithinDest(dest string, links []string) error {
+	destAbs, err := filepath.Abs(dest)
+	if err != nil {
+		return nil
+	}
+	destReal, err := filepath.EvalSymlinks(destAbs)
+	if err != nil {
+		return nil
+	}
+	for _, link := range links {
+		linkAbs, err := filepath.Abs(link)
+		if err != nil {
+			continue
+		}
+		resolved, resolveErr := resolveEntryPath(linkAbs)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if err := ensureLexicalWithin(destReal, resolved); err != nil {
+			// The links this archive made are the way out, so they go before
+			// the archive is refused; a caller that cleans up the tree should
+			// not have to know that one of them pointed elsewhere.
+			for _, l := range links {
+				_ = os.Remove(l)
+			}
+			return fmt.Errorf("archive entry %q links to %q, which is outside destination", link, resolved)
+		}
+	}
+	return nil
+}
+
+// writeTarSymlinks creates the symbolic links collected while walking a tar
+// archive. A link whose target resolves outside dest is refused, because a
+// later write through it would land outside the destination. It returns the
+// links it made, so they can be checked again once the archive is unpacked.
+func writeTarSymlinks(dest string, symlinks []symlink) ([]string, error) {
+	links := make([]string, 0, len(symlinks))
+	for _, s := range symlinks {
+		if err := ensureSymlinkTargetWithinDest(dest, s.newname, s.oldname); err != nil {
+			return links, err
+		}
+		dir := filepath.Dir(s.newname)
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return links, err
+			}
+		}
+		if err := os.Symlink(s.oldname, s.newname); err != nil {
+			return links, err
+		}
+		links = append(links, s.newname)
+	}
+	return links, nil
 }
 
 func safeZstdTarTarget(dest string, name string, rootFolderInTar string) (string, error) {
@@ -600,13 +825,14 @@ func (z *ZipDecompressor) Decompress(dest string) error {
 		return err
 	}
 	defer func() { _ = r.Close() }()
+	var links []string
 	for _, f := range r.File {
-		err := z.processZipFile(f, dest, rootFolderInZip)
+		err := z.processZipFile(f, dest, rootFolderInZip, &links)
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	return checkLinksWithinDest(dest, links)
 }
 
 func findRootFolderInZip(zipFilePath string) string {
@@ -642,7 +868,7 @@ func isDir(path string) bool {
 	return strings.HasSuffix(path, "/")
 }
 
-func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZip string) error {
+func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZip string, links *[]string) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -680,7 +906,11 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 		if err != nil {
 			return fmt.Errorf("%s: reading symlink target: %v", f.Name, err)
 		}
-		return writeNewSymbolicLink(fpath, strings.TrimSpace(buf.String()))
+		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
+			return err
+		}
+		*links = append(*links, fpath)
+		return nil
 	} else {
 		err = os.MkdirAll(filepath.Dir(fpath), os.ModePerm)
 		if err != nil {
@@ -704,7 +934,10 @@ func isSymlink(fi os.FileInfo) bool {
 	return fi.Mode()&os.ModeSymlink != 0
 }
 
-func writeNewSymbolicLink(fpath string, target string) error {
+func writeNewSymbolicLink(dest string, fpath string, target string) error {
+	if err := ensureSymlinkTargetWithinDest(dest, fpath, target); err != nil {
+		return err
+	}
 	err := os.MkdirAll(filepath.Dir(fpath), 0755)
 	if err != nil {
 		return fmt.Errorf("%s: making directory for file: %v", fpath, err)
@@ -767,16 +1000,17 @@ func (s *SevenZipDecompressor) Decompress(dest string) error {
 	}
 	defer func() { _ = r.Close() }()
 
+	var links []string
 	for _, f := range r.File {
-		if err = s.extractFile(f, dest, rootFolderInZip); err != nil {
+		if err = s.extractFile(f, dest, rootFolderInZip, &links); err != nil {
 			return err
 		}
 	}
 
-	return nil
+	return checkLinksWithinDest(dest, links)
 }
 
-func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFolderInZip string) error {
+func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFolderInZip string, links *[]string) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
@@ -814,7 +1048,11 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 		if err != nil {
 			return fmt.Errorf("%s: reading symlink target: %v", f.Name, err)
 		}
-		return writeNewSymbolicLink(fpath, strings.TrimSpace(buf.String()))
+		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
+			return err
+		}
+		*links = append(*links, fpath)
+		return nil
 	} else {
 		var fdir string
 		if lastIndex := strings.LastIndex(fpath, string(os.PathSeparator)); lastIndex > -1 {
