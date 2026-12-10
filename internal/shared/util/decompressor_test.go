@@ -1706,7 +1706,13 @@ func TestVerifyLinksWithinDest(t *testing.T) {
 				mustMkdirDest(t, filepath.Join(dest, "a", "b"))
 				mustSymlink(t, ".."+string(os.PathSeparator)+".."+string(os.PathSeparator)+"x", filepath.Join(dest, "a", "b", "s"))
 				if err := os.Link(filepath.Join(dest, "a", "b", "s"), filepath.Join(dest, "h")); err != nil {
-					t.Fatal(err)
+					// macOS link(2) follows the symbolic link, and its target is
+					// outside the destination and absent, so the call fails with
+					// ENOENT. There is no way to give a symbolic link a second
+					// name on that platform, so an archive cannot produce this
+					// shape there either; Linux link(2) does not follow, which is
+					// the case covered here.
+					t.Skipf("this platform cannot give a symbolic link a second name: %v", err)
 				}
 			},
 			refused: true,
