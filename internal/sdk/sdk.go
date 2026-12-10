@@ -1054,8 +1054,9 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 		return fmt.Errorf("failed to download %s file, err:%w", label, err)
 	}
 	defer func() {
-		// del cache file
+		// del cache file and the directory it was downloaded to
 		_ = os.Remove(filePath)
+		_ = os.Remove(filepath.Dir(filePath))
 	}()
 	checksum := info.Checksum()
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
@@ -2844,22 +2845,28 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 		}
 		fileName = filepath.Base(finalURL.Path)
 	}
-	path := filepath.Join(b.InstallPath, fileName)
-
-	// O_TRUNC: a file of the same name left by an earlier download must not keep
-	// its bytes past the end of this one.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	// Each download gets a directory of its own. Installs are locked per
+	// version, so two versions whose archives have the same name can download
+	// at once, and a file left by an earlier download is never written over.
+	dir, err := os.MkdirTemp(b.InstallPath, ".download-")
 	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fileName)
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		_ = os.RemoveAll(dir)
 		return "", err
 	}
 
 	// Only for the error paths: the success path closes it and checks the error.
-	// The file of a download that failed is removed, so it is not left behind.
+	// The directory of a download that failed is removed with its file.
 	saved := false
 	defer func() {
 		if !saved {
 			_ = f.Close()
-			_ = os.Remove(path)
+			_ = os.RemoveAll(dir)
 		}
 	}()
 

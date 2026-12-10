@@ -19,13 +19,16 @@ package sdk
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pterm/pterm"
 
@@ -133,8 +136,8 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 
 // A file left in the SDK directory by an earlier download, for example one
 // that was cut off or of another version whose archive has the same name, must
-// not keep its bytes past the end of the new download.
-func TestSdk_Download_ReplacesExistingFile(t *testing.T) {
+// not end up in the new download.
+func TestSdk_Download_IgnoresEarlierFile(t *testing.T) {
 	const body = "new archive"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(body))
@@ -164,8 +167,8 @@ func TestSdk_Download_ReplacesExistingFile(t *testing.T) {
 	}
 }
 
-// A download that breaks off returns an error and leaves no partial file in
-// the SDK directory.
+// A download that breaks off returns an error and leaves nothing in the SDK
+// directory.
 func TestSdk_Download_RemovesPartialFile(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000")
@@ -185,9 +188,142 @@ func TestSdk_Download_RemovesPartialFile(t *testing.T) {
 	if _, err := sdk.Download(u, nil); err == nil {
 		t.Fatal("Download() error = nil, want an error for the broken off body")
 	}
-	if _, err := os.Lstat(filepath.Join(sdk.InstallPath, "repro.zip")); !os.IsNotExist(err) {
-		t.Fatalf("Download() left the partial file behind (Lstat error = %v), want it removed", err)
+	entries, err := os.ReadDir(sdk.InstallPath)
+	if err != nil {
+		t.Fatalf("read SDK directory: %v", err)
 	}
+	if len(entries) != 0 {
+		t.Fatalf("Download() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
+// Installs are locked per version, so two versions whose archives have the same
+// name can download at once. A download that fails must not touch the other
+// one's file.
+func TestSdk_Download_FailedDownloadKeepsConcurrentOne(t *testing.T) {
+	const body = "the archive of one version, sent in two parts"
+	started := make(chan struct{})
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		_, _ = w.Write([]byte(body[:len(body)/2]))
+		w.(http.Flusher).Flush()
+		close(started)
+		<-release
+		_, _ = w.Write([]byte(body[len(body)/2:]))
+	}))
+	defer slow.Close()
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Send the headers, then drop the connection before any body byte.
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer broken.Close()
+
+	sdk := newDownloadTestSDK(t)
+	type result struct {
+		path string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		u, err := url.Parse(slow.URL + "/1.0.0/repro.zip")
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		path, err := sdk.Download(u, nil)
+		done <- result{path, err}
+	}()
+	<-started
+	waitForDownloadedBytes(t, sdk.InstallPath, "repro.zip", int64(len(body)/2))
+
+	u, err := url.Parse(broken.URL + "/2.0.0/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err := sdk.Download(u, nil); err == nil {
+		t.Fatal("Download() error = nil, want an error for the dropped body")
+	}
+
+	close(release)
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("slow Download() error = %v", res.err)
+	}
+	got, err := os.ReadFile(res.path)
+	if err != nil {
+		t.Fatalf("read slow download: %v", err)
+	}
+	if string(got) != body {
+		t.Fatalf("slow download content = %q, want %q", got, body)
+	}
+}
+
+// After an install, neither the download nor the directory it was downloaded
+// to is left in the SDK directory. A file that is not an archive is moved to
+// the version directory, as before.
+func TestSdk_moveRemoteFile_LeavesNoDownloadBehind(t *testing.T) {
+	const body = "a tool that is not an archive"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	target := t.TempDir()
+	if err := sdk.moveRemoteFile(&plugin.PreInstallPackageItem{Path: srv.URL + "/tool.bin"}, target); err != nil {
+		t.Fatalf("moveRemoteFile() error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(target, "tool.bin"))
+	if err != nil {
+		t.Fatalf("read moved file: %v", err)
+	}
+	if string(got) != body {
+		t.Fatalf("moved file content = %q, want %q", got, body)
+	}
+	entries, err := os.ReadDir(sdk.InstallPath)
+	if err != nil {
+		t.Fatalf("read SDK directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("moveRemoteFile() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
+// waitForDownloadedBytes waits until a file of the given name under dir holds
+// at least size bytes.
+func waitForDownloadedBytes(t *testing.T, dir, name string, size int64) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		found := false
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || d.Name() != name {
+				return nil
+			}
+			// os.Stat rather than d.Info: on Windows a directory listing can
+			// show the size of a file that is still open as it was earlier.
+			if info, err := os.Stat(path); err == nil && info.Size() >= size {
+				found = true
+			}
+			return nil
+		})
+		if found {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no %s with %d bytes under %s", name, size, dir)
 }
 
 func TestSdk_Download_ErrorStatusRedactsPassword(t *testing.T) {
