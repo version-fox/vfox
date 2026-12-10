@@ -85,7 +85,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
-			findings = append(findings, notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
+			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
 		}
 	}
 
@@ -232,7 +232,7 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 // that `vfox env` falls back to, or none at all. A version that is already
 // reported among found, such as a dangling link, is left to that finding, whose
 // fix is the right one: installing it again may not even be possible.
-func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
+func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
 	if required == nil {
 		return nil
 	}
@@ -275,6 +275,21 @@ func notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version
 	// a full version and drops a leading "v" before a version number, which
 	// `vfox env` does not. Then the version file must change. target is what
 	// install is asked for once the v is dropped.
+	// Neither does `vfox env` resolve an alias, nor `vfox install`, which
+	// fails on one or installs whatever the plugin makes of the name. The
+	// version file must name the version the alias stands for.
+	if aliased := m.ResolveAlias(name, s, version); aliased != version {
+		if !sdk.ValidVersionName(string(aliased)) {
+			msg += fmt.Sprintf(" vfox env does not resolve aliases: %s is an alias for %q, which is not a version vfox can install.", version, string(aliased))
+			return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg}}
+		}
+		msg += fmt.Sprintf(" vfox env does not resolve aliases: %s is an alias for %s, so the %s version file must name %s.", version, aliased, scope, aliased)
+		var fix []string
+		if !s.CheckRuntimeExist(aliased) {
+			fix = []string{fmt.Sprintf("vfox install %s@%s", name, aliased)}
+		}
+		return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg, Fix: fix}}
+	}
 	target := version
 	if stripped := sdk.StripVersionPrefix(s, version); stripped != version && leadingVBeforeDigit(version) {
 		target = stripped

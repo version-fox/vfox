@@ -819,3 +819,42 @@ func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
 		}
 	}
 }
+
+// Neither env nor install resolves an alias in a version file, so doctor names
+// the version the alias stands for, and offers to install only that one.
+func TestDoctorReportsAnAlias(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "alias", "set", "alpha", "work", "1.0.0").mustSucceed(t, "alias set")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for 1.0.0, so the project version file must name 1.0.0.",
+		"")
+
+	// The version the alias stands for is gone: installing it is the fix.
+	must(t, os.RemoveAll(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")))
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for 1.0.0, so the project version file must name 1.0.0.",
+		"vfox install alpha@1.0.0")
+
+	// Named by its version, it is installed.
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// An alias from a hand-edited or shared config may stand for something that
+// is no version: doctor quotes it and builds no fix from it.
+func TestDoctorGivesNoFixForAnAliasOfNoVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \"1.0.0; touch PWNED\"\n")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for \"1.0.0; touch PWNED\", which is not a version vfox can install.",
+		"")
+}
