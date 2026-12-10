@@ -284,8 +284,14 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 			return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg}}
 		}
 		msg += fmt.Sprintf(" vfox env does not resolve aliases: %s is an alias for %s, so the %s version file must name %s.", version, aliased, scope, aliased)
+		// A version the alias names that has a finding of its own, such as a
+		// dangling link, is left to that finding's fix.
+		reported := false
+		for _, f := range found {
+			reported = reported || f.Version == string(aliased)
+		}
 		var fix []string
-		if !s.CheckRuntimeExist(aliased) {
+		if !s.CheckRuntimeExist(aliased) && !reported {
 			fix = []string{fmt.Sprintf("vfox install %s@%s", name, aliased)}
 		}
 		return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg, Fix: fix}}

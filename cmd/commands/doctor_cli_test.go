@@ -594,12 +594,20 @@ func TestDoctorLeavesADanglingLinkToItsOwnFinding(t *testing.T) {
 	f := newCLIFixture(t, false)
 	external := f.external(t, "alphatool")
 	f.run(t, "link", "alpha@jdk", external).mustSucceed(t, "link")
+	f.run(t, "alias", "set", "alpha", "work", "jdk").mustSucceed(t, "alias set")
 	must(t, os.RemoveAll(external))
 	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"jdk\"\n"), 0644))
 
 	out := f.run(t, "doctor", "alpha").mustFail(t, "doctor with a broken link").stdout
 	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk")
 	mustNotContain(t, "doctor alpha", out, "sdk.not-installed", "vfox install")
+
+	// Nor is it when the version file names an alias of it.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+	out = f.run(t, "doctor", "alpha").mustFail(t, "doctor with an alias of a broken link").stdout
+	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk",
+		"sdk.not-installed  alpha@work", "work is an alias for jdk")
+	mustNotContain(t, "doctor alpha", out, "vfox install")
 }
 
 // installWith installs sdk@version with its plugin and gives the installation,
