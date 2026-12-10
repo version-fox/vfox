@@ -731,6 +731,32 @@ func TestTarDecompressorsKeepHardLinkContentWhenTargetIsReplaced(t *testing.T) {
 	}
 }
 
+// A file appended under the name of an earlier, longer one replaces it whole.
+func TestTarDecompressorsLetShorterLaterFilesReplaceEarlierOnes(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "longer content"},
+				{header: tar.Header{Name: "root/tool", Mode: 0644, Typeflag: tar.TypeReg}, body: "new"},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			content, err := os.ReadFile(filepath.Join(dest, "tool"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != "new" {
+				t.Errorf("tool: expected %q, got %q", "new", string(content))
+			}
+		})
+	}
+}
+
 func TestTarDecompressorsLetLaterSymlinksReplaceHardLinks(t *testing.T) {
 	skipWithoutSymlinks(t)
 	for _, format := range tarFormats {
