@@ -154,6 +154,11 @@ func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName
 
 	for _, toolConfig := range toolConfigs {
 		version := sdk.Version(toolConfig.Config.Version)
+		if version == sdk.SystemVersion {
+			// The SDK is left to PATH: no lower scope applies.
+			logger.Debugf("SDK %s is system in %s scope, leaving it to PATH", sdkName, toolConfig.Scope.String())
+			return nil, env.Global, "", false
+		}
 		if sdkObj.CheckRuntimeExist(version) {
 			return toolConfig.Config, toolConfig.Scope, version, true
 		}

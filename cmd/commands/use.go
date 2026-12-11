@@ -92,10 +92,14 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
 
-	// Resolve version (with interactive prompt if needed)
-	resolvedVersion, err := resolveVersion(sdkSource, manager, version, name)
-	if err != nil {
-		return err
+	// Resolve version (with interactive prompt if needed). The system version is
+	// not installed, so there is nothing to resolve.
+	resolvedVersion := version
+	if version != sdk.SystemVersion {
+		resolvedVersion, err = resolveVersion(sdkSource, manager, version, name)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Determine if should unlink (only valid for project scope)

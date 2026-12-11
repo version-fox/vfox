@@ -79,6 +79,12 @@ func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
 	return current
 }
 
+// isSystem reports whether the version asked for first is the system version,
+// which leaves the SDK to PATH and is current without being installed.
+func (c currentVersion) isSystem() bool {
+	return c.Required != nil && sdk.Version(*c.Required) == sdk.SystemVersion
+}
+
 // notInstalled is the reason a configured version is not current.
 func (c currentVersion) notInstalled() string {
 	return fmt.Sprintf("%s in %s scope, not installed", *c.Required, *c.Scope)
@@ -113,7 +119,7 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 		for _, current := range versions {
 			switch {
-			case current.Installed:
+			case current.Installed, current.isSystem():
 				pterm.Printf("%s -> %s\n", current.SDK, pterm.LightGreen(*current.Required))
 			case current.Required != nil:
 				pterm.Printf("%s -> N/A (%s)\n", current.SDK, current.notInstalled())
@@ -134,12 +140,12 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 		}{SDKs: []currentVersion{current}}); err != nil {
 			return err
 		}
-		if !current.Installed {
+		if !current.Installed && !current.isSystem() {
 			return cli.Exit("", 1)
 		}
 		return nil
 	}
-	if !current.Installed {
+	if !current.Installed && !current.isSystem() {
 		if current.Required != nil {
 			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled())
 		}
