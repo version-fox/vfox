@@ -135,9 +135,16 @@ func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
 	// Check the result: a tools table the scan above did not see, such as
 	// tools = {} at the top of the file, would otherwise be defined twice.
 	edited := &VfoxToml{}
-	if _, err := toml.Decode(b.String(), edited); err != nil ||
-		!maps.EqualFunc(edited.Tools, tools, sameToolConfig) {
+	md, err := toml.Decode(b.String(), edited)
+	if err != nil || !maps.EqualFunc(edited.Tools, tools, sameToolConfig) {
 		return nil, false
+	}
+	// Keys match struct fields in any case, so a [Tools] table would decode
+	// into Tools as well and compete with the [tools] table added above.
+	for _, key := range md.Keys() {
+		if key[0] != "tools" && strings.EqualFold(key[0], "tools") {
+			return nil, false
+		}
 	}
 	return []byte(b.String()), true
 }

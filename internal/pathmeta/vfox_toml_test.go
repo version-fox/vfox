@@ -945,6 +945,16 @@ func TestVfoxToml_SaveKeepsTheFileValid(t *testing.T) {
 			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
 			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n[notes]\ntext = \"\"\"\n[tools]\nerlang = \"26.2\"\n\"\"\"\n",
 		},
+		"[Tools] spelled with a capital": {
+			content: "[Tools]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"Tools = {} spelled with a capital": {
+			content: "Tools = {}\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
 		"[tools] in a multiline literal string": {
 			content: "[notes]\ntext = '''\n[tools]\n'''\n[tools]\nnodejs = \"20.0.0\"\n",
 			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
@@ -989,6 +999,16 @@ func TestEditTools_ChecksTheResult(t *testing.T) {
 	// header, so adding one would define it twice.
 	source := []byte("tools = {}\n")
 	tools := Tools{"alpha": {Version: "1.0.0", Attr: Attr{}}}
+	if data, ok := editTools(source, Tools{}, tools); ok {
+		t.Errorf("editTools(%q) = %q, true; want false", source, data)
+	}
+}
+
+// A new tool whose name is a dotted key decodes into other tools, so the
+// result has to be compared with the tools it was given.
+func TestEditTools_ComparesTheTools(t *testing.T) {
+	source := []byte("[tools]\n")
+	tools := Tools{"node.js": {Version: "1.0.0", Attr: Attr{}}}
 	if data, ok := editTools(source, Tools{}, tools); ok {
 		t.Errorf("editTools(%q) = %q, true; want false", source, data)
 	}
