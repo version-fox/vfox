@@ -26,6 +26,16 @@ func removeEnvsFromRegistry(envs *Envs) error {
 	return nil
 }
 
+// readRegistry is a no-op outside Windows.
+func readRegistry() (RegistryState, error) {
+	return nil, nil
+}
+
+// writeRegistry is a no-op outside Windows.
+func writeRegistry(RegistryState) error {
+	return nil
+}
+
 // rewriteInstallRootInRegistry is a no-op outside Windows.
 func rewriteInstallRootInRegistry(oldRoot, newRoot string) error {
 	return nil

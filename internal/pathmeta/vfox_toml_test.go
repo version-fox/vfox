@@ -19,10 +19,13 @@
 package pathmeta
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadVfoxToml_NotExists(t *testing.T) {
@@ -578,6 +581,79 @@ func TestVfoxToml_QuotedAttrKeyRoundTrip(t *testing.T) {
 	}
 }
 
+// Control characters (such as BEL, VT, SOH, DEL) in versions or attributes must
+// be written with valid TOML 1.0 escapes so saved files reload cleanly.
+func TestVfoxToml_ControlCharRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	initial := "[tools]\n" +
+		"java = { version = \"21\", vendor = \"a\\U00000007b\", note = \"x\\u0001\\u007Fy\" }\n" +
+		"nodejs = \"21\\U0000000B\"\n"
+	if err := os.WriteFile(path, []byte(initial), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatalf("initial LoadVfoxToml() error: %v", err)
+	}
+	if err := config.Save(); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, goOnly := range []string{`\a`, `\v`, `\x`} {
+		if strings.Contains(string(saved), goOnly) {
+			t.Errorf("saved .vfox.toml contains non-TOML-1.0 escape %q:\n%s", goOnly, saved)
+		}
+	}
+
+	reloaded, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatalf("LoadVfoxToml() after Save() error: %v", err)
+	}
+	nodeVer, ok := reloaded.GetToolVersion("nodejs")
+	if !ok || nodeVer != "21\x0b" {
+		t.Errorf("nodejs version = %q (%t), want %q", nodeVer, ok, "21\x0b")
+	}
+	javaCfg, ok := reloaded.GetToolConfig("java")
+	if !ok {
+		t.Fatal("java not found after reload")
+	}
+	if javaCfg.Attr["vendor"] != "a\x07b" {
+		t.Errorf("java vendor = %q, want %q", javaCfg.Attr["vendor"], "a\x07b")
+	}
+	if javaCfg.Attr["note"] != "x\x01\x7fy" {
+		t.Errorf("java note = %q, want %q", javaCfg.Attr["note"], "x\x01\x7fy")
+	}
+}
+
+func TestVfoxToml_ToolNameRoundTrip(t *testing.T) {
+	for _, name := range []string{"vendor.id", "my tool", "npm:prettier"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			config := NewVfoxToml()
+			config.Tools = Tools{name: &ToolConfig{Version: "1.0.0"}}
+			if err := config.SaveToPath(path); err != nil {
+				t.Fatalf("save config: %v", err)
+			}
+			loaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("reload saved config: %v", err)
+			}
+			if version, ok := loaded.GetToolVersion(name); !ok || version != "1.0.0" {
+				t.Errorf("tool %q = %q (%t) after reload, want 1.0.0", name, version, ok)
+			}
+			if len(loaded.Tools) != 1 {
+				t.Errorf("got %d tools after reload, want 1", len(loaded.Tools))
+			}
+		})
+	}
+}
+
 // SDK names are not case-sensitive: a plugin is looked up by the lower-cased
 // name, so a version file may spell one as it likes.
 func TestToolNamesAreNotCaseSensitive(t *testing.T) {
@@ -666,5 +742,376 @@ func TestSeveralSpellingsOfOneTool(t *testing.T) {
 		if version, ok := config.GetToolVersion("NodeJS"); !ok || version != "2" || config.Tools.Len() != 2 {
 			t.Errorf("%q: GetToolVersion = %q, %t, tools = %v", content, version, ok, config.GetAllTools())
 		}
+	}
+}
+
+func TestLoadVfoxToml_RejectsDeeplyNestedFile(t *testing.T) {
+	// 8000 nested inline tables take seconds for the TOML decoder, so the file is refused before it.
+	depth := 8000
+	content := "[tools]\nx = " + strings.Repeat("{a=", depth) + "1" + strings.Repeat("}", depth) + "\n"
+	tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	start := time.Now()
+	_, err := LoadVfoxToml(tomlPath)
+	if err == nil {
+		t.Fatal("expected an error for a deeply nested file")
+	}
+	if !strings.Contains(err.Error(), "failed to parse vfox.toml") || !strings.Contains(err.Error(), "nested deeper than") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("the file should be refused at once, took %v", elapsed)
+	}
+}
+
+func TestLoadVfoxToml_RejectsOversizedFile(t *testing.T) {
+	content := "[tools]\nnodejs = \"21.5.1\"\n# " + strings.Repeat("x", maxVfoxTomlSize) + "\n"
+	tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	_, err := LoadVfoxToml(tomlPath)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("expected a size error, got: %v", err)
+	}
+}
+
+func TestCheckVfoxTomlLimits(t *testing.T) {
+	deep := strings.Repeat("[", maxVfoxTomlDepth+1)
+	limit := strings.Repeat("[", maxVfoxTomlDepth) + strings.Repeat("]", maxVfoxTomlDepth)
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"simple tools", "[tools]\nnodejs = \"21.5.1\"\n", false},
+		{"inline table", "[tools]\njava = { version = \"21\", vendor = \"openjdk\" }\n", false},
+		{"nested at the limit", "x = " + limit + "\n", false},
+		{"nested over the limit", "x = " + deep + "\n", true},
+		{"nested inline tables over the limit", "x = " + strings.Repeat("{a=", maxVfoxTomlDepth+1) + "1\n", true},
+		{"brackets in a basic string", "x = \"" + deep + "\"\n", false},
+		{"brackets in a literal string", "x = '" + deep + "'\n", false},
+		{"brackets in an escaped string", "x = \"a\\\"" + deep + "\"\n", false},
+		{"brackets in a multi-line string", "x = \"\"\"\n" + deep + "\n\"\"\"\n", false},
+		{"brackets in a multi-line literal string", "x = '''\n" + deep + "\n'''\n", false},
+		{"brackets in a comment", "# " + deep + "\nx = 1\n", false},
+		{"nesting after a multi-line string", "x = \"\"\"a\"\"\"\ny = " + deep + "\n", true},
+		{"multi-line string ending in quotes", "x = \"\"\"a\"\"\"\"\ny = " + deep + "\n", true},
+		{"nesting after a comment", "# c\ny = " + deep + "\n", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkVfoxTomlLimits([]byte(tt.content))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkVfoxTomlLimits() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestCheckVfoxTomlLimits_DottedKeysAndHeaders(t *testing.T) {
+	dotted := func(parts int) string { return strings.TrimSuffix(strings.Repeat("a.", parts), ".") }
+	longString := strings.Repeat("a.", maxVfoxTomlDepth+5)
+	tests := []struct {
+		name    string
+		content string
+		wantErr bool
+	}{
+		{"key with 32 parts", "[tools]\n" + dotted(maxVfoxTomlDepth) + " = 1\n", false},
+		{"key with 33 parts", "[tools]\n" + dotted(maxVfoxTomlDepth+1) + " = 1\n", true},
+		{"header with 32 parts", "[" + dotted(maxVfoxTomlDepth) + "]\nx = 1\n", false},
+		{"header with 33 parts", "[" + dotted(maxVfoxTomlDepth+1) + "]\nx = 1\n", true},
+		{"array of tables header with 33 parts", "[[" + dotted(maxVfoxTomlDepth+1) + "]]\n", true},
+		{"dotted key in an inline table", "x = { " + dotted(maxVfoxTomlDepth+1) + " = 1 }\n", true},
+		{"dots in a basic string", "x = \"" + longString + "\"\n", false},
+		{"dots in a literal string", "x = '" + longString + "'\n", false},
+		{"dots in a multi-line string", "x = \"\"\"\n" + longString + "\n\"\"\"\n", false},
+		{"dots in a quoted key", "\"" + longString + "\" = 1\n", false},
+		{"dots in a quoted key in a header", "['" + longString + "']\nx = 1\n", false},
+		{"dots in a comment", "# " + longString + "\nx = 1\n", false},
+		{"dotted keys on separate lines", strings.Repeat(dotted(20)+" = 1\n", 3), false},
+		{"dotted key after a comment", "# c\n" + dotted(maxVfoxTomlDepth+1) + " = 1\n", true},
+		{"dotted keys separated by commas", "x = [" + strings.Repeat(dotted(20)+", ", 3) + "1]\n", false},
+		{"32-part key followed by a float value", "[tools]\n" + dotted(maxVfoxTomlDepth) + " = 1.5\n", false},
+		{"32-part key on the line after a float value", "x = 1.5\n" + dotted(maxVfoxTomlDepth) + " = 1\n", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := checkVfoxTomlLimits([]byte(tt.content))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("checkVfoxTomlLimits() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadVfoxToml_SizeLimit(t *testing.T) {
+	prefix := "[tools]\nnodejs = \"21.5.1\"\n#"
+	for _, tt := range []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{"exactly the limit", maxVfoxTomlSize, false},
+		{"one byte more", maxVfoxTomlSize + 1, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			content := prefix + strings.Repeat("x", tt.size-len(prefix))
+			if len(content) != tt.size {
+				t.Fatalf("bad test content length %d", len(content))
+			}
+			tomlPath := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(tomlPath, []byte(content), 0644); err != nil {
+				t.Fatalf("failed to write test file: %v", err)
+			}
+			_, err := LoadVfoxToml(tomlPath)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("LoadVfoxToml() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Saving a .vfox.toml that was read from a file changes only the lines of the
+// tools that were set or removed. A new tool goes after the last tool of
+// [tools], and every other line stays as it was written.
+func TestVfoxToml_SaveKeepsTheFileAsWritten(t *testing.T) {
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*VfoxToml)
+		want    string
+	}{
+		"a changed tool keeps its key, spacing and comment": {
+			content: "[tools]\n# the API server\n  \"NodeJS\"  =  \"20.0.0\"   # LTS\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\n# the API server\n  \"NodeJS\"  =  \"22.0.0\"   # LTS\nerlang = \"26.2\"\n",
+		},
+		"inline tables of other tools stay as written": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"20.0.0\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"22.0.0\"\n",
+		},
+		"a changed inline table": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\n",
+			change:  func(v *VfoxToml) { v.SetToolWithAttr("java", "22", Attr{"vendor": "openjdk"}) },
+			want:    "[tools]\njava = {version = \"22\", vendor = \"openjdk\"} # JDK\n",
+		},
+		"a new tool goes after the last tool of [tools]": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+		},
+		"a removed tool takes only its own lines": {
+			content: "[tools]\nNodeJS = \"1\"\n# kept\nnodejs = \"2\"\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
+			want:    "[tools]\n# kept\nerlang = \"26.2\"\n",
+		},
+		"no newline at the end": {
+			content: "[tools]\nnodejs = \"20.0.0\"",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"no newline at the end, after a removed tool": {
+			content: "[tools]\nnodejs = \"20.0.0\"\nerlang = \"26.2\"",
+			change: func(v *VfoxToml) {
+				v.RemoveTool("erlang")
+				v.SetTool("alpha", "1.0.0")
+			},
+			want: "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"CRLF line endings": {
+			content: "[tools]\r\nnodejs = \"20.0.0\"\r\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\r\nnodejs = \"20.0.0\"\r\nalpha = \"1.0.0\"\r\n",
+		},
+		"no [tools] table yet": {
+			content: "# project tools\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "# project tools\n[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a tool in a table of its own is written anew": {
+			content: "[tools.java]\nversion = \"21\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "20.0.0") },
+			want:    "[tools]\njava = \"21\"\nnodejs = \"20.0.0\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+		})
+	}
+}
+
+// Saving never leaves a file that does not parse or that holds other tools:
+// a byte order mark, a tools key outside a [tools] table and lines that start
+// inside a multiline string or array are handled, and anything editTools gets
+// wrong makes the file be written anew.
+func TestVfoxToml_SaveKeepsTheFileValid(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*VfoxToml)
+		want    string
+	}{
+		"a byte order mark before an empty [tools]": {
+			content: bom + "[tools]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    bom + "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a byte order mark before [tools] with tools": {
+			content: bom + "[tools]\n# pinned\nnodejs = \"20.0.0\"\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    bom + "[tools]\n# pinned\nnodejs = \"22.0.0\"\nerlang = \"26.2\"\n",
+		},
+		"tools = {} at the top of the file": {
+			content: "tools = {}\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a nested array over several lines in another table": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n# settings\n[settings]\nmatrix = [\n  [1, 2],\n  [3, 4]\n]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n# settings\n[settings]\nmatrix = [\n  [1, 2],\n  [3, 4]\n]\n",
+		},
+		"[tools] in a multiline string": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n[notes]\ntext = \"\"\"\n[tools]\nerlang = \"26.2\"\n\"\"\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n[notes]\ntext = \"\"\"\n[tools]\nerlang = \"26.2\"\n\"\"\"\n",
+		},
+		"[Tools] spelled with a capital": {
+			content: "[Tools]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"Tools = {} spelled with a capital": {
+			content: "Tools = {}\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"[tools] in a multiline literal string": {
+			content: "[notes]\ntext = '''\n[tools]\n'''\n[tools]\nnodejs = \"20.0.0\"\n",
+			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
+			want:    "[notes]\ntext = '''\n[tools]\n'''\n[tools]\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+			reloaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("the saved file does not load: %v", err)
+			}
+			if !maps.EqualFunc(reloaded.Tools, config.Tools, sameToolConfig) {
+				t.Errorf("the saved file holds %v, want %v", reloaded.Tools.List(), config.Tools.List())
+			}
+		})
+	}
+}
+
+// editTools reports false when its result would not decode to the tools it
+// was given, so that the file is written anew rather than broken.
+func TestEditTools_ChecksTheResult(t *testing.T) {
+	// tools = {} defines the tools table on a line that is not a [tools]
+	// header, so adding one would define it twice.
+	source := []byte("tools = {}\n")
+	tools := Tools{"alpha": {Version: "1.0.0", Attr: Attr{}}}
+	if data, ok := editTools(source, Tools{}, tools); ok {
+		t.Errorf("editTools(%q) = %q, true; want false", source, data)
+	}
+}
+
+// A new tool whose name is a dotted key is written quoted, so it decodes to
+// the tool it was given and not into other tools.
+func TestEditTools_QuotesTheToolName(t *testing.T) {
+	source := []byte("[tools]\n")
+	tools := Tools{"node.js": {Version: "1.0.0", Attr: Attr{}}}
+	want := "[tools]\n\"node.js\" = \"1.0.0\"\n"
+	data, ok := editTools(source, Tools{}, tools)
+	if !ok || string(data) != want {
+		t.Errorf("editTools(%q) = %q, %t; want %q, true", source, data, ok, want)
+	}
+}
+
+// A path key in the file must not change where the config is saved (#939).
+func TestLoadVfoxToml_IgnoresPathKey(t *testing.T) {
+	for _, key := range []string{"path", "Path", "PATH"} {
+		t.Run(key, func(t *testing.T) {
+			dir := t.TempDir()
+			victim := filepath.Join(dir, "victim")
+			if err := os.WriteFile(victim, []byte("precious\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(dir, ".vfox.toml")
+			content := key + " = " + strconv.Quote(victim) + "\n[tools]\nnodejs = \"20.0.0\"\n"
+			if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			config, err := LoadVfoxToml(configPath)
+			if err != nil {
+				t.Fatalf("LoadVfoxToml() error = %v", err)
+			}
+			if config.Path != configPath {
+				t.Fatalf("Path = %q, want %q", config.Path, configPath)
+			}
+
+			config.SetTool("java", "21")
+			if err := config.Save(); err != nil {
+				t.Fatalf("Save() error = %v", err)
+			}
+
+			got, err := os.ReadFile(victim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "precious\n" {
+				t.Fatalf("victim was overwritten: %q", got)
+			}
+			saved, err := LoadVfoxToml(configPath)
+			if err != nil {
+				t.Fatalf("reloading saved config: %v", err)
+			}
+			if v, ok := saved.GetToolVersion("java"); !ok || v != "21" {
+				t.Fatalf("saved config java = %q, %v; want \"21\", true", v, ok)
+			}
+		})
 	}
 }

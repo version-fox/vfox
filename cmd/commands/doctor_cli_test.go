@@ -18,9 +18,11 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -427,6 +429,371 @@ func TestUseUnderTheBaselineMode(t *testing.T) {
 	mustContain(t, "use", out, "comes before vfox", "already in PATH when vfox was activated", "`path.mode` is `legacy`", "path.mode baseline")
 }
 
+// mustFindNotInstalled checks that doctor names version of sdk as configured
+// but not installed, in its text and in its JSON, without failing because of it.
+func mustFindNotInstalled(t *testing.T, f *cliFixture, sdkName, version, message string) {
+	t.Helper()
+	mustFindNotInstalledWithFix(t, f, sdkName, version, message, "vfox install "+sdkName+"@"+version)
+}
+
+// mustFindNotInstalledWithFix is mustFindNotInstalled with the fix doctor must
+// give, or none when fix is empty.
+func mustFindNotInstalledWithFix(t *testing.T, f *cliFixture, sdkName, version, message, fix string) {
+	t.Helper()
+	subject := sdkName + "@" + version
+	out := f.run(t, "doctor", sdkName).mustSucceed(t, "doctor "+sdkName+" must not fail because of a warning").stdout
+	mustContain(t, "doctor "+sdkName, out, "warn   sdk.not-installed  "+subject, message)
+	if fix != "" {
+		mustContain(t, "doctor "+sdkName, out, "fix: "+fix)
+	} else if block := out[strings.Index(out, "sdk.not-installed  "+subject):]; strings.Contains(strings.SplitN(block, "\n\n", 2)[0], "fix:") {
+		t.Errorf("doctor %s gives a fix for %s, want none:\n%s", sdkName, subject, out)
+	}
+	mustContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed  "+subject)
+
+	report := parseDoctor(t, f.run(t, "doctor", sdkName, "--json").mustSucceed(t, "doctor "+sdkName+" --json"))
+	for _, finding := range report.Findings {
+		if finding.ID != "sdk.not-installed" {
+			continue
+		}
+		wantFix := []string{}
+		if fix != "" {
+			wantFix = []string{fix}
+		}
+		if finding.Severity != "warn" || finding.SDK != sdkName || finding.Version != version || finding.Message != message ||
+			strings.Join(finding.Fix, "\n") != strings.Join(wantFix, "\n") {
+			t.Errorf("doctor --json reported %+v", finding)
+		}
+		return
+	}
+	t.Errorf("doctor --json = %+v, want a sdk.not-installed finding", report)
+}
+
+// A project that asks for a version that is not installed gets the one of the
+// global scope, which env falls back to; doctor says so.
+func TestDoctorReportsAProjectVersionThatIsNotInstalled(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "2.0.0",
+		"The project scope asks for alpha@2.0.0, which is not installed; alpha@1.0.0 is in use.")
+
+	// Asked about another version, doctor checks only that one.
+	mustNotContain(t, "doctor alpha@1.0.0", f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor alpha@1.0.0").stdout, "sdk.not-installed")
+
+	// With nothing to fall back to, no version is in use.
+	must(t, os.Remove(filepath.Join(f.userHome, ".vfox.toml")))
+	mustFindNotInstalled(t, f, "alpha", "2.0.0",
+		"The project scope asks for alpha@2.0.0, which is not installed; no version of alpha is in use.")
+
+	// Once it is installed, there is nothing to report.
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A legacy version file, such as the one of a wrapper, counts as the project's.
+func TestDoctorReportsALegacyVersionThatIsNotInstalled(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+
+	mustFindNotInstalled(t, f, "legacy", "3.0.0",
+		"The project scope asks for legacy@3.0.0, which is not installed; legacy@2.0.0 is in use.")
+}
+
+// install drops a leading "v" and env does not, so installing what the version
+// file names does not help: doctor says to name the version without the v.
+func TestDoctorReportsAVersionWithALeadingV(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"v1.0.0\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "v1.0.0",
+		"The project scope asks for alpha@v1.0.0, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 1.0.0.",
+		"vfox install alpha@1.0.0")
+
+	// Where install puts it, which env does not find under v1.0.0.
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "v1.0.0",
+		"The project scope asks for alpha@v1.0.0, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 1.0.0.",
+		"")
+
+	// Named without the v, it is installed.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// install resolves latest to a version number and env does not, so doctor says
+// that the version file needs a concrete version.
+func TestDoctorReportsLatest(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "3.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"3.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"latest\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "latest",
+		"The project scope asks for alpha@latest, which is not installed; alpha@3.0.0 is in use. "+
+			"vfox env does not resolve latest: the project version file needs a concrete version of alpha.",
+		"")
+}
+
+// A v that does not start a version number is part of the name: doctor does
+// not cut it off.
+func TestDoctorKeepsTheVOfAName(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"vendor\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "vendor",
+		"The project scope asks for alpha@vendor, which is not installed; no version of alpha is in use.")
+}
+
+// install resolves a partial version such as 22 to a full one and env does
+// not, so doctor names the installed release the version file must name, or
+// says that install may resolve it to another version.
+func TestDoctorReportsAPartialVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"22\"\n"), 0644))
+
+	mustFindNotInstalled(t, f, "alpha", "22",
+		"The project scope asks for alpha@22, which is not installed; no version of alpha is in use. "+
+			"vfox install may resolve 22 to another version, which the project version file then has to name.")
+
+	// What install puts there, which env does not find under 22.
+	f.installOnDisk(t, "alpha", "22.1.0", "alphatool")
+	f.installOnDisk(t, "alpha", "22.10.2", "alphatool")
+	f.installOnDisk(t, "alpha", "220.0.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "22",
+		"The project scope asks for alpha@22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve 22 to a full version: alpha@22.10.2 is installed, so the project version file must name 22.10.2.",
+		"")
+
+	// Named in full, it is installed.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"22.10.2\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// The same holds for a partial version in a legacy version file, such as an
+// .nvmrc that holds 22.
+func TestDoctorReportsAPartialLegacyVersion(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+	f.installOnDisk(t, "legacy", "3.1.4", "legacytool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "legacy", "3",
+		"The project scope asks for legacy@3, which is not installed; legacy@2.0.0 is in use. "+
+			"vfox env does not resolve 3 to a full version: legacy@3.1.4 is installed, so the project version file must name 3.1.4.",
+		"")
+}
+
+// A linked version whose target is gone is reported as a dangling link only:
+// installing it again is not the fix, and may not even be possible.
+func TestDoctorLeavesADanglingLinkToItsOwnFinding(t *testing.T) {
+	f := newCLIFixture(t, false)
+	external := f.external(t, "alphatool")
+	f.run(t, "link", "alpha@jdk", external).mustSucceed(t, "link")
+	f.run(t, "alias", "set", "alpha", "work", "jdk").mustSucceed(t, "alias set")
+	must(t, os.RemoveAll(external))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"jdk\"\n"), 0644))
+
+	out := f.run(t, "doctor", "alpha").mustFail(t, "doctor with a broken link").stdout
+	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk")
+	mustNotContain(t, "doctor alpha", out, "sdk.not-installed", "vfox install")
+
+	// Nor is it when the version file names an alias of it.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+	out = f.run(t, "doctor", "alpha").mustFail(t, "doctor with an alias of a broken link").stdout
+	mustContain(t, "doctor alpha", out, "error  sdk.link-dangling  alpha@jdk", "fix: vfox uninstall alpha@jdk",
+		"sdk.not-installed  alpha@work", "work is an alias for jdk")
+	mustNotContain(t, "doctor alpha", out, "vfox install")
+}
+
+// installWith installs sdk@version with its plugin and gives the installation,
+// which the test plugins leave empty, a command under name.
+func installWith(t *testing.T, f *cliFixture, sdkName, request, name string, args ...string) {
+	t.Helper()
+	f.run(t, append(append([]string{"install"}, args...), sdkName+"@"+request)...).mustSucceed(t, "install "+sdkName+"@"+request)
+	bin := filepath.Join(f.shared, "cache", sdkName, "v-"+name, sdkName+"-"+name, "bin")
+	must(t, os.MkdirAll(bin, 0755))
+	writeCommand(t, bin, sdkName+"tool")
+}
+
+// gradlePlugin installs a version under the name it is asked for, as vfox-gradle
+// does: 8.10 is a release of its own, beside 8.10.2.
+const gradlePlugin = `PLUGIN = {name="eta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="8.10.2"}, {version="8.10"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+// A version such as 8.10 may be a release of its own, so doctor keeps the
+// install fix and offers the installed 8.10.2 as an alternative.
+func TestDoctorKeepsTheInstallFixOfAFullVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "eta", gradlePlugin)
+	installWith(t, f, "eta", "8.10.2", "8.10.2")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\neta = \"8.10\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "eta", "8.10",
+		"The project scope asks for eta@8.10, which is not installed; no version of eta is in use. "+
+			"vfox env does not resolve 8.10 to 8.10.2: if 8.10 is not a release of its own, the project version file can name the installed 8.10.2 instead.",
+		"vfox install eta@8.10")
+
+	// Following the fix clears the finding.
+	installWith(t, f, "eta", "8.10", "8.10")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A copy made with install --as is selected by its own name only, as by vfox
+// use, so doctor does not offer it for a version it merely starts with.
+func TestDoctorDoesNotOfferACopy(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "gamma", gammaPlugin)
+	installWith(t, f, "gamma", "3.12", "3.12.7-db", "--as", "3.12.7-db")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ngamma = \"3\"\n"), 0644))
+	f.run(t, "use", "-p", "gamma@3").mustFail(t, "use -p gamma@3 must not select the copy")
+
+	mustFindNotInstalledWithFix(t, f, "gamma", "3",
+		"The project scope asks for gamma@3, which is not installed; no version of gamma is in use. "+
+			"vfox install may resolve 3 to another version, which the project version file then has to name.",
+		"vfox install gamma@3")
+}
+
+// install resolves 3.12 to 3.12.7, whose receipt says 3.12 was asked for, so
+// doctor names it instead of suggesting the same install again.
+func TestDoctorNamesWhatInstallResolvedTheVersionTo(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "gamma", gammaPlugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ngamma = \"3.12\"\n"), 0644))
+	installWith(t, f, "gamma", "3.12", "3.12.7")
+
+	mustFindNotInstalledWithFix(t, f, "gamma", "3.12",
+		"The project scope asks for gamma@3.12, which is not installed; no version of gamma is in use. "+
+			"vfox install gamma@3.12 installed it as gamma@3.12.7, which vfox env does not find under 3.12: the project version file must name 3.12.7.",
+		"")
+}
+
+// epsilonPlugin names an install after its build, as vfox-java does: a request
+// for 21.0.5-tem is installed as 21.0.5+11-tem.
+const epsilonPlugin = `PLUGIN = {name="epsilon", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="21.0.5+11-tem"}} end
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "21.0.5-tem" then return {version="21.0.5+11-tem"} end
+  return {version=ctx.version}
+end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+func TestDoctorNamesTheVersionInstallRenamedTo(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "epsilon", epsilonPlugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nepsilon = \"21.0.5-tem\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "epsilon", "21.0.5-tem",
+		"The project scope asks for epsilon@21.0.5-tem, which is not installed; no version of epsilon is in use.",
+		"vfox install epsilon@21.0.5-tem")
+
+	installWith(t, f, "epsilon", "21.0.5-tem", "21.0.5+11-tem")
+	mustFindNotInstalledWithFix(t, f, "epsilon", "21.0.5-tem",
+		"The project scope asks for epsilon@21.0.5-tem, which is not installed; no version of epsilon is in use. "+
+			"vfox install epsilon@21.0.5-tem installed it as epsilon@21.0.5+11-tem, which vfox env does not find under 21.0.5-tem: the project version file must name 21.0.5+11-tem.",
+		"")
+
+	// Named as installed, it is found.
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nepsilon = \"21.0.5+11-tem\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// A leading v and a partial version together: once install has put 22.1.0
+// there, doctor names it instead of the same install again.
+func TestDoctorReportsAPartialVersionWithALeadingV(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"v22\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "v22",
+		"The project scope asks for alpha@v22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not drop the leading v: the project version file must name 22. "+
+			"vfox install may resolve 22 to another version, which the project version file then has to name.",
+		"vfox install alpha@22")
+
+	f.installOnDisk(t, "alpha", "22.1.0", "alphatool")
+	mustFindNotInstalledWithFix(t, f, "alpha", "v22",
+		"The project scope asks for alpha@v22, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve v22 to a full version: alpha@22.1.0 is installed, so the project version file must name 22.1.0.",
+		"")
+}
+
+// hookPlugin has a PreUse hook that prints a line and leaves a file behind,
+// neither of which doctor, which only reads, may cause.
+func hookPlugin(mark string) string {
+	return `PLUGIN = {name="theta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:PreUse(ctx)
+  print("PREUSE RAN")
+  local file = io.open(` + strconv.Quote(mark) + `, "a")
+  file:write(ctx.version .. "\n")
+  file:close()
+  return nil
+end
+`
+}
+
+func TestDoctorDoesNotRunPreUse(t *testing.T) {
+	f := newCLIFixture(t, false)
+	mark := filepath.Join(f.root, "preuse-ran")
+	f.writePlugin(t, "theta", hookPlugin(mark))
+	f.installOnDisk(t, "theta", "22.1.0", "thetatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ntheta = \"22\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "theta", "22",
+		"The project scope asks for theta@22, which is not installed; no version of theta is in use. "+
+			"vfox env does not resolve 22 to a full version: theta@22.1.0 is installed, so the project version file must name 22.1.0.",
+		"")
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").output(), "PREUSE RAN")
+	if _, err := os.Stat(mark); !os.IsNotExist(err) {
+		t.Errorf("doctor ran the PreUse hook of the plugin, which wrote %s (stat: %v)", mark, err)
+	}
+}
+
+// The version comes from a file anyone can write: doctor must not turn one
+// that is not a version name into a fix line, or print it as it is.
+func TestDoctorDoesNotPrintAnUnsafeVersionAsIs(t *testing.T) {
+	for _, version := range []string{"1.0.0; touch PWNED", "$(touch PWNED)", "1.0.0\nvfox uninstall alpha@1.0.0", "1.0.0\x1b[2K\x1b[1A", ">=18 <20"} {
+		t.Run(strconv.Quote(version), func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+strconv.Quote(version)+"\n"), 0644))
+
+			out := f.run(t, "doctor", "alpha").mustSucceed(t, "doctor alpha").stdout
+			want := fmt.Sprintf("The project scope asks for version %q of alpha, which is not a version vfox can install; no version of alpha is in use.", version)
+			mustContain(t, "doctor alpha", out, "warn   sdk.not-installed  alpha\n", want)
+			mustNotContain(t, "doctor alpha", out, "fix:", "\x1b", "PWNED;", "alpha@1.0.0;")
+			for _, line := range strings.Split(out, "\n") {
+				if strings.TrimSpace(line) == "vfox uninstall alpha@1.0.0" {
+					t.Errorf("doctor printed the text after the newline as a line of its own:\n%s", out)
+				}
+			}
+
+			report := parseDoctor(t, f.run(t, "doctor", "alpha", "--json").mustSucceed(t, "doctor alpha --json"))
+			found := false
+			for _, finding := range report.Findings {
+				if finding.ID == "sdk.not-installed" {
+					found = true
+					if finding.Version != "" || finding.Message != want || len(finding.Fix) != 0 {
+						t.Errorf("doctor --json reported %+v", finding)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("doctor --json = %+v, want a sdk.not-installed finding", report)
+			}
+		})
+	}
+}
+
 func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
 	f := newCLIFixture(t, false)
 	notes := filepath.Join(f.root, "Documents", "notes.txt")
@@ -459,4 +826,69 @@ func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Neither env nor install resolves an alias in a version file, so doctor names
+// the version the alias stands for, and offers to install only that one.
+func TestDoctorReportsAnAlias(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "alias", "set", "alpha", "work", "1.0.0").mustSucceed(t, "alias set")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for 1.0.0, so the project version file must name 1.0.0.",
+		"")
+
+	// The version the alias stands for is gone: installing it is the fix.
+	must(t, os.RemoveAll(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")))
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for 1.0.0, so the project version file must name 1.0.0.",
+		"vfox install alpha@1.0.0")
+
+	// Named by its version, it is installed.
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	mustNotContain(t, "doctor", f.run(t, "doctor").mustSucceed(t, "doctor").stdout, "sdk.not-installed")
+}
+
+// An alias from a hand-edited or shared config may stand for something that
+// is no version: doctor quotes it and builds no fix from it.
+func TestDoctorGivesNoFixForAnAliasOfNoVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \"1.0.0; touch PWNED\"\n")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		"The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "+
+			"vfox env does not resolve aliases: work is an alias for \"1.0.0; touch PWNED\", which is not a version vfox can install.",
+		"")
+}
+
+// An alias from a hand-edited or shared config may stand for latest, a version
+// with a leading v or a partial version, which env does not resolve either:
+// doctor gives it the advice of a version written in the version file.
+func TestDoctorAdvisesOnWhatAnAliasStandsFor(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"work\"\n"), 0644))
+	const asks = "The project scope asks for alpha@work, which is not installed; no version of alpha is in use. "
+
+	for _, tc := range []struct{ target, advice string }{
+		{"1", "vfox env does not resolve aliases: work is an alias for 1. vfox env does not resolve 1 to a full version: alpha@1.0.0 is installed, so the project version file must name 1.0.0."},
+		{"v1.0.0", "vfox env does not resolve aliases: work is an alias for v1.0.0. vfox env does not drop the leading v: the project version file must name 1.0.0."},
+		{"latest", "vfox env does not resolve aliases: work is an alias for latest. vfox env does not resolve latest: the project version file needs a concrete version of alpha."},
+	} {
+		f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \""+tc.target+"\"\n")
+		mustFindNotInstalledWithFix(t, f, "alpha", "work", asks+tc.advice, "")
+	}
+
+	// A partial version with nothing installed for it is installed.
+	must(t, os.RemoveAll(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")))
+	f.writeUserConfig(t, "aliases:\n  alpha:\n    work: \"2\"\n")
+	mustFindNotInstalledWithFix(t, f, "alpha", "work",
+		asks+"vfox env does not resolve aliases: work is an alias for 2. vfox install may resolve 2 to another version, which the project version file then has to name.",
+		"vfox install alpha@2")
 }

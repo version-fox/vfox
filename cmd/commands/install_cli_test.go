@@ -375,17 +375,13 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		return os.Mkdir(filepath.Join(pluginDir, "caseprobe"), 0o755) == nil
 	}
 
-	t.Run("fails when a case-variant plugin directory already exists", func(t *testing.T) {
+	t.Run("uses a plugin directory an older vfox spelled with capitals", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
-		if !requiresCaseSensitivePluginFS(t, f) {
-			t.Skip("skipping case-variant refusal test on case-insensitive filesystem")
-		}
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
 
-		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes existing case-variant plugin")
-		mustContain(t, "case-variant plugin error", res.output(), "Ninja")
+		f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes existing case-variant plugin")
 
 		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
 		must(t, err)
@@ -398,8 +394,8 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		if !slices.Contains(pluginDirs, "Ninja") || slices.Contains(pluginDirs, "ninja") {
 			t.Fatalf("plugin directory names = %v, want only existing \"Ninja\"", pluginDirs)
 		}
-		if exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1")) {
-			t.Fatalf("expected no SDK version directory to be created when plugin directory name differs in case")
+		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "Ninja-1.12.1")) {
+			t.Fatal("expected the version to be installed with the existing Ninja plugin")
 		}
 	})
 
@@ -434,21 +430,6 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		afterDirs := readPluginDirs()
 		if !slices.Equal(afterDirs, beforeDirs) {
 			t.Fatalf("plugin directory names = %v, want unchanged %v", afterDirs, beforeDirs)
-		}
-	})
-
-	t.Run("succeeds on case-insensitive filesystem when case-variant plugin resolves", func(t *testing.T) {
-		f := newCLIFixtureWithoutRegistryGuard(t, false)
-		if requiresCaseSensitivePluginFS(t, f) {
-			t.Skip("skipping case-insensitive plugin resolution test on case-sensitive filesystem")
-		}
-		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
-		f.writePlugin(t, "Ninja", fmt.Sprintf(pluginTpl, "Ninja"))
-		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
-
-		f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes when case-variant plugin resolves")
-		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
-			t.Fatalf("expected ninja@1.12.1 SDK directory to be installed via case-insensitive plugin lookup")
 		}
 	})
 

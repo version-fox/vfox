@@ -126,6 +126,13 @@ vfox u [options] <sdk-name>[@<version>]
 `Unix-like`: `Session` scope
 :::
 
+The version `system` takes the SDK out of vfox in that scope, as in asdf and mise: `vfox env` puts nothing of the SDK on `PATH` and does not fall back to a lower scope, so the shell finds whatever is on `PATH` outside vfox. Nothing is installed under that name, so `vfox use` writes it to the scope without checking for an installed version, makes no link, and removes the links of the version the scope selected before. `<sdk> = "system"` in a `.vfox.toml` and `<sdk> system` in a `.tool-versions` work the same way. [`vfox unuse`](#unuse) removes it, and the scope below applies again.
+
+```shell
+vfox use -g nodejs@20.0.0
+vfox use -s nodejs@system   # this shell uses the nodejs on PATH outside vfox
+```
+
 ## Unuse
 
 Unset the runtime version from a specific scope.
@@ -218,7 +225,7 @@ vfox link --detect [-y] <sdk-name>
 
 `sdk-name`: SDK name. Its plugin must be added already.
 
-`version`: The name to give the SDK. It is used exactly as written, for example `17.0.9`, `17-system` or `brew`. Use letters, digits, `.`, `_`, `+` and `-`; `latest` is not allowed, and neither is the name of an [alias](#alias) of the SDK.
+`version`: The name to give the SDK. It is used exactly as written, for example `17.0.9`, `17-system` or `brew`. Use letters, digits, `.`, `_`, `+` and `-`; `latest` and `system` are not allowed, and neither is the name of an [alias](#alias) of the SDK.
 
 `path`: The directory of the SDK, the one that holds `bin`.
 
@@ -303,6 +310,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error   | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
+| `sdk.not-installed`       | warn    | The version your project (`.vfox.toml` or a legacy version file), session or global settings ask for first is not installed, so `vfox env` falls back to another one or to none. Fix: `vfox install <sdk>@<version>`. `vfox env` matches the version as written, while install resolves `latest` and a partial version such as `22` to a full version and drops the `v` of `v1.0.0` (not of a name such as `vendor`), so for these the version file must name the version install put there; when it is already installed, no install is suggested. That is also the case for a version that install renamed, such as `21.0.5-tem` installed as `21.0.5+11-tem`, which doctor finds through the receipt. A version such as `8.10` may be a release of its own, so for it the install stays the fix and an installed `8.10.2` is offered as an alternative. Copies made with `vfox install --as` are left out, as by `vfox use`. A broken version on disk, such as a dangling link, gets only its own finding. A version that is not a usable version name, such as a range or one holding `;`, `$(`, a newline or an escape sequence, is shown quoted in the message only, with no fix, since the project file that holds it may come from anyone. Doctor does not run the plugin's `PreUse` hook to match versions. `system` is not reported, since vfox installs nothing for it |
 | `sdk.no-receipt`          | info    | Installed before receipts existed, so changes to it cannot be detected (`vfox doctor --adopt`)                            |
 | `sdk.plugin-missing`      | warn    | Versions are installed but the plugin is not added                                                                       |
 | `plugin.incompatible`     | warn    | The plugin needs a newer `vfox`                                                                                          |
@@ -357,6 +365,8 @@ With `--json`, every added SDK is listed, with `null` where there is nothing to 
 ```
 
 `required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
+
+When the version asked for first is `system`, `vfox current` shows `system`, and with `--json` it reports `"required": "system"`, `"installed": false` and `"active": null`; this counts as a current version.
 
 The exit status is `1` when the named SDK has no current version, with or without `--json`. Listing every SDK exits with `0`, also when version files cannot be read.
 

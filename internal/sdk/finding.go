@@ -63,6 +63,7 @@ const (
 	FindingEnvKeysFailed      = "sdk.envkeys-failed"
 	FindingNoReceipt          = "sdk.no-receipt"
 	FindingInstallInterrupted = "sdk.install-interrupted"
+	FindingNotInstalled       = "sdk.not-installed"
 	FindingPluginMissing      = "sdk.plugin-missing"
 	FindingPluginIncompatible = "plugin.incompatible"
 	FindingAliasDangling      = "alias.dangling"

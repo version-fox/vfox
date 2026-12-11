@@ -62,3 +62,30 @@ func TestMkSymlinkWithSpaces(t *testing.T) {
 		t.Fatalf("junction is not a directory")
 	}
 }
+
+func TestMoveFilesCopiesDanglingJunctionWindows(t *testing.T) {
+	forceCrossDeviceRename(t)
+
+	srcDir := filepath.Join(t.TempDir(), "payload")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	missingTarget := filepath.Join(t.TempDir(), "does not exist")
+	juncSrc := filepath.Join(srcDir, "dangling-junction")
+	if err := copyJunction(missingTarget, juncSrc); err != nil {
+		t.Fatalf("failed to create test dangling junction: %v", err)
+	}
+
+	targetDir := t.TempDir()
+	if err := MoveFiles(srcDir, targetDir); err != nil {
+		t.Fatalf("MoveFiles failed on dangling junction: %v", err)
+	}
+
+	got, err := os.Readlink(filepath.Join(targetDir, "dangling-junction"))
+	if err != nil {
+		t.Fatalf("copied dangling junction missing: %v", err)
+	}
+	if filepath.Clean(got) != filepath.Clean(missingTarget) {
+		t.Errorf("copied junction target = %q, want %q", got, missingTarget)
+	}
+}

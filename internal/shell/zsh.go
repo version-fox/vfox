@@ -56,7 +56,10 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
     chpwd_functions=( _vfox_hook ${chpwd_functions[@]} )
   fi
 
-  trap 'vfox env --cleanup' EXIT
+  _vfox_cleanup() {
+    "{{.SelfPath}}" env --cleanup;
+  }
+  trap -- '_vfox_cleanup' EXIT
 fi
 `
 
@@ -79,7 +82,7 @@ func (z zsh) Export(envs env.Vars) (out string) {
 func (z zsh) export(key, value string) string {
 	// Use double quotes for PATH-like variables to avoid unnecessary ANSI-C quoting
 	if key == "PATH" {
-		return fmt.Sprintf("export %s=\"%s\";", key, value)
+		return fmt.Sprintf("export %s=\"%s\";", key, doubleQuoted.Replace(value))
 	}
 	return "export " + z.escape(key) + "=" + z.escape(value) + ";"
 }

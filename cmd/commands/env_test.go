@@ -421,6 +421,47 @@ func TestProjectToolsKey(t *testing.T) {
 	}
 }
 
+// A link is named after PLUGIN.name, which may have capital letters, while the
+// stamp knows the tool by its name in lower case.
+func TestLinksStampFindsLinkNamedInAnyCase(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "project")
+	ctx := &env.RuntimeEnvContext{
+		PathMeta:          pathmeta.NewPathMeta(filepath.Join(root, "home"), filepath.Join(root, "shared"), work, 12345),
+		CurrentWorkingDir: work,
+	}
+	chain := env.NewVfoxTomlChain()
+	project := pathmeta.NewVfoxToml()
+	project.Tools.Set("ninja", "1.0.0")
+	chain.Add(project, env.Project)
+	const none = "ninja - - -\n"
+	if got := linksStamp(ctx, chain); got != none {
+		t.Fatalf("without link directories: linksStamp() = %q, want %q", got, none)
+	}
+	for _, c := range []struct {
+		scope env.UseScope
+		want  string
+	}{
+		{env.Project, "ninja + - -\n"},
+		{env.Session, "ninja - + -\n"},
+		{env.Global, "ninja - - +\n"},
+	} {
+		dir := ctx.GetLinkDirPathByScope(c.scope)
+		if err := os.MkdirAll(filepath.Join(dir, "Ninja"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksStamp(ctx, chain); got != c.want {
+			t.Errorf("with %s/Ninja: linksStamp() = %q, want %q", dir, got, c.want)
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if got := linksStamp(ctx, chain); got != none {
+			t.Errorf("after removing %s: linksStamp() = %q, want %q", dir, got, none)
+		}
+	}
+}
+
 // converge runs env until the PATH it exports is the one it was given, as at
 // the prompts of a shell that evals the output, and returns the last output.
 func (f *envCommandFixture) converge(t *testing.T) string {
@@ -564,6 +605,38 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 		if _, err := os.Lstat(c.link); err != nil {
 			t.Fatalf("the link %s was not made again: %v", c.link, err)
 		}
+	}
+}
+
+// The same for a plugin added under an alias: its link is named after the
+// alias, which is the name linksStamp looks for (#873).
+func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	script, err := os.ReadFile(filepath.Join(f.home, "plugin", "alpha", "main.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.home, "plugin", "alpha-dev"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.home, "plugin", "alpha-dev", "main.lua"), script, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha-dev", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha-dev = \"2.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-dev")
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made: %v", link, err)
+	}
+	if err := os.RemoveAll(filepath.Join(f.work, ".vfox")); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made again: %v", link, err)
 	}
 }
 

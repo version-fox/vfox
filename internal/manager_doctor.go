@@ -20,11 +20,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
@@ -33,13 +35,19 @@ import (
 // uses none.
 type VersionInEffect func(s sdk.Sdk) sdk.Version
 
+// VersionRequired says which version of an SDK the version files ask for
+// first, and the scope that asks for it, or "" when they ask for none.
+type VersionRequired func(s sdk.Sdk) (version sdk.Version, scope string)
+
 // Diagnose runs the checks of `vfox doctor`. name and version narrow them down
 // to one SDK, or to one version of it; both empty checks everything. The PATH
 // is only looked at for the version in effect, which inEffect names; without it
 // that is the version Sdk.Current reports, which does not know about the
-// fallback to an installed version that `vfox env` makes. It only reads, so it
-// is safe to run at any time.
-func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInEffect) ([]sdk.Finding, error) {
+// fallback to an installed version that `vfox env` makes. required names the
+// version the version files ask for, which is reported when it is not
+// installed; nil skips that check. It only reads, so it is safe to run at any
+// time.
+func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInEffect, required VersionRequired) ([]sdk.Finding, error) {
 	var findings []sdk.Finding
 	findings = append(findings, m.activationFindings()...)
 	findings = append(findings, m.pathFindings()...)
@@ -73,10 +81,12 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		} else {
 			opts.NoPath = true
 		}
-		findings = append(findings, s.Diagnose(opts)...)
+		sdkFindings := s.Diagnose(opts)
+		findings = append(findings, sdkFindings...)
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
+			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
 		}
 	}
 
@@ -195,7 +205,7 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 	}
 	var findings []sdk.Finding
 	for _, entry := range entries {
-		if !entry.IsDir() || util.FileExists(filepath.Join(plugins, entry.Name())) {
+		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
 		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))
@@ -216,6 +226,188 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 		}
 	}
 	return findings
+}
+
+// notInstalledFindings reports a version the version files ask for that is not
+// installed, so the shell uses inUse, the installed version of a lower scope
+// that `vfox env` falls back to, or none at all. A version that is already
+// reported among found, such as a dangling link, is left to that finding, whose
+// fix is the right one: installing it again may not even be possible.
+func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
+	if required == nil {
+		return nil
+	}
+	version, scope := required(s)
+	// The system version is not installed by vfox, it leaves the SDK to PATH.
+	if version == "" || version == sdk.SystemVersion || s.CheckRuntimeExist(version) {
+		return nil
+	}
+	for _, f := range found {
+		if f.Version == string(version) {
+			return nil
+		}
+	}
+	name := strings.ToLower(s.Metadata().Name)
+	// The version comes from a file anyone can write. One that is not a usable
+	// version name, such as "1.0.0; touch PWNED", a range or one holding a
+	// newline or an escape sequence, is quoted in the message only, and given
+	// no fix: a line built from it may run more than install when pasted.
+	if version != "latest" && !sdk.ValidVersionName(string(version)) {
+		msg := fmt.Sprintf("The %s scope asks for version %q of %s, which is not a version vfox can install; ", scope, string(version), name)
+		if inUse != "" {
+			msg += fmt.Sprintf("%s@%s is in use.", name, inUse)
+		} else {
+			msg += fmt.Sprintf("no version of %s is in use.", name)
+		}
+		return []sdk.Finding{{
+			ID:       sdk.FindingNotInstalled,
+			Severity: sdk.SeverityWarn,
+			SDK:      name,
+			Message:  msg,
+		}}
+	}
+	msg := fmt.Sprintf("The %s scope asks for %s@%s, which is not installed; ", scope, name, version)
+	if inUse != "" {
+		msg += fmt.Sprintf("%s@%s is in use.", name, inUse)
+	} else {
+		msg += fmt.Sprintf("no version of %s is in use.", name)
+	}
+	// Neither does `vfox env` resolve an alias, nor `vfox install`, which
+	// fails on one or installs whatever the plugin makes of the name. The
+	// version file must name the version the alias stands for, which gets the
+	// same advice as a version written in it: an alias, too, can stand for
+	// latest, a version with a leading v or a partial version.
+	if aliased := m.ResolveAlias(name, s, version); aliased != version {
+		if aliased != "latest" && !sdk.ValidVersionName(string(aliased)) {
+			msg += fmt.Sprintf(" vfox env does not resolve aliases: %s is an alias for %q, which is not a version vfox can install.", version, string(aliased))
+			return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg}}
+		}
+		msg += fmt.Sprintf(" vfox env does not resolve aliases: %s is an alias for %s", version, aliased)
+		// A version the alias names that is installed, or has a finding of
+		// its own such as a dangling link, which is left to that finding's
+		// fix, only has to be named.
+		reported := s.CheckRuntimeExist(aliased)
+		for _, f := range found {
+			reported = reported || f.Version == string(aliased)
+		}
+		advice, fix := versionAdvice(s, name, scope, aliased)
+		if reported || advice == "" {
+			msg += fmt.Sprintf(", so the %s version file must name %s.", scope, aliased)
+		} else {
+			msg += "." + advice
+		}
+		if reported {
+			fix = nil
+		}
+		return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg, Fix: fix}}
+	}
+	advice, fix := versionAdvice(s, name, scope, version)
+	return []sdk.Finding{{
+		ID:       sdk.FindingNotInstalled,
+		Severity: sdk.SeverityWarn,
+		SDK:      name,
+		Version:  string(version),
+		Message:  msg + advice,
+		Fix:      fix,
+	}}
+}
+
+// versionAdvice tells what to do about version, which a version file of scope
+// asks for and which is not installed: the text to add to the message, ""
+// when installing it is all there is to do, and the fix.
+//
+// Installing what the version file names does not always make it installed:
+// install resolves latest and a partial version such as 22 to a full version
+// and drops a leading "v" before a version number, which `vfox env` does not.
+// Then the version file must change.
+func versionAdvice(s sdk.Sdk, name, scope string, version sdk.Version) (string, []string) {
+	// target is what install is asked for once the v is dropped.
+	target := version
+	if stripped := sdk.StripVersionPrefix(s, version); stripped != version && leadingVBeforeDigit(version) {
+		target = stripped
+	}
+	renamed := installedAs(s, version)
+	if renamed == "" && target != version {
+		renamed = installedAs(s, target)
+	}
+	match := installedMatch(s, target)
+	fix := []string{fmt.Sprintf("vfox install %s@%s", name, target)}
+	msg := ""
+	switch {
+	case version == "latest":
+		msg = fmt.Sprintf(" vfox env does not resolve latest: the %s version file needs a concrete version of %s.", scope, name)
+		fix = nil
+	case target != version && s.CheckRuntimeExist(target):
+		msg = fmt.Sprintf(" vfox env does not drop the leading v: the %s version file must name %s.", scope, target)
+		fix = nil
+	case renamed != "":
+		msg = fmt.Sprintf(" vfox install %s@%s installed it as %s@%s, which vfox env does not find under %s: the %s version file must name %s.", name, version, name, renamed, version, scope, renamed)
+		fix = nil
+	case match != "" && majorOnly.MatchString(string(target)):
+		msg = fmt.Sprintf(" vfox env does not resolve %s to a full version: %s@%s is installed, so the %s version file must name %s.", version, name, match, scope, match)
+		fix = nil
+	case match != "":
+		// 8.10 may be a release of its own, which install then puts there
+		// under that name, so the install fix stays.
+		msg = fmt.Sprintf(" vfox env does not resolve %s to %s: if %s is not a release of its own, the %s version file can name the installed %s instead.", version, match, target, scope, match)
+	case target != version:
+		msg = fmt.Sprintf(" vfox env does not drop the leading v: the %s version file must name %s.", scope, target)
+		if partialVersion.MatchString(string(target)) {
+			msg += fmt.Sprintf(" vfox install may resolve %s to another version, which the %s version file then has to name.", target, scope)
+		}
+	case partialVersion.MatchString(string(version)):
+		msg = fmt.Sprintf(" vfox install may resolve %s to another version, which the %s version file then has to name.", version, scope)
+	}
+	return msg, fix
+}
+
+// partialVersion matches a version that names a major, or a major and a minor
+// version only, which install may resolve to a full version.
+var partialVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// leadingVBeforeDigit reports whether version starts with a "v" that install
+// drops, the one of a version number such as v1.0.0, and not of a name such as
+// vendor.
+func leadingVBeforeDigit(version sdk.Version) bool {
+	return len(version) > 1 && version[0] == 'v' && version[1] >= '0' && version[1] <= '9'
+}
+
+// majorOnly matches a version that names a major version only, such as 22,
+// which install resolves to a full version.
+var majorOnly = regexp.MustCompile(`^[0-9]+$`)
+
+// installedMatch returns the installed version that vfox selects for version
+// when the plugin does not say, such as 22.23.5 for 22, or "" when none is
+// installed. Like `vfox use`, it leaves out copies made with `vfox install
+// --as`, which are selected by their own name only. The PreUse hook of the
+// plugin is not run: doctor only reads, and a hook may print or write.
+func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
+	match := s.MatchInstalledVersion(version)
+	if match == version || !s.CheckRuntimeExist(match) {
+		return ""
+	}
+	return match
+}
+
+// installedAs returns the name install gave to version when it installed it
+// under another one, as a plugin that names an install after its build does
+// (21.0.5+11-tem for 21.0.5-tem), from the receipt that records what was
+// requested. Copies made with `vfox install --as` are left out. It returns ""
+// when no installed version was requested as version.
+func installedAs(s sdk.Sdk, version sdk.Version) sdk.Version {
+	for _, installed := range s.InstalledList() {
+		if installed == version {
+			continue
+		}
+		inst, err := s.Installation(installed)
+		if err != nil || inst.Receipt == nil || inst.Receipt.IsCopy() {
+			continue
+		}
+		if sdk.Version(inst.Receipt.Requested) == version {
+			return installed
+		}
+	}
+	return ""
 }
 
 // aliasFindings reports aliases that name a version which is no longer installed.

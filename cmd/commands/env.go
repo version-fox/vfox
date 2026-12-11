@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -426,7 +427,7 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 		pluginMark := "-"
 		installed := "-"
 		if plugin.IsValidName(name) {
-			if _, err := os.Stat(filepath.Join(shared.Plugins, name)); err == nil {
+			if _, err := os.Stat(plugin.DirPath(shared.Plugins, name)); err == nil {
 				pluginMark = "+"
 			}
 			// The same fallback as sdk.NewSdk.
@@ -446,21 +447,42 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 // the project, session and global link directories. A cache hit does not make
 // them again, so a removed .vfox directory must count as a change.
 func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
-	scopes := []env.UseScope{env.Project, env.Session, env.Global}
+	var linked []func(name string) bool
+	for _, scope := range []env.UseScope{env.Project, env.Session, env.Global} {
+		linked = append(linked, linkFinder(ctx.GetLinkDirPathByScope(scope)))
+	}
 	var b strings.Builder
 	for _, name := range stampNames(chain) {
 		b.WriteString(name)
 		validName := plugin.IsValidName(name)
-		for _, scope := range scopes {
+		for _, exists := range linked {
 			mark := " -"
-			if validName {
-				if _, err := os.Lstat(filepath.Join(ctx.GetLinkDirPathByScope(scope), name)); err == nil {
-					mark = " +"
-				}
+			if validName && exists(name) {
+				mark = " +"
 			}
 			b.WriteString(mark)
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// linkFinder lists dir once and reports whether it holds a link for a tool,
+// whatever the case of its name: the link of a runtime is named after
+// PLUGIN.name, while stampNames lower-cases the tool names.
+func linkFinder(dir string) func(name string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// A directory that cannot be listed may still be searchable (execute
+		// without read permission), so look the name up as given.
+		return func(name string) bool {
+			_, err := os.Lstat(filepath.Join(dir, name))
+			return err == nil
+		}
+	}
+	return func(name string) bool {
+		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			return strings.EqualFold(entry.Name(), name)
+		})
+	}
 }

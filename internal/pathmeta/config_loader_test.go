@@ -170,6 +170,23 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("migrated .tool-versions with a namespaced tool loads again", func(t *testing.T) {
+		testDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(testDir, ".tool-versions"), []byte("demo 1.0.0\nnpm:prettier 3.3.3\n"), 0644); err != nil {
+			t.Fatalf("Failed to create .tool-versions: %v", err)
+		}
+
+		for i := 0; i < 2; i++ {
+			config, err := LoadConfig(testDir)
+			if err != nil {
+				t.Fatalf("LoadConfig call %d: %v", i+1, err)
+			}
+			if version, ok := config.Tools.GetVersion("npm:prettier"); !ok || version != "3.3.3" {
+				t.Errorf("call %d: npm:prettier = %q (%t), want 3.3.3", i+1, version, ok)
+			}
+		}
+	})
+
 	t.Run("read .tool-versions lines with tabs, extra spaces and comments", func(t *testing.T) {
 		testDir := t.TempDir()
 		content := "# managed by asdf\n" +
@@ -201,6 +218,22 @@ func TestLoadConfig(t *testing.T) {
 		}
 		if config.Tools.Len() != len(expected) {
 			t.Errorf("Expected %d tools, got %v", len(expected), config.Tools.List())
+		}
+	})
+
+	t.Run("migrate from .tool-versions in its order", func(t *testing.T) {
+		testDir := t.TempDir()
+		content := "nodejs 20.0.0\nerlang 26.2\nelixir 1.16.0\n"
+		if err := os.WriteFile(filepath.Join(testDir, ".tool-versions"), []byte(content), 0644); err != nil {
+			t.Fatalf("Failed to create .tool-versions: %v", err)
+		}
+		if _, err := LoadConfig(testDir); err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+
+		want := "[tools]\nnodejs = \"20.0.0\"\nerlang = \"26.2\"\nelixir = \"1.16.0\"\n"
+		if got, err := os.ReadFile(filepath.Join(testDir, ".vfox.toml")); err != nil || string(got) != want {
+			t.Errorf(".vfox.toml = %q (%v), want %q", got, err, want)
 		}
 	})
 

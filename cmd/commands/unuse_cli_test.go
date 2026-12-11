@@ -59,3 +59,27 @@ func TestUnuseGlobalKeepsTheVersionWorkingWhenTheConfigCannotBeSaved(t *testing.
 		t.Errorf("env -s bash puts %v on PATH, want %s", strings.Join(path, ":"), want)
 	}
 }
+
+// `use` and `unuse` change only the line of the tool they set or remove in a
+// .vfox.toml: the other lines keep their order, comments and formatting.
+func TestUseAndUnuseKeepTheRestOfTheProjectConfigAsWritten(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	config := filepath.Join(f.work, ".vfox.toml")
+	written := "[tools]\n# the API server\nnodejs = \"20.0.0\"\nerlang = \"26.2\" # pinned\n\njava = { version = \"21\", vendor = \"openjdk\" }\n"
+	must(t, os.WriteFile(config, []byte(written), 0644))
+
+	f.run(t, "use", "-p", "alpha@1.0.0").mustSucceed(t, "use -p alpha@1.0.0")
+	if got, want := readFile(t, config), written+"alpha = \"1.0.0\"\n"; got != want {
+		t.Errorf(".vfox.toml after use -p alpha@1.0.0 = %q, want %q", got, want)
+	}
+	f.run(t, "use", "-p", "alpha@2.0.0").mustSucceed(t, "use -p alpha@2.0.0")
+	if got, want := readFile(t, config), written+"alpha = \"2.0.0\"\n"; got != want {
+		t.Errorf(".vfox.toml after use -p alpha@2.0.0 = %q, want %q", got, want)
+	}
+	f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha")
+	if got := readFile(t, config); got != written {
+		t.Errorf(".vfox.toml after unuse -p alpha = %q, want %q", got, written)
+	}
+}
