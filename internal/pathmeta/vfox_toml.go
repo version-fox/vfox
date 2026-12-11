@@ -260,8 +260,10 @@ func (t *Tools) Len() int {
 //	nodejs = "21.5.1"
 //	java = { version = "21", vendor = "openjdk" }
 type VfoxToml struct {
-	Tools Tools  `toml:"tools"`
-	Path  string // Config file path (empty for new configs)
+	Tools Tools `toml:"tools"`
+	// Path is the config file's own path (empty for new configs). It is never read from the file:
+	// the file belongs to the project, and a path key in it must not choose where Save writes.
+	Path string `toml:"-"`
 
 	// source is the file as it was read (nil if there was none), and saved
 	// its tools, so that saving changes only the lines of the tools that
