@@ -16,7 +16,9 @@ package commands
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -147,6 +149,43 @@ func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 			}
 			if !strings.Contains(got, "$env.__VFOX_SHELL = 'nushell'") {
 				t.Fatalf("direct activation script missing __VFOX_SHELL:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake vfox is a shell script")
+	}
+	for _, name := range []string{"bash", "zsh"} {
+		t.Run(name, func(t *testing.T) {
+			shellPath, err := exec.LookPath(name)
+			if err != nil {
+				t.Skipf("%s is not installed", name)
+			}
+			dir := t.TempDir()
+			record := filepath.Join(dir, "args")
+			self := filepath.Join(dir, "not on PATH", "vfox")
+			if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + record + "'\n"
+			if err := os.WriteFile(self, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			hook, err := renderActivateScript(name, self, nil, env.Vars{}, false)
+			if err != nil {
+				t.Fatalf("renderActivateScript() failed: %v", err)
+			}
+			cmd := exec.Command(shellPath, "-c", hook)
+			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s failed: %v\n%s", name, err, out)
+			}
+			got, _ := os.ReadFile(record)
+			if !strings.Contains(string(got), "env --cleanup") {
+				t.Fatalf("the EXIT trap did not run %s env --cleanup; it ran: %q", self, got)
 			}
 		})
 	}
