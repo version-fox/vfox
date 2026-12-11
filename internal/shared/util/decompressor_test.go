@@ -2112,7 +2112,10 @@ func TestDecompressorsRefuseALinkThatOnlyLeadsOutOnceAnEntryFillsIt(t *testing.T
 			dest := filepath.Join(base, "dest")
 			mustMkdirDest(t, dest)
 			// c does not resolve, because there is no a. The archive supplies one.
-			mustSymlink(t, "a/../c", filepath.Join(dest, "c"))
+			// Windows rewrites / as \ in a link's target, so the same value is
+			// built and compared there.
+			fillTarget := filepath.FromSlash("a/../c")
+			mustSymlink(t, fillTarget, filepath.Join(dest, "c"))
 
 			archive := filepath.Join(base, "fill."+format)
 			entries := []struct{ name, target string }{{"root/a", "."}}
@@ -2129,7 +2132,38 @@ func TestDecompressorsRefuseALinkThatOnlyLeadsOutOnceAnEntryFillsIt(t *testing.T
 			if !strings.Contains(err.Error(), "outside destination") {
 				t.Errorf("the refusal does not say the link leaves the destination: %v", err)
 			}
-			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != "a/../c" {
+			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != fillTarget {
+				t.Errorf("the link the destination already held changed: target %q, err %v", target, err)
+			}
+		})
+	}
+}
+
+// A link the destination already holds that never resolves is the
+// destination's own as long as nothing gives it a target: an archive that
+// leaves it alone is accepted, even though the link could never resolve.
+func TestDecompressorsAcceptADanglingLinkTheArchiveLeavesAlone(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			// c points at itself: no entry of the archive will make it resolve.
+			mustSymlink(t, "c", filepath.Join(dest, "c"))
+
+			archive := filepath.Join(base, "plain."+format)
+			entries := []struct{ name, target string }{{"root/a", "."}}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("an archive that leaves a dangling link alone was refused: %v", err)
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != "c" {
 				t.Errorf("the link the destination already held changed: target %q, err %v", target, err)
 			}
 		})
