@@ -31,11 +31,16 @@ import (
 // added after the last tool of [tools]. Every other line, comment and blank
 // line stays as it is. It returns false when the tools in source are not
 // written one per line in a [tools] table (a [tools.java] table, a dotted key
-// or a value over several lines), so that the caller writes the file anew.
+// or a value over several lines), and when the result would not decode to
+// tools, so that the caller writes the file anew: a spelling it does not
+// foresee can cost the formatting, but never leaves a broken file.
 func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
-	lines := strings.SplitAfter(string(source), "\n")
+	// A byte order mark is not part of the first line; it is put back.
+	text, hasBOM := strings.CutPrefix(string(source), utf8BOM)
+	lines := strings.SplitAfter(text, "\n")
+	continued := continuedLines(text)
 	eol := "\n"
-	if strings.Contains(string(source), "\r\n") {
+	if strings.Contains(text, "\r\n") {
 		eol = "\r\n"
 	}
 
@@ -48,6 +53,8 @@ func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		switch {
+		case continued[i]:
+			// The rest of a multiline string or array, not a key or header.
 		case trimmed == "" || strings.HasPrefix(trimmed, "#"):
 		case strings.HasPrefix(trimmed, "["):
 			md, err := toml.Decode(line, &map[string]interface{}{})
@@ -99,6 +106,9 @@ func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
 	}
 
 	var b strings.Builder
+	if hasBOM {
+		b.WriteString(utf8BOM)
+	}
 	for i, line := range lines {
 		if name, ok := nameAt[i]; ok {
 			current, kept := tools[name]
@@ -121,7 +131,58 @@ func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
 		endLine(&b, eol)
 		b.WriteString("[tools]" + eol + strings.Join(added, ""))
 	}
+
+	// Check the result: a tools table the scan above did not see, such as
+	// tools = {} at the top of the file, would otherwise be defined twice.
+	edited := &VfoxToml{}
+	if _, err := toml.Decode(b.String(), edited); err != nil ||
+		!maps.EqualFunc(edited.Tools, tools, sameToolConfig) {
+		return nil, false
+	}
 	return []byte(b.String()), true
+}
+
+// utf8BOM is the byte order mark some editors put at the start of a file.
+const utf8BOM = "\ufeff"
+
+// continuedLines reports for each line of text (split after "\n") whether it
+// starts inside a multiline string or an array, so that a "[" at its start is
+// not a table header and a "key =" is not a key.
+func continuedLines(text string) []bool {
+	data := []byte(text)
+	continued := make([]bool, strings.Count(text, "\n")+1)
+	line, depth := 0, 0
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '#':
+			for i+1 < len(data) && data[i+1] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			end := min(skipTomlString(data, i), len(data))
+			for _, c := range data[i:end] {
+				if c == '\n' {
+					line++
+					continued[line] = true
+				}
+			}
+			// An unterminated string ends at its line's "\n", counted below.
+			i = end
+			if i < len(data) && data[i] == '\n' {
+				i--
+			}
+		case '[', '{':
+			depth++
+		case ']', '}':
+			if depth > 0 {
+				depth--
+			}
+		case '\n':
+			line++
+			continued[line] = depth > 0
+		}
+	}
+	return continued
 }
 
 // endLine ends the last line written to b, if it has no line ending yet.
