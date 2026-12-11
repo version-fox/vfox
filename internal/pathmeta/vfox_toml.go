@@ -23,6 +23,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,11 +136,15 @@ func (t *Tools) MarshalTOML() ([]byte, error) {
 	lines := []string{"[tools]"}
 
 	for _, name := range t.SortedKeys() {
-		tool := (*t)[name]
-		lines = append(lines, fmt.Sprintf("%s = %s", name, tool.MarshalInline()))
+		lines = append(lines, toolLine(name, (*t)[name]))
 	}
 
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
+}
+
+// toolLine returns the line of a [tools] table that sets the tool.
+func toolLine(name string, config *ToolConfig) string {
+	return fmt.Sprintf("%s = %s", name, config.MarshalInline())
 }
 
 // Entries returns a copy of every entry of a tool, under the spellings the
@@ -257,6 +262,15 @@ func (t *Tools) Len() int {
 type VfoxToml struct {
 	Tools Tools  `toml:"tools"`
 	Path  string // Config file path (empty for new configs)
+
+	// source is the file as it was read (nil if there was none), and saved
+	// its tools, so that saving changes only the lines of the tools that
+	// differ from it, and putting a tool back as it was restores its lines.
+	source []byte
+	saved  Tools
+	// order is the order to write the tools of a new file in, such as that
+	// of the .tool-versions it is made from; other tools follow, sorted.
+	order []string
 }
 
 // NewVfoxToml creates a new empty VfoxToml instance
@@ -350,6 +364,8 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	if _, err := toml.Decode(string(data), config); err != nil {
 		return nil, fmt.Errorf("failed to parse vfox.toml: %w", err)
 	}
+	config.source = data
+	config.saved = config.Tools.clone()
 
 	return config, nil
 }
@@ -451,9 +467,29 @@ func skipTomlString(data []byte, start int) int {
 	return len(data)
 }
 
-// MarshalTOML serializes the configuration to TOML format
+// MarshalTOML serializes the configuration to TOML format. A config read
+// from a file keeps that file as it was written, except for the lines of the
+// tools that were set or removed (see editTools); a new one lists its tools in
+// order, then sorted.
 func (v *VfoxToml) MarshalTOML() ([]byte, error) {
-	return v.Tools.MarshalTOML()
+	if v.source != nil {
+		if data, ok := editTools(v.source, v.saved, v.Tools); ok {
+			return data, nil
+		}
+	}
+	if len(v.order) == 0 {
+		return v.Tools.MarshalTOML()
+	}
+
+	lines := []string{"[tools]"}
+	written := make(map[string]bool, len(v.order))
+	for _, name := range slices.Concat(v.order, v.Tools.SortedKeys()) {
+		if config, ok := v.Tools[name]; ok && !written[name] {
+			written[name] = true
+			lines = append(lines, toolLine(name, config))
+		}
+	}
+	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
 
 // SetTool sets or updates a tool configuration (simple version only)

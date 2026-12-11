@@ -19,6 +19,7 @@
 package pathmeta
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -818,5 +819,197 @@ func TestLoadVfoxToml_SizeLimit(t *testing.T) {
 				t.Fatalf("LoadVfoxToml() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Saving a .vfox.toml that was read from a file changes only the lines of the
+// tools that were set or removed. A new tool goes after the last tool of
+// [tools], and every other line stays as it was written.
+func TestVfoxToml_SaveKeepsTheFileAsWritten(t *testing.T) {
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*VfoxToml)
+		want    string
+	}{
+		"a changed tool keeps its key, spacing and comment": {
+			content: "[tools]\n# the API server\n  \"NodeJS\"  =  \"20.0.0\"   # LTS\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\n# the API server\n  \"NodeJS\"  =  \"22.0.0\"   # LTS\nerlang = \"26.2\"\n",
+		},
+		"inline tables of other tools stay as written": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"20.0.0\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"22.0.0\"\n",
+		},
+		"a changed inline table": {
+			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\n",
+			change:  func(v *VfoxToml) { v.SetToolWithAttr("java", "22", Attr{"vendor": "openjdk"}) },
+			want:    "[tools]\njava = {version = \"22\", vendor = \"openjdk\"} # JDK\n",
+		},
+		"a new tool goes after the last tool of [tools]": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
+		},
+		"a removed tool takes only its own lines": {
+			content: "[tools]\nNodeJS = \"1\"\n# kept\nnodejs = \"2\"\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
+			want:    "[tools]\n# kept\nerlang = \"26.2\"\n",
+		},
+		"no newline at the end": {
+			content: "[tools]\nnodejs = \"20.0.0\"",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"no newline at the end, after a removed tool": {
+			content: "[tools]\nnodejs = \"20.0.0\"\nerlang = \"26.2\"",
+			change: func(v *VfoxToml) {
+				v.RemoveTool("erlang")
+				v.SetTool("alpha", "1.0.0")
+			},
+			want: "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n",
+		},
+		"CRLF line endings": {
+			content: "[tools]\r\nnodejs = \"20.0.0\"\r\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\r\nnodejs = \"20.0.0\"\r\nalpha = \"1.0.0\"\r\n",
+		},
+		"no [tools] table yet": {
+			content: "# project tools\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "# project tools\n[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a tool in a table of its own is written anew": {
+			content: "[tools.java]\nversion = \"21\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "20.0.0") },
+			want:    "[tools]\njava = \"21\"\nnodejs = \"20.0.0\"\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+		})
+	}
+}
+
+// Saving never leaves a file that does not parse or that holds other tools:
+// a byte order mark, a tools key outside a [tools] table and lines that start
+// inside a multiline string or array are handled, and anything editTools gets
+// wrong makes the file be written anew.
+func TestVfoxToml_SaveKeepsTheFileValid(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*VfoxToml)
+		want    string
+	}{
+		"a byte order mark before an empty [tools]": {
+			content: bom + "[tools]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    bom + "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a byte order mark before [tools] with tools": {
+			content: bom + "[tools]\n# pinned\nnodejs = \"20.0.0\"\nerlang = \"26.2\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
+			want:    bom + "[tools]\n# pinned\nnodejs = \"22.0.0\"\nerlang = \"26.2\"\n",
+		},
+		"tools = {} at the top of the file": {
+			content: "tools = {}\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"a nested array over several lines in another table": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n# settings\n[settings]\nmatrix = [\n  [1, 2],\n  [3, 4]\n]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n# settings\n[settings]\nmatrix = [\n  [1, 2],\n  [3, 4]\n]\n",
+		},
+		"[tools] in a multiline string": {
+			content: "[tools]\nnodejs = \"20.0.0\"\n\n[notes]\ntext = \"\"\"\n[tools]\nerlang = \"26.2\"\n\"\"\"\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nnodejs = \"20.0.0\"\nalpha = \"1.0.0\"\n\n[notes]\ntext = \"\"\"\n[tools]\nerlang = \"26.2\"\n\"\"\"\n",
+		},
+		"[Tools] spelled with a capital": {
+			content: "[Tools]\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"Tools = {} spelled with a capital": {
+			content: "Tools = {}\n",
+			change:  func(v *VfoxToml) { v.SetTool("alpha", "1.0.0") },
+			want:    "[tools]\nalpha = \"1.0.0\"\n",
+		},
+		"[tools] in a multiline literal string": {
+			content: "[notes]\ntext = '''\n[tools]\n'''\n[tools]\nnodejs = \"20.0.0\"\n",
+			change:  func(v *VfoxToml) { v.RemoveTool("nodejs") },
+			want:    "[notes]\ntext = '''\n[tools]\n'''\n[tools]\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+			reloaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("the saved file does not load: %v", err)
+			}
+			if !maps.EqualFunc(reloaded.Tools, config.Tools, sameToolConfig) {
+				t.Errorf("the saved file holds %v, want %v", reloaded.Tools.List(), config.Tools.List())
+			}
+		})
+	}
+}
+
+// editTools reports false when its result would not decode to the tools it
+// was given, so that the file is written anew rather than broken.
+func TestEditTools_ChecksTheResult(t *testing.T) {
+	// tools = {} defines the tools table on a line that is not a [tools]
+	// header, so adding one would define it twice.
+	source := []byte("tools = {}\n")
+	tools := Tools{"alpha": {Version: "1.0.0", Attr: Attr{}}}
+	if data, ok := editTools(source, Tools{}, tools); ok {
+		t.Errorf("editTools(%q) = %q, true; want false", source, data)
+	}
+}
+
+// A new tool whose name is a dotted key decodes into other tools, so the
+// result has to be compared with the tools it was given.
+func TestEditTools_ComparesTheTools(t *testing.T) {
+	source := []byte("[tools]\n")
+	tools := Tools{"node.js": {Version: "1.0.0", Attr: Attr{}}}
+	if data, ok := editTools(source, Tools{}, tools); ok {
+		t.Errorf("editTools(%q) = %q, true; want false", source, data)
 	}
 }
