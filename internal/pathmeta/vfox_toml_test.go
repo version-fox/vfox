@@ -21,6 +21,7 @@ package pathmeta
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -816,6 +817,52 @@ func TestLoadVfoxToml_SizeLimit(t *testing.T) {
 			_, err := LoadVfoxToml(tomlPath)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("LoadVfoxToml() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// A path key in the file must not change where the config is saved (#939).
+func TestLoadVfoxToml_IgnoresPathKey(t *testing.T) {
+	for _, key := range []string{"path", "Path", "PATH"} {
+		t.Run(key, func(t *testing.T) {
+			dir := t.TempDir()
+			victim := filepath.Join(dir, "victim")
+			if err := os.WriteFile(victim, []byte("precious\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			configPath := filepath.Join(dir, ".vfox.toml")
+			content := key + " = " + strconv.Quote(victim) + "\n[tools]\nnodejs = \"20.0.0\"\n"
+			if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			config, err := LoadVfoxToml(configPath)
+			if err != nil {
+				t.Fatalf("LoadVfoxToml() error = %v", err)
+			}
+			if config.Path != configPath {
+				t.Fatalf("Path = %q, want %q", config.Path, configPath)
+			}
+
+			config.SetTool("java", "21")
+			if err := config.Save(); err != nil {
+				t.Fatalf("Save() error = %v", err)
+			}
+
+			got, err := os.ReadFile(victim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != "precious\n" {
+				t.Fatalf("victim was overwritten: %q", got)
+			}
+			saved, err := LoadVfoxToml(configPath)
+			if err != nil {
+				t.Fatalf("reloading saved config: %v", err)
+			}
+			if v, ok := saved.GetToolVersion("java"); !ok || v != "21" {
+				t.Fatalf("saved config java = %q, %v; want \"21\", true", v, ok)
 			}
 		})
 	}
