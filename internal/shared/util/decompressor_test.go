@@ -18,6 +18,7 @@ package util
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"io"
 	"os"
@@ -873,5 +874,1324 @@ func TestTarDecompressorsExtractHardLinksThroughSymlinksInsideDest(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// writeEscapeZip builds a zip whose second entry is a symbolic link pointing
+// outside the destination and whose third entry is written through it.
+func writeEscapeZip(t *testing.T, path string, linkTarget string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	zw := zip.NewWriter(f)
+	entries := []struct {
+		name string
+		body string
+		link bool
+	}{
+		{"root/file.txt", "from the archive\n", false},
+		{"root/up", linkTarget, true},
+		{"root/up/planted.txt", "written outside the SDK\n", false},
+	}
+	for _, e := range entries {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		if e.link {
+			hdr.SetMode(os.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestZipDecompressorRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "escape.zip")
+	// dest sits four levels below base, so "../../../.." from dest/up lands in
+	// base, which this test controls.
+	writeEscapeZip(t, archive, "../../../..")
+	dest := filepath.Join(base, "a", "b", "c", "d")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "planted.txt")
+	if err := os.WriteFile(outside, []byte("original content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := NewDecompressor(archive).Decompress(dest)
+	if err == nil {
+		t.Fatal("expected Decompress to refuse a symbolic link that leaves the destination, got nil")
+	}
+	if !strings.Contains(err.Error(), "outside destination") {
+		t.Errorf("expected an outside destination error, got: %v", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dest, "up")); statErr == nil {
+		t.Errorf("escaping symbolic link was created at %s", filepath.Join(dest, "up"))
+	}
+	got, readErr := os.ReadFile(outside)
+	if readErr != nil {
+		t.Fatalf("file outside the destination disappeared: %v", readErr)
+	}
+	if string(got) != "original content\n" {
+		t.Errorf("file outside the destination was overwritten with %q", string(got))
+	}
+}
+
+func TestZipDecompressorKeepsSymlinkInsideDest(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "inside.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name string
+		body string
+		link bool
+	}{
+		{"root/lib/libfoo.so.1", "elf payload\n", false},
+		{"root/lib/libfoo.so", "libfoo.so.1", true},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		if e.link {
+			hdr.SetMode(os.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(base, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecompressor(archive).Decompress(dest); err != nil {
+		t.Fatalf("Decompress refused a symbolic link that stays inside the destination: %v", err)
+	}
+	link := filepath.Join(dest, "lib", "libfoo.so")
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("expected a symbolic link at %s: %v", link, err)
+	}
+	if target != "libfoo.so.1" {
+		t.Errorf("link target = %q, want %q", target, "libfoo.so.1")
+	}
+	got, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatalf("reading through the link: %v", err)
+	}
+	if string(got) != "elf payload\n" {
+		t.Errorf("content through the link = %q", string(got))
+	}
+}
+
+func TestGzipTarDecompressorRejectsSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "escape.tar.gz")
+	writeTarWithSymlink(t, archive, "../../../..")
+	dest := filepath.Join(base, "a", "b", "c", "d")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := NewDecompressor(archive).Decompress(dest)
+	if err == nil {
+		t.Fatal("expected Decompress to refuse a tar symbolic link that leaves the destination, got nil")
+	}
+	if !strings.Contains(err.Error(), "outside destination") {
+		t.Errorf("expected an outside destination error, got: %v", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dest, "up")); statErr == nil {
+		t.Errorf("escaping symbolic link was created at %s", filepath.Join(dest, "up"))
+	}
+}
+
+func TestGzipTarDecompressorKeepsSymlinkInsideDest(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "inside.tar.gz")
+	writeTarWithSymlink(t, archive, "file.txt")
+	dest := filepath.Join(base, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecompressor(archive).Decompress(dest); err != nil {
+		t.Fatalf("Decompress refused a tar symbolic link that stays inside the destination: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "up"))
+	if err != nil {
+		t.Fatalf("reading through the link: %v", err)
+	}
+	if string(got) != "from the archive\n" {
+		t.Errorf("content through the link = %q", string(got))
+	}
+}
+
+// writeTarWithSymlink builds a gzipped tar with a regular file and a symbolic
+// link whose target is linkTarget.
+func writeTarWithSymlink(t *testing.T, path string, linkTarget string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	body := []byte("from the archive\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "root/file.txt", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "root/up", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: linkTarget}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestZipDecompressorRefusesWriteThroughExistingSymlink(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "through.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name string
+		body string
+	}{
+		{"root/file.txt", "from the archive\n"},
+		{"root/up/planted.txt", "written outside the SDK\n"},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// dest already holds the link, as a previous extraction or a plugin could
+	// have left it.
+	dest := filepath.Join(base, "a", "b", "c", "d")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../../../..", filepath.Join(dest, "up")); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "planted.txt")
+	if err := os.WriteFile(outside, []byte("original content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = NewDecompressor(archive).Decompress(dest)
+	if err == nil {
+		t.Fatal("expected Decompress to refuse writing through a symbolic link that leaves the destination, got nil")
+	}
+	if !strings.Contains(err.Error(), "outside destination") {
+		t.Errorf("expected an outside destination error, got: %v", err)
+	}
+	got, readErr := os.ReadFile(outside)
+	if readErr != nil {
+		t.Fatalf("file outside the destination disappeared: %v", readErr)
+	}
+	if string(got) != "original content\n" {
+		t.Errorf("file outside the destination was overwritten with %q", string(got))
+	}
+}
+
+// A chain of links can escape even when each target looks inside the
+// destination on its own: a link to "." places the next link at the destination
+// root, where a target of ".." points above it.
+func TestZipDecompressorRejectsChainedSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "chain.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name string
+		body string
+		link bool
+	}{
+		{"root/a", ".", true},
+		{"root/a/out", "..", true},
+		{"root/a/out/planted.txt", "written outside the SDK\n", false},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		if e.link {
+			hdr.SetMode(os.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(base, "x", "y", "z", "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(base, "x", "y", "z", "planted.txt")
+	if err := os.WriteFile(outside, []byte("original content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err = NewDecompressor(archive).Decompress(dest)
+	if err == nil {
+		t.Fatal("expected Decompress to refuse a chained symbolic link escape, got nil")
+	}
+	if !strings.Contains(err.Error(), "outside destination") {
+		t.Errorf("expected an outside destination error, got: %v", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dest, "out")); statErr == nil {
+		t.Errorf("escaping symbolic link was created at %s", filepath.Join(dest, "out"))
+	}
+	got, readErr := os.ReadFile(outside)
+	if readErr != nil {
+		t.Fatalf("file outside the destination disappeared: %v", readErr)
+	}
+	if string(got) != "original content\n" {
+		t.Errorf("file outside the destination was overwritten with %q", string(got))
+	}
+}
+
+// A target is a path, not a string: "a/.." stays inside the destination while a
+// is missing and leaves it as soon as a is a link to ".", so a link can be
+// given a new meaning by an entry that comes after it.
+func TestZipDecompressorRejectsLinkRepointedByLaterEntry(t *testing.T) {
+	for _, order := range [][]string{{"a", "up"}, {"up", "a"}} {
+		t.Run(strings.Join(order, "_then_"), func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, "repoint.zip")
+			f, err := os.Create(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			zw := zip.NewWriter(f)
+			targets := map[string]string{"a": ".", "up": "a/.."}
+			for _, name := range order {
+				hdr := &zip.FileHeader{Name: "root/" + name, Method: zip.Store}
+				hdr.SetMode(os.ModeSymlink | 0o777)
+				w, err := zw.CreateHeader(hdr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.Write([]byte(targets[name])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link that a later entry repoints outside the destination, got nil")
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+func TestGzipTarDecompressorRejectsLinkRepointedByLaterEntry(t *testing.T) {
+	for _, order := range [][]string{{"a", "up"}, {"up", "a"}} {
+		t.Run(strings.Join(order, "_then_"), func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, "repoint.tar.gz")
+			f, err := os.Create(archive)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gz := gzip.NewWriter(f)
+			tw := tar.NewWriter(gz)
+			targets := map[string]string{"a": ".", "up": "a/.."}
+			for _, name := range order {
+				if err := tw.WriteHeader(&tar.Header{Name: "root/" + name, Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: targets[name]}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a tar link that a later entry repoints outside the destination, got nil")
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+// assertNoLinkLeaves fails when a link under dest resolves outside it.
+func assertNoLinkLeaves(t *testing.T, dest string) {
+	t.Helper()
+	destReal, err := filepath.EvalSymlinks(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(dest, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil
+		}
+		if rel, err := filepath.Rel(destReal, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			t.Errorf("link %s resolves to %s, outside %s", path, resolved, destReal)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A link whose own target does not exist yet still points out of the
+// destination: the kernel resolves it to where the last link leads, so a check
+// that gives up when the final name is missing leaves the link in place and a
+// later entry written through it lands outside.
+func TestZipDecompressorRejectsLinkToMissingPathOutsideDest(t *testing.T) {
+	base := t.TempDir()
+	archive := filepath.Join(base, "missing.zip")
+	dest := filepath.Join(base, "x", "y", "z", "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// "c" is a link to ".", so this target reads as an inside path once its
+	// names cancel and steps above dest once the filesystem resolves it.
+	sep := string(os.PathSeparator)
+	escape := dest + sep + "c" + sep + ".." + sep + "b"
+
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name   string
+		target string
+	}{
+		{"root/c", "."},
+		{"root/a/c", escape},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	err = NewDecompressor(archive).Decompress(dest)
+	if err == nil {
+		t.Fatal("expected Decompress to refuse a link whose target does not exist and leads outside the destination, got nil")
+	}
+	if !strings.Contains(err.Error(), "outside destination") {
+		t.Errorf("expected an outside destination error, got: %v", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(dest, "a", "c")); statErr == nil {
+		t.Errorf("escaping symbolic link was created at %s", filepath.Join(dest, "a", "c"))
+	}
+}
+
+// The destination can be reached through a link, and then the filesystem
+// resolves it to the directory the link points at. A link inside it is still
+// inside: a check that compares the resolved destination with a link path built
+// from the path the archive was given refuses every link. Windows takes this
+// path whenever a short name such as RUNNER~1 resolves to the long one.
+func TestZipDecompressorAcceptsInsideLinkWhenDestIsReachedThroughLink(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(alias, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	archive := filepath.Join(base, "inside.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range []struct {
+		name   string
+		body   string
+		isLink bool
+	}{
+		{"root/lib/libfoo.so.1", "the library\n", false},
+		{"root/lib/libfoo.so", "libfoo.so.1", true},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		if e.isLink {
+			hdr.SetMode(os.ModeSymlink | 0o777)
+		}
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewDecompressor(archive).Decompress(dest); err != nil {
+		t.Fatalf("Decompress refused a link that stays inside a destination reached through a link: %v", err)
+	}
+	target, err := os.Readlink(filepath.Join(dest, "lib", "libfoo.so"))
+	if err != nil {
+		t.Fatalf("link was not created: %v", err)
+	}
+	if target != "libfoo.so.1" {
+		t.Errorf("link target = %q, want libfoo.so.1", target)
+	}
+}
+
+// A tar hard link can name a symlink, and then it is the same link under a
+// second name whose target is read from the directory the second name is in. A
+// link that stays inside where it was written leaves the destination under the
+// new name, and the hard links are made after the links were checked.
+func TestTarDecompressorsRejectHardLinkToSymlinkOutsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/a/b/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/a/b/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/a/b/s"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a hard link that gives a symlink a name outside the destination, got nil")
+			} else if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("expected an outside destination error, got: %v", err)
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+// The same shape the other way round: the link is checked while the name it
+// points through does not exist yet, and the hard link makes it exist.
+func TestTarDecompressorsRejectSymlinkRepointedByHardLink(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/up", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "h/.."}},
+				{header: tar.Header{Name: "root/a/b/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/a/b/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/a/b/s"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link a hard link repoints outside the destination, got nil")
+			} else if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("expected an outside destination error, got: %v", err)
+			}
+			assertNoLinkLeaves(t, dest)
+		})
+	}
+}
+
+// A hard link to a symlink that stays inside the destination still works, and
+// the second name is the same link.
+func TestTarDecompressorsKeepHardLinkToSymlinkInsideDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/lib/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/lib/libfoo.so.1", Mode: 0o644, Typeflag: tar.TypeReg}, body: "the library\n"},
+				{header: tar.Header{Name: "root/lib/libfoo.so", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "libfoo.so.1"}},
+				{header: tar.Header{Name: "root/lib/libfoo-alias.so", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/lib/libfoo.so"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("Decompress refused a hard link to a link that stays inside the destination: %v", err)
+			}
+			target, err := os.Readlink(filepath.Join(dest, "lib", "libfoo-alias.so"))
+			if err != nil {
+				t.Fatalf("hard link to the link was not created: %v", err)
+			}
+			if target != "libfoo.so.1" {
+				t.Errorf("hard link target = %q, want libfoo.so.1", target)
+			}
+		})
+	}
+}
+
+// assertNoLinkUnder fails when the tree holds a symbolic link, or a directory
+// reached through one, after a refused archive.
+func assertNoLinkUnder(t *testing.T, dest string) {
+	t.Helper()
+	err := filepath.Walk(dest, func(path string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(path)
+			t.Errorf("symbolic link left behind at %s -> %s", path, target)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking the destination: %v", err)
+	}
+}
+
+// The links an archive made before the entry that was refused go with it: they
+// can lead out of dest on their own, and a caller that keeps the tree would keep
+// them.
+func TestTarDecompressorsLeaveNoLinksBehindWhenAnEntryIsRefused(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/x", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "y/.."}},
+				{header: tar.Header{Name: "root/y", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+				{header: tar.Header{Name: "root/z", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "/etc"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link to an absolute path, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}
+
+// Removing the links in the order they were made stops at the first one that is
+// gone: once the link a second one lives under is removed, the second one cannot
+// be named. They go newest first.
+func TestTarDecompressorsRemoveLinksUnderALinkTheyMade(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/d", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+				{header: tar.Header{Name: "root/d/x", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "m/.."}},
+				{header: tar.Header{Name: "root/d/m", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "."}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to refuse a link that leaves the destination once a second link exists, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}
+
+// A hard link can be the copy that fails: the names the earlier ones gave to a
+// link are only known once linkAll returns, so a hard link that fails part way
+// leaves those copies in the tree unless each name is listed as it is made.
+func TestTarDecompressorsLeaveNoLinksBehindWhenAHardLinkFails(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, format.archive)
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/d1/", Mode: 0o755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "root/d1/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../x"}},
+				{header: tar.Header{Name: "root/h", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/d1/s"}},
+				{header: tar.Header{Name: "root/z", Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/y"}},
+			})
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected Decompress to fail on a hard link to a file the archive does not hold, got nil")
+			}
+			assertNoLinkUnder(t, dest)
+		})
+	}
+}
+
+// The tree is what is checked, so these are built on disk rather than unpacked:
+// the pass refuses a link that reaches outside however it came to be there, and
+// accepts the links a real archive leaves inside.
+func TestVerifyLinksWithinDest(t *testing.T) {
+	skipWithoutSymlinks(t)
+
+	cases := []struct {
+		name    string
+		build   func(t *testing.T, dest string)
+		refused bool
+	}{
+		{
+			name: "link to a file inside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "lib"))
+				mustWrite(t, filepath.Join(dest, "lib", "libfoo.so.1"), "x\n", 0o644)
+				mustSymlink(t, "libfoo.so.1", filepath.Join(dest, "lib", "libfoo.so"))
+			},
+		},
+		{
+			name: "link to a missing name inside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "lib"))
+				mustSymlink(t, "libfoo.so.2", filepath.Join(dest, "lib", "libfoo.so"))
+			},
+		},
+		{
+			name: "link to an absolute path outside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(dest, "z"))
+			},
+			refused: true,
+		},
+		{
+			name: "link above the destination",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, ".."+string(os.PathSeparator)+"x", filepath.Join(dest, "up"))
+			},
+			refused: true,
+		},
+		{
+			name: "link that leaves once a second link exists",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustSymlink(t, ".", filepath.Join(dest, "d"))
+				mustSymlink(t, "m"+string(os.PathSeparator)+"..", filepath.Join(dest, "d", "x"))
+				mustSymlink(t, ".", filepath.Join(dest, "d", "m"))
+			},
+			refused: true,
+		},
+		{
+			name: "hard link that copies a link outside",
+			build: func(t *testing.T, dest string) {
+				t.Helper()
+				mustMkdirDest(t, filepath.Join(dest, "a", "b"))
+				mustSymlink(t, ".."+string(os.PathSeparator)+".."+string(os.PathSeparator)+"x", filepath.Join(dest, "a", "b", "s"))
+				if err := os.Link(filepath.Join(dest, "a", "b", "s"), filepath.Join(dest, "h")); err != nil {
+					// macOS link(2) follows the symbolic link, and its target is
+					// outside the destination and absent, so the call fails with
+					// ENOENT. There is no way to give a symbolic link a second
+					// name on that platform, so an archive cannot produce this
+					// shape there either; Linux link(2) does not follow, which is
+					// the case covered here.
+					t.Skipf("this platform cannot give a symbolic link a second name: %v", err)
+				}
+			},
+			refused: true,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "x", "y", "z", "dest")
+			mustMkdirDest(t, dest)
+			testCase.build(t, dest)
+
+			err := verifyLinksWithinDest(dest, nil)
+			if testCase.refused && err == nil {
+				t.Fatal("expected the tree to be refused, got nil")
+			}
+			if !testCase.refused && err != nil {
+				t.Fatalf("expected the tree to be accepted, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestZipDecompressorRefusesALinkRepointedThroughItsDirectory(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	archive := filepath.Join(base, "redirect.zip")
+	f, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	// d is a link to the destination itself, so d/x is written at dest/x; the
+	// last entry gives d a different meaning, and then the name d/x reaches
+	// nothing while the link written at dest/x still leads out.
+	for _, e := range []struct{ name, target string }{
+		{"root/d", "."},
+		{"root/d/x", "m/.."},
+		{"root/d/m", "."},
+		{"root/d", "sub"},
+	} {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(base, "dest")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewDecompressor(archive).Decompress(dest); err == nil {
+		t.Fatal("expected the archive to be refused, got nil")
+	}
+	var left []string
+	_ = filepath.WalkDir(dest, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(path)
+			rel, _ := filepath.Rel(dest, path)
+			left = append(left, rel+" -> "+target)
+		}
+		return nil
+	})
+	if len(left) != 0 {
+		t.Fatalf("a refused archive left links behind: %v", left)
+	}
+}
+
+// A destination that is itself a link is the tree it points at: the walk has to
+// run on the resolved path, or nothing in the tree is checked at all.
+func TestDecompressorsRefuseALinkThatLeavesADestinationGivenAsALink(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			real := filepath.Join(base, "real")
+			mustMkdirDest(t, real)
+			linked := filepath.Join(base, "linked")
+			mustSymlink(t, real, linked)
+
+			archive := filepath.Join(base, "escape."+format)
+			// x comes first, while y does not exist yet, so the link is written;
+			// y then makes it reach the directory above the destination.
+			entries := []struct{ name, target string }{
+				{"root/x", "y/.."},
+				{"root/y", "."},
+			}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+
+			err := NewDecompressor(archive).Decompress(linked)
+			if err == nil {
+				t.Fatal("expected the archive to be refused, got nil")
+			}
+			var left []string
+			_ = filepath.WalkDir(real, func(path string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil || entry.Type()&os.ModeSymlink == 0 {
+					return nil
+				}
+				target, _ := os.Readlink(path)
+				rel, _ := filepath.Rel(real, path)
+				left = append(left, rel+" -> "+target)
+				return nil
+			})
+			if len(left) != 0 {
+				t.Fatalf("a refused archive left links behind: %v", left)
+			}
+		})
+	}
+}
+
+// A link the destination already holds is not the archive's to answer for: an
+// archive of plain files next to it must unpack.
+func TestDecompressorsAcceptAnArchiveNextToALinkTheDestinationAlreadyHolds(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(dest, "conf"))
+
+			archive := filepath.Join(base, "plain."+format)
+			if format == "zip" {
+				writeZipPlainFile(t, archive, "root/a.txt", "plain\n")
+			} else {
+				writeTarPlainFile(t, archive, "root/a.txt", "plain\n")
+			}
+
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("Decompress refused an archive of one plain file next to a link the destination already held: %v", err)
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "conf")); err != nil || target != string(os.PathSeparator)+"etc" {
+				t.Errorf("the link the destination already held is gone: target %q, err %v", target, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(got) != "plain\n" {
+				t.Errorf("the archive's own file did not land: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func writeZipLinks(t *testing.T, path string, entries []struct{ name, target string }) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for _, e := range entries {
+		hdr := &zip.FileHeader{Name: e.name, Method: zip.Store}
+		hdr.SetMode(os.ModeSymlink | 0o777)
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(e.target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTarLinks(t *testing.T, path string, entries []struct{ name, target string }) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: e.target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeZipPlainFile(t *testing.T, path, name, body string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTarPlainFile(t *testing.T, path, name, body string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A link the destination already held is the archive's to answer for once the
+// archive has replaced it: the exemption goes by the target, not by the path.
+func TestDecompressorsRefuseALinkTheArchiveReplaced(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, filepath.Join(dest, "v1"))
+			mustSymlink(t, "v1", filepath.Join(dest, "current"))
+
+			archive := filepath.Join(base, "replace."+format)
+			if format == "zip" {
+				writeZipLinks(t, archive, []struct{ name, target string }{
+					{"root/current", "y/.."},
+					{"root/y", "."},
+				})
+			} else {
+				// A tar gives the old name to a hard link to a link instead.
+				writeTarHardLinkToLink(t, archive, "root/current")
+			}
+
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Fatal("expected the archive to be refused, got nil")
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "current")); err != nil || target != "v1" {
+				t.Errorf("the link the destination held was not put back: target %q, err %v", target, err)
+			}
+			var left []string
+			_ = filepath.WalkDir(dest, func(path string, entry os.DirEntry, walkErr error) error {
+				if walkErr != nil || entry.Type()&os.ModeSymlink == 0 {
+					return nil
+				}
+				rel, _ := filepath.Rel(dest, path)
+				if rel == "current" {
+					return nil
+				}
+				target, _ := os.Readlink(path)
+				left = append(left, rel+" -> "+target)
+				return nil
+			})
+			if len(left) != 0 {
+				t.Fatalf("a refused archive left links behind: %v", left)
+			}
+		})
+	}
+}
+
+// A link the destination held that led out of it is the destination's own state
+// and is left alone, but an entry of the archive can make a link that stayed
+// inside lead out, and then the archive is refused.
+func TestDecompressorsRefuseALinkAnEarlierArchiveMadeLeadOut(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+
+			first := filepath.Join(base, "first."+format)
+			second := filepath.Join(base, "second."+format)
+			links := []struct{ name, target string }{{"root/current", "y/.."}}
+			fill := []struct{ name, target string }{{"root/y", "."}}
+			if format == "zip" {
+				writeZipLinks(t, first, links)
+				writeZipLinks(t, second, fill)
+			} else {
+				writeTarLinks(t, first, links)
+				writeTarLinks(t, second, fill)
+			}
+			if err := NewDecompressor(first).Decompress(dest); err != nil {
+				t.Fatalf("the first archive should unpack: %v", err)
+			}
+			if err := NewDecompressor(second).Decompress(dest); err == nil {
+				t.Fatal("expected the second archive to be refused, got nil")
+			}
+		})
+	}
+}
+
+// A refused archive leaves the destination the way it found it, including the
+// links that were already there and led out.
+func TestRefusedArchiveLeavesALinkTheDestinationAlreadyHeld(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	dest := filepath.Join(base, "dest")
+	mustMkdirDest(t, dest)
+	mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(dest, "conf"))
+
+	archive := filepath.Join(base, "escape.zip")
+	writeZipLinks(t, archive, []struct{ name, target string }{{"root/x", ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "x"}})
+	if err := NewDecompressor(archive).Decompress(dest); err == nil {
+		t.Fatal("expected the archive to be refused, got nil")
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "conf")); err != nil || target != string(os.PathSeparator)+"etc" {
+		t.Errorf("the link the destination already held was removed by the refusal: target %q, err %v", target, err)
+	}
+}
+
+func writeTarHardLinkToLink(t *testing.T, path, linkName string) {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "root/a/b/s", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: linkName, Mode: 0o777, Typeflag: tar.TypeLink, Linkname: "root/a/b/s"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustMkdirDest(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A link the destination already holds can be given a target by an entry of the
+// archive. It did not resolve before the archive started, so where it leads
+// afterwards is the archive's doing and the archive is refused for it.
+func TestDecompressorsRefuseALinkThatOnlyLeadsOutOnceAnEntryFillsIt(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			// c does not resolve, because there is no a. The archive supplies one.
+			// Windows rewrites / as \ in a link's target, so the same value is
+			// built and compared there.
+			fillTarget := filepath.FromSlash("a/../c")
+			mustSymlink(t, fillTarget, filepath.Join(dest, "c"))
+
+			archive := filepath.Join(base, "fill."+format)
+			entries := []struct{ name, target string }{{"root/a", "."}}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+
+			err := NewDecompressor(archive).Decompress(dest)
+			if err == nil {
+				t.Fatal("expected the archive to be refused, got nil")
+			}
+			if !strings.Contains(err.Error(), "outside destination") {
+				t.Errorf("the refusal does not say the link leaves the destination: %v", err)
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != fillTarget {
+				t.Errorf("the link the destination already held changed: target %q, err %v", target, err)
+			}
+		})
+	}
+}
+
+// A link the destination already holds that never resolves is the
+// destination's own as long as nothing gives it a target: an archive that
+// leaves it alone is accepted, even though the link could never resolve.
+func TestDecompressorsAcceptADanglingLinkTheArchiveLeavesAlone(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"zip", "tar.gz"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			// c points at itself: no entry of the archive will make it resolve.
+			mustSymlink(t, "c", filepath.Join(dest, "c"))
+
+			archive := filepath.Join(base, "plain."+format)
+			entries := []struct{ name, target string }{{"root/a", "."}}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("an archive that leaves a dangling link alone was refused: %v", err)
+			}
+			if target, err := os.Readlink(filepath.Join(dest, "c")); err != nil || target != "c" {
+				t.Errorf("the link the destination already held changed: target %q, err %v", target, err)
+			}
+		})
+	}
+}
+
+// The snapshot of what the destination already holds walks the tree the
+// destination resolves to. Walking the name given finds nothing when that name
+// is itself a link, and a link the destination held then looks like the
+// archive's own.
+func TestDestLinksWalkADestinationGivenAsALink(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	mustMkdirDest(t, real)
+	mustSymlink(t, string(os.PathSeparator)+"etc", filepath.Join(real, "conf"))
+	linked := filepath.Join(base, "linked")
+	mustSymlink(t, real, linked)
+
+	archive := filepath.Join(base, "plain.zip")
+	writeZipPlainFile(t, archive, "root/a.txt", "plain\n")
+	if err := NewDecompressor(archive).Decompress(linked); err != nil {
+		t.Fatalf("Decompress refused an archive of one plain file next to a link the destination already held: %v", err)
+	}
+	if target, err := os.Readlink(filepath.Join(real, "conf")); err != nil || target != string(os.PathSeparator)+"etc" {
+		t.Errorf("the link the destination already held is gone: target %q, err %v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(real, "a.txt")); err != nil {
+		t.Errorf("the archive's own file did not land: %v", err)
 	}
 }
