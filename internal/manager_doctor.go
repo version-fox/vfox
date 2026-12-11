@@ -238,7 +238,8 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 		return nil
 	}
 	version, scope := required(s)
-	if version == "" || s.CheckRuntimeExist(version) {
+	// The system version is not installed by vfox, it leaves the SDK to PATH.
+	if version == "" || version == sdk.SystemVersion || s.CheckRuntimeExist(version) {
 		return nil
 	}
 	for _, f := range found {

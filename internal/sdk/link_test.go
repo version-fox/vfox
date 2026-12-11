@@ -151,8 +151,8 @@ func TestLinkShowsThePluginsError(t *testing.T) {
 }
 
 func TestLinkValidatesTheVersionName(t *testing.T) {
-	valid := []string{"17", "17.0.9", "21.0.3+9-tem", "system", "brew_x", "A1"}
-	invalid := []string{"", "latest", "a/b", "a b", "../x", ".hidden", "-x", "a@b", `a\b`, "x:y"}
+	valid := []string{"17", "17.0.9", "21.0.3+9-tem", "17-system", "brew_x", "A1"}
+	invalid := []string{"", "latest", "system", "a/b", "a b", "../x", ".hidden", "-x", "a@b", `a\b`, "x:y"}
 	for _, name := range valid {
 		if !ValidVersionName(name) {
 			t.Errorf("%q should be a usable name", name)

@@ -1899,19 +1899,48 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 		}
 	}
 
-	resolvedVersion, err := b.resolveInstalled(version, scope)
-	if err != nil {
-		return err
-	}
+	if version == SystemVersion {
+		if err := b.useSystem(scope); err != nil {
+			return err
+		}
+	} else {
+		resolvedVersion, err := b.resolveInstalled(version, scope)
+		if err != nil {
+			return err
+		}
 
-	if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
-		return err
+		if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
+			return err
+		}
 	}
 
 	// In non-hook environment, spawn a new shell so the user can use the new version immediately
 	if !hookEnv {
 		return openShell(os.Getppid())
 	}
+	return nil
+}
+
+// useSystem writes SystemVersion to the config of scope. Nothing is installed
+// under that name, so nothing is checked and no link is made; the links of the
+// version the scope selected before go, and so do its registry entries for the
+// global scope on Windows, as with unuse.
+func (b *impl) useSystem(scope env.UseScope) error {
+	prepared, err := b.PrepareUnuse(scope)
+	if err != nil {
+		return err
+	}
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(scope)
+	if err != nil {
+		return err
+	}
+	vfoxToml.SetTool(b.Name, string(SystemVersion))
+	// Save the config before touching the links, as unuse does.
+	if err := vfoxToml.Save(); err != nil {
+		return fmt.Errorf("failed to save tool versions, err:%w", err)
+	}
+	prepared.CleanLinks()
+	pterm.Printf("Now using %s.\n", pterm.LightGreen(b.Label(SystemVersion)))
 	return nil
 }
 
@@ -2983,6 +3012,11 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
 			entry.hadEntry = true
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
+			if Version(toolCfg.Version) == SystemVersion {
+				// The system version has no links and no registry entries.
+				pending = append(pending, entry)
+				continue
+			}
 			if registryEnabled && scope == env.Global {
 				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
 			}
