@@ -111,6 +111,8 @@ func loadFromToolVersions(path string) (*VfoxToml, error) {
 	for name, version := range fileRecord.Record {
 		config.Tools[name] = &ToolConfig{Version: version, Attr: make(Attr)}
 	}
+	// The .vfox.toml made from it lists the tools in the same order.
+	config.order = fileRecord.order
 
 	return config, nil
 }
