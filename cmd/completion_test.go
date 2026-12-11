@@ -336,3 +336,41 @@ printf '%s\n' "${COMPREPLY[@]}"`
 		t.Errorf("bash completion = %q, want --global", output)
 	}
 }
+
+// TestBashCompletionExpandsCommandName checks that a vfox started as ~/... or
+// $NAME/... still completes: the command name is expanded as the shell would,
+// without evaluating the line.
+func TestBashCompletionExpandsCommandName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX completion adapters are tested with native Bash and Zsh on Unix")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "completions", "bash_autocomplete"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	program := `source "$1"
+shift
+_init_completion() { words=("${COMP_WORDS[@]}"); cword=$COMP_CWORD; cur=${COMP_WORDS[COMP_CWORD]}; }
+COMP_WORDS=("$@")
+COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+__vfox_bash_autocomplete
+printf '%s\n' "${COMPREPLY[@]}"`
+	for _, name := range []string{"~/bin/vfox", "$HOME/bin/vfox"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, bash, "-f", "-c", program, "completion-test", script, name, "use", "--g")
+		command.Dir = dir
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("bash completion of %s: %v\n%s", name, err, output)
+		}
+		if !slices.Contains(strings.Split(strings.TrimSpace(string(output)), "\n"), "--global") {
+			t.Errorf("bash completion of %s = %q, want --global", name, output)
+		}
+	}
+}
