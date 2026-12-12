@@ -170,6 +170,23 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("migrated .tool-versions with a namespaced tool loads again", func(t *testing.T) {
+		testDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(testDir, ".tool-versions"), []byte("demo 1.0.0\nnpm:prettier 3.3.3\n"), 0644); err != nil {
+			t.Fatalf("Failed to create .tool-versions: %v", err)
+		}
+
+		for i := 0; i < 2; i++ {
+			config, err := LoadConfig(testDir)
+			if err != nil {
+				t.Fatalf("LoadConfig call %d: %v", i+1, err)
+			}
+			if version, ok := config.Tools.GetVersion("npm:prettier"); !ok || version != "3.3.3" {
+				t.Errorf("call %d: npm:prettier = %q (%t), want 3.3.3", i+1, version, ok)
+			}
+		}
+	})
+
 	t.Run("read .tool-versions lines with tabs, extra spaces and comments", func(t *testing.T) {
 		testDir := t.TempDir()
 		content := "# managed by asdf\n" +

@@ -551,6 +551,36 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVfoxToml_QuotedAttrKeyRoundTrip(t *testing.T) {
+	for _, key := range []string{"vendor.id", "vendor name"} {
+		t.Run(key, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			content := "[tools]\njava = { version = \"21\", \"" + key + "\" = \"temurin\" }\n"
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("load original config: %v", err)
+			}
+			if err := config.Save(); err != nil {
+				t.Fatalf("save config: %v", err)
+			}
+			loaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("reload saved config: %v", err)
+			}
+			tool, ok := loaded.GetToolConfig("java")
+			if !ok {
+				t.Fatal("java not found after reload")
+			}
+			if got := tool.Attr[key]; got != "temurin" {
+				t.Errorf("attribute %q = %q after reload, want temurin", key, got)
+			}
+		})
+	}
+}
+
 // Control characters (such as BEL, VT, SOH, DEL) in versions or attributes must
 // be written with valid TOML 1.0 escapes so saved files reload cleanly.
 func TestVfoxToml_ControlCharRoundTrip(t *testing.T) {
@@ -598,6 +628,29 @@ func TestVfoxToml_ControlCharRoundTrip(t *testing.T) {
 	}
 	if javaCfg.Attr["note"] != "x\x01\x7fy" {
 		t.Errorf("java note = %q, want %q", javaCfg.Attr["note"], "x\x01\x7fy")
+	}
+}
+
+func TestVfoxToml_ToolNameRoundTrip(t *testing.T) {
+	for _, name := range []string{"vendor.id", "my tool", "npm:prettier"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			config := NewVfoxToml()
+			config.Tools = Tools{name: &ToolConfig{Version: "1.0.0"}}
+			if err := config.SaveToPath(path); err != nil {
+				t.Fatalf("save config: %v", err)
+			}
+			loaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("reload saved config: %v", err)
+			}
+			if version, ok := loaded.GetToolVersion(name); !ok || version != "1.0.0" {
+				t.Errorf("tool %q = %q (%t) after reload, want 1.0.0", name, version, ok)
+			}
+			if len(loaded.Tools) != 1 {
+				t.Errorf("got %d tools after reload, want 1", len(loaded.Tools))
+			}
+		})
 	}
 }
 
@@ -1005,13 +1058,15 @@ func TestEditTools_ChecksTheResult(t *testing.T) {
 	}
 }
 
-// A new tool whose name is a dotted key decodes into other tools, so the
-// result has to be compared with the tools it was given.
-func TestEditTools_ComparesTheTools(t *testing.T) {
+// A new tool whose name is a dotted key is written quoted, so it decodes to
+// the tool it was given and not into other tools.
+func TestEditTools_QuotesTheToolName(t *testing.T) {
 	source := []byte("[tools]\n")
 	tools := Tools{"node.js": {Version: "1.0.0", Attr: Attr{}}}
-	if data, ok := editTools(source, Tools{}, tools); ok {
-		t.Errorf("editTools(%q) = %q, true; want false", source, data)
+	want := "[tools]\n\"node.js\" = \"1.0.0\"\n"
+	data, ok := editTools(source, Tools{}, tools)
+	if !ok || string(data) != want {
+		t.Errorf("editTools(%q) = %q, %t; want %q, true", source, data, ok, want)
 	}
 }
 

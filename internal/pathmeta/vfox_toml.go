@@ -144,7 +144,7 @@ func (t *Tools) MarshalTOML() ([]byte, error) {
 
 // toolLine returns the line of a [tools] table that sets the tool.
 func toolLine(name string, config *ToolConfig) string {
-	return fmt.Sprintf("%s = %s", name, config.MarshalInline())
+	return fmt.Sprintf("%s = %s", toml.Key{name}, config.MarshalInline())
 }
 
 // Entries returns a copy of every entry of a tool, under the spellings the
@@ -544,7 +544,7 @@ func (t *ToolConfig) MarshalInline() string {
 	parts := make([]string, 0, len(attrKeys)+1)
 	parts = append(parts, fmt.Sprintf("version = %s", quoteTOMLString(t.Version)))
 	for _, key := range attrKeys {
-		parts = append(parts, fmt.Sprintf("%s = %s", key, formatAttributeValue(t.Attr[key])))
+		parts = append(parts, fmt.Sprintf("%s = %s", toml.Key{key}, formatAttributeValue(t.Attr[key])))
 	}
 
 	return fmt.Sprintf("{%s}", strings.Join(parts, ", "))
