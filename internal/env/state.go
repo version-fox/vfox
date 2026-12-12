@@ -112,7 +112,38 @@ func (s *ConfigState) saveLocked() error {
 		return err
 	}
 
-	return os.WriteFile(s.stateFilePath, data, 0644)
+	return writeFileAtomic(s.stateFilePath, data, 0644)
+}
+
+// writeFileAtomic replaces path with data through a temporary file in the
+// same directory and a rename. Every shell prompt runs `vfox env`, and the
+// processes of one session share env-state.json: with os.WriteFile, which
+// truncates the file before writing it, another process could read it empty
+// or half written, or two writes could interleave into invalid JSON. A rename
+// swaps the whole file at once, so a reader sees one complete state or the
+// other (#943).
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		// Gone after a successful rename; otherwise do not leave it behind.
+		_ = os.Remove(tmpPath)
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 // HasChanged checks if any config file has changed based on modification time
