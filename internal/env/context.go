@@ -116,20 +116,38 @@ func (m *RuntimeEnvContext) GetLinkDirPathByScope(scope UseScope) string {
 // sameDir reports whether a and b name the same directory. Paths that are
 // equal as text match without touching the file system; otherwise both are
 // compared with os.SameFile, so a symlink, another case on a case-insensitive
-// volume or another spelling of the drive letter does not matter.
+// volume or another spelling of the drive letter does not matter. A directory
+// that does not exist yet (the global sdks directory before the first link)
+// is compared through its nearest existing parent: a and b are the same when
+// those parents are and the rest of the two paths is the same.
 func sameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if a == b {
 		return true
 	}
-	ai, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	bi, err := os.Stat(b)
-	if err != nil {
+	ai, aRest := existingAncestor(a)
+	bi, bRest := existingAncestor(b)
+	if ai == nil || bi == nil || aRest != bRest {
 		return false
 	}
 	return os.SameFile(ai, bi)
+}
+
+// existingAncestor stats path or, when it cannot, the nearest of its parents
+// that it can, and returns the part of path below that parent.
+func existingAncestor(path string) (os.FileInfo, string) {
+	rest := ""
+	for {
+		if info, err := os.Stat(path); err == nil {
+			return info, rest
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return nil, ""
+		}
+		rest = filepath.Join(filepath.Base(path), rest)
+		path = parent
+	}
 }
 
 // CleanSystemPaths returns system PATH with all vfox-managed paths removed (prefix match).
