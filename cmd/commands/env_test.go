@@ -682,3 +682,105 @@ func testEnvProjectInHomeKeepsGlobalLinks(t *testing.T, throughSymlink bool) {
 		t.Fatalf("the global link of alpha was repointed from %s to %s", before, after)
 	}
 }
+
+// setLuaTime gives a plugin file a modification time that differs from the
+// one it had, whatever the resolution of the file system clock.
+func setLuaTime(t *testing.T, path string, ahead time.Duration) {
+	t.Helper()
+	when := time.Now().Add(ahead)
+	if err := os.Chtimes(path, when, when); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstallsStampFollowsPluginCode(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	pluginDir := filepath.Join(shared, "plugin", "demo")
+	hooks := filepath.Join(pluginDir, "hooks")
+	if err := os.MkdirAll(hooks, 0755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(pluginDir, "metadata.lua"), "PLUGIN = {}\n")
+	envKeys := filepath.Join(hooks, "env_keys.lua")
+	write(envKeys, "-- one\n")
+	write(filepath.Join(root, "vfox.toml"), "[tools]\ndemo = \"1.0.0\"\n")
+
+	ctx := &env.RuntimeEnvContext{
+		PathMeta:          pathmeta.NewPathMeta(filepath.Join(root, "user"), shared, root, 12345),
+		CurrentWorkingDir: root,
+	}
+	chain, err := ctx.LoadVfoxTomlChainByScopes(env.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := func() string { return installsStamp(ctx, chain) }
+
+	before := stamp()
+	// Same size, another time: only the time can tell.
+	setLuaTime(t, envKeys, time.Minute)
+	afterHook := stamp()
+	if afterHook == before {
+		t.Fatal("stamp did not change when a hook file's time changed")
+	}
+	// Same time as before, another size: only the size can tell.
+	fixed := time.Now().Add(time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(envKeys, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+	sameTime := stamp()
+	write(envKeys, "-- longer\n")
+	if err := os.Chtimes(envKeys, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+	afterHook = sameTime
+	if got := stamp(); got == afterHook {
+		t.Fatal("stamp did not change when a hook file's size changed")
+	}
+
+	unchanged := stamp()
+	write(filepath.Join(pluginDir, "cache.json"), "{}")
+	write(filepath.Join(hooks, "notes.txt"), "x")
+	if got := stamp(); got != unchanged {
+		t.Fatalf("stamp changed when an unrelated file was written: %q -> %q", unchanged, got)
+	}
+
+	// A legacy plugin is defined by main.lua alone.
+	write(filepath.Join(pluginDir, "main.lua"), "PLUGIN = {}\n")
+	legacy := stamp()
+	setLuaTime(t, filepath.Join(pluginDir, "main.lua"), 2*time.Minute)
+	if got := stamp(); got == legacy {
+		t.Fatal("stamp did not change when main.lua's time changed")
+	}
+}
+
+// Updating a plugin in place changes no tracked file, the PATH, or the
+// install directory, so the cached output must follow its code as well.
+func TestEnvCacheFollowsPluginUpdatedInPlace(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if got := alphaVersion(t, f.converge(t)); got != "1.0.0" {
+		t.Fatalf("before the update: ALPHA_VERSION = %s, want 1.0.0", got)
+	}
+	mainLua := filepath.Join(f.home, "plugin", "alpha", "main.lua")
+	data, err := os.ReadFile(mainLua)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := strings.Replace(string(data), `key="ALPHA_VERSION", value=ctx.main.version`, `key="ALPHA_VERSION", value="9.9.9"`, 1)
+	if updated == string(data) {
+		t.Fatal("fixture plugin does not set ALPHA_VERSION as expected")
+	}
+	if err := os.WriteFile(mainLua, []byte(updated), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setLuaTime(t, mainLua, time.Minute)
+	if got := alphaVersion(t, f.converge(t)); got != "9.9.9" {
+		t.Fatalf("after updating the plugin: ALPHA_VERSION = %s, want 9.9.9", got)
+	}
+}

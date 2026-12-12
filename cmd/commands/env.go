@@ -419,7 +419,10 @@ func stampNames(chain env.VfoxTomlChain) []string {
 // its plugin is added and the modification time of its install directory,
 // which moves when a version is installed or removed. `vfox install` and
 // `vfox add` change these without touching a tracked file. The plugin counts
-// by presence only, since a plugin may write into its own directory.
+// by presence and by the modification time and size of the Lua files that
+// define it (see pluginCodeStamp), so that updating it in place changes the
+// key. Its directory time is not used, since a plugin may write into its own
+// directory.
 func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	shared := ctx.PathMeta.Shared
 	var b strings.Builder
@@ -427,8 +430,9 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 		pluginMark := "-"
 		installed := "-"
 		if plugin.IsValidName(name) {
-			if _, err := os.Stat(plugin.DirPath(shared.Plugins, name)); err == nil {
-				pluginMark = "+"
+			pluginDir := plugin.DirPath(shared.Plugins, name)
+			if _, err := os.Stat(pluginDir); err == nil {
+				pluginMark = "+" + pluginCodeStamp(pluginDir)
 			}
 			// The same fallback as sdk.NewSdk.
 			for _, dir := range []string{filepath.Join(shared.Installs, name), filepath.Join(shared.Installs, "cache", name)} {
@@ -439,6 +443,40 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 			}
 		}
 		fmt.Fprintf(&b, "%s %s %s\n", name, pluginMark, installed)
+	}
+	return b.String()
+}
+
+// pluginCodeStamp describes the Lua files that define the plugin in dir, the
+// ones its loader reads: main.lua alone when it exists, otherwise metadata.lua
+// and the .lua files of hooks, in name order. Each counts by modification time
+// and size, so `vfox update`, a git pull or an edit in place is seen, and a
+// file written beside them is not. That takes a few Stat calls and one
+// ReadDir. Modules of lib are not stamped: they sit in nested directories.
+func pluginCodeStamp(dir string) string {
+	var b strings.Builder
+	addInfo := func(name string, info os.FileInfo) {
+		fmt.Fprintf(&b, ";%s:%d:%d", name, info.ModTime().UnixNano(), info.Size())
+	}
+	add := func(name, path string) {
+		if info, err := os.Stat(path); err == nil {
+			addInfo(name, info)
+		}
+	}
+	if info, err := os.Stat(filepath.Join(dir, "main.lua")); err == nil {
+		addInfo("main.lua", info)
+		return b.String()
+	}
+	add("metadata.lua", filepath.Join(dir, "metadata.lua"))
+	hooks := filepath.Join(dir, "hooks")
+	entries, err := os.ReadDir(hooks) // sorted by name
+	if err != nil {
+		return b.String()
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasSuffix(name, ".lua") {
+			add("hooks/"+name, filepath.Join(hooks, name))
+		}
 	}
 	return b.String()
 }
