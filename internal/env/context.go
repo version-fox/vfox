@@ -118,18 +118,36 @@ func (m *RuntimeEnvContext) GetLinkDirPathByScope(scope UseScope) string {
 // compared with os.SameFile, so a symlink, another case on a case-insensitive
 // volume or another spelling of the drive letter does not matter.
 func sameDir(a, b string) bool {
-	if filepath.Clean(a) == filepath.Clean(b) {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
 		return true
 	}
-	ai, err := os.Stat(a)
-	if err != nil {
-		return false
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	for walked := false; ; walked = true {
+		if errA == nil && errB == nil {
+			if walked && (!ai.IsDir() || !bi.IsDir()) {
+				return false
+			}
+			return os.SameFile(ai, bi)
+		}
+		var ok bool
+		if ca, cb, ok = missingParents(ca, cb, errA, errB); !ok {
+			return false
+		}
+		ai, errA = os.Stat(ca)
+		bi, errB = os.Stat(cb)
 	}
-	bi, err := os.Stat(b)
-	if err != nil {
-		return false
+}
+
+func missingParents(a, b string, errA, errB error) (string, string, bool) {
+	if filepath.Base(a) != filepath.Base(b) || !os.IsNotExist(errA) || !os.IsNotExist(errB) {
+		return "", "", false
 	}
-	return os.SameFile(ai, bi)
+	_, lerrA := os.Lstat(a)
+	_, lerrB := os.Lstat(b)
+	pa, pb := filepath.Dir(a), filepath.Dir(b)
+	return pa, pb, os.IsNotExist(lerrA) && os.IsNotExist(lerrB) && pa != a && pb != b
 }
 
 // CleanSystemPaths returns system PATH with all vfox-managed paths removed (prefix match).
