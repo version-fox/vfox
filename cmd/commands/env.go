@@ -226,6 +226,8 @@ func envFlag(cmd *cli.Command) error {
 		env.Global:  env.NewEnvs(),
 	}
 	var mu sync.Mutex
+	// Set when a link could not be made; such output must not be cached.
+	linkFailed := false
 
 	type sdkScopedEnvs struct {
 		scope env.UseScope
@@ -266,6 +268,9 @@ func envFlag(cmd *cli.Command) error {
 			if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
 				logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
 					sdkName, sdkVersion, actualScope.String(), err)
+				mu.Lock()
+				linkFailed = true
+				mu.Unlock()
 				return nil // Continue processing other SDKs
 			}
 
@@ -347,8 +352,15 @@ func envFlag(cmd *cli.Command) error {
 
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
-	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	// The slow path made the links again, so take their stamp after it. If a
+	// link could not be made, its stamp is the same as before the slow path,
+	// so recording it would keep later prompts on the cached output instead of
+	// trying again; an empty key never matches, so the next prompt retries.
+	if linkFailed {
+		state.SetResolutionKey("")
+	} else {
+		state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	}
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
