@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,9 +54,16 @@ type ConfigState struct {
 	// config files: the project SDK directory and the project tools, including
 	// those read from legacy version files (.nvmrc and the like), a stamp of
 	// the installed versions and plugins, the install root they live under,
-	// and which of the links the output points at exist. A different key
+	// and which of the links the output points at exist, those recorded in
+	// CachedAdditionLinks included. A different key
 	// means the cached output is stale.
 	CachedResolutionKey string `json:"cached_resolution_key,omitempty"`
+
+	// Paths of the links made for the additions of the runtime packages the
+	// output points at (see sdk.Sdk.AdditionLinkNames). Their names come from
+	// the installed versions, which the fast path does not read, so they are
+	// recorded here for the resolution key to check that they still exist.
+	CachedAdditionLinks []string `json:"cached_addition_links,omitempty"`
 
 	// Target shell used to render CachedOutput. Empty for legacy cache files.
 	CachedShell string `json:"cached_shell,omitempty"`
@@ -203,6 +211,21 @@ func (s *ConfigState) SetResolutionKey(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.CachedResolutionKey = key
+}
+
+// AdditionLinks returns the paths recorded by SetAdditionLinks.
+func (s *ConfigState) AdditionLinks() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.CachedAdditionLinks)
+}
+
+// SetAdditionLinks records the paths of the addition links of the output
+// about to be stored by Update (see CachedAdditionLinks).
+func (s *ConfigState) SetAdditionLinks(links []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.CachedAdditionLinks = slices.Clone(links)
 }
 
 // Update updates the state with new config mtimes, current PATH, and cached output

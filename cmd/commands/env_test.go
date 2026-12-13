@@ -608,6 +608,41 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 	}
 }
 
+// The links of the additions a runtime package holds besides its main runtime
+// are made by the slow path as well, so removing one of them must count as a
+// change too (#944).
+func TestEnvCacheRepairsRemovedAdditionLinks(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	for _, name := range []string{"alpha", "beta"} {
+		if err := os.MkdirAll(filepath.Join(f.home, "cache", name, "v-1.0.0", name+"-extra-1.0.0", "bin"), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	// With the links in place the output stays cached.
+	calls := f.calls(t)
+	f.runOutput(t)
+	if got := f.calls(t); !reflect.DeepEqual(got, calls) {
+		t.Fatalf("env with the addition links in place rebuilt the output: EnvKeys calls %q, then %q", calls, got)
+	}
+	for _, link := range []string{
+		filepath.Join(f.work, ".vfox", "sdks", "alpha-extra"),
+		filepath.Join(f.home, "sdks", "beta-extra"),
+	} {
+		if _, err := os.Lstat(link); err != nil {
+			t.Fatalf("the link %s was not made: %v", link, err)
+		}
+		if err := env.RemoveDirSymlink(link); err != nil {
+			t.Fatal(err)
+		}
+		f.runOutput(t)
+		if _, err := os.Lstat(link); err != nil {
+			t.Fatalf("the link %s was not made again: %v", link, err)
+		}
+	}
+}
+
 // The same for a plugin added under an alias: its link is named after the
 // alias, which is the name linksStamp looks for (#873).
 func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {

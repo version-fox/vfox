@@ -200,7 +200,8 @@ func envFlag(cmd *cli.Command) error {
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
 	installs := installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
-	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
+	links := linksStamp(runtimeEnvContext, chain) + additionLinksStamp(state.AdditionLinks())
+	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, links, installRoot)) {
 		changed = true
 	}
 
@@ -228,8 +229,9 @@ func envFlag(cmd *cli.Command) error {
 	var mu sync.Mutex
 
 	type sdkScopedEnvs struct {
-		scope env.UseScope
-		envs  *env.Envs
+		scope     env.UseScope
+		envs      *env.Envs
+		additions []string // the names of the links of its additions
 	}
 	results := make(map[string]*sdkScopedEnvs, len(toolNames))
 
@@ -276,10 +278,17 @@ func envFlag(cmd *cli.Command) error {
 				return nil // Continue processing other SDKs
 			}
 
+			// The links of the additions go into the resolution key, so that a
+			// removed one is made again (#944).
+			additions, err := sdkObj.AdditionLinkNames(sdkVersion)
+			if err != nil {
+				logger.Debugf("Failed to list the additions of %s@%s: %v", sdkName, sdkVersion, err)
+			}
+
 			// Collect the result per SDK; merging happens after g.Wait()
 			// in a deterministic order (thread-safe)
 			mu.Lock()
-			results[sdkName] = &sdkScopedEnvs{scope: actualScope, envs: sdkEnvs}
+			results[sdkName] = &sdkScopedEnvs{scope: actualScope, envs: sdkEnvs, additions: additions}
 			mu.Unlock()
 
 			return nil
@@ -303,8 +312,14 @@ func envFlag(cmd *cli.Command) error {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	var additionLinks []string
 	for _, name := range names {
-		envsByScope[results[name].scope].Merge(results[name].envs)
+		result := results[name]
+		envsByScope[result.scope].Merge(result.envs)
+		linkDir := runtimeEnvContext.GetLinkDirPathByScope(result.scope)
+		for _, addition := range result.additions {
+			additionLinks = append(additionLinks, filepath.Join(linkDir, addition))
+		}
 	}
 
 	// 7. Merge envs by scope priority: Project > Session > Global
@@ -348,7 +363,9 @@ func envFlag(cmd *cli.Command) error {
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
 	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	state.SetAdditionLinks(additionLinks)
+	links = linksStamp(runtimeEnvContext, chain) + additionLinksStamp(additionLinks)
+	state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot))
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -463,6 +480,25 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 			b.WriteString(mark)
 		}
 		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// additionLinksStamp describes which of the addition links the last slow path
+// made still exist (see ConfigState.CachedAdditionLinks). linksStamp knows the
+// configured tools only, and the names of the additions come from the
+// installed versions, so a removed addition link would otherwise keep the
+// cached output. The heading is there even without additions, so that a key
+// stored by a vfox that did not record them differs and is replaced once.
+func additionLinksStamp(links []string) string {
+	var b strings.Builder
+	b.WriteString("additions:\n")
+	for _, link := range links {
+		mark := "-"
+		if _, err := os.Lstat(link); err == nil {
+			mark = "+"
+		}
+		fmt.Fprintf(&b, "%s %s\n", link, mark)
 	}
 	return b.String()
 }

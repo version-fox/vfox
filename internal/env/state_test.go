@@ -19,6 +19,7 @@ package env
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -405,6 +406,29 @@ func TestConfigState_ResolutionKeyChanged(t *testing.T) {
 	}
 	if reloaded.ResolutionKeyChanged("nodejs = \"20\"\n") {
 		t.Errorf("reloaded resolution key = %q", reloaded.CachedResolutionKey)
+	}
+}
+
+// The addition links survive a round trip through the state file as well,
+// since the next prompt stamps them (#944).
+func TestConfigState_AdditionLinks(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	t.Setenv(PathVarName, "/test")
+	state := NewConfigState(stateFile)
+	if links := state.AdditionLinks(); len(links) != 0 {
+		t.Fatalf("a new state has addition links: %v", links)
+	}
+	want := []string{"/project/.vfox/sdks/jre", "/home/.vfox/sdks/npm"}
+	state.SetAdditionLinks(want)
+	if err := state.Update(map[UseScope]string{}, "export PATH=/test", "bash"); err != nil {
+		t.Fatalf("Update() failed: %v", err)
+	}
+	reloaded := NewConfigState(stateFile)
+	if err := reloaded.Load(); err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if got := reloaded.AdditionLinks(); !slices.Equal(got, want) {
+		t.Errorf("reloaded addition links = %v, want %v", got, want)
 	}
 }
 

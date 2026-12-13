@@ -113,6 +113,9 @@ type Sdk interface {
 	// EnvKeysForScope returns environment variables for a version in the given scope
 	// It creates symlinks if needed and returns env vars with paths pointing to symlinks
 	EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, error)
+	// AdditionLinkNames returns the names of the links CreateSymlinksForScope makes
+	// for the additions of a version, besides the link of its main runtime, sorted
+	AdditionLinkNames(version Version) ([]string, error)
 
 	Close()
 }
@@ -2450,6 +2453,22 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	// 3. Return env keys with paths pointing to symlinks
 	symlinkPackage := b.linkedPackage(runtimePackage, linkDir)
 	return b.EnvKeys(symlinkPackage)
+}
+
+// AdditionLinkNames returns the names of the links createSymlinksForScope makes
+// in a link directory for the additions of version (see additionLinkName),
+// sorted.
+func (b *impl) AdditionLinkNames(version Version) ([]string, error) {
+	runtimePackage, err := b.GetRuntimePackage(version)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(runtimePackage.Additions))
+	for _, addition := range runtimePackage.Additions {
+		names = append(names, b.additionLinkName(addition.Name))
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 // linksInto returns the links of scope that point into dir.
