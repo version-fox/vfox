@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -198,7 +199,7 @@ func envFlag(cmd *cli.Command) error {
 	// install root they live under, and the links the output points at. All of
 	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
-	installs := installsStamp(runtimeEnvContext, chain)
+	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
 	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
 		changed = true
@@ -413,6 +414,31 @@ func stampNames(chain env.VfoxTomlChain) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func scopeToolsDigest(chain env.VfoxTomlChain) string {
+	h := sha256.New()
+	for i := 0; i < 2; i++ {
+		scope := env.Session
+		if i == 1 {
+			scope = env.Global
+		}
+		_, _ = fmt.Fprintf(h, "scope %q\n", scope.String())
+		vt, ok := chain.GetTomlByScope(scope)
+		if !ok || vt == nil || len(vt.Tools) == 0 {
+			continue
+		}
+		tools := vt.Tools
+		for _, name := range tools.SortedKeys() {
+			tool := tools[name]
+			if tool == nil {
+				_, _ = fmt.Fprintf(h, "tool %q nil\n", name)
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "tool %q %q\n", name, tool.MarshalInline())
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // installsStamp describes what is installed for each configured tool: whether
