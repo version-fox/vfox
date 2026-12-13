@@ -18,15 +18,11 @@ package env
 
 import (
 	"encoding/json"
-	"errors"
-	"io/fs"
 	"math/rand"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -155,31 +151,21 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 const renameRetryTimeout = 5 * time.Second
 
 // renameReplace renames oldPath over newPath. On Windows the rename fails
-// with "Access is denied" (or a sharing violation) while another process or
-// goroutine has newPath open, because Go opens files without FILE_SHARE_DELETE;
-// on Unix the same rename succeeds. Readers of env-state.json hold it open only
-// for a moment, so on Windows the rename is retried with a short, jittered
-// pause until renameRetryTimeout has passed. Any other error, and every error
-// on other systems, is returned at once.
+// while another process or goroutine has newPath open, because Go opens files
+// without FILE_SHARE_DELETE; on Unix the same rename succeeds. Readers of
+// env-state.json hold it open only for a moment, so when renameMayBeBusy
+// (state_windows.go) recognizes the error the rename is retried with a short,
+// jittered pause until renameRetryTimeout has passed. Any other error is
+// returned at once.
 func renameReplace(oldPath, newPath string) error {
 	deadline := time.Now().Add(renameRetryTimeout)
 	for {
 		err := os.Rename(oldPath, newPath)
-		if err == nil || !renameMayBeBusy(err) || !time.Now().Before(deadline) {
+		if err == nil || !renameMayBeBusy(err, newPath) || !time.Now().Before(deadline) {
 			return err
 		}
 		time.Sleep(10*time.Millisecond + time.Duration(rand.Int63n(int64(40*time.Millisecond))))
 	}
-}
-
-// renameMayBeBusy reports whether err is the Windows error for a file that
-// another handle keeps open. ERROR_ACCESS_DENIED is what os.Rename reports
-// (it matches fs.ErrPermission); ERROR_SHARING_VIOLATION is the same cause.
-func renameMayBeBusy(err error) bool {
-	if runtime.GOOS != "windows" {
-		return false
-	}
-	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.Errno(32))
 }
 
 // HasChanged checks if any config file has changed based on modification time
