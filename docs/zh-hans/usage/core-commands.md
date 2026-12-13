@@ -128,6 +128,13 @@ vfox u [options] <sdk-name>[@<version>]
 
 :::
 
+版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。
+
+```shell
+vfox use -g nodejs@20.0.0
+vfox use -s nodejs@system   # 当前 shell 使用 vfox 之外 PATH 上的 nodejs
+```
+
 ## Unuse
 
 从指定作用域取消设置运行时版本
@@ -219,7 +226,7 @@ vfox link --detect [-y] <sdk-name>
 
 `sdk-name`: SDK 名称。需要已经添加了它的插件。
 
-`version`: 给这个 SDK 起的名字，原样使用，例如 `17.0.9`、`17-system`、`brew`。可以使用字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`，也不能是该 SDK 的[别名](#alias)。
+`version`: 给这个 SDK 起的名字，原样使用，例如 `17.0.9`、`17-system`、`brew`。可以使用字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest` 或 `system`，也不能是该 SDK 的[别名](#alias)。
 
 `path`: SDK 所在的目录，即包含 `bin` 的那一层。
 
@@ -304,6 +311,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
+| `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
 | `sdk.plugin-missing`      | warn  | 有已安装的版本，但没有添加对应的插件                                                                              |
 | `plugin.incompatible`     | warn  | 插件需要更新版本的 `vfox`                                                                                         |
@@ -358,6 +366,8 @@ no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
 `required` 是最先要求的版本，`scope` 是它所在的作用域（`project`、`session` 或 `global`）。`installed` 表示 `required` 是否已安装，`active` 是 `vfox env` 放到 `PATH` 中的版本，即所要求的版本中第一个已安装的版本。没有添加任何 SDK 时，输出为 `{"sdks": []}`。
+
+最先要求的版本是 `system` 时，`vfox current` 显示 `system`，使用 `--json` 时报告 `"required": "system"`、`"installed": false` 和 `"active": null`；这算作有当前版本。
 
 指定的 SDK 没有当前版本时，退出状态为 `1`，无论是否使用 `--json`。列出所有 SDK 时退出状态为 `0`，版本文件无法读取时也是如此。
 

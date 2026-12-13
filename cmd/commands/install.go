@@ -365,6 +365,10 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	)
 	for _, name := range toolNames {
 		version, _, _ := chain.GetToolVersion(name)
+		// The system version leaves the SDK to PATH: there is nothing to install.
+		if sdk.Version(version) == sdk.SystemVersion {
+			continue
+		}
 
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {

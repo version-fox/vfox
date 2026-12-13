@@ -306,6 +306,7 @@ func TestValidCopyName(t *testing.T) {
 	for name, want := range map[string]string{
 		"":       "not a usable name",
 		"latest": "not a usable name",
+		"system": "not a usable name",
 		"a/b":    "not a usable name",
 		"3":      "only a version number",
 		"3.12":   "only a version number",

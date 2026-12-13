@@ -95,7 +95,7 @@ func (m *Manager) SetAlias(sdkName, alias string, version sdk.Version) error {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}
 	if !sdk.ValidVersionName(alias) {
-		return fmt.Errorf("%q is not a usable alias: use letters, digits, '.', '_', '+' and '-', and not \"latest\"", alias)
+		return fmt.Errorf("%q is not a usable alias: use letters, digits, '.', '_', '+' and '-', and not \"latest\" or \"system\"", alias)
 	}
 	if s.CheckRuntimeExist(sdk.Version(alias)) {
 		return fmt.Errorf("%s@%s is an installed version, so it cannot also be an alias", sdkName, alias)

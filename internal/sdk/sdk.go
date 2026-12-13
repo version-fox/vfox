@@ -77,6 +77,7 @@ type Sdk interface {
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
 	CheckRuntimeExist(version Version) bool                                           // Check if a specific runtime version is installed
 	ResolveInstalledVersion(version Version) (Version, error)                         // The installed version a typed one stands for, as `vfox use` selects it
+	MatchInstalledVersion(version Version) Version                                    // The same without the PreUse hook of the plugin
 	InstalledList() []Version
 
 	// HasVersion reports whether anything is on disk under the version's name, whole or not: an
@@ -1830,29 +1831,31 @@ func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
 	// If the plugin does not return a version (or doesn't have PreUse),
 	// fuzzy match the version based on the input version.
 	if newVersion == "" {
-		// Before fuzzy matching, perform exact matching first.
-		if b.CheckRuntimeExist(version) {
-			return version, nil
-		}
-		installedVersions := make([]Version, 0, len(installedSdks))
-		for v := range installedSdks {
-			installedVersions = append(installedVersions, Version(v))
-		}
-		sortNewestFirst(installedVersions)
-		version := string(version)
-		prefix := version + "."
-		for _, v := range installedVersions {
-			if name := string(v); name == version || strings.HasPrefix(name, prefix) {
-				newVersion = name
-				break
-			}
-		}
-	}
-	if newVersion == "" {
-		return version, nil
+		return b.MatchInstalledVersion(version), nil
 	}
 
 	return Version(newVersion), nil
+}
+
+// MatchInstalledVersion returns the installed version that version stands for
+// without asking the plugin: an exact match, else the newest installed version
+// that extends it (4.5.0 for 4.5), leaving out copies made with `install --as`.
+// It is what ResolveInstalledVersion falls back to when PreUse gives no answer,
+// and it comes back as given when nothing installed matches. It runs no hook,
+// so it has no side effects.
+func (b *impl) MatchInstalledVersion(version Version) Version {
+	if b.CheckRuntimeExist(version) {
+		return version
+	}
+	installedVersions := b.matchableVersions()
+	sortNewestFirst(installedVersions)
+	prefix := string(version) + "."
+	for _, v := range installedVersions {
+		if v == version || strings.HasPrefix(string(v), prefix) {
+			return v
+		}
+	}
+	return version
 }
 
 // ResolveInstalledVersion returns the installed version that version stands for,
@@ -1896,19 +1899,48 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 		}
 	}
 
-	resolvedVersion, err := b.resolveInstalled(version, scope)
-	if err != nil {
-		return err
-	}
+	if version == SystemVersion {
+		if err := b.useSystem(scope); err != nil {
+			return err
+		}
+	} else {
+		resolvedVersion, err := b.resolveInstalled(version, scope)
+		if err != nil {
+			return err
+		}
 
-	if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
-		return err
+		if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
+			return err
+		}
 	}
 
 	// In non-hook environment, spawn a new shell so the user can use the new version immediately
 	if !hookEnv {
 		return openShell(os.Getppid())
 	}
+	return nil
+}
+
+// useSystem writes SystemVersion to the config of scope. Nothing is installed
+// under that name, so nothing is checked and no link is made; the links of the
+// version the scope selected before go, and so do its registry entries for the
+// global scope on Windows, as with unuse.
+func (b *impl) useSystem(scope env.UseScope) error {
+	prepared, err := b.PrepareUnuse(scope)
+	if err != nil {
+		return err
+	}
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(scope)
+	if err != nil {
+		return err
+	}
+	vfoxToml.SetTool(b.Name, string(SystemVersion))
+	// Save the config before touching the links, as unuse does.
+	if err := vfoxToml.Save(); err != nil {
+		return fmt.Errorf("failed to save tool versions, err:%w", err)
+	}
+	prepared.CleanLinks()
+	pterm.Printf("Now using %s.\n", pterm.LightGreen(b.Label(SystemVersion)))
 	return nil
 }
 
@@ -2980,6 +3012,11 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
 			entry.hadEntry = true
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
+			if Version(toolCfg.Version) == SystemVersion {
+				// The system version has no links and no registry entries.
+				pending = append(pending, entry)
+				continue
+			}
 			if registryEnabled && scope == env.Global {
 				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
 			}

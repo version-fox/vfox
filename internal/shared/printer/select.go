@@ -52,6 +52,9 @@ type KV struct {
 }
 
 func (s *PageKVSelect) changeIndex(value int) {
+	if len(s.pageOptions) == 0 {
+		return
+	}
 	s.index += value
 	if s.index < 0 {
 		s.index = len(s.pageOptions) - 1

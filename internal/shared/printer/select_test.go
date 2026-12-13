@@ -118,6 +118,16 @@ func TestSearchPreservesDuplicateLabels(t *testing.T) {
 	assertSearchOptions(t, s.searchOptions, options)
 }
 
+func TestChangeIndexWithNoOptions(t *testing.T) {
+	// A filter that matches nothing leaves no options; Up then Enter must
+	// not index the empty list.
+	s := &PageKVSelect{}
+	s.changeIndex(-1)
+	if s.index != 0 {
+		t.Fatalf("index after Up with no options = %d, want 0", s.index)
+	}
+}
+
 func assertSearchOptions(t *testing.T, got, want []*KV) {
 	t.Helper()
 	if len(got) != len(want) {

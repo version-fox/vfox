@@ -41,10 +41,17 @@ type LinkOptions struct {
 
 var versionNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+\-]*$`)
 
+// SystemVersion is the version that selects no version of an SDK, as in asdf and
+// mise: where it is the version in effect, vfox puts nothing of the SDK on PATH
+// and does not fall back to a lower scope, so the shell finds whatever is on PATH
+// outside vfox.
+const SystemVersion Version = "system"
+
 // ValidVersionName reports whether name can serve as a version name the user
-// picks: it becomes a directory name and is typed in commands.
+// picks: it becomes a directory name and is typed in commands. latest and system
+// are reserved.
 func ValidVersionName(name string) bool {
-	return versionNamePattern.MatchString(name) && name != "latest"
+	return versionNamePattern.MatchString(name) && name != "latest" && name != string(SystemVersion)
 }
 
 // versionNumberPattern matches a name made of digits and dots only, which reads as a
@@ -57,7 +64,7 @@ var versionNumberPattern = regexp.MustCompile(`^[0-9.]+$`)
 // lookups of that version.
 func ValidCopyName(name string) error {
 	if !ValidVersionName(name) {
-		return fmt.Errorf("%q is not a usable name: use letters, digits, '.', '_', '+' and '-', and not \"latest\"", name)
+		return fmt.Errorf("%q is not a usable name: use letters, digits, '.', '_', '+' and '-', and not \"latest\" or \"system\"", name)
 	}
 	if versionNumberPattern.MatchString(name) {
 		return fmt.Errorf("%q is only a version number: a copy needs a name with something besides digits and dots, for example 3.12-db", name)
@@ -84,7 +91,7 @@ func StripVersionPrefix(s Sdk, typed Version) Version {
 func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr error) {
 	label := b.Label(version)
 	if !ValidVersionName(string(version)) {
-		return fmt.Errorf("%q is not a usable version name: use letters, digits, '.', '_', '+' and '-', and not \"latest\"", version)
+		return fmt.Errorf("%q is not a usable version name: use letters, digits, '.', '_', '+' and '-', and not \"latest\" or \"system\"", version)
 	}
 	abs, err := filepath.Abs(target)
 	if err != nil {

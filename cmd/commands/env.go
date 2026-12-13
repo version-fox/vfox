@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -198,7 +199,7 @@ func envFlag(cmd *cli.Command) error {
 	// install root they live under, and the links the output points at. All of
 	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
-	installs := installsStamp(runtimeEnvContext, chain)
+	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
 	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
 		changed = true
@@ -226,6 +227,8 @@ func envFlag(cmd *cli.Command) error {
 		env.Global:  env.NewEnvs(),
 	}
 	var mu sync.Mutex
+	// Set when a link could not be made; such output must not be cached.
+	linkFailed := false
 
 	type sdkScopedEnvs struct {
 		scope env.UseScope
@@ -266,6 +269,9 @@ func envFlag(cmd *cli.Command) error {
 			if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
 				logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
 					sdkName, sdkVersion, actualScope.String(), err)
+				mu.Lock()
+				linkFailed = true
+				mu.Unlock()
 				return nil // Continue processing other SDKs
 			}
 
@@ -347,8 +353,15 @@ func envFlag(cmd *cli.Command) error {
 
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
-	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	// The slow path made the links again, so take their stamp after it. If a
+	// link could not be made, its stamp is the same as before the slow path,
+	// so recording it would keep later prompts on the cached output instead of
+	// trying again; an empty key never matches, so the next prompt retries.
+	if linkFailed {
+		state.SetResolutionKey("")
+	} else {
+		state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	}
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -413,6 +426,31 @@ func stampNames(chain env.VfoxTomlChain) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func scopeToolsDigest(chain env.VfoxTomlChain) string {
+	h := sha256.New()
+	for i := 0; i < 2; i++ {
+		scope := env.Session
+		if i == 1 {
+			scope = env.Global
+		}
+		_, _ = fmt.Fprintf(h, "scope %q\n", scope.String())
+		vt, ok := chain.GetTomlByScope(scope)
+		if !ok || vt == nil || len(vt.Tools) == 0 {
+			continue
+		}
+		tools := vt.Tools
+		for _, name := range tools.SortedKeys() {
+			tool := tools[name]
+			if tool == nil {
+				_, _ = fmt.Fprintf(h, "tool %q nil\n", name)
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "tool %q %q\n", name, tool.MarshalInline())
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // installsStamp describes what is installed for each configured tool: whether
