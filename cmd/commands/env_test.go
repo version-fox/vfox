@@ -608,6 +608,32 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 	}
 }
 
+// A slow path that could not make a link must not be cached: once the cause
+// is gone, the next prompt has to try again (#949).
+func TestEnvCacheRetriesALinkThatCouldNotBeMade(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	vfoxDir := filepath.Join(f.work, ".vfox")
+	link := filepath.Join(vfoxDir, "sdks", "alpha")
+	if err := os.RemoveAll(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the project link directory should be makes creating the
+	// link fail.
+	if err := os.WriteFile(vfoxDir, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if err := os.Remove(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made once it could be: %v", link, err)
+	}
+}
+
 // The same for a plugin added under an alias: its link is named after the
 // alias, which is the name linksStamp looks for (#873).
 func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {
