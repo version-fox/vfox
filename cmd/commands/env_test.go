@@ -33,6 +33,7 @@ import (
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/sdk"
 )
 
 // Run the real command in a fresh process, as a shell hook would. This also
@@ -643,6 +644,374 @@ func TestEnvCacheRepairsRemovedAdditionLinks(t *testing.T) {
 	}
 }
 
+// A plain directory at an addition link path must invalidate the cache the
+// same way a removed link does: Lstat alone would still see it (#958).
+func TestEnvCacheRepairsAdditionLinkReplacedByDirectory(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(link, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not restored after a plain directory replaced it", link)
+	}
+}
+
+// A non-empty directory at an addition link path makes os.Remove fail on Unix.
+// CreateDirSymlink itself must not RemoveAll (main SDK links share that helper);
+// the env slow path clears the filled addition path and remakes the link (#958).
+func TestEnvCacheRepairsAdditionLinkReplacedByFilledDirectory(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(link, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(link, "occupant"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not restored after a filled directory replaced it", link)
+	}
+}
+
+// An addition link that now points somewhere else must invalidate the cache
+// too, so the slow path can point it back (#958).
+func TestEnvCacheRepairsRetargetedAdditionLink(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	want, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not made: %v", link, err)
+	}
+	other := filepath.Join(f.work, "other-extra")
+	if err := os.MkdirAll(filepath.Join(other, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	got, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not restored: %v", link, err)
+	}
+	wantAbs, err1 := filepath.Abs(want)
+	gotAbs, err2 := filepath.Abs(got)
+	if err1 != nil || err2 != nil || wantAbs != gotAbs {
+		t.Fatalf("the link %s points at %s, want %s", link, got, want)
+	}
+}
+
+// Relative link text that Abs from the env process cwd (the project dir) equals
+// the real target must still be repaired: createDirSymlinks used to skip when
+// cwd-based Abs matched, while the kernel resolves from the link directory (#958).
+func TestEnvCacheRepairsRelativeAdditionLinkTarget(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	// runOutput sets cmd.Dir to f.work, so a path relative to the project Abs's
+	// to the real target there, but from .vfox/sdks it does not.
+	rel, err := filepath.Rel(f.work, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(rel) {
+		t.Fatalf("need a relative retarget, got %q", rel)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, link); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	got, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not restored: %v", link, err)
+	}
+	gotAbs, err := env.AbsDirLinkTarget(link, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResolved, err := env.AbsDirLinkTarget(link, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAbs != wantResolved {
+		t.Fatalf("the link %s points at %s (%s), want %s", link, got, gotAbs, wantResolved)
+	}
+}
+
+// A dangling addition link (text intact, target gone) must invalidate the
+// cache, so the next prompt rebuilds instead of reusing the old export (#958).
+func TestEnvCacheInvalidatesDanglingAdditionLink(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	calls := f.calls(t)
+	if err := os.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got := f.calls(t); reflect.DeepEqual(got, calls) {
+		t.Fatalf("env with a dangling addition link kept the cached output")
+	}
+}
+
+// An addition link that points at a plain file must be remade to the addition
+// directory. Presence alone is not enough; the resolved target must be a dir (#958).
+func TestEnvCacheRepairsAdditionLinkPointingAtFile(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	// The link text is relative: resolved with filepath.Abs from the env
+	// process cwd (f.work) it equals the real target, so the old Abs-based
+	// checks skipped the repair. Resolved from the link directory, as the
+	// kernel does, it names a plain file created below the link directory.
+	rel, err := filepath.Rel(f.work, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(rel) {
+		t.Fatalf("need a relative retarget, got %q", rel)
+	}
+	file := filepath.Join(filepath.Dir(link), rel)
+	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(rel, link); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	gotText, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not restored: %v", link, err)
+	}
+	got, err := env.AbsDirLinkTarget(link, gotText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := env.AbsDirLinkTarget(link, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("the link %s points at %s, want %s", link, got, want)
+	}
+}
+
+// A broken addition link whose repair cannot be made (the link directory is
+// read-only) must not be cached with a "-" stamp: once writable again, the
+// next prompt has to retry and remake the link (#958).
+func TestEnvCacheRetriesAdditionLinkRepairOnceWritable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+	}
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	file := filepath.Join(f.work, "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Dir(link)
+	t.Cleanup(func() { _ = os.Chmod(linkDir, 0755) }) // let TempDir cleanup remove it
+	if err := os.Chmod(linkDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if err := os.Chmod(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	gotText, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not restored once writable: %v", link, err)
+	}
+	got, err := env.AbsDirLinkTarget(link, gotText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := env.AbsDirLinkTarget(link, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("the link %s points at %s, want %s", link, got, want)
+	}
+}
+
+// An addition name read from disk that is not a valid name (here "..", from
+// the directory "..-1.0.0") must never reach RemoveAll: Join(linkDir, "..")
+// is the project .vfox directory, and clearing it would delete its contents.
+func TestEnvCacheInvalidAdditionNameDoesNotClearParent(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	evil := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "..-1.0.0")
+	if err := os.MkdirAll(filepath.Join(evil, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	linkDir := filepath.Join(f.work, ".vfox", "sdks")
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	occupant := filepath.Join(f.work, ".vfox", "occupant")
+	if err := os.WriteFile(occupant, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Stat(occupant); err != nil {
+		t.Fatalf("the invalid addition name cleared %s (Join(linkDir, \"..\")): %v", filepath.Dir(linkDir), err)
+	}
+	if _, err := os.Stat(linkDir); err != nil {
+		t.Fatalf("the link directory was removed by the invalid addition name: %v", err)
+	}
+	// Early validation (before the first CreateSymlinksForScope call, whose
+	// Windows helper would RemoveAll the \"..\" path) must skip link
+	// creation for this SDK entirely: nothing may be made in the link
+	// directory, not even the main link, on the first call.
+	entries, err := os.ReadDir(linkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("invalid addition name still reached link creation: link dir holds %v, want empty", names)
+	}
+}
+
+// When the recorded addition target path is replaced by a file in place, the
+// stamp must treat the link as broken even though the link text is unchanged.
+func TestEnvCacheInvalidatesAdditionLinkTargetReplacedByFile(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	calls := f.calls(t)
+	if err := os.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("not-a-dir"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got := f.calls(t); reflect.DeepEqual(got, calls) {
+		t.Fatalf("env with an addition target replaced by a file kept the cached output")
+	}
+}
+
+// A slow path that could not make a link must not be cached: once the cause
+// is gone, the next prompt has to try again (#949).
+func TestEnvCacheRetriesALinkThatCouldNotBeMade(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	vfoxDir := filepath.Join(f.work, ".vfox")
+	link := filepath.Join(vfoxDir, "sdks", "alpha")
+	if err := os.RemoveAll(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the project link directory should be makes creating the
+	// link fail.
+	if err := os.WriteFile(vfoxDir, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if err := os.Remove(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made once it could be: %v", link, err)
+	}
+}
+
 // The same for a plugin added under an alias: its link is named after the
 // alias, which is the name linksStamp looks for (#873).
 func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {
@@ -715,5 +1084,258 @@ func testEnvProjectInHomeKeepsGlobalLinks(t *testing.T, throughSymlink bool) {
 	}
 	if after != before {
 		t.Fatalf("the global link of alpha was repointed from %s to %s", before, after)
+	}
+}
+
+func setupScopeCacheFixture(t *testing.T) (*envCommandFixture, string, string) {
+	t.Helper()
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	globalPath := filepath.Join(f.home, "vfox.toml")
+	sessionPath := filepath.Join(filepath.Dir(f.state), "vfox.toml")
+	writeAlphaToml(t, globalPath, "1.0.0")
+	return f, globalPath, sessionPath
+}
+
+func writeAlphaToml(t *testing.T, path, version string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("[tools]\nalpha = %q\n", version)), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rewriteAlphaTomlSameMtime(t *testing.T, path, version string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAlphaToml(t, path, version)
+	modTime := info.ModTime()
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertAlphaVersion(t *testing.T, output, want, step string) {
+	t.Helper()
+	if got := alphaVersion(t, output); got != want {
+		t.Fatalf("%s: ALPHA_VERSION = %s, want %s", step, got, want)
+	}
+}
+
+func TestEnvCacheTracksScopeChanges(t *testing.T) {
+	t.Run("delete session config", func(t *testing.T) {
+		f, _, sessionPath := setupScopeCacheFixture(t)
+		writeAlphaToml(t, sessionPath, "2.0.0")
+		assertAlphaVersion(t, f.converge(t), "2.0.0", "before deleting session config")
+		if err := os.Remove(sessionPath); err != nil {
+			t.Fatal(err)
+		}
+		assertAlphaVersion(t, f.runOutput(t), "1.0.0", "after deleting session config")
+	})
+
+	t.Run("same mtime session edit", func(t *testing.T) {
+		f, _, sessionPath := setupScopeCacheFixture(t)
+		writeAlphaToml(t, sessionPath, "1.0.0")
+		assertAlphaVersion(t, f.converge(t), "1.0.0", "before editing session config")
+		rewriteAlphaTomlSameMtime(t, sessionPath, "2.0.0")
+		assertAlphaVersion(t, f.runOutput(t), "2.0.0", "after editing session config")
+	})
+
+	t.Run("same mtime global edit", func(t *testing.T) {
+		f, globalPath, _ := setupScopeCacheFixture(t)
+		assertAlphaVersion(t, f.converge(t), "1.0.0", "before editing global config")
+		rewriteAlphaTomlSameMtime(t, globalPath, "2.0.0")
+		assertAlphaVersion(t, f.runOutput(t), "2.0.0", "after editing global config")
+	})
+}
+
+func TestValidAdditionLinkName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"..", false},
+		{".", false},
+		{"7zip", true},
+		{"a/b", false},
+		{`a\b`, false},
+		{"alias.7zip", true},
+		{"", false},
+		{"alpha-extra", true},
+		{"a..b", true},
+		{".a", true},
+		{"a.", true},
+		{"a...b", true},
+		{"a/../b", false},
+	}
+	for _, tt := range tests {
+		if got := validAdditionLinkName(tt.name); got != tt.want {
+			t.Errorf("validAdditionLinkName(%q) = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// With a relative storage.sdkPath the runtime paths are relative to the
+// process working directory. A correctly made (absolute) addition link must
+// be recognised as intact and not be remade at every prompt (#958).
+func TestEnvCacheRelativeSdkPathKeepsCorrectAdditionLink(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := filepath.Rel(f.work, f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.IsAbs(rel) {
+		t.Fatalf("need a relative sdkPath, got %q", rel)
+	}
+	if err := os.WriteFile(filepath.Join(f.home, "config.yaml"), []byte("storage:\n    sdkPath: "+rel+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(t)
+	if got, err := env.ReadDirSymlink(link); err != nil || got != target {
+		t.Fatalf("correct addition link was remade: text = %q, want %q (err %v)", got, target, err)
+	}
+	calls := f.calls(t)
+	f.runOutput(t)
+	f.runOutput(t)
+	if got := f.calls(t); !reflect.DeepEqual(got, calls) {
+		t.Fatalf("env with a correct addition link under a relative sdkPath rebuilt the output: EnvKeys calls %q, then %q", calls, got)
+	}
+}
+
+// The recorded addition-link target is the resolved directory, not the raw
+// link text: retargeting an intermediate link in the chain must invalidate
+// the stamp even though the addition link text is unchanged (#958). The
+// chain is installed after the stamp was recorded (the slow path now
+// normalizes a link whose text is not the expected path's text), so the
+// fast path is what must resolve through the intermediate link.
+func TestEnvCacheAdditionLinkStampFollowsIntermediateLink(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(f.work, "other-extra")
+	if err := os.MkdirAll(filepath.Join(other, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	mid := filepath.Join(f.work, "mid-extra")
+	if err := os.Symlink(target, mid); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.RemoveDirSymlink(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mid, link); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls(t)
+	f.runOutput(t)
+	if got := f.calls(t); !reflect.DeepEqual(got, calls) {
+		t.Fatalf("env with the intermediate link in place rebuilt the output: EnvKeys calls %q, then %q", calls, got)
+	}
+	if err := env.RemoveDirSymlink(mid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, mid); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got := f.calls(t); reflect.DeepEqual(got, calls) {
+		t.Fatal("env kept the cached output after the intermediate link was retargeted")
+	}
+	gotText, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not restored: %v", link, err)
+	}
+	got, err := env.AbsDirLinkTarget(link, gotText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := env.AbsDirLinkTarget(link, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("the link %s points at %s, want %s", link, got, want)
+	}
+}
+
+// The recorded stamp target is already resolved, so comparing must not
+// resolve it again: replacing the recorded target path itself with a link
+// to another directory must invalidate the stamp (and rebuild), even though
+// both the addition link and a re-resolved recorded target then reach the
+// other directory.
+func TestEnvCacheAdditionLinkStampDetectsRecordedTargetReplacedByLink(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
+	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(f.work, "other-extra")
+	if err := os.MkdirAll(filepath.Join(other, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha-extra")
+	if !env.IsDirSymlink(link) {
+		t.Fatalf("the link %s was not made", link)
+	}
+	calls := f.calls(t)
+	f.runOutput(t)
+	if got := f.calls(t); !reflect.DeepEqual(got, calls) {
+		t.Fatalf("env rebuilt with the recorded target intact: EnvKeys calls %q, then %q", calls, got)
+	}
+	// Replace the recorded target directory itself with a link to other:
+	// the addition link text (which names that path) now reaches other.
+	if err := os.RemoveAll(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(other, target); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got := f.calls(t); reflect.DeepEqual(got, calls) {
+		t.Fatal("env kept the cached output after the recorded target was replaced by a link to another directory")
+	}
+}
+
+func TestAdditionExpectedTargetsUsesExactLinkName(t *testing.T) {
+	pkg := &sdk.RuntimePackage{
+		Runtime:   &sdk.Runtime{Name: "alpha"},
+		Additions: []*sdk.Runtime{{Name: "extra", Path: "/real/extra"}},
+	}
+	got := additionExpectedTargets(pkg, []string{"extra", "other.extra"}, "alpha")
+	if len(got) != 1 || got["extra"] != "/real/extra" {
+		t.Fatalf("additionExpectedTargets = %v, want only the exact %q key", got, "extra")
+	}
+	aliased := additionExpectedTargets(pkg, []string{"alpha-dev.extra", "extra"}, "alpha-dev")
+	if len(aliased) != 1 || aliased["alpha-dev.extra"] != "/real/extra" {
+		t.Fatalf("additionExpectedTargets (aliased) = %v, want only the alias-prefixed exact key", aliased)
 	}
 }

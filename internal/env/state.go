@@ -60,9 +60,12 @@ type ConfigState struct {
 	CachedResolutionKey string `json:"cached_resolution_key,omitempty"`
 
 	// Paths of the links made for the additions of the runtime packages the
-	// output points at (see sdk.Sdk.AdditionLinkNames). Their names come from
-	// the installed versions, which the fast path does not read, so they are
-	// recorded here for the resolution key to check that they still exist.
+	// output points at (see sdk.Sdk.AdditionLinkNames), each optionally
+	// followed by a NUL and the resolved target directory the slow path left.
+	// Their names come from the installed versions, which the fast path does
+	// not read, so they
+	// are recorded here for the resolution key to check that they are still
+	// directory links to those targets.
 	CachedAdditionLinks []string `json:"cached_addition_links,omitempty"`
 
 	// Target shell used to render CachedOutput. Empty for legacy cache files.

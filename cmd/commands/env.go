@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -198,7 +199,7 @@ func envFlag(cmd *cli.Command) error {
 	// install root they live under, and the links the output points at. All of
 	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
-	installs := installsStamp(runtimeEnvContext, chain)
+	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
 	links := linksStamp(runtimeEnvContext, chain) + additionLinksStamp(state.AdditionLinks())
 	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, links, installRoot)) {
@@ -227,6 +228,8 @@ func envFlag(cmd *cli.Command) error {
 		env.Global:  env.NewEnvs(),
 	}
 	var mu sync.Mutex
+	// Set when a link could not be made; such output must not be cached.
+	linkFailed := false
 
 	type sdkScopedEnvs struct {
 		scope     env.UseScope
@@ -264,11 +267,112 @@ func envFlag(cmd *cli.Command) error {
 				actualScope = env.Session
 			}
 
+			// Early validation point: the addition link names come from
+			// directories read off disk and must be checked BEFORE the first
+			// CreateSymlinksForScope call below. That call creates the
+			// addition links too, and on Windows its helper RemoveAll's a
+			// directory already at the link path: for a `".."` addition
+			// name Join(linkDir, "..") is the link directory's parent, so
+			// the first call itself could delete it, long before the
+			// clearing loop further down validates the name. When any name
+			// is invalid, mark the links failed and skip both
+			// CreateSymlinksForScope calls for this SDK (the initial one
+			// here and the recreation after clearing); the rest of this
+			// SDK's flow (clearing loop, intact check, EnvKeysForScope)
+			// still runs, so the main env flow is not aborted.
+			//
+			// The links of the additions go into the resolution key, so that a
+			// removed one is made again (#944).
+			additions, err := sdkObj.AdditionLinkNames(sdkVersion)
+			if err != nil {
+				logger.Debugf("Failed to list the additions of %s@%s: %v", sdkName, sdkVersion, err)
+			}
+			additionsValid := true
+			for _, addition := range additions {
+				if !validAdditionLinkName(addition) {
+					logger.Debugf("Refusing to create addition links for %s@%s with invalid addition name %q", sdkName, sdkVersion, addition)
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					additionsValid = false
+					break
+				}
+			}
+
 			// Create symlinks if needed (internal logic checks if symlink already exists)
-			if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
-				logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
-					sdkName, sdkVersion, actualScope.String(), err)
-				return nil // Continue processing other SDKs
+			if additionsValid {
+				if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
+					logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
+						sdkName, sdkVersion, actualScope.String(), err)
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					return nil // Continue processing other SDKs
+				}
+			}
+
+			// CreateDirSymlink only os.Remove's what is already at the path, so a
+			// real, non-empty directory blocks addition links (and createSymlinks
+			// only logs that). Clear those paths here, then remake; if RemoveAll
+			// fails, do not cache a "-" stamp (#958).
+			linkDir := runtimeEnvContext.GetLinkDirPathByScope(actualScope)
+			// Expected targets, so a link left pointing at another directory by a
+			// failed repair is not mistaken for intact (#958).
+			expected := map[string]string{}
+			if pkg, err := sdkObj.GetRuntimePackage(sdkVersion); err == nil && pkg != nil {
+				expected = additionExpectedTargets(pkg, additions, sdkObj.Metadata().Name)
+			}
+			clearedAddition := false
+			for _, addition := range additions {
+				linkPath := filepath.Join(linkDir, addition)
+				// The name comes from directories read off disk and is not
+				// trusted: ".." would make Join escape the link directory and
+				// RemoveAll below delete its parent. Refuse such names, and
+				// require the path to stay directly inside the link directory.
+				// Ownership of the link path cannot be proven; it is the
+				// vfox-managed link path inside the link directory.
+				if !validAdditionLinkName(addition) || filepath.Dir(linkPath) != filepath.Clean(linkDir) {
+					logger.Debugf("Refusing to clear addition link path %s for invalid addition name %q", linkPath, addition)
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					continue
+				}
+				fi, err := os.Lstat(linkPath)
+				if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+					continue
+				}
+				if err := os.RemoveAll(linkPath); err != nil {
+					logger.Debugf("Failed to clear addition link path %s: %v", linkPath, err)
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					continue
+				}
+				clearedAddition = true
+			}
+			if clearedAddition && additionsValid {
+				if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
+					logger.Debugf("Failed to recreate symlinks for %s@%s after clearing additions: %v",
+						sdkName, sdkVersion, err)
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					return nil
+				}
+			}
+			// A repair that could not be made (createSymlinksForScope only logs
+			// addition failures) leaves the link broken: presence is not enough,
+			// it must still resolve to the addition directory. Otherwise the
+			// "-" stamp would be cached and never retried (#958).
+			for _, addition := range additions {
+				linkPath := filepath.Join(linkDir, addition)
+				if !additionLinkIntact(linkPath, expected[addition]) {
+					mu.Lock()
+					linkFailed = true
+					mu.Unlock()
+					break
+				}
 			}
 
 			// Get environment variables pointing to symlinks
@@ -276,13 +380,6 @@ func envFlag(cmd *cli.Command) error {
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
 				return nil // Continue processing other SDKs
-			}
-
-			// The links of the additions go into the resolution key, so that a
-			// removed one is made again (#944).
-			additions, err := sdkObj.AdditionLinkNames(sdkVersion)
-			if err != nil {
-				logger.Debugf("Failed to list the additions of %s@%s: %v", sdkName, sdkVersion, err)
 			}
 
 			// Collect the result per SDK; merging happens after g.Wait()
@@ -318,7 +415,21 @@ func envFlag(cmd *cli.Command) error {
 		envsByScope[result.scope].Merge(result.envs)
 		linkDir := runtimeEnvContext.GetLinkDirPathByScope(result.scope)
 		for _, addition := range result.additions {
-			additionLinks = append(additionLinks, filepath.Join(linkDir, addition))
+			linkPath := filepath.Join(linkDir, addition)
+			// Record the resolved target directory the slow path left, so the
+			// stamp can tell a retargeted link from an intact one without a
+			// new state field. The resolved directory, not the raw link text:
+			// retargeting an intermediate link the text points through must
+			// not move the recorded target with it (#958).
+			if target, err := env.ReadDirSymlink(linkPath); err == nil {
+				recorded := target
+				if resolved, err := env.AbsDirLinkTarget(linkPath, target); err == nil {
+					recorded = resolved
+				}
+				additionLinks = append(additionLinks, formatAdditionLink(linkPath, recorded))
+			} else {
+				additionLinks = append(additionLinks, linkPath)
+			}
 		}
 	}
 
@@ -362,10 +473,17 @@ func envFlag(cmd *cli.Command) error {
 
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
-	// The slow path made the links again, so take their stamp after it.
+	// The slow path made the links again, so take their stamp after it. If a
+	// link could not be made, its stamp is the same as before the slow path,
+	// so recording it would keep later prompts on the cached output instead of
+	// trying again; an empty key never matches, so the next prompt retries.
 	state.SetAdditionLinks(additionLinks)
-	links = linksStamp(runtimeEnvContext, chain) + additionLinksStamp(additionLinks)
-	state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot))
+	if linkFailed {
+		state.SetResolutionKey("")
+	} else {
+		links = linksStamp(runtimeEnvContext, chain) + additionLinksStamp(additionLinks)
+		state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot))
+	}
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -432,6 +550,31 @@ func stampNames(chain env.VfoxTomlChain) []string {
 	return names
 }
 
+func scopeToolsDigest(chain env.VfoxTomlChain) string {
+	h := sha256.New()
+	for i := 0; i < 2; i++ {
+		scope := env.Session
+		if i == 1 {
+			scope = env.Global
+		}
+		_, _ = fmt.Fprintf(h, "scope %q\n", scope.String())
+		vt, ok := chain.GetTomlByScope(scope)
+		if !ok || vt == nil || len(vt.Tools) == 0 {
+			continue
+		}
+		tools := vt.Tools
+		for _, name := range tools.SortedKeys() {
+			tool := tools[name]
+			if tool == nil {
+				_, _ = fmt.Fprintf(h, "tool %q nil\n", name)
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "tool %q %q\n", name, tool.MarshalInline())
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // installsStamp describes what is installed for each configured tool: whether
 // its plugin is added and the modification time of its install directory,
 // which moves when a version is installed or removed. `vfox install` and
@@ -484,18 +627,135 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	return b.String()
 }
 
+// additionLinkSep separates the link path from its recorded target in a
+// CachedAdditionLinks entry. Older state files store the path alone.
+const additionLinkSep = "\x00"
+
+func formatAdditionLink(path, target string) string {
+	if target == "" {
+		return path
+	}
+	return path + additionLinkSep + target
+}
+
+func parseAdditionLink(entry string) (path, target string) {
+	path, target, _ = strings.Cut(entry, additionLinkSep)
+	return path, target
+}
+
+// validAdditionLinkName reports whether name may be used as a path element
+// inside a link directory: the whole name must be non-empty and pass
+// sdk.CheckPathElement (so ".", ".." and names with a path separator
+// fail). No separate segment check is needed: a '.'-split segment can
+// never be "." or "..", because those contain the very character that
+// was split on, so such a loop could never fire. Names like "a..b",
+// ".a" and "a." therefore stay single elements inside the link
+// directory, and a name plugin.IsValidName would refuse, such as "7zip",
+// is accepted.
+func validAdditionLinkName(name string) bool {
+	return name != "" && sdk.CheckPathElement("addition link name", name) == nil
+}
+
+// additionExpectedTargets maps each addition link name to the directory the
+// slow path makes it point at, keyed by the exact link name: the addition
+// name itself, or (for an SDK added under an alias, sdkName != PLUGIN.name)
+// the lower-cased SDK name and a dot in front of it, as sdk's
+// additionLinkName computes it. A link name from AdditionLinkNames that is
+// not exactly the computed name of an addition gets no expected target.
+func additionExpectedTargets(pkg *sdk.RuntimePackage, linkNames []string, sdkName string) map[string]string {
+	expected := make(map[string]string, len(linkNames))
+	if pkg == nil {
+		return expected
+	}
+	linkSet := make(map[string]bool, len(linkNames))
+	for _, linkName := range linkNames {
+		linkSet[linkName] = true
+	}
+	aliased := sdkName != "" && pkg.Runtime != nil && !strings.EqualFold(sdkName, pkg.Runtime.Name)
+	for _, addition := range pkg.Additions {
+		if addition == nil {
+			continue
+		}
+		linkName := addition.Name
+		if aliased {
+			linkName = strings.ToLower(sdkName) + "." + addition.Name
+		}
+		if linkSet[linkName] {
+			expected[linkName] = addition.Path
+		}
+	}
+	return expected
+}
+
+// additionLinkIntact reports whether path is still the directory link the
+// slow path recorded. A plain directory satisfies Lstat, so presence alone
+// is not enough; when a target was recorded, it must still match. The link
+// text is resolved against the link directory and evaluated to a real
+// directory (env.AbsDirLinkTarget), as createDirSymlinks does, so a dangling
+// link or a file target does not count as intact. The wanted target is an
+// expected runtime path and keeps its own base (env.AbsDirTargetFromCwd),
+// as in createDirSymlinks: a relative runtime path from a relative
+// storage.sdkPath is resolved against the process cwd, not against the link
+// directory. A recorded stamp target is already resolved and is compared
+// directly instead (additionLinkMatchesRecorded).
+func additionLinkIntact(path, wantTarget string) bool {
+	if !env.IsDirSymlink(path) {
+		return false
+	}
+	got, err := env.ReadDirSymlink(path)
+	if err != nil {
+		return false
+	}
+	gotAbs, err := env.AbsDirLinkTarget(path, got)
+	if err != nil {
+		return false
+	}
+	if wantTarget == "" {
+		return true
+	}
+	wantAbs, err := env.AbsDirTargetFromCwd(wantTarget)
+	return err == nil && gotAbs == wantAbs
+}
+
+// additionLinkMatchesRecorded reports whether path is still the directory
+// link the stamp recorded. Unlike additionLinkIntact's wantTarget, a
+// recorded target is already the resolved absolute directory the slow path
+// left, so it is compared directly with the current link text resolved by
+// env.AbsDirLinkTarget, never resolved again: re-resolving it would follow
+// a component replaced by a link to another directory and move the
+// recorded target with the link, keeping a stale stamp intact.
+func additionLinkMatchesRecorded(path, recorded string) bool {
+	if !env.IsDirSymlink(path) {
+		return false
+	}
+	got, err := env.ReadDirSymlink(path)
+	if err != nil {
+		return false
+	}
+	gotAbs, err := env.AbsDirLinkTarget(path, got)
+	if err != nil {
+		return false
+	}
+	if recorded == "" {
+		return true
+	}
+	return gotAbs == recorded
+}
+
 // additionLinksStamp describes which of the addition links the last slow path
-// made still exist (see ConfigState.CachedAdditionLinks). linksStamp knows the
-// configured tools only, and the names of the additions come from the
-// installed versions, so a removed addition link would otherwise keep the
-// cached output. The heading is there even without additions, so that a key
-// stored by a vfox that did not record them differs and is replaced once.
+// made are still intact (see ConfigState.CachedAdditionLinks). linksStamp
+// knows the configured tools only, and the names of the additions come from
+// the installed versions, so a removed, replaced or retargeted addition link
+// would otherwise keep the cached output. The heading is there even without
+// additions, so that a key stored by a vfox that did not record them differs
+// and is replaced once.
 func additionLinksStamp(links []string) string {
 	var b strings.Builder
 	b.WriteString("additions:\n")
-	for _, link := range links {
+	for _, entry := range links {
+		link, wantTarget := parseAdditionLink(entry)
 		mark := "-"
-		if _, err := os.Lstat(link); err == nil {
+		if additionLinkMatchesRecorded(link, wantTarget) {
 			mark = "+"
 		}
 		fmt.Fprintf(&b, "%s %s\n", link, mark)

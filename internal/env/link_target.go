@@ -1,0 +1,141 @@
+/*
+ *
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ *
+ */
+
+package env
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// AbsDirLinkTarget resolves a directory-link target for comparison. Relative
+// targets are resolved against the link's directory (as the kernel does), not
+// the process working directory. The result must name an existing directory.
+func AbsDirLinkTarget(link, target string) (string, error) {
+	raw := target
+	if !filepath.IsAbs(raw) {
+		raw = filepath.Dir(link) + string(filepath.Separator) + raw
+	}
+	return absDirTarget(raw)
+}
+
+// AbsDirTargetFromCwd resolves a plain (non-link) target path for comparison:
+// a relative target, such as one built from a relative storage.sdkPath, is
+// resolved against the process working directory, as the path itself is used,
+// not against any link directory. The result must name an existing directory.
+func AbsDirTargetFromCwd(target string) (string, error) {
+	return absDirTarget(target)
+}
+
+// Resolution is physical, not lexical: the uncleaned path is Stat'ed first,
+// so the kernel traverses it and a "missing/.." chain fails instead of being
+// Clean'ed into its tail. EvalDirLinks is then applied to the uncleaned
+// path, never to a Clean'ed one: Clean would collapse a ".." after a
+// symlink lexically (x/hop/../real with hop -> y/sub becomes x/real)
+// instead of reaching the directory the kernel reaches (y/real).
+// EvalSymlinks (and, on Windows, opening the path) resolves the components
+// in order, so hop/.. lands correctly. The result must still be the same
+// file the uncleaned path Stat'ed.
+func absDirTarget(raw string) (string, error) {
+	if !filepath.IsAbs(raw) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		raw = cwd + string(filepath.Separator) + raw
+	}
+	if err := checkDotDotPrefixes(raw); err != nil {
+		return "", err
+	}
+	rawInfo, err := os.Stat(raw)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := EvalDirLinks(raw)
+	if err != nil {
+		return "", err
+	}
+	resolvedInfo, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(rawInfo, resolvedInfo) {
+		return "", fmt.Errorf("%s and %s are not the same directory", raw, resolved)
+	}
+	if !resolvedInfo.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", resolved)
+	}
+	return resolved, nil
+}
+
+// checkDotDotPrefixes is a physical pre-check on the uncleaned path: before
+// every ".." segment, each prefix component built so far must be traversable
+// by the kernel: os.Stat must succeed (a dangling link does not) and the
+// result must be a directory (a file prefix is not). Existence by os.Lstat
+// alone would let a dangling link or a file through. A path layer that
+// cleans "missing/.." lexically first (as Windows path handling may) would
+// otherwise collapse it into its tail and resolve a chain the kernel cannot
+// traverse. Segments are split on the platform separator plus '/': '/'
+// separates on every platform (forward slashes are separators on Windows
+// too, so a '/'-written ".." must be seen there as well as a '\'-written
+// one), while '\' separates only on Windows, where it is the platform
+// separator. On Unix a backslash is an ordinary filename character and a
+// real directory named `a\b` is one segment.
+func checkDotDotPrefixes(raw string) error {
+	sep := string(filepath.Separator)
+	volume := filepath.VolumeName(raw)
+	cur := volume
+	if filepath.IsAbs(raw) {
+		cur += sep
+	}
+	var prefixes []string
+	appendSeg := func(seg string) {
+		if cur == "" {
+			cur = seg
+		} else if strings.HasSuffix(cur, sep) {
+			cur += seg
+		} else {
+			cur += sep + seg
+		}
+		prefixes = append(prefixes, cur)
+	}
+	segments := strings.FieldsFunc(raw[len(volume):], func(r rune) bool {
+		return r == '/' || (runtime.GOOS == "windows" && r == '\\')
+	})
+	for _, seg := range segments {
+		if seg == "." {
+			continue
+		}
+		if seg == ".." {
+			for _, prefix := range prefixes {
+				info, err := os.Stat(prefix)
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() {
+					return fmt.Errorf("%s is not a directory", prefix)
+				}
+			}
+		}
+		appendSeg(seg)
+	}
+	return nil
+}
