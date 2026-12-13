@@ -94,7 +94,7 @@ func TestConfigState_HasChanged_NoChange(t *testing.T) {
 		Global: configFile,
 	}
 
-	err = state.Update(configPaths, "export PATH=/test", "bash")
+	err = state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -126,7 +126,7 @@ func TestConfigState_HasChanged_FileModified(t *testing.T) {
 		Global: configFile,
 	}
 
-	err = state.Update(configPaths, "export PATH=/test", "bash")
+	err = state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestConfigState_HasChanged_FileDeleted(t *testing.T) {
 		Global: configFile,
 	}
 
-	err = state.Update(configPaths, "export PATH=/test", "bash")
+	err = state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -201,7 +201,7 @@ func TestConfigState_HasChanged_EmptyPath(t *testing.T) {
 	}
 
 	// Update with empty path
-	err := state.Update(configPaths, "export PATH=/test", "bash")
+	err := state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -246,7 +246,7 @@ func TestConfigState_Update_MultipleScopes(t *testing.T) {
 		Project: projectFile,
 	}
 
-	err = state.Update(configPaths, "export PATH=/test", "bash")
+	err = state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -272,7 +272,7 @@ func TestConfigState_GetCachedOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := NewConfigState(filepath.Join(t.TempDir(), "state.json"))
-			if err := state.Update(nil, "export TEST=value", tc.cachedShell); err != nil {
+			if err := state.Update(nil, nil, "export TEST=value", tc.cachedShell); err != nil {
 				t.Fatal(err)
 			}
 			loaded := NewConfigState(state.stateFilePath)
@@ -313,7 +313,7 @@ func TestConfigState_HasChanged_PathChanged(t *testing.T) {
 		Global: configFile,
 	}
 
-	err = state.Update(configPaths, "export PATH=/test", "bash")
+	err = state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash")
 	if err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
@@ -355,7 +355,7 @@ func TestConfigState_PathPolicyChanged(t *testing.T) {
 		t.Fatal("a state that never recorded a policy must count as changed")
 	}
 	state.SetPathPolicy("legacy")
-	if err := state.Update(map[UseScope]string{}, "export PATH=/test", "bash"); err != nil {
+	if err := state.Update(map[UseScope]string{}, nil, "export PATH=/test", "bash"); err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
 	if state.PathPolicyChanged("legacy") {
@@ -388,7 +388,7 @@ func TestConfigState_ResolutionKeyChanged(t *testing.T) {
 		t.Fatal("a key must count as changed against a state without one")
 	}
 	state.SetResolutionKey("nodejs = \"20\"\n")
-	if err := state.Update(map[UseScope]string{}, "export PATH=/test", "bash"); err != nil {
+	if err := state.Update(map[UseScope]string{}, nil, "export PATH=/test", "bash"); err != nil {
 		t.Fatalf("Update() failed: %v", err)
 	}
 	if state.ResolutionKeyChanged("nodejs = \"20\"\n") {
@@ -431,7 +431,7 @@ func TestConfigState_HasChanged_AnyOtherMtime(t *testing.T) {
 		{"older", info.ModTime().Add(-48 * time.Hour)},
 		{"a millisecond later", info.ModTime().Add(-48 * time.Hour).Add(time.Millisecond)},
 	} {
-		if err := state.Update(configPaths, "export PATH=/test", "bash"); err != nil {
+		if err := state.Update(configPaths, ConfigMtimes(configPaths), "export PATH=/test", "bash"); err != nil {
 			t.Fatalf("Update() failed: %v", err)
 		}
 		if changed, err := state.HasChanged(configPaths); changed || err != nil {
@@ -443,5 +443,36 @@ func TestConfigState_HasChanged_AnyOtherMtime(t *testing.T) {
 		if changed, err := state.HasChanged(configPaths); !changed || err != nil {
 			t.Errorf("%s: changed = %v, err = %v, want a change", c.what, changed, err)
 		}
+	}
+}
+
+// Another process can change a config file while `vfox env` computes the
+// output. Update stores the times read before, so the next check still sees
+// that change instead of serving output computed from the old file.
+func TestConfigState_Update_StoresTheTimesReadBeforeTheOutput(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "vfox.toml")
+	if err := os.WriteFile(configFile, []byte("[tools]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PathVarName, "/test")
+	state := NewConfigState(filepath.Join(dir, "state.json"))
+	configPaths := map[UseScope]string{Session: configFile}
+
+	mtimes := ConfigMtimes(configPaths)
+	info, err := os.Stat(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(configFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Update(configPaths, mtimes, "export PATH=/test", "bash"); err != nil {
+		t.Fatalf("Update() failed: %v", err)
+	}
+
+	if changed, err := state.HasChanged(configPaths); !changed || err != nil {
+		t.Errorf("changed = %v, err = %v, want a change", changed, err)
 	}
 }

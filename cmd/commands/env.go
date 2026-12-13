@@ -172,6 +172,9 @@ func envFlag(cmd *cli.Command) error {
 			}
 		}
 	}
+	// The times stored with the output. Read now, as close as we can after the
+	// files: a change made while the slow path runs must still count as one.
+	configMtimes := env.ConfigMtimes(configPaths)
 
 	// 3. Initialize and load state
 	// State file path: ~/.vfox/tmp/env-state.json
@@ -362,7 +365,7 @@ func envFlag(cmd *cli.Command) error {
 	} else {
 		state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
 	}
-	if err := state.Update(configPaths, exportStr, shellName); err != nil {
+	if err := state.Update(configPaths, configMtimes, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
 

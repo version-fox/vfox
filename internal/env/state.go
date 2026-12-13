@@ -205,8 +205,27 @@ func (s *ConfigState) SetResolutionKey(key string) {
 	s.CachedResolutionKey = key
 }
 
-// Update updates the state with new config mtimes, current PATH, and cached output
-func (s *ConfigState) Update(configPaths map[UseScope]string, output, shellName string) error {
+// ConfigMtimes reads the modification times of the config files, skipping
+// the files that do not exist. Read them before the output is computed and
+// pass them to Update: a file changed meanwhile, by another process, then
+// keeps its older time in the state, so the next check sees the change
+// instead of serving output computed from the old file.
+func ConfigMtimes(configPaths map[UseScope]string) map[UseScope]int64 {
+	mtimes := make(map[UseScope]int64, len(configPaths))
+	for scope, path := range configPaths {
+		if path == "" {
+			continue
+		}
+		if mtime, err := getFileModTime(path); err == nil {
+			mtimes[scope] = mtime
+		}
+	}
+	return mtimes
+}
+
+// Update updates the state with the config mtimes read by ConfigMtimes,
+// current PATH, and cached output
+func (s *ConfigState) Update(configPaths map[UseScope]string, mtimes map[UseScope]int64, output, shellName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -216,17 +235,7 @@ func (s *ConfigState) Update(configPaths map[UseScope]string, output, shellName 
 	s.CurrentProjectPath = configPaths[Project]
 
 	// Update mtimes for all config files
-	for scope, path := range configPaths {
-		if path == "" {
-			continue
-		}
-
-		mtime, err := getFileModTime(path)
-		if err != nil {
-			// File doesn't exist, skip it
-			continue
-		}
-
+	for scope, mtime := range mtimes {
 		switch scope {
 		case Global:
 			s.GlobalMtime = mtime
