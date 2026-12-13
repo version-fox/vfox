@@ -671,7 +671,7 @@ func additionExpectedTargets(pkg *sdk.RuntimePackage, linkNames []string, sdkNam
 	for _, linkName := range linkNames {
 		linkSet[linkName] = true
 	}
-	aliased := sdkName != "" && pkg.Runtime != nil && !strings.EqualFold(sdkName, pkg.Runtime.Name)
+	aliased := sdkName != "" && pkg.Runtime != nil && !strings.EqualFold(sdkName, pkg.Name)
 	for _, addition := range pkg.Additions {
 		if addition == nil {
 			continue
@@ -696,8 +696,10 @@ func additionExpectedTargets(pkg *sdk.RuntimePackage, linkNames []string, sdkNam
 // expected runtime path and keeps its own base (env.AbsDirTargetFromCwd),
 // as in createDirSymlinks: a relative runtime path from a relative
 // storage.sdkPath is resolved against the process cwd, not against the link
-// directory. A recorded stamp target is already resolved and is compared
-// directly instead (additionLinkMatchesRecorded).
+// directory. Both sides use EvalDirLinks for existing paths (never Clean-only
+// Abs), so macOS /var vs /private/var and a parent-directory symlink do not
+// make a correct link look broken (#958). A recorded stamp target is already
+// resolved and is compared directly instead (additionLinkMatchesRecorded).
 func additionLinkIntact(path, wantTarget string) bool {
 	if !env.IsDirSymlink(path) {
 		return false

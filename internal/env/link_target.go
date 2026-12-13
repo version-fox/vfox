@@ -45,6 +45,76 @@ func AbsDirTargetFromCwd(target string) (string, error) {
 	return absDirTarget(target)
 }
 
+// AbsDirPathText returns an absolute form of path for comparing directory-link
+// target *text*: intermediate directory symlinks are resolved (EvalDirLinks on
+// the parent), but the final path element is kept as named. That way /var and
+// /private/var (macOS) compare equal, while two version directories that are
+// themselves symlinks to the same place stay distinct. Relative paths are
+// resolved against the process working directory. The path must name an
+// existing directory (or a symlink to one). filepath.Abs alone is not enough:
+// it cleans without following directory symlinks, so a correct link whose
+// text still uses an unresolved prefix looks wrong next to a fully resolved
+// expected path (#958).
+//
+// Order matters: Stat the uncleaned path first (the kernel resolves
+// physically), then EvalDirLinks on the uncleaned parent. filepath.Dir is
+// not used: it Cleans, which collapses a ".." after a symlink lexically
+// (x/hop/../real with hop -> y/sub becomes x/real) instead of the directory
+// the kernel reaches (y/real). A trailing "/." or "/.." is handled on the
+// leaf after the parent is evaluated, without Cleaning the whole path.
+func AbsDirPathText(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = cwd + string(filepath.Separator) + path
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", path)
+	}
+	rawParent, base := splitDirBaseUncleaned(path)
+	parent, err := EvalDirLinks(rawParent)
+	if err != nil {
+		return "", err
+	}
+	switch base {
+	case ".", "":
+		return parent, nil
+	case "..":
+		return filepath.Dir(parent), nil
+	default:
+		return parent + string(filepath.Separator) + base, nil
+	}
+}
+
+// splitDirBaseUncleaned splits path into parent and final element without
+// Cleaning: filepath.Dir would collapse "hop/.." before EvalDirLinks can
+// follow the symlink.
+func splitDirBaseUncleaned(path string) (dir, base string) {
+	vol := filepath.VolumeName(path)
+	s := path[len(vol):]
+	sep := string(filepath.Separator)
+	for len(s) > 1 && (strings.HasSuffix(s, "/") || (runtime.GOOS == "windows" && strings.HasSuffix(s, `\`))) {
+		s = s[:len(s)-1]
+	}
+	i := strings.LastIndexFunc(s, func(r rune) bool {
+		return r == '/' || (runtime.GOOS == "windows" && r == '\\')
+	})
+	if i < 0 {
+		return vol + ".", s
+	}
+	dir = vol + s[:i]
+	if dir == vol {
+		dir = vol + sep
+	}
+	return dir, s[i+1:]
+}
+
 // Resolution is physical, not lexical: the uncleaned path is Stat'ed first,
 // so the kernel traverses it and a "missing/.." chain fails instead of being
 // Clean'ed into its tail. EvalDirLinks is then applied to the uncleaned

@@ -2697,8 +2697,11 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 	linkPath := filepath.Join(targetDir, runtime.Name)
 
 	// The target text a (re)created link will store: an absolute runtime
-	// path as written, a relative one resolved against the cwd, so the
-	// link text does not change meaning with the link's directory.
+	// path as written, a relative one resolved against the cwd through
+	// AbsDirTargetFromCwd (physical, so ".." after a symlink in PWD or in
+	// the relative storage.sdkPath reaches the directory the kernel does,
+	// not filepath.Abs's lexical Clean). Fallback to Abs only when the
+	// path cannot be resolved yet (#958).
 	storedTarget := runtime.Path
 	if !filepath.IsAbs(storedTarget) {
 		if resolved, err := env.AbsDirTargetFromCwd(storedTarget); err == nil {
@@ -2717,18 +2720,22 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 	// that are symlinks to the same physical directory evaluate equal, yet
 	// switching versions must move the link text to the new version's
 	// path, so the link's absolute text must also equal the expected
-	// path's absolute text.
+	// path's absolute text. Text comparison uses AbsDirPathText on both
+	// sides (EvalDirLinks on the parent, final element kept): filepath.Abs
+	// alone leaves /var unresolved while a fully resolved expected path
+	// uses /private/var, and Abs of a relative storage.sdkPath with ".."
+	// from a symlink-suffixed PWD can bind the wrong directory.
 	if env.IsDirSymlink(linkPath) {
 		currentTarget, err := env.ReadDirSymlink(linkPath)
 		if err == nil {
 			currentTargetAbs, err1 := env.AbsDirLinkTarget(linkPath, currentTarget)
 			expectedTargetAbs, err2 := env.AbsDirTargetFromCwd(runtime.Path)
-			currentTextAbs := currentTarget
-			if !filepath.IsAbs(currentTextAbs) {
-				currentTextAbs = filepath.Join(targetDir, currentTextAbs)
+			currentText := currentTarget
+			if !filepath.IsAbs(currentText) {
+				currentText = filepath.Dir(linkPath) + string(filepath.Separator) + currentText
 			}
-			currentTextAbs, err1Text := filepath.Abs(currentTextAbs)
-			expectedTextAbs, err2Text := filepath.Abs(storedTarget)
+			currentTextAbs, err1Text := env.AbsDirPathText(currentText)
+			expectedTextAbs, err2Text := env.AbsDirPathText(runtime.Path)
 
 			if err1 == nil && err2 == nil && err1Text == nil && err2Text == nil &&
 				currentTargetAbs == expectedTargetAbs && currentTextAbs == expectedTextAbs {

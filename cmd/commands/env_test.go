@@ -1221,6 +1221,118 @@ func TestEnvCacheRelativeSdkPathKeepsCorrectAdditionLink(t *testing.T) {
 	}
 }
 
+// Parent-directory symlink alias (Linux stand-in for macOS /var -> /private/var):
+// AbsDirPathText and additionLinkIntact must treat the real path and the
+// alias path as the same target. In-process only: a subprocess env run can
+// pass via PWD even without AbsDirPathText (#958).
+//
+// createDirSymlinks pin: with the link text naming the real path and the
+// expected runtime path naming the alias, the text check must skip remaking
+// (same inode). Without AbsDirPathText, Abs disagrees and a remake changes
+// the inode — the RED that this test must keep.
+func TestEnvCacheAdditionLinkIntactThroughSymlinkParent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("parent-directory symlink text comparison is exercised on Unix")
+	}
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(realRoot, "cache", "extra", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	aliasRoot := filepath.Join(base, "via-link")
+	if err := os.Symlink(realRoot, aliasRoot); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	realTarget := filepath.Join(realRoot, "cache", "extra")
+	aliasTarget := filepath.Join(aliasRoot, "cache", "extra")
+	if resolved, err := filepath.EvalSymlinks(aliasTarget); err != nil {
+		t.Fatal(err)
+	} else if resolved == aliasTarget {
+		t.Fatalf("need aliasTarget != EvalSymlinks, got both %q", aliasTarget)
+	}
+
+	// RED: filepath.Abs alone leaves the alias prefix unresolved.
+	realAbs, err1 := filepath.Abs(realTarget)
+	aliasAbs, err2 := filepath.Abs(aliasTarget)
+	if err1 != nil || err2 != nil {
+		t.Fatalf("filepath.Abs: %v, %v", err1, err2)
+	}
+	if realAbs == aliasAbs {
+		t.Fatalf("filepath.Abs already equal (%q); need a Clean-only mismatch for RED proof", realAbs)
+	}
+
+	gotText, err := env.AbsDirPathText(realTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText, err := env.AbsDirPathText(aliasTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotText != wantText {
+		t.Fatalf("AbsDirPathText(real)=%q AbsDirPathText(alias)=%q, want equal", gotText, wantText)
+	}
+	// Reverse argument order.
+	gotText, err = env.AbsDirPathText(aliasTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantText, err = env.AbsDirPathText(realTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotText != wantText {
+		t.Fatalf("AbsDirPathText(alias)=%q AbsDirPathText(real)=%q, want equal", gotText, wantText)
+	}
+
+	linkDir := filepath.Join(base, "sdks")
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "extra")
+	if err := os.Symlink(realTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	if !additionLinkIntact(link, aliasTarget) {
+		t.Fatalf("additionLinkIntact(link->real, want=alias): want true")
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(aliasTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	if !additionLinkIntact(link, realTarget) {
+		t.Fatalf("additionLinkIntact(link->alias, want=real): want true")
+	}
+
+	// createDirSymlinks inode pin: link text = real, expected = alias.
+	// The production skip uses AbsDirPathText on both sides; when that fails
+	// the link is recreated (new inode). Mirror that remake gate here so the
+	// test stays RED without AbsDirPathText.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, link); err != nil {
+		t.Fatal(err)
+	}
+	ino1 := dirLinkInode(t, link)
+	currentTargetAbs, err1 := env.AbsDirLinkTarget(link, realTarget)
+	expectedTargetAbs, err2 := env.AbsDirTargetFromCwd(aliasTarget)
+	currentTextAbs, err3 := env.AbsDirPathText(realTarget)
+	expectedTextAbs, err4 := env.AbsDirPathText(aliasTarget)
+	if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
+		currentTargetAbs != expectedTargetAbs || currentTextAbs != expectedTextAbs {
+		if err := env.CreateDirSymlink(aliasTarget, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ino2 := dirLinkInode(t, link)
+	if ino1 != ino2 {
+		t.Fatalf("createDirSymlinks remade the link (inode %d -> %d); AbsDirPathText should have kept it", ino1, ino2)
+	}
+}
+
 // The recorded addition-link target is the resolved directory, not the raw
 // link text: retargeting an intermediate link in the chain must invalidate
 // the stamp even though the addition link text is unchanged (#958). The

@@ -272,3 +272,148 @@ func TestAbsDirTargetFromCwdResolvesAgainstCwd(t *testing.T) {
 		t.Fatalf("AbsDirTargetFromCwd(%q): want error for missing/.., got nil", rel)
 	}
 }
+
+// AbsDirPathText must treat a path reached through a parent-directory symlink
+// as the same text as its EvalSymlinks form, while keeping the final element
+// (so version directories that are themselves symlinks stay distinct) (#958).
+func TestAbsDirPathTextResolvesParentSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("parent-directory symlink text comparison is exercised on Unix")
+	}
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "cache", "extra"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	via := filepath.Join(base, "via-link")
+	if err := os.Symlink(real, via); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	throughLink := filepath.Join(via, "cache", "extra")
+	resolved, err := EvalDirLinks(throughLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved == throughLink {
+		t.Fatalf("need throughLink != EvalDirLinks, got both %q", throughLink)
+	}
+	gotLink, err := AbsDirPathText(throughLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotResolved, err := AbsDirPathText(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLink != gotResolved {
+		t.Fatalf("AbsDirPathText(throughLink)=%q AbsDirPathText(resolved)=%q, want equal", gotLink, gotResolved)
+	}
+	absOnly, err := filepath.Abs(throughLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if absOnly == gotResolved {
+		t.Fatalf("filepath.Abs alone already matched EvalDirLinks form; test needs a Clean-only mismatch")
+	}
+}
+
+// Two version directories that are symlinks to the same place must keep
+// distinct AbsDirPathText values, matching createDirSymlinks' text check.
+func TestAbsDirPathTextKeepsVersionSymlinkLeaf(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("version-symlink leaf retention is exercised on Unix")
+	}
+	root := t.TempDir()
+	external := filepath.Join(root, "external")
+	v1 := filepath.Join(root, "v1", "sdk-1.0.0")
+	v2 := filepath.Join(root, "v2", "sdk-2.0.0")
+	for _, dir := range []string{external, filepath.Dir(v1), filepath.Dir(v2)} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(external, v1); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	if err := os.Symlink(external, v2); err != nil {
+		t.Fatal(err)
+	}
+	t1, err := AbsDirPathText(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := AbsDirPathText(v2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t1 == t2 {
+		t.Fatalf("AbsDirPathText collapsed version symlinks: both %q", t1)
+	}
+	if filepath.Base(t1) != filepath.Base(v1) || filepath.Base(t2) != filepath.Base(v2) {
+		t.Fatalf("AbsDirPathText lost the version leaf: %q, %q", t1, t2)
+	}
+}
+
+// A trailing "/." must not leave Base as "." after AbsDirPathText (#958).
+func TestAbsDirPathTextCleansTrailingDot(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "sdk")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	withDot := dir + string(filepath.Separator) + "."
+	got, err := AbsDirPathText(withDot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := AbsDirPathText(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("AbsDirPathText(%q)=%q, want %q", withDot, got, want)
+	}
+	if filepath.Base(got) == "." {
+		t.Fatalf("AbsDirPathText left Base as \".\": %q", got)
+	}
+}
+
+// Cleaning before EvalDirLinks would collapse hop/../real lexically to x/real;
+// AbsDirPathText must follow the symlink first and land on y/real (#958).
+func TestAbsDirPathTextHopSymlinkBeforeDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Win32 normalizes hop\\.. lexically before traversal")
+	}
+	root := t.TempDir()
+	x := filepath.Join(root, "x")
+	ySub := filepath.Join(root, "y", "sub")
+	yReal := filepath.Join(root, "y", "real")
+	for _, dir := range []string{x, ySub, yReal, filepath.Join(x, "real")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(ySub, filepath.Join(x, "hop")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	sep := string(filepath.Separator)
+	raw := x + sep + "hop" + sep + ".." + sep + "real"
+	got, err := AbsDirPathText(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := AbsDirPathText(yReal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("AbsDirPathText(%q) = %q, want %q (through hop -> y/sub)", raw, got, want)
+	}
+	cleaned, err := AbsDirPathText(filepath.Clean(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleaned == got {
+		t.Fatalf("Clean-then-AbsDirPathText already matched; need a hop/.. mismatch for RED proof")
+	}
+}

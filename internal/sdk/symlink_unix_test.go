@@ -21,6 +21,7 @@ package sdk
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -103,5 +104,66 @@ func TestCreateDirSymlinksMovesLinkWhenVersionPathsShareTarget(t *testing.T) {
 	}
 	if got != v2 {
 		t.Fatalf("link text = %q, want %q (new version path), even though both resolve to %s", got, v2, external)
+	}
+}
+
+// createDirSymlinks must skip remaking when the expected path and the link text
+// differ only by a parent-directory symlink (macOS /var vs /private/var stand-in).
+// Without AbsDirPathText the text check fails and the link is recreated (#958).
+func TestCreateDirSymlinksKeepsInodeThroughSymlinkParent(t *testing.T) {
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(realRoot, "cache", "extra", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	aliasRoot := filepath.Join(base, "via-link")
+	if err := os.Symlink(realRoot, aliasRoot); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+	realTarget := filepath.Join(realRoot, "cache", "extra")
+	aliasTarget := filepath.Join(aliasRoot, "cache", "extra")
+	linkDir := filepath.Join(base, "sdks")
+	if err := os.MkdirAll(linkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "extra")
+
+	sdk := &impl{}
+	// First write with the fully-resolved path (what AbsDirTargetFromCwd stores).
+	rt := &Runtime{Name: "extra", Version: "1.0.0", Path: realTarget}
+	if err := sdk.createDirSymlinks(rt, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	info1, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat1, ok := info1.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("Lstat Sys is not *syscall.Stat_t")
+	}
+
+	// Second call with the alias spelling: must skip recreation.
+	rt.Path = aliasTarget
+	if err := sdk.createDirSymlinks(rt, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	info2, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat2, ok := info2.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("Lstat Sys is not *syscall.Stat_t")
+	}
+	if stat1.Ino != stat2.Ino {
+		t.Fatalf("createDirSymlinks remade the link (inode %d -> %d); AbsDirPathText should have kept it", stat1.Ino, stat2.Ino)
+	}
+	got, err := env.ReadDirSymlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != realTarget {
+		t.Fatalf("link text = %q, want the original %q (skip must not rewrite)", got, realTarget)
 	}
 }
