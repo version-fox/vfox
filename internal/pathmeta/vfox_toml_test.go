@@ -50,7 +50,8 @@ func TestLoadVfoxToml_ModTime(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[tools]\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	mtime := time.Unix(1700000000, 123456789)
+	// whole seconds, as file systems such as NTFS keep times in 100 ns steps
+	mtime := time.Unix(1700000000, 0)
 	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
