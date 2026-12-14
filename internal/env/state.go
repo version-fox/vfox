@@ -206,10 +206,7 @@ func (s *ConfigState) SetResolutionKey(key string) {
 }
 
 // ConfigMtimes reads the modification times of the config files, skipping
-// the files that do not exist. Read them before the output is computed and
-// pass them to Update: a file changed meanwhile, by another process, then
-// keeps its older time in the state, so the next check sees the change
-// instead of serving output computed from the old file.
+// the files that do not exist.
 func ConfigMtimes(configPaths map[UseScope]string) map[UseScope]int64 {
 	mtimes := make(map[UseScope]int64, len(configPaths))
 	for scope, path := range configPaths {
@@ -223,9 +220,14 @@ func ConfigMtimes(configPaths map[UseScope]string) map[UseScope]int64 {
 	return mtimes
 }
 
-// Update updates the state with the config mtimes read by ConfigMtimes,
-// current PATH, and cached output
-func (s *ConfigState) Update(configPaths map[UseScope]string, mtimes map[UseScope]int64, output, shellName string) error {
+// Update updates the state with new config mtimes, current PATH, and cached output
+func (s *ConfigState) Update(configPaths map[UseScope]string, output, shellName string) error {
+	return s.UpdateWithMtimes(configPaths, ConfigMtimes(configPaths), output, shellName)
+}
+
+// UpdateWithMtimes is Update with the config mtimes read when the files were
+// read, such as VfoxToml.ModTime
+func (s *ConfigState) UpdateWithMtimes(configPaths map[UseScope]string, mtimes map[UseScope]int64, output, shellName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

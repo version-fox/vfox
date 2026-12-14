@@ -164,17 +164,20 @@ func envFlag(cmd *cli.Command) error {
 	// 2. Collect config file paths for change detection
 	// Only include paths that actually exist to avoid false positives
 	configPaths := map[env.UseScope]string{}
+	// The times stored with the output are the ones from when the files were
+	// read, so a change written since then still counts as one.
+	configMtimes := map[env.UseScope]int64{}
 	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
 		if toml, ok := chain.GetTomlByScope(scope); ok && toml != nil && toml.Path != "" {
 			// Only track files that exist (empty configs have a Path but don't exist yet)
 			if _, err := os.Stat(toml.Path); err == nil {
 				configPaths[scope] = toml.Path
+				if toml.ModTime != 0 {
+					configMtimes[scope] = toml.ModTime
+				}
 			}
 		}
 	}
-	// The times stored with the output. Read now, as close as we can after the
-	// files: a change made while the slow path runs must still count as one.
-	configMtimes := env.ConfigMtimes(configPaths)
 
 	// 3. Initialize and load state
 	// State file path: ~/.vfox/tmp/env-state.json
@@ -365,7 +368,7 @@ func envFlag(cmd *cli.Command) error {
 	} else {
 		state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
 	}
-	if err := state.Update(configPaths, configMtimes, exportStr, shellName); err != nil {
+	if err := state.UpdateWithMtimes(configPaths, configMtimes, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
 

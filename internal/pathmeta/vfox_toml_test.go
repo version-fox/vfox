@@ -44,6 +44,34 @@ func TestLoadVfoxToml_NotExists(t *testing.T) {
 	}
 }
 
+func TestLoadVfoxToml_ModTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Unix(1700000000, 123456789)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.ModTime != mtime.UnixNano() {
+		t.Errorf("ModTime = %d, want %d", config.ModTime, mtime.UnixNano())
+	}
+
+	missing, err := LoadVfoxToml(filepath.Join(dir, "missing.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.ModTime != 0 {
+		t.Errorf("ModTime of a missing file = %d, want 0", missing.ModTime)
+	}
+}
+
 func TestLoadVfoxToml_SimpleFormat(t *testing.T) {
 	// Create a temporary TOML file
 	tmpDir := t.TempDir()
