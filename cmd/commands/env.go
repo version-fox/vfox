@@ -481,11 +481,14 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	return b.String()
 }
 
-// linksStamp describes which of the links the output can point at exist, in
-// the project, session and global link directories. A cache hit does not make
-// them again, so a removed .vfox directory must count as a change.
+// linksStamp describes the links the output can point at, in the project,
+// session and global link directories: which of them exist, and where each
+// one points. A cache hit does not make them again, so a removed .vfox
+// directory must count as a change, and so must a link repointed outside
+// `vfox use` (ln -sfn, a recreated junction): the slow path puts it back on
+// the configured version, while the cached output would keep the wrong one.
 func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
-	var linked []func(name string) bool
+	var linked []func(name string) (string, bool)
 	for _, scope := range []env.UseScope{env.Project, env.Session, env.Global} {
 		linked = append(linked, linkFinder(ctx.GetLinkDirPathByScope(scope)))
 	}
@@ -493,10 +496,17 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	for _, name := range stampNames(chain) {
 		b.WriteString(name)
 		validName := plugin.IsValidName(name)
-		for _, exists := range linked {
+		for _, find := range linked {
 			mark := " -"
-			if validName && exists(name) {
-				mark = " +"
+			if validName {
+				if path, ok := find(name); ok {
+					mark = " +"
+					// Anything but a link (a directory left behind) has no
+					// target and counts by presence only.
+					if target, err := env.ReadDirSymlink(path); err == nil {
+						mark += ">" + target
+					}
+				}
 			}
 			b.WriteString(mark)
 		}
@@ -505,22 +515,27 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	return b.String()
 }
 
-// linkFinder lists dir once and reports whether it holds a link for a tool,
-// whatever the case of its name: the link of a runtime is named after
+// linkFinder lists dir once and returns the path of the link it holds for a
+// tool, whatever the case of its name: the link of a runtime is named after
 // PLUGIN.name, while stampNames lower-cases the tool names.
-func linkFinder(dir string) func(name string) bool {
+func linkFinder(dir string) func(name string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		// A directory that cannot be listed may still be searchable (execute
 		// without read permission), so look the name up as given.
-		return func(name string) bool {
-			_, err := os.Lstat(filepath.Join(dir, name))
-			return err == nil
+		return func(name string) (string, bool) {
+			path := filepath.Join(dir, name)
+			_, err := os.Lstat(path)
+			return path, err == nil
 		}
 	}
-	return func(name string) bool {
-		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+	return func(name string) (string, bool) {
+		i := slices.IndexFunc(entries, func(entry os.DirEntry) bool {
 			return strings.EqualFold(entry.Name(), name)
 		})
+		if i < 0 {
+			return "", false
+		}
+		return filepath.Join(dir, entries[i].Name()), true
 	}
 }
