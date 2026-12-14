@@ -16,12 +16,13 @@
 **厌倦了各种繁琐的环境配置**，那么 `vfox` 就是你的不二选择。
 ## 介绍
 
-`vfox` 是一个跨平台版本管理器（类似于 `nvm`、`fvm`、`sdkman`、`asdf-vm` 等），可通过插件扩展。它允许您快速安装和切换您需要的环境。
+`vfox` 是一个跨平台版本管理器（类似于 `nvm`、`fvm`、`sdkman`、`asdf-vm` 等），可通过插件扩展。它允许您通过命令行快速安装和切换所需的环境。
 ## 为什么选择 vfox？
 
-- 支持**Windows(非WSL)**、Linux、macOS!
+- **跨平台支持**（**Windows**、Linux、macOS）
+- 使用**一致的命令**管理所有语言
 - 支持**不同项目不同版本**、**不同Shell不同版本**以及**全局版本**
-- 简单的 **插件系统** 来添加对你选择的语言的支持
+- 简单的**插件系统**可添加对所选运行时的支持
 - 在您切换项目时, 帮您**自动切换**运行时版本
 - 支持现有配置文件 `.node-version`、`.nvmrc`、`.sdkmanrc`，以方便迁移
 - 支持常用 Shell（Powershell、Bash、ZSH、Fish、Clink），并提供补全功能
@@ -95,17 +96,6 @@ $ node -v
 
 请看 [可用插件列表](https://vfox.dev/zh-hans/plugins/available.html)
 
-## 路线图
-
-我们未来的计划以及高度优先的功能和增强功能是：
-- [X] 重构插件机制:
-  - 增加插件模板, 允许多文件开发插件
-  - 增加全局注册表(类似于:`NPM Registry`、`Scoop Main Bucket`), 为插件分发提供统一入口
-  - 拆分现有的插件仓库, 一个插件一个仓库
-- [X] 允许切换注册表地址
-- [X] 插件能力: 允许插件解析旧版本的配置文件. 例如: `.nvmrc`, `.node-version`, `.sdkmanrc`等
-- [ ] 插件能力: 允许插件加载已安装的运行时, 并提供运行时的信息
-
 ## 贡献者
 
 > 感谢以下贡献者对本项目的贡献。🎉🎉🙏🙏
@@ -115,9 +105,14 @@ $ node -v
 </a>
 
 
-## Star History
+## 参与贡献
 
-![Star History Chart](https://api.star-history.com/svg?repos=version-fox/vfox&type=Date)
+欢迎提交错误报告、代码贡献和派生项目。错误报告和其他讨论请前往
+[issues](http://github.com/version-fox/vfox/issues)。
+
+更多信息请参阅 [CONTRIBUTING.md](./CONTRIBUTING.md)。
+
+如需贡献插件，请前往[公共注册表](https://github.com/version-fox/vfox-plugins)。
 
 ## 感谢
 > 感谢 JetBrains 提供免费开源许可 : )

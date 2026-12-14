@@ -986,6 +986,40 @@ func TestEnvCacheInvalidatesAdditionLinkTargetReplacedByFile(t *testing.T) {
 	}
 }
 
+// Nor does it check where the links point: a link repointed outside `vfox
+// use` (ln -sfn, a recreated junction) must count as a change too, so that the
+// next prompt puts it back on the configured version (#948).
+func TestEnvCacheRepairsRepointedLinks(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha")
+	want, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not made: %v", link, err)
+	}
+	other := strings.ReplaceAll(want, "1.0.0", "2.0.0")
+	if other == want {
+		t.Fatalf("cannot derive the 2.0.0 target from %s", want)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the 2.0.0 target %s does not exist: %v", other, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got, err := os.Readlink(link); err != nil || got != want {
+		t.Fatalf("after repointing the link to %s: it points to %q (%v), want %s", other, got, err, want)
+	}
+}
+
 // A slow path that could not make a link must not be cached: once the cause
 // is gone, the next prompt has to try again (#949).
 func TestEnvCacheRetriesALinkThatCouldNotBeMade(t *testing.T) {

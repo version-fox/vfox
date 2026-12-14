@@ -50,6 +50,10 @@ The full list of hooks callable from vfox.
 | [hooks/detect.lua](#detect)                     | ❌           | Find SDKs on this machine that `vfox` did not install, for `vfox link --detect` |
 | [hooks/paths.lua](#paths)                       | ❌           | Report the directories of an installed SDK, for `vfox include-path` and `vfox lib-path` |
 
+Every hook can read the current vfox runtime information from the global `RUNTIME` table: `RUNTIME.osType`,
+`RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
+values specific to each hook.
+
 ## Required hook functions
 
 ### PreInstall
@@ -76,7 +80,7 @@ function PLUGIN:PreInstall(ctx)
     --- input parameters
     local version = ctx.version
     --- the current version of vfox running
-    local runtimeVersion = ctx.runtimeVersion
+    local runtimeVersion = RUNTIME.version
     --- installed versions, keyed by version string, as in PreUse
     --- For example, if "OTP-29.1.2" is installed:
     --- local sdkInfo = ctx.installedSdks['OTP-29.1.2']
@@ -105,8 +109,7 @@ function PLUGIN:PreInstall(ctx)
             {
                 --- additional file name !
                 name = "xxx",
-                --- other same as above
-                ...
+                --- other fields are the same as above
             }
         }
     }
@@ -155,9 +158,10 @@ It is used to return the environment variables that need to be configured when u
 
 ```lua
 function PLUGIN:EnvKeys(ctx)
-    --- this variable is same as ctx.sdkInfo['plugin-name'].path
-    local mainPath = ctx.path
-    local runtimeVersion = ctx.runtimeVersion
+    local mainSdkInfo = ctx.main
+    local mainPath = mainSdkInfo.path
+    local mainVersion = mainSdkInfo.version
+    local mainName = mainSdkInfo.name
     local sdkInfo = ctx.sdkInfo['sdk-name']
     local path = sdkInfo.path
     local version = sdkInfo.version
@@ -196,7 +200,7 @@ as compiling source code, etc. Implement as needed.
 function PLUGIN:PostInstall(ctx)
     --- SDK installation root path
     local rootPath = ctx.rootPath
-    local runtimeVersion = ctx.runtimeVersion
+    local runtimeVersion = RUNTIME.version
     ---  Get it from the name returned by PreInstall
     local sdkInfo = ctx.sdkInfo['sdk-name']
     local path = sdkInfo.path
@@ -215,7 +219,7 @@ version. `ctx.installedSdks` lists the installations of versions only: a copy ma
 
 ```lua
 function PLUGIN:PreUse(ctx)
-    local runtimeVersion = ctx.runtimeVersion
+    local runtimeVersion = RUNTIME.version
     --- user input version
     local version = ctx.version
     --- user current used version
