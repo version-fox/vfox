@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -782,5 +783,197 @@ func TestEnvCacheFollowsPluginUpdatedInPlace(t *testing.T) {
 	setLuaTime(t, mainLua, time.Minute)
 	if got := alphaVersion(t, f.converge(t)); got != "9.9.9" {
 		t.Fatalf("after updating the plugin: ALPHA_VERSION = %s, want 9.9.9", got)
+	}
+}
+
+// require reaches modules beyond the hook files: lib and nested directories
+// of hooks for a plugin with metadata.lua, and the whole directory for one
+// with main.lua. A change to any of them must change the stamp.
+func TestPluginCodeStampFollowsRequiredModules(t *testing.T) {
+	cases := []struct {
+		name   string
+		files  []string
+		module string
+	}{
+		{"lib", []string{"metadata.lua", "hooks/env_keys.lua"}, "lib/version.lua"},
+		{"nested hooks", []string{"metadata.lua", "hooks/env_keys.lua"}, "hooks/sub/mod.lua"},
+		{"nested lib", []string{"metadata.lua", "hooks/env_keys.lua"}, "lib/util/version.lua"},
+		{"plugin root", []string{"main.lua"}, "version.lua"},
+		{"nested plugin root", []string{"main.lua"}, "util/version.lua"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(rel, content string) {
+				t.Helper()
+				path := filepath.Join(dir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range c.files {
+				write(name, "-- code\n")
+			}
+			write(c.module, "return { value = \"1.0.0\" }\n")
+			module := filepath.Join(dir, filepath.FromSlash(c.module))
+
+			before := pluginCodeStamp(dir)
+			// Same size, another time.
+			setLuaTime(t, module, time.Minute)
+			afterTime := pluginCodeStamp(dir)
+			if afterTime == before {
+				t.Fatalf("stamp did not change when %s's time changed", c.module)
+			}
+			// Same time, another size.
+			info, err := os.Stat(module)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(c.module, "return { value = \"10.0.0\" }\n")
+			if err := os.Chtimes(module, info.ModTime(), info.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			afterSize := pluginCodeStamp(dir)
+			if afterSize == afterTime {
+				t.Fatalf("stamp did not change when %s's size changed", c.module)
+			}
+
+			// Files require cannot load, and hidden directories, do not count.
+			write(path.Join(path.Dir(c.module), "notes.txt"), "x")
+			write(".git/hooks/pre-commit.lua", "-- x\n")
+			write(path.Join(path.Dir(c.module), ".#version.lua"), "-- x\n")
+			write("lib/.cache/tmp.lua", "-- x\n")
+			if got := pluginCodeStamp(dir); got != afterSize {
+				t.Fatalf("stamp changed when an unrelated file was written: %q -> %q", afterSize, got)
+			}
+
+			// A new module counts too.
+			write(path.Join(path.Dir(c.module), "extra.lua"), "return {}\n")
+			if got := pluginCodeStamp(dir); got == afterSize {
+				t.Fatal("stamp did not change when a module was added")
+			}
+		})
+	}
+}
+
+// A plugin under development may be linked into the plugin directory, and
+// its hooks, lib or a single module may be links too.
+func TestPluginCodeStampFollowsLinkedPluginDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need extra privileges on Windows")
+	}
+	root := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, name string) {
+		t.Helper()
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	legacySource := filepath.Join(root, "legacy-src")
+	write(filepath.Join(legacySource, "main.lua"), "-- code\n")
+	write(filepath.Join(legacySource, "version.lua"), "-- code\n")
+	legacy := filepath.Join(root, "legacy")
+	link(legacySource, legacy)
+
+	libSource := filepath.Join(root, "lib-src")
+	write(filepath.Join(libSource, "version.lua"), "-- code\n")
+	metadataPlugin := filepath.Join(root, "metadata")
+	write(filepath.Join(metadataPlugin, "metadata.lua"), "-- code\n")
+	write(filepath.Join(metadataPlugin, "hooks", "env_keys.lua"), "-- code\n")
+	link(libSource, filepath.Join(metadataPlugin, "lib"))
+	shared := filepath.Join(root, "shared.lua")
+	write(shared, "-- code\n")
+	link(shared, filepath.Join(metadataPlugin, "hooks", "shared.lua"))
+
+	for _, c := range []struct{ dir, module string }{
+		{legacy, filepath.Join(legacySource, "main.lua")},
+		{legacy, filepath.Join(legacySource, "version.lua")},
+		{metadataPlugin, filepath.Join(libSource, "version.lua")},
+		{metadataPlugin, shared},
+	} {
+		before := pluginCodeStamp(c.dir)
+		setLuaTime(t, c.module, time.Minute)
+		if got := pluginCodeStamp(c.dir); got == before {
+			t.Fatalf("stamp of %s did not change when %s changed: %q", c.dir, c.module, got)
+		}
+	}
+}
+
+// The reviewer's repro: an EnvKeys hook returns a value from a module it
+// requires, and only that module changes on update.
+func TestEnvCacheFollowsRequiredPluginModules(t *testing.T) {
+	metadata := "PLUGIN = {name=\"alpha\", version=\"0.0.1\", description=\"test\", author=\"test\", minRuntimeVersion=\"0.0.0\"}\n"
+	envKeys := func(module string) string {
+		return "function PLUGIN:EnvKeys(ctx)\n" +
+			" local v = require(\"" + module + "\")\n" +
+			" return {{key=\"PATH\", value=ctx.path .. \"/bin\"}, {key=\"ALPHA_VERSION\", value=v.value}}\n" +
+			"end\n"
+	}
+	metadataPlugin := func(module string) map[string]string {
+		return map[string]string{
+			"metadata.lua":          metadata,
+			"hooks/available.lua":   "function PLUGIN:Available(ctx) return {} end\n",
+			"hooks/pre_install.lua": "function PLUGIN:PreInstall(ctx) return {} end\n",
+			"hooks/env_keys.lua":    envKeys(module),
+		}
+	}
+	cases := []struct {
+		name   string
+		files  map[string]string
+		module string
+	}{
+		{"lib", metadataPlugin("version"), "lib/version.lua"},
+		{"nested hooks", metadataPlugin("sub.mod"), "hooks/sub/mod.lua"},
+		{"plugin root", map[string]string{
+			"main.lua": metadata +
+				"function PLUGIN:Available(ctx) return {} end\n" +
+				"function PLUGIN:PreInstall(ctx) return {} end\n" +
+				envKeys("version"),
+		}, "version.lua"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newEnvCommandFixture(t)
+			pluginDir := filepath.Join(f.home, "plugin", "alpha")
+			if err := os.Remove(filepath.Join(pluginDir, "main.lua")); err != nil {
+				t.Fatal(err)
+			}
+			write := func(rel, content string) {
+				t.Helper()
+				path := filepath.Join(pluginDir, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, content := range c.files {
+				write(name, content)
+			}
+			write(c.module, "return { value = \"1.0.0\" }\n")
+			if got := alphaVersion(t, f.converge(t)); got != "1.0.0" {
+				t.Fatalf("before the update: ALPHA_VERSION = %s, want 1.0.0", got)
+			}
+
+			write(c.module, "return { value = \"9.9.9\" }\n")
+			setLuaTime(t, filepath.Join(pluginDir, filepath.FromSlash(c.module)), time.Minute)
+			if got := alphaVersion(t, f.converge(t)); got != "9.9.9" {
+				t.Fatalf("after updating %s: ALPHA_VERSION = %s, want 9.9.9", c.module, got)
+			}
+		})
 	}
 }

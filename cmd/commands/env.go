@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -447,37 +448,69 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	return b.String()
 }
 
-// pluginCodeStamp describes the Lua files that define the plugin in dir, the
-// ones its loader reads: main.lua alone when it exists, otherwise metadata.lua
-// and the .lua files of hooks, in name order. Each counts by modification time
-// and size, so `vfox update`, a git pull or an edit in place is seen, and a
-// file written beside them is not. That takes a few Stat calls and one
-// ReadDir. Modules of lib are not stamped: they sit in nested directories.
+// pluginCodeStamp describes the Lua files the loader of the plugin in dir can
+// read, by path, modification time and size. For a plugin with main.lua that
+// is every .lua file of the plugin, since its require searches the whole
+// directory. Otherwise it is metadata.lua and the .lua files under hooks and
+// lib, nested ones included, since the hooks are read from hooks and require
+// searches hooks and then lib. So `vfox update`, a git pull or an edit in
+// place is seen, also in a module that is only required, and a file of
+// another kind written beside them is not. Hidden files and directories, such
+// as .git, are skipped. The plugin directory may be a link, as for a plugin
+// under development, and so may hooks and lib of a plugin with metadata.lua
+// and any .lua file; other linked directories are not followed.
+// Files are listed in lexical order, so the same tree gives the same stamp.
 func pluginCodeStamp(dir string) string {
 	var b strings.Builder
 	addInfo := func(name string, info os.FileInfo) {
 		fmt.Fprintf(&b, ";%s:%d:%d", name, info.ModTime().UnixNano(), info.Size())
 	}
-	add := func(name, path string) {
-		if info, err := os.Stat(path); err == nil {
-			addInfo(name, info)
+	addTree := func(label, root string) {
+		base, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return
 		}
+		_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				// An entry that cannot be read cannot be loaded either.
+				return nil
+			}
+			name := entry.Name()
+			if path != base && strings.HasPrefix(name, ".") {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if entry.IsDir() || !strings.HasSuffix(name, ".lua") {
+				return nil
+			}
+			var info os.FileInfo
+			if entry.Type()&fs.ModeSymlink != 0 {
+				info, err = os.Stat(path)
+			} else {
+				info, err = entry.Info()
+			}
+			if err != nil || info.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(base, path)
+			if err != nil {
+				return nil
+			}
+			addInfo(label+filepath.ToSlash(rel), info)
+			return nil
+		})
 	}
-	if info, err := os.Stat(filepath.Join(dir, "main.lua")); err == nil {
-		addInfo("main.lua", info)
+	if info, err := os.Stat(filepath.Join(dir, "main.lua")); err == nil && !info.IsDir() {
+		addTree("", dir)
 		return b.String()
 	}
-	add("metadata.lua", filepath.Join(dir, "metadata.lua"))
-	hooks := filepath.Join(dir, "hooks")
-	entries, err := os.ReadDir(hooks) // sorted by name
-	if err != nil {
-		return b.String()
+	if info, err := os.Stat(filepath.Join(dir, "metadata.lua")); err == nil && !info.IsDir() {
+		addInfo("metadata.lua", info)
 	}
-	for _, entry := range entries {
-		if name := entry.Name(); strings.HasSuffix(name, ".lua") {
-			add("hooks/"+name, filepath.Join(hooks, name))
-		}
-	}
+	addTree("hooks/", filepath.Join(dir, "hooks"))
+	addTree("lib/", filepath.Join(dir, "lib"))
 	return b.String()
 }
 
