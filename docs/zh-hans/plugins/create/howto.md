@@ -49,6 +49,10 @@
 | [hooks/detect.lua](#detect)                     | ❌       | 查找本机上 `vfox` 没有安装的 SDK，供 `vfox link --detect` 使用 |
 | [hooks/paths.lua](#paths)                       | ❌       | 报告已安装 SDK 的目录，供 `vfox include-path` 和 `vfox lib-path` 使用 |
 
+每个钩子都可以从全局 `RUNTIME` 表中读取当前 vfox 的运行时信息：`RUNTIME.osType`、
+`RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
+各钩子特有的值。
+
 ## 必须实现的钩子函数
 
 ### PreInstall
@@ -69,6 +73,8 @@
 function PLUGIN:PreInstall(ctx)
     --- 用户输入
     local version = ctx.version
+    --- 当前运行的 vfox 版本
+    local runtimeVersion = RUNTIME.version
     --- 已安装的版本（以版本号为键），与 PreUse 相同
     --- 例如已安装 "OTP-29.1.2"：
     --- local sdkInfo = ctx.installedSdks['OTP-29.1.2']
@@ -87,7 +93,7 @@ function PLUGIN:PreInstall(ctx)
         --- SHA256 checksum [optional]
         sha256 = "xxx",
         --- md5 checksum [optional]
-        md5= "xxx",
+        md5 = "xxx",
         --- sha1 checksum [optional]
         sha1 = "xxx",
         --- sha512 checksum [optional]
@@ -147,8 +153,8 @@ end
 function PLUGIN:EnvKeys(ctx)
     local mainSdkInfo = ctx.main
     local mainPath = mainSdkInfo.path
-    local mversion = mainSdkInfo.version
-    local mname = mainSdkInfo.name
+    local mainVersion = mainSdkInfo.version
+    local mainName = mainSdkInfo.name
     local sdkInfo = ctx.sdkInfo['sdk-name']
     local path = sdkInfo.path
     local version = sdkInfo.version
@@ -187,6 +193,7 @@ end
 function PLUGIN:PostInstall(ctx)
     --- ctx.rootPath SDK 安装目录
     local rootPath = ctx.rootPath
+    local runtimeVersion = RUNTIME.version
     --- 根据PreInstall返回的name获取
     local sdkInfo = ctx.sdkInfo['sdk-name']
     --- 文件存放路径
@@ -207,6 +214,7 @@ end
 
 ```lua
 function PLUGIN:PreUse(ctx)
+    local runtimeVersion = RUNTIME.version
     --- 用户输入的版本
     local version = ctx.version
     --- 用户之前环境中设置的版本

@@ -609,6 +609,66 @@ func TestEnvCacheRepairsRemovedLinks(t *testing.T) {
 	}
 }
 
+// Nor does it check where the links point: a link repointed outside `vfox
+// use` (ln -sfn, a recreated junction) must count as a change too, so that the
+// next prompt puts it back on the configured version (#948).
+func TestEnvCacheRepairsRepointedLinks(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	link := filepath.Join(f.work, ".vfox", "sdks", "alpha")
+	want, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("the link %s was not made: %v", link, err)
+	}
+	other := strings.ReplaceAll(want, "1.0.0", "2.0.0")
+	if other == want {
+		t.Fatalf("cannot derive the 2.0.0 target from %s", want)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatalf("the 2.0.0 target %s does not exist: %v", other, err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if got, err := os.Readlink(link); err != nil || got != want {
+		t.Fatalf("after repointing the link to %s: it points to %q (%v), want %s", other, got, err, want)
+	}
+}
+
+// A slow path that could not make a link must not be cached: once the cause
+// is gone, the next prompt has to try again (#949).
+func TestEnvCacheRetriesALinkThatCouldNotBeMade(t *testing.T) {
+	f := newEnvCommandFixture(t)
+	f.writeProjectConfig(t, "[tools]\nalpha = \"1.0.0\"\n")
+	f.converge(t)
+	vfoxDir := filepath.Join(f.work, ".vfox")
+	link := filepath.Join(vfoxDir, "sdks", "alpha")
+	if err := os.RemoveAll(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	// A file where the project link directory should be makes creating the
+	// link fail.
+	if err := os.WriteFile(vfoxDir, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if err := os.Remove(vfoxDir); err != nil {
+		t.Fatal(err)
+	}
+	f.runOutput(t)
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("the link %s was not made once it could be: %v", link, err)
+	}
+}
+
 // The same for a plugin added under an alias: its link is named after the
 // alias, which is the name linksStamp looks for (#873).
 func TestEnvCacheRepairsTheRemovedLinkOfAnAlias(t *testing.T) {
@@ -976,4 +1036,73 @@ func TestEnvCacheFollowsRequiredPluginModules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setupScopeCacheFixture(t *testing.T) (*envCommandFixture, string, string) {
+	t.Helper()
+	f := newEnvCommandFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "cache", "alpha", "v-2.0.0", "alpha-2.0.0", "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	globalPath := filepath.Join(f.home, "vfox.toml")
+	sessionPath := filepath.Join(filepath.Dir(f.state), "vfox.toml")
+	writeAlphaToml(t, globalPath, "1.0.0")
+	return f, globalPath, sessionPath
+}
+
+func writeAlphaToml(t *testing.T, path, version string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(fmt.Sprintf("[tools]\nalpha = %q\n", version)), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rewriteAlphaTomlSameMtime(t *testing.T, path, version string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAlphaToml(t, path, version)
+	modTime := info.ModTime()
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertAlphaVersion(t *testing.T, output, want, step string) {
+	t.Helper()
+	if got := alphaVersion(t, output); got != want {
+		t.Fatalf("%s: ALPHA_VERSION = %s, want %s", step, got, want)
+	}
+}
+
+func TestEnvCacheTracksScopeChanges(t *testing.T) {
+	t.Run("delete session config", func(t *testing.T) {
+		f, _, sessionPath := setupScopeCacheFixture(t)
+		writeAlphaToml(t, sessionPath, "2.0.0")
+		assertAlphaVersion(t, f.converge(t), "2.0.0", "before deleting session config")
+		if err := os.Remove(sessionPath); err != nil {
+			t.Fatal(err)
+		}
+		assertAlphaVersion(t, f.runOutput(t), "1.0.0", "after deleting session config")
+	})
+
+	t.Run("same mtime session edit", func(t *testing.T) {
+		f, _, sessionPath := setupScopeCacheFixture(t)
+		writeAlphaToml(t, sessionPath, "1.0.0")
+		assertAlphaVersion(t, f.converge(t), "1.0.0", "before editing session config")
+		rewriteAlphaTomlSameMtime(t, sessionPath, "2.0.0")
+		assertAlphaVersion(t, f.runOutput(t), "2.0.0", "after editing session config")
+	})
+
+	t.Run("same mtime global edit", func(t *testing.T) {
+		f, globalPath, _ := setupScopeCacheFixture(t)
+		assertAlphaVersion(t, f.converge(t), "1.0.0", "before editing global config")
+		rewriteAlphaTomlSameMtime(t, globalPath, "2.0.0")
+		assertAlphaVersion(t, f.runOutput(t), "2.0.0", "after editing global config")
+	})
 }

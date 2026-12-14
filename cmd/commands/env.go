@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -199,7 +200,7 @@ func envFlag(cmd *cli.Command) error {
 	// install root they live under, and the links the output points at. All of
 	// them go into the resolution key.
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
-	installs := installsStamp(runtimeEnvContext, chain)
+	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
 	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot)) {
 		changed = true
@@ -227,6 +228,8 @@ func envFlag(cmd *cli.Command) error {
 		env.Global:  env.NewEnvs(),
 	}
 	var mu sync.Mutex
+	// Set when a link could not be made; such output must not be cached.
+	linkFailed := false
 
 	type sdkScopedEnvs struct {
 		scope env.UseScope
@@ -267,6 +270,9 @@ func envFlag(cmd *cli.Command) error {
 			if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
 				logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
 					sdkName, sdkVersion, actualScope.String(), err)
+				mu.Lock()
+				linkFailed = true
+				mu.Unlock()
 				return nil // Continue processing other SDKs
 			}
 
@@ -348,8 +354,15 @@ func envFlag(cmd *cli.Command) error {
 
 	// 10. Update state with new output
 	state.SetPathPolicy(pathPolicy)
-	// The slow path made the links again, so take their stamp after it.
-	state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	// The slow path made the links again, so take their stamp after it. If a
+	// link could not be made, its stamp is the same as before the slow path,
+	// so recording it would keep later prompts on the cached output instead of
+	// trying again; an empty key never matches, so the next prompt retries.
+	if linkFailed {
+		state.SetResolutionKey("")
+	} else {
+		state.SetResolutionKey(resolutionKey(projectKey, installs, linksStamp(runtimeEnvContext, chain), installRoot))
+	}
 	if err := state.Update(configPaths, exportStr, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
@@ -414,6 +427,31 @@ func stampNames(chain env.VfoxTomlChain) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func scopeToolsDigest(chain env.VfoxTomlChain) string {
+	h := sha256.New()
+	for i := 0; i < 2; i++ {
+		scope := env.Session
+		if i == 1 {
+			scope = env.Global
+		}
+		_, _ = fmt.Fprintf(h, "scope %q\n", scope.String())
+		vt, ok := chain.GetTomlByScope(scope)
+		if !ok || vt == nil || len(vt.Tools) == 0 {
+			continue
+		}
+		tools := vt.Tools
+		for _, name := range tools.SortedKeys() {
+			tool := tools[name]
+			if tool == nil {
+				_, _ = fmt.Fprintf(h, "tool %q nil\n", name)
+				continue
+			}
+			_, _ = fmt.Fprintf(h, "tool %q %q\n", name, tool.MarshalInline())
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // installsStamp describes what is installed for each configured tool: whether
@@ -514,11 +552,14 @@ func pluginCodeStamp(dir string) string {
 	return b.String()
 }
 
-// linksStamp describes which of the links the output can point at exist, in
-// the project, session and global link directories. A cache hit does not make
-// them again, so a removed .vfox directory must count as a change.
+// linksStamp describes the links the output can point at, in the project,
+// session and global link directories: which of them exist, and where each
+// one points. A cache hit does not make them again, so a removed .vfox
+// directory must count as a change, and so must a link repointed outside
+// `vfox use` (ln -sfn, a recreated junction): the slow path puts it back on
+// the configured version, while the cached output would keep the wrong one.
 func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
-	var linked []func(name string) bool
+	var linked []func(name string) (string, bool)
 	for _, scope := range []env.UseScope{env.Project, env.Session, env.Global} {
 		linked = append(linked, linkFinder(ctx.GetLinkDirPathByScope(scope)))
 	}
@@ -526,10 +567,17 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	for _, name := range stampNames(chain) {
 		b.WriteString(name)
 		validName := plugin.IsValidName(name)
-		for _, exists := range linked {
+		for _, find := range linked {
 			mark := " -"
-			if validName && exists(name) {
-				mark = " +"
+			if validName {
+				if path, ok := find(name); ok {
+					mark = " +"
+					// Anything but a link (a directory left behind) has no
+					// target and counts by presence only.
+					if target, err := env.ReadDirSymlink(path); err == nil {
+						mark += ">" + target
+					}
+				}
 			}
 			b.WriteString(mark)
 		}
@@ -538,22 +586,27 @@ func linksStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	return b.String()
 }
 
-// linkFinder lists dir once and reports whether it holds a link for a tool,
-// whatever the case of its name: the link of a runtime is named after
+// linkFinder lists dir once and returns the path of the link it holds for a
+// tool, whatever the case of its name: the link of a runtime is named after
 // PLUGIN.name, while stampNames lower-cases the tool names.
-func linkFinder(dir string) func(name string) bool {
+func linkFinder(dir string) func(name string) (string, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		// A directory that cannot be listed may still be searchable (execute
 		// without read permission), so look the name up as given.
-		return func(name string) bool {
-			_, err := os.Lstat(filepath.Join(dir, name))
-			return err == nil
+		return func(name string) (string, bool) {
+			path := filepath.Join(dir, name)
+			_, err := os.Lstat(path)
+			return path, err == nil
 		}
 	}
-	return func(name string) bool {
-		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+	return func(name string) (string, bool) {
+		i := slices.IndexFunc(entries, func(entry os.DirEntry) bool {
 			return strings.EqualFold(entry.Name(), name)
 		})
+		if i < 0 {
+			return "", false
+		}
+		return filepath.Join(dir, entries[i].Name()), true
 	}
 }
