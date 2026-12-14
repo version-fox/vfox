@@ -510,7 +510,8 @@ func TestConfigStateConcurrentSavesKeepTheFileWhole(t *testing.T) {
 		if torn != nil {
 			continue
 		}
-		data, err := os.ReadFile(stateFile)
+		// Read as Load does: a real vfox env process is the reader here.
+		data, err := readStateFile(stateFile)
 		if err != nil {
 			torn = fmt.Errorf("read %d: %v", reads, err)
 			continue

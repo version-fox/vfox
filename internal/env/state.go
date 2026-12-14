@@ -81,7 +81,7 @@ func (s *ConfigState) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, err := os.ReadFile(s.stateFilePath)
+	data, err := readStateFile(s.stateFilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// State file doesn't exist yet, that's ok

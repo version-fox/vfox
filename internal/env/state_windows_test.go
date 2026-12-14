@@ -189,3 +189,36 @@ func writeAtomicTmpFiles(t *testing.T, path string) []string {
 	}
 	return matches
 }
+
+// TestReadStateFileWaitsForRename holds the state file open without sharing,
+// as Windows does for the moment a rename replaces it, and checks that
+// readStateFile waits for the handle to close instead of failing with
+// ERROR_SHARING_VIOLATION (#957).
+func TestReadStateFileWaitsForRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "env-state.json")
+	if err := os.WriteFile(path, []byte(`{"output":"x"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = windows.CloseHandle(handle)
+		close(released)
+	}()
+	data, err := readStateFile(path)
+	<-released
+	if err != nil {
+		t.Fatalf("readStateFile() error = %v", err)
+	}
+	if string(data) != `{"output":"x"}` {
+		t.Fatalf("readStateFile() = %q", data)
+	}
+}

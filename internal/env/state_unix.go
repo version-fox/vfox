@@ -18,6 +18,12 @@
 
 package env
 
+import "os"
+
 // renameMayBeBusy is always false: on Unix a rename replaces a file that
 // another process has open, so there is nothing to wait for.
 func renameMayBeBusy(error, string) bool { return false }
+
+// readStateFile reads path. On Unix a rename over the file neither blocks nor
+// is blocked by a reader, so os.ReadFile is enough.
+func readStateFile(path string) ([]byte, error) { return os.ReadFile(path) }

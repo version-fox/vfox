@@ -20,7 +20,10 @@ package env
 
 import (
 	"errors"
+	"io"
+	"math/rand"
 	"os"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -44,4 +47,49 @@ func renameMayBeBusy(err error, newPath string) bool {
 		return statErr == nil && info.Mode().Perm()&0200 != 0
 	}
 	return false
+}
+
+// readRetryTimeout bounds how long readStateFile waits for a rename over the
+// state file to finish.
+const readRetryTimeout = 2 * time.Second
+
+// readStateFile reads path the way os.ReadFile does, with two differences
+// that let the vfox env processes of a session take turns on env-state.json.
+//
+// It opens the file with FILE_SHARE_DELETE as well, which os.ReadFile leaves
+// out, so a writer can rename its new state over the file while this process
+// reads it, instead of waiting in renameReplace.
+//
+// And while a writer's rename is replacing the file, Windows holds the target
+// without sharing for that moment, so the open fails with
+// ERROR_SHARING_VIOLATION, or with ERROR_ACCESS_DENIED once the old file is
+// marked for deletion. Both clear as soon as the rename is done, so the open
+// is tried again with a short, jittered pause until readRetryTimeout has
+// passed (#957). A missing file is reported at once.
+func readStateFile(path string) ([]byte, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	deadline := time.Now().Add(readRetryTimeout)
+	for {
+		handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		if err == nil {
+			file := os.NewFile(uintptr(handle), path)
+			defer func() { _ = file.Close() }()
+			return io.ReadAll(file)
+		}
+		if !openMayBeBusy(err) || !time.Now().Before(deadline) {
+			return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		}
+		time.Sleep(time.Millisecond + time.Duration(rand.Int63n(int64(10*time.Millisecond))))
+	}
+}
+
+// openMayBeBusy reports whether a failed open of the state file may be because
+// a rename is replacing it at that moment.
+func openMayBeBusy(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
