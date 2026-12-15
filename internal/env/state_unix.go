@@ -1,0 +1,29 @@
+//go:build !windows
+
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package env
+
+import "os"
+
+// renameMayBeBusy is always false: on Unix a rename replaces a file that
+// another process has open, so there is nothing to wait for.
+func renameMayBeBusy(error, string) bool { return false }
+
+// readStateFile reads path. On Unix a rename over the file neither blocks nor
+// is blocked by a reader, so os.ReadFile is enough.
+func readStateFile(path string) ([]byte, error) { return os.ReadFile(path) }

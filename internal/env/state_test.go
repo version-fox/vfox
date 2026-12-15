@@ -17,8 +17,12 @@
 package env
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -471,6 +475,79 @@ func TestConfigState_HasChanged_AnyOtherMtime(t *testing.T) {
 		}
 		if changed, err := state.HasChanged(configPaths); !changed || err != nil {
 			t.Errorf("%s: changed = %v, err = %v, want a change", c.what, changed, err)
+		}
+	}
+}
+
+// The vfox env processes of one session share the state file, and each one
+// loads it while the others may be saving it. A reader must always find a
+// complete state, never an empty or half written file, and the writes must
+// leave no temporary files behind (#943).
+func TestConfigStateConcurrentSavesKeepTheFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "env-state.json")
+	if err := NewConfigState(stateFile).Update(nil, "initial", "zsh"); err != nil {
+		t.Fatal(err)
+	}
+
+	const writers, saves = 4, 50
+	var wg sync.WaitGroup
+	for w := 0; w < writers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			// A large output makes a torn write likely to be seen.
+			output := strings.Repeat(string(rune('a'+w)), 64*1024)
+			for i := 0; i < saves; i++ {
+				// Each writer stands for another process: its own ConfigState,
+				// and so its own mutex.
+				if err := NewConfigState(stateFile).Update(nil, output, "zsh"); err != nil {
+					t.Errorf("Update() error = %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	// Keep reading until the writers are done, then report: failing in the
+	// middle would leave them calling t.Errorf after the test has ended.
+	var torn error
+	for reads := 0; ; reads++ {
+		select {
+		case <-done:
+			if torn != nil {
+				t.Fatal(torn)
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 {
+				var names []string
+				for _, entry := range entries {
+					names = append(names, entry.Name())
+				}
+				t.Fatalf("the state directory holds %v, want only env-state.json", names)
+			}
+			return
+		default:
+		}
+		if torn != nil {
+			continue
+		}
+		// Read as Load does: a real vfox env process is the reader here.
+		data, err := readStateFile(stateFile)
+		if err != nil {
+			torn = fmt.Errorf("read %d: %v", reads, err)
+			continue
+		}
+		var state ConfigState
+		if err := json.Unmarshal(data, &state); err != nil {
+			torn = fmt.Errorf("read %d found an incomplete state file (%d bytes): %v", reads, len(data), err)
 		}
 	}
 }
