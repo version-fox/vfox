@@ -32,6 +32,12 @@ import (
 // worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
 // `vfox exec` and the path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	return loadToolChainForSDK(manager, "", scopes...)
+}
+
+// loadToolChainForSDK limits legacy file discovery to the requested SDK.
+// An empty name selects all SDKs, as for the shell environment.
+func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
@@ -45,7 +51,7 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 	// Give a chance to legacy file to set tool versions if not already set in vfox.toml
 	// This allows backward compatibility with older projects using legacy files
 	// New projects should use vfox.toml directly
-	_ = manager.ParseLegacyFile(runtimeEnvContext.CurrentWorkingDir, func(sdkname, version string) {
+	_ = manager.ParseLegacyFileForSDK(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)

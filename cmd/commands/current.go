@@ -96,15 +96,15 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	sdkName := cmd.Args().First()
+	chain, err := loadToolChainForSDK(manager, sdkName, env.Global, env.Session, env.Project)
 	if err != nil {
 		// as Sdk.Current did: version files that cannot be read configure nothing
 		logger.Debugf("Cannot read the version files: %v\n", err)
 		chain = env.NewVfoxTomlChain()
 	}
-	sdkName := cmd.Args().First()
 	if sdkName == "" {
-		allSdk, err := manager.LoadAllSdk()
+		allSdk, err := manager.LoadAllSdkForCurrent()
 		if err != nil {
 			return err
 		}

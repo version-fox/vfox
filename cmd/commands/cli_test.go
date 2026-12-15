@@ -161,6 +161,14 @@ func newCLIFixture(t *testing.T, splitShared bool) *cliFixture {
 // use newCLIFixture so Windows runs guard the registry.
 func newCLIFixtureWithoutRegistryGuard(t *testing.T, splitShared bool) *cliFixture {
 	t.Helper()
+	f := newEmptyCLIFixture(t, splitShared)
+	f.writePlugin(t, "alpha", alphaPlugin)
+	f.writePlugin(t, "plain", plainPlugin)
+	return f
+}
+
+func newEmptyCLIFixture(t testing.TB, splitShared bool) *cliFixture {
+	t.Helper()
 	root := t.TempDir()
 	if runtime.GOOS == "windows" {
 		// TEMP can name the user's directory by its short name (RUNNER~1) while
@@ -184,19 +192,17 @@ func newCLIFixtureWithoutRegistryGuard(t *testing.T, splitShared bool) *cliFixtu
 	for _, dir := range []string{f.userHome, f.shared, f.work, f.system} {
 		must(t, os.MkdirAll(dir, 0755))
 	}
-	f.writePlugin(t, "alpha", alphaPlugin)
-	f.writePlugin(t, "plain", plainPlugin)
 	return f
 }
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (f *cliFixture) writePlugin(t *testing.T, name, source string) {
+func (f *cliFixture) writePlugin(t testing.TB, name, source string) {
 	t.Helper()
 	dir := filepath.Join(f.shared, "plugin", name)
 	must(t, os.MkdirAll(dir, 0755))
@@ -342,9 +348,7 @@ func (f *cliFixture) runProcess(t *testing.T, args ...string) cliResult {
 	return runCommand(t, cmd)
 }
 
-// manager is a vfox manager in the environment of the fixture, for the tests
-// that call the code behind a command directly.
-func (f *cliFixture) manager(t *testing.T) *internal.Manager {
+func (f *cliFixture) enter(t testing.TB) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		if key, _, _ := strings.Cut(kv, "="); stripped(key) {
@@ -358,6 +362,13 @@ func (f *cliFixture) manager(t *testing.T) *internal.Manager {
 		t.Setenv(k, v)
 	}
 	t.Chdir(f.work)
+}
+
+// manager is a vfox manager in the environment of the fixture, for the tests
+// that call the code behind a command directly.
+func (f *cliFixture) manager(t *testing.T) *internal.Manager {
+	t.Helper()
+	f.enter(t)
 	manager, err := internal.NewSdkManager()
 	must(t, err)
 	t.Cleanup(manager.Close)
