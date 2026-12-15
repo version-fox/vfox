@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -463,7 +464,10 @@ func scopeToolsDigest(chain env.VfoxTomlChain) string {
 // its plugin is added and the modification time of its install directory,
 // which moves when a version is installed or removed. `vfox install` and
 // `vfox add` change these without touching a tracked file. The plugin counts
-// by presence only, since a plugin may write into its own directory.
+// by presence and by the modification time and size of the Lua files that
+// define it (see pluginCodeStamp), so that updating it in place changes the
+// key. Its directory time is not used, since a plugin may write into its own
+// directory.
 func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 	shared := ctx.PathMeta.Shared
 	var b strings.Builder
@@ -471,8 +475,9 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 		pluginMark := "-"
 		installed := "-"
 		if plugin.IsValidName(name) {
-			if _, err := os.Stat(plugin.DirPath(shared.Plugins, name)); err == nil {
-				pluginMark = "+"
+			pluginDir := plugin.DirPath(shared.Plugins, name)
+			if _, err := os.Stat(pluginDir); err == nil {
+				pluginMark = "+" + pluginCodeStamp(pluginDir)
 			}
 			// The same fallback as sdk.NewSdk.
 			for _, dir := range []string{filepath.Join(shared.Installs, name), filepath.Join(shared.Installs, "cache", name)} {
@@ -484,6 +489,72 @@ func installsStamp(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) string {
 		}
 		fmt.Fprintf(&b, "%s %s %s\n", name, pluginMark, installed)
 	}
+	return b.String()
+}
+
+// pluginCodeStamp describes the Lua files the loader of the plugin in dir can
+// read, by path, modification time and size. For a plugin with main.lua that
+// is every .lua file of the plugin, since its require searches the whole
+// directory. Otherwise it is metadata.lua and the .lua files under hooks and
+// lib, nested ones included, since the hooks are read from hooks and require
+// searches hooks and then lib. So `vfox update`, a git pull or an edit in
+// place is seen, also in a module that is only required, and a file of
+// another kind written beside them is not. Hidden files and directories, such
+// as .git, are skipped. The plugin directory may be a link, as for a plugin
+// under development, and so may hooks and lib of a plugin with metadata.lua
+// and any .lua file; other linked directories are not followed.
+// Files are listed in lexical order, so the same tree gives the same stamp.
+func pluginCodeStamp(dir string) string {
+	var b strings.Builder
+	addInfo := func(name string, info os.FileInfo) {
+		fmt.Fprintf(&b, ";%s:%d:%d", name, info.ModTime().UnixNano(), info.Size())
+	}
+	addTree := func(label, root string) {
+		base, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return
+		}
+		_ = filepath.WalkDir(base, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				// An entry that cannot be read cannot be loaded either.
+				return nil
+			}
+			name := entry.Name()
+			if path != base && strings.HasPrefix(name, ".") {
+				if entry.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if entry.IsDir() || !strings.HasSuffix(name, ".lua") {
+				return nil
+			}
+			var info os.FileInfo
+			if entry.Type()&fs.ModeSymlink != 0 {
+				info, err = os.Stat(path)
+			} else {
+				info, err = entry.Info()
+			}
+			if err != nil || info.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(base, path)
+			if err != nil {
+				return nil
+			}
+			addInfo(label+filepath.ToSlash(rel), info)
+			return nil
+		})
+	}
+	if info, err := os.Stat(filepath.Join(dir, "main.lua")); err == nil && !info.IsDir() {
+		addTree("", dir)
+		return b.String()
+	}
+	if info, err := os.Stat(filepath.Join(dir, "metadata.lua")); err == nil && !info.IsDir() {
+		addInfo("metadata.lua", info)
+	}
+	addTree("hooks/", filepath.Join(dir, "hooks"))
+	addTree("lib/", filepath.Join(dir, "lib"))
 	return b.String()
 }
 
