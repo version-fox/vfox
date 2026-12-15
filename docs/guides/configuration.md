@@ -94,8 +94,8 @@ registry:
 
 ::: tip Available Mirrors
 
-- https://cdn.jsdelivr.net/gh/version-fox/vfox-plugins/plugins
-- https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
+- <https://cdn.jsdelivr.net/gh/version-fox/vfox-plugins/plugins>
+- <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
 Set the registry for plugin manifests and the GitHub mirror for upgrades and GitHub archives listed in those manifests.
@@ -238,7 +238,7 @@ vfox config storage.sdkPath /tmp
 vfox config path.mode legacy
 ```
 
-`key`: Configuration item, separated by `. `.
+`key`: Configuration item, separated by `.`.
 `value`: If not passed, look at the value of the configuration item.
 
 `vfox config <key> <value>` changes your own `config.yaml`, and in it only the key you name: the other keys and the

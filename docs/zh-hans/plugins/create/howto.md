@@ -439,7 +439,7 @@ HTTP fixture、环境覆盖、hook 输入及 CI 边界请参阅[测试与调试�
 
 ## 插件示例
 
-https://github.com/version-fox/vfox-nodejs
+<https://github.com/version-fox/vfox-nodejs>
 
 你可以参考这个插件来开发自己的插件。
 

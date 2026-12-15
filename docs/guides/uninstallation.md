@@ -67,6 +67,7 @@ $PROFILE
 ```
 
 Common locations:
+
 - `C:\Users\<username>\Documents\PowerShell\Microsoft.PowerShell_profile.ps1` (PowerShell 7+)
 - `C:\Users\<username>\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (Windows PowerShell)
 
@@ -87,9 +88,11 @@ After saving the file, reload your PowerShell profile:
 ::: details Clink & Cmder
 
 1. Find the scripts path:
+
    ```shell
    clink info | findstr scripts
    ```
+
 2. Remove the `clink_vfox.lua` file from the scripts directory
 3. Restart Clink or Cmder
 
@@ -100,11 +103,14 @@ After saving the file, reload your PowerShell profile:
 Depending on the configuration method used:
 
 - **Config directory setup**: Open your Nushell configuration file (shown by `$nu.config-path`) and remove the line sourcing `vfox.nu`. Then delete the generated `vfox.nu` file:
+
   ```shell
   rm ($nu.default-config-dir | path join "vfox.nu")
   ```
+
 - **Direct configuration**: Open your Nushell configuration file (shown by `$nu.config-path`) and remove the appended `vfox` activation script block.
 - **Vendor autoload**: Delete the activation script from the vendor autoload directory:
+
   ```shell
   rm ($nu.data-dir | path join "vendor/autoload/vfox.nu")
   ```
@@ -235,6 +241,7 @@ vfox versions before 1.0.0 used `~/.version-fox` instead. If that directory stil
 :::
 
 This directory contains:
+
 - Installed SDK versions
 - Plugin files
 - Configuration files

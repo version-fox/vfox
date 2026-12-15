@@ -15,6 +15,7 @@ vfox available
 ```
 
 ## Add
+
 Add a plugin from the official repository or a custom source.
 
 **Usage**
@@ -32,7 +33,6 @@ Plugin names are lower case: a name with capital letters, whether given as `plug
 - `-a, --alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name. The main runtime is linked as `sdks/<alias>`, and each additional runtime the plugin installs as `sdks/<alias>.<addition>`. This also applies to a plain rename: after `vfox add --alias node nodejs`, the link is `sdks/node`, not `sdks/nodejs`.
 - `-s, --source`: Install the plugin from the specified path (can be a remote file or a local file).
 
-
 ::: warning
 `--alias` and `--source` are not supported when adding multiple plugins. Passing multiple plugin names exits non-zero if any plugin fails to add.
 :::
@@ -42,15 +42,15 @@ Plugin names are lower case: a name with capital letters, whether given as `plug
 **Install plugin from the official repository**
 
 ```shell
-$ vfox add --alias node nodejs
+vfox add --alias node nodejs
 
-$ vfox add golang java nodejs
+vfox add golang java nodejs
 ```
 
 **Install custom plugin**
 
 ```shell
-$ vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
+vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
 ```
 
 ## Info
@@ -80,16 +80,19 @@ For a version, `Home` is the main runtime directory of the SDK, the one to point
 **Examples**
 
 **View plugin information**
+
 ```shell
 vfox info nodejs
 ```
 
 **View specific version path**
+
 ```shell
 vfox info nodejs@20.0.0
 ```
 
 **Format output with template**
+
 ```shell
 vfox info --format "{{.Homepage}}" nodejs
 vfox info --format "{{.InstallPath}}" nodejs
@@ -98,6 +101,7 @@ vfox info --format "{{.Home}}" nodejs@20.0.0
 ```
 
 **Machine-readable output**
+
 ```shell
 vfox info --json java@17.0.9
 ```
@@ -116,8 +120,6 @@ vfox remove <plugin-name>
 `vfox` will remove all versions of the runtime installed by the current plugin.
 :::
 
-
-
 ## Update
 
 Update a specified or all plugin(s)
@@ -128,4 +130,3 @@ Update a specified or all plugin(s)
 vfox update <plugin-name>
 vfox update --all # update all installed plugins
 ```
-

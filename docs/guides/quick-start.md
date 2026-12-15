@@ -227,13 +227,13 @@ vfox activate nu | save -f ($nu.data-dir | path join "vendor/autoload/vfox.nu")
 
 ::: tip 💡 Tip
 The direct (`vfox activate nu | save --append ...`) and vendor autoload setups save a static snapshot of the activation script. Unlike the config-directory form, they do not automatically update when vfox is upgraded. When upgrading vfox:
+
 - For vendor autoload configurations, re-running the command safely overwrites the file in place (`save -f`).
 - For direct `$nu.config-path` configurations, remove the previous vfox hook block from `$nu.config-path` before re-appending to avoid duplicate hooks.
 :::
 
 </TabItem>
 </Tabs>
-
 
 ## 3. Add a Plugin
 
@@ -277,7 +277,6 @@ Always use exact version numbers to ensure project stability and reproducibility
 ::: tip 💡 Auto-install Plugin
 `install` and `search` commands will automatically detect and install missing plugins.
 :::
-
 
 ## 5. Switch Runtime
 
@@ -395,12 +394,14 @@ vfox use -s nodejs@18.0.0
 ```
 
 ::: warning 📝 Important Reminder
+
 - **Session-level scoping**: `vfox use -s` only takes effect within the current shell session
 - **Automatic cleanup**: When you close the shell window/session, the temporary directory and configuration are automatically cleaned up
 - **Not affecting other sessions**: Changes only apply to the current session and do not affect other shell sessions or global settings
 :::
 
 When you close the Shell window, the temporary directory and configuration are cleaned up automatically, not affecting other Shell sessions.
+
 ---
 
 ### Global (Global Scope)
