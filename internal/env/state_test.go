@@ -263,6 +263,35 @@ func TestConfigState_Update_MultipleScopes(t *testing.T) {
 	}
 }
 
+func TestConfigState_UpdateWithMtimes_StoresTheGivenTimes(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "vfox.toml")
+	if err := os.WriteFile(configFile, []byte("[tools]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(PathVarName, "/test")
+	state := NewConfigState(filepath.Join(dir, "state.json"))
+	configPaths := map[UseScope]string{Session: configFile}
+
+	// the time from when the file was read, before another process changed it
+	mtimes := ConfigMtimes(configPaths)
+	info, err := os.Stat(configFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := info.ModTime().Add(time.Second)
+	if err := os.Chtimes(configFile, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.UpdateWithMtimes(configPaths, mtimes, "export PATH=/test", "bash"); err != nil {
+		t.Fatalf("UpdateWithMtimes() failed: %v", err)
+	}
+
+	if changed, err := state.HasChanged(configPaths); !changed || err != nil {
+		t.Errorf("changed = %v, err = %v, want a change", changed, err)
+	}
+}
+
 func TestConfigState_GetCachedOutput(t *testing.T) {
 	for _, tc := range []struct{ name, cachedShell, targetShell, want string }{
 		{"same shell", "bash", "bash", "export TEST=value"},

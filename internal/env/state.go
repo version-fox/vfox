@@ -205,8 +205,29 @@ func (s *ConfigState) SetResolutionKey(key string) {
 	s.CachedResolutionKey = key
 }
 
+// ConfigMtimes reads the modification times of the config files, skipping
+// the files that do not exist.
+func ConfigMtimes(configPaths map[UseScope]string) map[UseScope]int64 {
+	mtimes := make(map[UseScope]int64, len(configPaths))
+	for scope, path := range configPaths {
+		if path == "" {
+			continue
+		}
+		if mtime, err := getFileModTime(path); err == nil {
+			mtimes[scope] = mtime
+		}
+	}
+	return mtimes
+}
+
 // Update updates the state with new config mtimes, current PATH, and cached output
 func (s *ConfigState) Update(configPaths map[UseScope]string, output, shellName string) error {
+	return s.UpdateWithMtimes(configPaths, ConfigMtimes(configPaths), output, shellName)
+}
+
+// UpdateWithMtimes is Update with the config mtimes read when the files were
+// read, such as VfoxToml.ModTime
+func (s *ConfigState) UpdateWithMtimes(configPaths map[UseScope]string, mtimes map[UseScope]int64, output, shellName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -216,17 +237,7 @@ func (s *ConfigState) Update(configPaths map[UseScope]string, output, shellName 
 	s.CurrentProjectPath = configPaths[Project]
 
 	// Update mtimes for all config files
-	for scope, path := range configPaths {
-		if path == "" {
-			continue
-		}
-
-		mtime, err := getFileModTime(path)
-		if err != nil {
-			// File doesn't exist, skip it
-			continue
-		}
-
+	for scope, mtime := range mtimes {
 		switch scope {
 		case Global:
 			s.GlobalMtime = mtime
