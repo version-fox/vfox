@@ -1,0 +1,61 @@
+# Copyright 2026 Han Li and contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# markdownlint-cli2 settings, used by the `Lint Markdown` step of the `lint` job
+# in .github/workflows/ci.yml (the release is pinned in
+# scripts/markdownlint/package-lock.json). Run it from the repository root:
+#   npm ci --prefix scripts/markdownlint
+#   scripts/markdownlint/node_modules/.bin/markdownlint-cli2
+# Rules are on with their defaults unless listed here.
+globs:
+  - "**/*.md"
+ignores:
+  - "**/node_modules/**"
+  - "docs/.vitepress/cache/**"
+  - "docs/.vitepress/dist/**"
+config:
+  # Paragraphs are one line each, and much of the documentation is Chinese,
+  # which has no spaces to wrap at.
+  MD013: false
+  # The command reference puts bold labels (Usage, Options, Examples) under each
+  # command's heading. As headings, they would add over a hundred entries to the
+  # page outline of the docs site.
+  MD036: false
+  # Table pipes are not aligned in the source, and aligning them around Chinese
+  # text depends on the editor's character widths.
+  MD060: false
+  # A `title` in front matter is not a heading here: in the docs site it is the
+  # page's HTML title, and in an issue template it is the issue's default title.
+  MD001:
+    front_matter_title: ""
+  MD025:
+    front_matter_title: ""
+  # The READMEs open with the centered logo before the `# vfox` heading.
+  MD041:
+    allow_preamble: true
+  # Inline HTML is allowed only for the docs site's Vue components (Badge, Tabs,
+  # TabItem and the script and style blocks of a page) and the centered logo,
+  # badges and images of the READMEs and the plugin list.
+  MD033:
+    allowed_elements:
+      - a
+      - Badge
+      - div
+      - h5
+      - img
+      - p
+      - script
+      - style
+      - TabItem
+      - Tabs
