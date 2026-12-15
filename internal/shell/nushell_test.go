@@ -468,6 +468,8 @@ func TestNushellActivateQuotesSelfPath(t *testing.T) {
 		{`/opt/it's "here"/vfox`, `^"/opt/it's \"here\"/vfox"`},
 		{`/opt/a\b/{{x}}/vfox`, `^"/opt/a\\b/\{\{x\}\}/vfox"`},
 		{"/opt/new\nline/vfox", `^"/opt/new\nline/vfox"`},
+		{"/opt/tab\there\r/vfox", `^"/opt/tab\there\r/vfox"`},
+		{"/opt/bell\x07del\x7f/vfox", `^"/opt/bell\u{7}del\u{7f}/vfox"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.self, func(t *testing.T) {
