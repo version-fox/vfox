@@ -113,6 +113,9 @@ type Sdk interface {
 	// EnvKeysForScope returns environment variables for a version in the given scope
 	// It creates symlinks if needed and returns env vars with paths pointing to symlinks
 	EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, error)
+	// AdditionLinkNames returns the names of the links CreateSymlinksForScope makes
+	// for the additions of a version, besides the link of its main runtime, sorted
+	AdditionLinkNames(version Version) ([]string, error)
 
 	Close()
 }
@@ -2452,6 +2455,22 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	return b.EnvKeys(symlinkPackage)
 }
 
+// AdditionLinkNames returns the names of the links createSymlinksForScope makes
+// in a link directory for the additions of version (see additionLinkName),
+// sorted.
+func (b *impl) AdditionLinkNames(version Version) ([]string, error) {
+	runtimePackage, err := b.GetRuntimePackage(version)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(runtimePackage.Additions))
+	for _, addition := range runtimePackage.Additions {
+		names = append(names, b.additionLinkName(addition.Name))
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // linksInto returns the links of scope that point into dir.
 func (b *impl) linksInto(dir string, scope env.UseScope) ([]string, error) {
 	targets, err := b.linksOfScope(scope)
@@ -2677,16 +2696,49 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 	// Full path to the symlink
 	linkPath := filepath.Join(targetDir, runtime.Name)
 
-	// Check if symlink already exists and points to the correct target
+	// The target text a (re)created link will store: an absolute runtime
+	// path as written, a relative one resolved against the cwd through
+	// AbsDirTargetFromCwd (physical, so ".." after a symlink in PWD or in
+	// the relative storage.sdkPath reaches the directory the kernel does,
+	// not filepath.Abs's lexical Clean). Fallback to Abs only when the
+	// path cannot be resolved yet (#958).
+	storedTarget := runtime.Path
+	if !filepath.IsAbs(storedTarget) {
+		if resolved, err := env.AbsDirTargetFromCwd(storedTarget); err == nil {
+			storedTarget = resolved
+		} else if abs, err := filepath.Abs(storedTarget); err == nil {
+			storedTarget = abs
+		}
+	}
+
+	// Check if symlink already exists and points to the correct target.
+	// The link text is resolved from the link directory (and evaluated), as
+	// the kernel does, while the expected runtime path keeps its own base:
+	// a relative one (from a relative storage.sdkPath) is resolved against
+	// the process cwd, not re-resolved against the link directory (#958).
+	// Physical equality alone must not skip recreation: two version paths
+	// that are symlinks to the same physical directory evaluate equal, yet
+	// switching versions must move the link text to the new version's
+	// path, so the link's absolute text must also equal the expected
+	// path's absolute text. Text comparison uses AbsDirPathText on both
+	// sides (EvalDirLinks on the parent, final element kept): filepath.Abs
+	// alone leaves /var unresolved while a fully resolved expected path
+	// uses /private/var, and Abs of a relative storage.sdkPath with ".."
+	// from a symlink-suffixed PWD can bind the wrong directory.
 	if env.IsDirSymlink(linkPath) {
 		currentTarget, err := env.ReadDirSymlink(linkPath)
 		if err == nil {
-			// Normalize paths for comparison (handles path separators, etc.)
-			// Convert both paths to absolute paths for accurate comparison
-			currentTargetAbs, err1 := filepath.Abs(currentTarget)
-			expectedTargetAbs, err2 := filepath.Abs(runtime.Path)
+			currentTargetAbs, err1 := env.AbsDirLinkTarget(linkPath, currentTarget)
+			expectedTargetAbs, err2 := env.AbsDirTargetFromCwd(runtime.Path)
+			currentText := currentTarget
+			if !filepath.IsAbs(currentText) {
+				currentText = filepath.Dir(linkPath) + string(filepath.Separator) + currentText
+			}
+			currentTextAbs, err1Text := env.AbsDirPathText(currentText)
+			expectedTextAbs, err2Text := env.AbsDirPathText(runtime.Path)
 
-			if err1 == nil && err2 == nil && currentTargetAbs == expectedTargetAbs {
+			if err1 == nil && err2 == nil && err1Text == nil && err2Text == nil &&
+				currentTargetAbs == expectedTargetAbs && currentTextAbs == expectedTextAbs {
 				// Symlink already exists and points to the correct target, skip creation
 				logger.Debugf("Symlink already exists and is correct: %s -> %s \n", linkPath, currentTarget)
 				return nil
@@ -2702,8 +2754,8 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 		return fmt.Errorf("failed to create SDK directory %s, err:%w", targetDir, err)
 	}
 
-	// Create the symlink (env.CreateDirSymlink will handle removing old symlink if needed)
-	return env.CreateDirSymlink(runtime.Path, linkPath)
+	// Create the symlink (env.CreateDirSymlink will handle removing old symlink if needed).
+	return env.CreateDirSymlink(storedTarget, linkPath)
 }
 
 func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {

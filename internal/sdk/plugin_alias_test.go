@@ -215,6 +215,25 @@ func TestAnAliasHasAdditionLinksOfItsOwn(t *testing.T) {
 	withAddition(t, s, "1.0.0")
 	withAddition(t, dev, "2.0.0")
 
+	// AdditionLinkNames names the links CreateSymlinksForScope makes, which
+	// vfox env checks (#944).
+	for _, c := range []struct {
+		sdk     *impl
+		version Version
+		want    []string
+	}{
+		{s, "1.0.0", []string{"add-native"}},
+		{dev, "2.0.0", []string{"test-sdk-dev.add-native"}},
+	} {
+		names, err := c.sdk.AdditionLinkNames(c.version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(names, c.want) {
+			t.Errorf("AdditionLinkNames of %s@%s = %v, want %v", c.sdk.Name, c.version, names, c.want)
+		}
+	}
+
 	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
 		dir := s.envContext.GetLinkDirPathByScope(scope)
 		for _, order := range [][]*impl{{s, dev}, {dev, s}} {
