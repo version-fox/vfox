@@ -75,6 +75,13 @@ type Manager struct {
 	workingDirErr     error
 }
 
+func (m *Manager) cachedSdk(normalizedName string) (sdk.Sdk, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.openSdks[normalizedName]
+	return s, ok
+}
+
 // LookupSdk lookup sdk by name
 // Loads SDK plugins and generates env keys based on the tool versions in the chain
 func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
@@ -87,12 +94,7 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 		return nil, fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", name)
 	}
 
-	// Check cache with read lock
-	m.mu.RLock()
-	s, ok := m.openSdks[normalizedName]
-	m.mu.RUnlock()
-
-	if ok {
+	if s, ok := m.cachedSdk(normalizedName); ok {
 		logger.Debugf("SDK %s found in cache\n", name)
 		return s, nil
 	}
@@ -185,6 +187,16 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 }
 
 func (m *Manager) LoadAllSdk() ([]sdk.Sdk, error) {
+	return m.loadAllSdk(false)
+}
+
+// LoadAllSdkForCurrent reuses plugins opened during legacy file discovery.
+// Keep the fresh instances used by other callers, such as doctor.
+func (m *Manager) LoadAllSdkForCurrent() ([]sdk.Sdk, error) {
+	return m.loadAllSdk(true)
+}
+
+func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
 	dir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
 	logger.Debugf("Loading all SDKs from: %s\n", dir)
 
@@ -207,6 +219,13 @@ func (m *Manager) LoadAllSdk() ([]sdk.Sdk, error) {
 		path := filepath.Join(dir, sdkName)
 
 		if f.IsDir() {
+			if reuseOpen {
+				// Distinct directories can have the same lower-case name.
+				if existing, _ := m.cachedSdk(normalizedName); existing != nil && existing.Metadata().PluginInstalledPath == path {
+					sdkSlice = append(sdkSlice, existing)
+					continue
+				}
+			}
 			logger.Debugf("Loading SDK: %s from %s\n", sdkName, path)
 			s, err := sdk.NewSdk(m.RuntimeEnvContext, path)
 			if err == nil {
@@ -1060,8 +1079,13 @@ func (m *Manager) loadLegacyFileRecord() (*pathmeta.FileRecord, error) {
 	return mapFile, nil
 }
 
-// ParseLegacyFile parse legacy file and output the sdkname and version
+// ParseLegacyFile reports legacy versions for all registered SDKs.
 func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version string)) error {
+	return m.ParseLegacyFileForSDK(dirPath, "", output)
+}
+
+// ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
+func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1073,9 +1097,14 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 	}
 	logger.Debugf("Legacy file record: %+v \n", legacyFileRecord)
 
-	// There are some legacy files to be parsed.
+	// Use the same lookup key as LookupSdk, including for older mixed-case records.
+	normalizedName := strings.ToLower(name)
 	if len(legacyFileRecord.Record) > 0 {
 		for sdkName := range legacyFileRecord.Record {
+			// LookupSdk initializes the plugin even if there is no legacy file.
+			if normalizedName != "" && strings.ToLower(sdkName) != normalizedName {
+				continue
+			}
 			if s, err := m.LookupSdk(sdkName); err == nil {
 				//The .tool-version in the current directory has the highest priority,
 				//checking to see if the version information in the legacy file exists in the former,

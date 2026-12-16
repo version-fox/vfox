@@ -196,3 +196,54 @@ func TestNushellSessionUsesTheBaselineItRecorded(t *testing.T) {
 		check(t, "after a directory was put in front and the prompt hook ran", prompt, added, inherited, vfoxBin, f.system)
 	})
 }
+
+// vfox.nu calls vfox by the path it was activated from. A single-quoted Nushell
+// string ends at the first "'", and the direct output is read as a template
+// once more, so a path with a "'", a '"' or a "{{" must still give a script
+// that Nushell runs.
+func TestNushellRunsVfoxFromAPathWithQuotes(t *testing.T) {
+	nu := nushellOrSkip(t)
+	built := buildVfox(t)
+
+	f := newCLIFixture(t, false)
+	dir := filepath.Join(f.root, `it's "{{quoted}}"`)
+	must(t, os.MkdirAll(dir, 0755))
+	vfox := filepath.Join(dir, filepath.Base(built))
+	must(t, os.Rename(built, vfox))
+
+	f.env["__VFOX_SHELL"] = "-"
+	f.env["__VFOX_CURTMPPATH"] = "-"
+	f.env["XDG_CONFIG_HOME"] = filepath.Join(f.root, "config")
+	run := func(t *testing.T, name string, args ...string) cliResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		return runCommand(t, f.command(ctx, name, args...))
+	}
+	configDir := strings.TrimSpace(run(t, nu, "--no-config-file", "--commands", "print $nu.default-config-dir").mustSucceed(t, "nu").stdout)
+	if !strings.HasPrefix(configDir, f.root) {
+		t.Fatalf("Nushell's configuration directory %q is outside the fixture %q: the test would write into a real home", configDir, f.root)
+	}
+	must(t, os.MkdirAll(configDir, 0755))
+	probe := "print $env.__VFOX_SHELL"
+
+	t.Run("vfox.nu", func(t *testing.T) {
+		activated := run(t, vfox, "activate", "nushell", configDir).mustSucceed(t, "vfox activate nushell")
+		configNu := filepath.Join(configDir, "config.nu")
+		must(t, os.WriteFile(configNu, []byte(activated.stdout), 0644))
+		r := run(t, nu, "--config", configNu, "--commands", probe).mustSucceed(t, "nu")
+		if got := strings.TrimSpace(r.stdout); got != "nushell" {
+			t.Errorf("__VFOX_SHELL = %q, want nushell\nstderr: %s", got, r.stderr)
+		}
+	})
+
+	t.Run("direct output", func(t *testing.T) {
+		activated := run(t, vfox, "activate", "nushell").mustSucceed(t, "vfox activate nushell")
+		script := filepath.Join(f.root, "direct.nu")
+		must(t, os.WriteFile(script, []byte(activated.stdout), 0644))
+		r := run(t, nu, "--config", script, "--commands", probe).mustSucceed(t, "nu")
+		if got := strings.TrimSpace(r.stdout); got != "nushell" {
+			t.Errorf("__VFOX_SHELL = %q, want nushell\nstderr: %s", got, r.stderr)
+		}
+	})
+}

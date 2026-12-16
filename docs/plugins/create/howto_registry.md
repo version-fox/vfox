@@ -5,7 +5,7 @@
 Please note that this document is about how to submit a plugin to
 the [registry](https://github.com/version-fox/vfox-plugins).
 
-If you want to know how to create a plugin, please check [here](./howto.md).
+If you want to know how to create a plugin, see [Create a Plugin](./howto.md).
 :::
 
 ## Registry
@@ -39,6 +39,7 @@ the [plugin registry address](../../guides/configuration.md#plugin-registry-addr
 2. Maintain a `manifest.json` file to describe the latest version information of the plugin. (If developed based
    on [vfox-plugin-template](https://github.com/version-fox/vfox-plugin-template), it will be automatically generated
    when released)
+
     ```json
     {
       "downloadUrl": "https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip",
@@ -51,6 +52,7 @@ the [plugin registry address](../../guides/configuration.md#plugin-registry-addr
       "name": "nodejs"
     }
     ```
+
     - `downloadUrl`: The download address of the plugin
     - `notes`: The update log of the plugin
     - `version`: The version of the plugin
@@ -61,6 +63,7 @@ the [plugin registry address](../../guides/configuration.md#plugin-registry-addr
     - `name`: The short name of the plugin
 3. Create a file with the short name you want `vfox` to use in `sources/<name>.json`, for example, `sources/nodejs.json`
 4. Add the plugin's manifest address information in `sources/<name>.json`, for example:
+
     ```json
     {
       "name": "nodejs",
@@ -72,6 +75,7 @@ the [plugin registry address](../../guides/configuration.md#plugin-registry-addr
       }
     }
     ```
+
     - `name`: The short name of the plugin
     - `manifestUrl`: The manifest address of the plugin
     - `test`: The test information of the plugin
@@ -81,6 +85,3 @@ the [plugin registry address](../../guides/configuration.md#plugin-registry-addr
 5. Finally, submit a PR to the [registry](https://github.com/version-fox/vfox-plugins/)
 6. After the PR is merged, the plugin will be automatically added to the public registry, and the plugin update status
    will be checked every hour.
-
-
-

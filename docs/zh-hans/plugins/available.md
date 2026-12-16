@@ -46,8 +46,8 @@ const parseGitHubUrl = (url) => {
 ```shell
 vfox add <name>
 ```
-:::
 
+:::
 
 <div :class="$style.layout_plugins" v-if="success">
 <div v-for="item in info">
@@ -56,7 +56,7 @@ vfox add <name>
             <h5>
                 <a :href="item.homepage" style="font-weight:bold">{{item.name}}</a>
             </h5>
-            <img v-if="parseGitHubUrl(item.homepage).isGitHub" style="display:inline; margin-left:5px" :src="parseGitHubUrl(item.homepage).url"/>
+            <img v-if="parseGitHubUrl(item.homepage).isGitHub" style="display:inline; margin-left:5px" :src="parseGitHubUrl(item.homepage).url" alt="official"/>
         </p>
         <p :class="$style.desc">{{item.desc}}</p>
     </div>

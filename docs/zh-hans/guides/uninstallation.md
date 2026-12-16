@@ -67,6 +67,7 @@ $PROFILE
 ```
 
 常见位置：
+
 - `C:\Users\<用户名>\Documents\PowerShell\Microsoft.PowerShell_profile.ps1` (PowerShell 7+)
 - `C:\Users\<用户名>\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1` (Windows PowerShell)
 
@@ -87,9 +88,11 @@ Invoke-Expression "$(vfox activate pwsh)"
 ::: details Clink & Cmder
 
 1. 找到脚本存放路径：
+
    ```shell
    clink info | findstr scripts
    ```
+
 2. 从脚本目录中删除 `clink_vfox.lua` 文件
 3. 重启 Clink 或 Cmder
 
@@ -100,11 +103,14 @@ Invoke-Expression "$(vfox activate pwsh)"
 根据您采用的配置方式：
 
 - **配置目录方式**：打开您的 Nushell 配置文件（位置由 `$nu.config-path` 显示）并删除引用 `vfox.nu` 的行。然后删除生成的 `vfox.nu` 文件：
+
   ```shell
   rm ($nu.default-config-dir | path join "vfox.nu")
   ```
+
 - **直接写入配置方式**：打开您的 Nushell 配置文件（位置由 `$nu.config-path` 显示）并删除追加的 `vfox` 激活脚本代码块。
 - **Vendor autoload 方式**：删除 vendor autoload 目录下的激活脚本：
+
   ```shell
   rm ($nu.data-dir | path join "vendor/autoload/vfox.nu")
   ```
@@ -235,6 +241,7 @@ vfox 1.0.0 之前使用的目录是 `~/.version-fox`。如果该目录仍然存�
 :::
 
 此目录包含：
+
 - 已安装的 SDK 版本
 - 插件文件
 - 配置文件

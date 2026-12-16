@@ -4,6 +4,7 @@
 例如：
 
 **Usage**
+
 ```shell
 local strings = require("vfox.strings")
 local str_parts = strings.split("hello world", " ")

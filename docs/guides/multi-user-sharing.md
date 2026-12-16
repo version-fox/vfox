@@ -12,6 +12,7 @@ vfox uses a **separation of user configuration and SDK installation** design, wh
 - **User directory** (`~/.vfox`): Stores each user's personal configuration and version selections
 
 This way:
+
 - ✅ SDK files only need to be installed once, shared by all users, saving disk space
 - ✅ Each user can independently choose SDK versions and customize their configuration
 - ✅ Administrators can manage shared configuration centrally while users can flexibly override it
@@ -40,10 +41,12 @@ sudo usermod -a -G vfox username
 **Security Notes on Permissions**:
 
 While you could use `sudo chmod 1777 /opt/vfox` to allow all users read/write access, this has security risks:
+
 - `777` permissions expose the directory to all users, including unauthorized ones
 - Any user can delete or modify other users' SDK files (even with sticky bit)
 
 **Recommended approach**: Use group permissions (as shown above)
+
 - ✅ Only members of the vfox group can access it
 - ✅ New files automatically inherit group permissions (setgid bit)
 - ✅ Follows the principle of least privilege
@@ -138,7 +141,7 @@ vfox use -g java@21
 
 vfox 1.0.0+ supports **configuration file hierarchy**, allowing administrators to set default configuration in the shared directory, which users can flexibly override:
 
-```
+```text
 Configuration priority (highest to lowest):
 1. User config (~/.vfox/config.yaml)     - User personalization (optional)
 2. Shared config ($VFOX_HOME/config.yaml)  - Administrator/company defaults (optional)
@@ -187,7 +190,7 @@ Non-default values in user configuration will override shared configuration, and
 
 Directory structure after setting `VFOX_HOME=/opt/vfox`:
 
-```
+```text
 /opt/vfox/                          # Shared directory (shared by all users)
 ├── config.yaml                     # Shared config (set by administrator, higher priority)
 ├── cache/                          # Actual SDK installation location
@@ -291,4 +294,3 @@ Move-Item -Path "$env:USERPROFILE\.vfox\plugin\*" -Destination "$vfoxPath\plugin
 2. **Plugin updates**: Plugin definitions are in the shared directory, updates affect all users
 3. **Environment variables**: Make sure all users set the `VFOX_HOME` environment variable pointing to the same shared directory
 4. **Old version migration**: Before vfox 1.0.0, the user directory was named `.version-fox`, be aware of this when migrating
-

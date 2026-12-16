@@ -9,14 +9,15 @@
 [![GitHub Release](https://img.shields.io/github/v/release/version-fox/vfox?display_name=tag&style=for-the-badge)](https://github.com/version-fox/vfox/releases)
 [![组织动态](https://img.shields.io/badge/askworld.dev-org%20activity-A61487?style=for-the-badge)](https://askworld.dev/s/4d6n1q0u)
 
-
 [[English]](./README.md)  [[中文文档]](./README_CN.md)
 
 如果你经常需要在**各种开发项目之间切换**，而这些项目又各自**需要不同的运行环境**，尤其是不同的运行时版本或环境库, 或者
 **厌倦了各种繁琐的环境配置**，那么 `vfox` 就是你的不二选择。
+
 ## 介绍
 
 `vfox` 是一个跨平台版本管理器（类似于 `nvm`、`fvm`、`sdkman`、`asdf-vm` 等），可通过插件扩展。它允许您通过命令行快速安装和切换所需的环境。
+
 ## 为什么选择 vfox？
 
 - **跨平台支持**（**Windows**、Linux、macOS）
@@ -35,9 +36,9 @@
 
 > 详细的安装指南请参见 [快速入门](https://vfox.dev/zh-hans/guides/quick-start.html)
 
-#### 1.选择一个适合你的[安装方式](https://vfox.dev/zh-hans/guides/quick-start.html#_1-%E5%AE%89%E8%A3%85vfox)。
+### 1.选择一个适合你的[安装方式](https://vfox.dev/zh-hans/guides/quick-start.html#_1-%E5%AE%89%E8%A3%85vfox)
 
-#### 2. ⚠️ **挂载vfox到你的 Shell (从下面选择一条适合你 shell 的命令)** ⚠️
+### 2. ⚠️ **挂载vfox到你的 Shell (从下面选择一条适合你 shell 的命令)** ⚠️
 
 ```bash
 echo 'eval "$(vfox activate bash)"' >> ~/.bashrc
@@ -67,18 +68,19 @@ mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
-#### 3.添加插件
-```bash
-$ vfox add nodejs
-```
-
-#### 4. 安装运行时
+### 3.添加插件
 
 ```bash
-$ vfox install nodejs@21.5.0
+vfox add nodejs
 ```
 
-#### 5. 切换运行时
+### 4. 安装运行时
+
+```bash
+vfox install nodejs@21.5.0
+```
+
+### 5. 切换运行时
 
 ```bash
 $ vfox use nodejs@21.5.0
@@ -101,9 +103,8 @@ $ node -v
 > 感谢以下贡献者对本项目的贡献。🎉🎉🙏🙏
 
 <a href="https://github.com/version-fox/vfox/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=version-fox/vfox" />
+  <img src="https://contrib.rocks/image?repo=version-fox/vfox" alt="vfox 贡献者" />
 </a>
-
 
 ## 参与贡献
 
@@ -115,14 +116,14 @@ $ node -v
 如需贡献插件，请前往[公共注册表](https://github.com/version-fox/vfox-plugins)。
 
 ## 感谢
+
 > 感谢 JetBrains 提供免费开源许可 : )
 
 <a href="https://www.jetbrains.com/?from=gev" target="_blank">
-	<img src="https://i.loli.net/2021/02/08/2aejB8rwNmQR7FG.png" width="200" height="200" />
+  <img src="https://i.loli.net/2021/02/08/2aejB8rwNmQR7FG.png" width="200" height="200" alt="JetBrains logo" />
 </a>
 
 <a href="https://hellogithub.com/repository/a32a1f2ad04a4b8aa4dd3e1b76c880b2" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=a32a1f2ad04a4b8aa4dd3e1b76c880b2&claim_uid=TV6tBSMzmZUWQqk" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>
-
 
 ## COPYRIGHT
 

@@ -454,3 +454,48 @@ func TestNushellActivateCreatesConfigDir(t *testing.T) {
 		t.Fatalf("Expected %s to exist, stat failed: %v", targetPath, err)
 	}
 }
+
+// A single-quoted Nushell string cannot hold a "'", so vfox installed under a
+// path that has one, such as C:\Users\O'Brien\scoop, has to be called through a
+// double-quoted string, in which a backslash escapes what needs it.
+func TestNushellActivateQuotesSelfPath(t *testing.T) {
+	tests := []struct {
+		self string
+		want string
+	}{
+		{"/usr/local/bin/vfox", `^'/usr/local/bin/vfox'`},
+		{"C:/Users/O'Brien/scoop/shims/vfox.exe", `^"C:/Users/O'Brien/scoop/shims/vfox.exe"`},
+		{`/opt/it's "here"/vfox`, `^"/opt/it's \"here\"/vfox"`},
+		{`/opt/a\b/{{x}}/vfox`, `^"/opt/a\\b/\{\{x\}\}/vfox"`},
+		{"/opt/new\nline/vfox", `^"/opt/new\nline/vfox"`},
+		{"/opt/tab\there\r/vfox", `^"/opt/tab\there\r/vfox"`},
+		{"/opt/bell\x07del\x7f/vfox", `^"/opt/bell\u{7}del\u{7f}/vfox"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.self, func(t *testing.T) {
+			direct, err := Nushell.Activate(ActivateConfig{SelfPath: tt.self})
+			if err != nil {
+				t.Fatalf("Activate() failed: %v", err)
+			}
+			configDir := t.TempDir()
+			if _, err := Nushell.Activate(ActivateConfig{SelfPath: tt.self, Args: []string{configDir}}); err != nil {
+				t.Fatalf("Activate() with a config directory failed: %v", err)
+			}
+			vfoxNu, err := os.ReadFile(filepath.Join(configDir, "vfox.nu"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, script := range map[string]string{"direct": direct, "vfox.nu": string(vfoxNu)} {
+				calls := []string{" env -s nushell --full", " env --cleanup"}
+				if name == "vfox.nu" {
+					calls = append(calls, " activate nushell $nu.default-config-dir")
+				}
+				for _, call := range calls {
+					if !strings.Contains(script, tt.want+call) {
+						t.Errorf("%s does not run %s%s:\n%s", name, tt.want, call, script)
+					}
+				}
+			}
+		})
+	}
+}

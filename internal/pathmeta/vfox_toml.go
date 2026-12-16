@@ -264,6 +264,10 @@ type VfoxToml struct {
 	// Path is the config file's own path (empty for new configs). It is never read from the file:
 	// the file belongs to the project, and a path key in it must not choose where Save writes.
 	Path string `toml:"-"`
+	// ModTime is the modification time of the file in nanoseconds, from just
+	// before it was read (0 if there was no file). A change written after that
+	// gets a later time, so a state that stores this one sees the change.
+	ModTime int64 `toml:"-"`
 
 	// source is the file as it was read (nil if there was none), and saved
 	// its tools, so that saving changes only the lines of the tools that
@@ -352,6 +356,9 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 	// Stat follows symlinks, so a link to a FIFO or a device such as /dev/ptmx is caught here.
 	if err == nil && !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("failed to read vfox.toml: %s is not a regular file", path)
+	}
+	if err == nil {
+		config.ModTime = info.ModTime().UnixNano()
 	}
 
 	data, err := readVfoxTomlLimited(path)

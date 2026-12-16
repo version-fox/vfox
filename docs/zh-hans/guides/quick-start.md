@@ -227,13 +227,13 @@ vfox activate nu | save -f ($nu.data-dir | path join "vendor/autoload/vfox.nu")
 
 ::: tip 💡 提示
 直接追加（`vfox activate nu | save --append ...`）以及 vendor autoload 方式生成的是激活脚本的静态快照。与配置目录方式不同，它们在升级 vfox 时不会自动更新。升级 vfox 时：
+
 - 对于 vendor autoload 配置，重新运行该命令即可安全覆盖原文件（`save -f`）。
 - 对于直接追加到 `$nu.config-path` 的配置，在重新追加前需先从 `$nu.config-path` 中移除原有的 vfox hook 代码块，以避免重复添加 hook。
 :::
 
 </TabItem>
 </Tabs>
-
 
 ## 3. 添加插件
 
@@ -394,12 +394,11 @@ vfox use -s nodejs@18.0.0
 ```
 
 ::: warning 📝 重要提醒
+
 - **会话级别作用域**：`vfox use -s` 只在当前 Shell 会话内生效
 - **自动清理**：关闭 Shell 窗口/会话时，临时目录及配置随之自动清理
 - **不影响其他会话**：变更仅对当前会话有效，不会影响其他 Shell 会话或全局设置
 :::
-
-
 
 ---
 

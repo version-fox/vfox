@@ -229,6 +229,16 @@ jobs:
         run: |
           lua-language-server --version
           lua-language-server --check . --checklevel=Warning
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Lint Markdown
+        # markdownlint-cli2 and each of its dependencies are pinned, with their
+        # SHA-512 digests, in scripts/markdownlint/package-lock.json, and npm ci
+        # refuses a package whose digest differs. Settings in .markdownlint-cli2.yaml.
+        run: |
+          npm ci --prefix scripts/markdownlint --ignore-scripts --no-audit --no-fund
+          scripts/markdownlint/node_modules/.bin/markdownlint-cli2
 
   format:
     if: github.repository == 'version-fox/vfox'

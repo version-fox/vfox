@@ -26,9 +26,11 @@ vfox search -- clang --help   # clang is the SDK name, --help goes to the plugin
 `vfox` will cache the results of the `search` command to reduce the number of network requests. The default cache time is `12h`. A search with plugin arguments is not cached, so the plugin runs every time. A plugin that refreshes its list on a flag such as `--no-cache` should also delete `.available.cache` in its directory, so that the next search without arguments is fresh too.
 
 You can disable it through the following command.
+
 ```shell
 vfox config cache.availableHookDuration 0
 ```
+
 For details, see [Cache Settings](../guides/configuration.md#cache-settings).
 :::
 
@@ -457,7 +459,7 @@ On Linux and macOS, the upgrade replaces the `vfox` binary in place, so it needs
 vfox upgrade
 ```
 
-## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" />
+## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 Execute a command in a vfox managed environment.
 
