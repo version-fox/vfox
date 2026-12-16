@@ -17,10 +17,14 @@
 package commands
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +65,66 @@ func mustReport(t *testing.T, what string, got currentVersion, want currentVersi
 		gotJSON, _ := json.Marshal(got)
 		wantJSON, _ := json.Marshal(want)
 		t.Errorf("%s: %s, want %s", what, gotJSON, wantJSON)
+	}
+}
+
+func TestCurrentLoadsEachLegacyPluginOnce(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.writePlugin(t, "legacy", legacyPlugin+`
+local file = assert(io.open("loads", "a"))
+file:write("x")
+file:close()
+`)
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+
+	all, code := currentJSON(t, f)
+	if code != 0 {
+		t.Fatalf("current exited with %d", code)
+	}
+	mustReport(t, "current", all["legacy"], currentVersion{
+		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"),
+		Installed: true, Active: stringPointer("1.0.0"),
+	})
+	if got := readFile(t, filepath.Join(f.work, "loads")); got != "x" {
+		t.Fatalf("legacy plugin initialized %d times, want once", len(got))
+	}
+}
+
+func TestCurrentLoadsOnlyTheRequestedLegacyPlugin(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	f.writePlugin(t, "plain", plainPlugin+`
+PLUGIN.legacyFilenames = {".plain-version"}
+function PLUGIN:ParseLegacyFile(ctx) return {version="1.0.0"} end
+`)
+	must(t, os.WriteFile(filepath.Join(f.work, ".plain-version"), []byte("1.0.0"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\nplain true\n"), 0644))
+
+	// Record plugin initialization even when there is no legacy file to parse.
+	marker := filepath.Join(f.work, "legacy-loaded")
+	f.writePlugin(t, "legacy", legacyPlugin+`assert(io.open("legacy-loaded", "w")):close()`)
+
+	// LookupSdk lowercases the dotted capital I to i. EqualFold would miss it.
+	entries, code := currentJSON(t, f, "plaİn")
+	if code != 0 || len(entries) != 1 {
+		t.Fatalf("current plaİn returned %v, exit %d", entries, code)
+	}
+	mustReport(t, "current plaİn", entries["plain"], currentVersion{
+		SDK: "plain", Required: stringPointer("1.0.0"), Scope: stringPointer("project"),
+		Installed: true, Active: stringPointer("1.0.0"),
+	})
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("unrelated plugin should not have loaded: stat error = %v", err)
+	}
+
+	all, code := currentJSON(t, f)
+	if _, ok := all["legacy"]; !ok || code != 0 {
+		t.Fatalf("current returned %v, exit %d", all, code)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("current should still load legacy: %v", err)
 	}
 }
 
@@ -240,6 +304,44 @@ func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
 			})
 			mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
 				mustJSONString(t, filepath.Join(alpha, "bin")))
+		})
+	}
+}
+
+// BenchmarkCurrent measures a fresh command and SDK manager on a warm filesystem.
+// All plugins register legacy filenames, but the project selects just one tool.
+func BenchmarkCurrent(b *testing.B) {
+	for _, count := range []int{1, 16, 32, 64} {
+		b.Run(fmt.Sprintf("plugins=%d", count), func(b *testing.B) {
+			f := newEmptyCLIFixture(b, false)
+			var record strings.Builder
+			for i := 0; i < count; i++ {
+				name := fmt.Sprintf("tool%d", i)
+				f.writePlugin(b, name, strings.Replace(legacyPlugin, `name="legacy"`, `name="`+name+`"`, 1))
+				fmt.Fprintf(&record, "%s true\n", name)
+			}
+			must(b, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte(record.String()), 0644))
+			must(b, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ntool0 = \"1.0.0\"\n"), 0644))
+			must(b, os.MkdirAll(filepath.Join(f.shared, "cache", "tool0", "v-1.0.0", "tool0-1.0.0"), 0755))
+			f.enter(b)
+			for _, query := range []struct {
+				name string
+				args []string
+			}{
+				{"named", []string{"vfox", "current", "tool0", "--json"}},
+				{"all", []string{"vfox", "current", "--json"}},
+			} {
+				b.Run(query.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						app := newTestApp()
+						useStreams(app, io.Discard, io.Discard)
+						if err := app.Run(context.Background(), query.args); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
 		})
 	}
 }
