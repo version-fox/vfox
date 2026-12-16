@@ -459,7 +459,7 @@ See [Test and debug a plugin](./testing.md) for HTTP fixtures, environment overr
 
 Here is an example of a plugin that supports the `Node.js`.
 
-https://github.com/version-fox/vfox-nodejs
+<https://github.com/version-fox/vfox-nodejs>
 
 You can refer to this plugin to develop your own plugin.
 

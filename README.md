@@ -9,7 +9,6 @@
 [![GitHub Release](https://img.shields.io/github/v/release/version-fox/vfox?display_name=tag&style=for-the-badge)](https://github.com/version-fox/vfox/releases)
 [![Org Activity](https://img.shields.io/badge/askworld.dev-org%20activity-A61487?style=for-the-badge)](https://askworld.dev/s/2g0w2b05)
 
-
 [[English]](./README.md) [[中文文档]](./README_CN.md)
 
 If you **switch between development projects which expect different environments**, specifically different runtime versions or ambient libraries,
@@ -38,9 +37,9 @@ and switch between different environment you need via the command line.
 
 > For detailed installation instructions, see [Quick Start](https://vfox.dev/guides/quick-start.html)
 
-#### 1. Choose an [installation](https://vfox.dev/guides/quick-start.html#_1-installation) that works for you.
+### 1. Choose an [installation](https://vfox.dev/guides/quick-start.html#_1-installation) that works for you
 
-#### 2. ⚠️ **_Hook `vfox` into your shell_ (pick one that works for your shell)** ⚠️
+### 2. ⚠️ **_Hook `vfox` into your shell_ (pick one that works for your shell)** ⚠️
 
 ```bash
 echo 'eval "$(vfox activate bash)"' >> ~/.bashrc
@@ -72,19 +71,19 @@ mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
-#### 3. Add an SDK plugin
+### 3. Add an SDK plugin
 
 ```bash
-$ vfox add nodejs
+vfox add nodejs
 ```
 
-#### 4. Install a runtime
+### 4. Install a runtime
 
 ```bash
-$ vfox install nodejs@21.5.0
+vfox install nodejs@21.5.0
 ```
 
-#### 5. Switch runtime
+### 5. Switch runtime
 
 ```bash
 $ vfox use nodejs@21.5.0
@@ -107,7 +106,7 @@ For more details, see the [Available Plugins](https://vfox.dev/plugins/available
 > Thanks to following people who contributed to this project. 🎉🎉🙏🙏
 
 <a href="https://github.com/version-fox/vfox/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=version-fox/vfox" />
+  <img src="https://contrib.rocks/image?repo=version-fox/vfox" alt="vfox contributors" />
 </a>
 
 ## Contributing
@@ -119,13 +118,12 @@ See more at [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 Plugin Contributions, please go to [Public Registry](https://github.com/version-fox/vfox-plugins)
 
-
 ## Thanks
 
 > Thanks JetBrains for the free open source license. :)
 
 <a href="https://www.jetbrains.com/?from=gev" target="_blank">
-	<img src="https://i.loli.net/2021/02/08/2aejB8rwNmQR7FG.png" width="200" height="200" />
+  <img src="https://i.loli.net/2021/02/08/2aejB8rwNmQR7FG.png" width="200" height="200" alt="JetBrains logo" />
 </a>
 
 <a href="https://hellogithub.com/repository/a32a1f2ad04a4b8aa4dd3e1b76c880b2" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=a32a1f2ad04a4b8aa4dd3e1b76c880b2&claim_uid=TV6tBSMzmZUWQqk" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>

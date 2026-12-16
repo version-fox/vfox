@@ -26,7 +26,6 @@ vfox exec nodejs@24.14.0 -- bash -lc 'node -v && npm -v'
 
 如果你希望把版本选择持久化到 Global、Project 或 Session 作用域，请使用 `vfox use`。如果你希望某条命令立刻在正确的 SDK 环境中执行，请使用 `vfox exec`。
 
-
 ## `vfox use` 说已经切换了，但 `node` / `java` / …… 还是旧的
 
 `vfox` 之前的 `PATH` 里有同名的命令，shell 根本走不到 `vfox` 提供的那个。`vfox use` 之后，`vfox` 会告诉你那个可执行文件是哪个；`vfox doctor <sdk>` 会给出同样的详细信息。

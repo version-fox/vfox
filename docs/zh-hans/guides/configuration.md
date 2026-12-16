@@ -91,9 +91,9 @@ registry:
 
 ::: tip 可用镜像
 
-- https://gitee.com/version-fox/vfox-plugins/raw/main/plugins
-- https://cdn.jsdelivr.net/gh/version-fox/vfox-plugins/plugins
-- https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
+- <https://gitee.com/version-fox/vfox-plugins/raw/main/plugins>
+- <https://cdn.jsdelivr.net/gh/version-fox/vfox-plugins/plugins>
+- <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
 插件清单由注册表提供。升级和下载清单中的 GitHub 归档时使用 GitHub 镜像。

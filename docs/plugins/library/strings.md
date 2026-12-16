@@ -4,6 +4,7 @@
 For example:
 
 **Usage**
+
 ```lua
 local strings = require("vfox.strings")
 local str_parts = strings.split("hello world", " ")
