@@ -33,19 +33,19 @@ jobs:
         working-directory: inno_setup
     steps:
       - name: Checkout version-fox
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Get version-fox version
         id: version-fox-version
-        uses: actions/github-script@v9
+        uses: actions/github-script@v9.0.0
         with:
           github-token: NO_NEED
           result-encoding: string
           script: return "${{ github.ref }}".substring(11)
       - name: Get latest Inno Setup release asset
         id: inno-setup-release
-        uses: actions/github-script@v9
+        uses: actions/github-script@v9.0.0
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           result-encoding: string

@@ -33,11 +33,11 @@ jobs:
         working-directory: packaging/msix
     steps:
       - name: Checkout version-fox
-        uses: actions/checkout@v7
+        uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
           cache: true
