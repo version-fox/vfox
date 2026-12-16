@@ -190,3 +190,15 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 		})
 	}
 }
+
+// The script that activate prints for Nushell is read as a template once more,
+// so a "{{" in the path of vfox must not reach it as it is.
+func TestRenderActivateScriptNushellDirectOutputKeepsBracesInPath(t *testing.T) {
+	got, err := renderActivateScript("nushell", "/opt/{{x}}/vfox", nil, env.Vars{}, false)
+	if err != nil {
+		t.Fatalf("renderActivateScript() failed: %v", err)
+	}
+	if want := `^"/opt/\{\{x\}\}/vfox" env -s nushell --full`; !strings.Contains(got, want) {
+		t.Fatalf("direct activation script does not run %s:\n%s", want, got)
+	}
+}
