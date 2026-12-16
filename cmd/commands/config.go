@@ -109,24 +109,37 @@ func configList(prefix string, v reflect.Value) {
 }
 
 func configGet(v reflect.Value, keys []string) {
-	var foundCount int
 	for _, key := range keys {
 		if v.Kind() == reflect.Pointer {
 			v = v.Elem()
 		}
-		for i := 0; i < v.NumField(); i++ {
-			if v.Type().Field(i).Tag.Get("yaml") == key {
-				v = v.Field(i)
-				foundCount = foundCount + 1
-				break
+		switch {
+		case v.Kind() == reflect.Struct:
+			found := false
+			for i := 0; i < v.NumField(); i++ {
+				if v.Type().Field(i).Tag.Get("yaml") == key {
+					v = v.Field(i)
+					found = true
+					break
+				}
 			}
+			if !found {
+				return
+			}
+		case v.Kind() == reflect.Map && v.Type().Key().Kind() == reflect.String:
+			// The aliases are a table: aliases.<sdk>.<alias>.
+			v = v.MapIndex(reflect.ValueOf(key).Convert(v.Type().Key()))
+			if !v.IsValid() {
+				return
+			}
+		default:
+			// A setting has no keys below it.
+			return
 		}
 	}
-	if foundCount == len(keys) {
-		if (v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct) || v.Kind() == reflect.Struct {
-			configList(strings.Join(keys, ".")+".", v)
-		} else {
-			fmt.Printf("%v\n", v.Interface())
-		}
+	if (v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct) || v.Kind() == reflect.Struct {
+		configList(strings.Join(keys, ".")+".", v)
+	} else {
+		fmt.Printf("%v\n", v.Interface())
 	}
 }

@@ -193,3 +193,20 @@ func TestConfigChangesOnlyTheNamedSettingWithYAMLAliases(t *testing.T) {
 		t.Fatalf("setting proxy.enable changed gitignore.enable to %q", got)
 	}
 }
+
+// `vfox config <key>` can name a key below the aliases table or below a single
+// setting. The first reads the table, the second has nothing to show.
+func TestConfigReadsBelowATableOrASetting(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "aliases:\n  nodejs:\n    lts: 20.0.0\n")
+
+	if got := f.run(t, "config", "aliases.nodejs.lts").mustSucceed(t, "get aliases.nodejs.lts").stdout; strings.TrimSpace(got) != "20.0.0" {
+		t.Errorf("aliases.nodejs.lts = %q, want 20.0.0", got)
+	}
+	mustContain(t, "aliases.nodejs", f.run(t, "config", "aliases.nodejs").mustSucceed(t, "get aliases.nodejs").stdout, "lts:20.0.0")
+	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x"} {
+		if got := f.run(t, "config", key).mustSucceed(t, "get "+key).stdout; strings.TrimSpace(got) != "" {
+			t.Errorf("%s = %q, want nothing", key, got)
+		}
+	}
+}
