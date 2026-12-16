@@ -34,6 +34,8 @@ jobs:
     steps:
       - name: Checkout version-fox
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Get version-fox version
         id: version-fox-version
         uses: actions/github-script@v9
