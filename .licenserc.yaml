@@ -73,8 +73,10 @@ header:
     # One-line custom domain files read by GitHub Pages.
     - 'CNAME'
     - 'docs/CNAME'
-    # Image asset.
+    # Image assets.
     - 'docs/public/logo.svg'
+    # Copied from https://asciinema.org/a/650100.svg for the README demo.
+    - 'docs/public/demo.svg'
     # sha256sum/sha512sum records of the vendored shim.exe.
     - 'internal/shared/shim/binary/checksum.sha256'
     - 'internal/shared/shim/binary/checksum.sha512'
