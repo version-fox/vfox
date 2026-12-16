@@ -204,7 +204,7 @@ func TestConfigReadsBelowATableOrASetting(t *testing.T) {
 		t.Errorf("aliases.nodejs.lts = %q, want 20.0.0", got)
 	}
 	mustContain(t, "aliases.nodejs", f.run(t, "config", "aliases.nodejs").mustSucceed(t, "get aliases.nodejs").stdout, "lts:20.0.0")
-	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x"} {
+	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
 		if got := f.run(t, "config", key).mustSucceed(t, "get "+key).stdout; strings.TrimSpace(got) != "" {
 			t.Errorf("%s = %q, want nothing", key, got)
 		}
