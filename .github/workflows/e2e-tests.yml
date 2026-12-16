@@ -27,6 +27,9 @@ on:
       - '.github/workflows/compile-msix.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test-windows:
     if: github.repository == 'version-fox/vfox'

@@ -19,6 +19,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   mintty:
     if: github.repository == 'version-fox/vfox'
