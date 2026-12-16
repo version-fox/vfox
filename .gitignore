@@ -16,6 +16,7 @@
 .idea
 /docs/node_modules/
 /scripts/markdownlint/node_modules/
+/.yamllint-venv/
 /docs/.vitepress/.temp/
 /docs/.vitepress/dist/
 /docs/.vitepress/cache/
