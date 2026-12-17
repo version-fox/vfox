@@ -32,14 +32,14 @@
   </div>
 </template>
 
-<script setup>
+<script setup lang="ts">
 import { ref, provide, useSlots } from 'vue'
 
 const activeTab = ref(0)
 const slots = useSlots()
 
 // 获取所有 TabItem 的标签
-const tabs = []
+const tabs: { label: string }[] = []
 if (slots.default) {
   const children = slots.default()
   children.forEach((child) => {
