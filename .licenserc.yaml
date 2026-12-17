@@ -90,5 +90,7 @@ header:
     # vfox writes it: `vfox use -p` rewrites the file without comments, so a
     # header would be lost on the next Go version switch.
     - '.vfox.toml'
+    # gh actions-lock writes it whole on every run, so a header would be lost.
+    - '.github/workflows/actions.lock'
 
   comment: on-failure

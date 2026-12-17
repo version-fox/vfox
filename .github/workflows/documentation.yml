@@ -25,9 +25,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   build:
@@ -38,18 +36,19 @@ jobs:
         working-directory: docs/
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           # fetch all commits to get last updated time or other git log info
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "20"
 
       - name: Cache dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@v6.1.0
         id: npm-cache
         with:
           path: |
@@ -70,7 +69,7 @@ jobs:
 
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@v5.0.0
         with:
           path: docs/.vitepress/dist
   # Deployment job
@@ -80,9 +79,13 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
+    # What actions/deploy-pages documents for a Pages deployment.
+    permissions:
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     name: Deploy
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@v5.0.1

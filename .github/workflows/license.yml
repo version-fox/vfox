@@ -34,13 +34,13 @@ jobs:
     if: github.repository == 'version-fox/vfox'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       # Config: .licenserc.yaml. Local run: `license-eye header check` (or
       # `header fix`) from the repository root.
       - name: Check license headers
-        uses: apache/skywalking-eyes/header@a196742f472feaffafea537ce5a2a4c3c53a8de4 # v0.9.0
+        uses: apache/skywalking-eyes/header@v0.9.0
         with:
           config: .licenserc.yaml
           mode: check
