@@ -43,6 +43,17 @@ func newKv(t *testing.T, v any) Value {
 	return value
 }
 
+func TestDurationString(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		time.Minute + 2500*time.Millisecond: "1m2.5s",
+		90 * time.Minute:                    "1h30m",
+	} {
+		if got := Duration(d).String(); got != want {
+			t.Errorf("Duration(%v).String() = %q, want %q", d, got, want)
+		}
+	}
+}
+
 func TestFileCache(t *testing.T) {
 	cache, err := NewFileCache("testfile.cache")
 	if err != nil {
