@@ -16,16 +16,16 @@
  *
  */
 
-import { h } from 'vue'
-import Theme from 'vitepress/theme'
+import type { Theme } from 'vitepress'
+import DefaultTheme from 'vitepress/theme'
 import Tabs from './Tabs.vue'
 import TabItem from './TabItem.vue'
 
 export default {
-  extends: Theme,
+  extends: DefaultTheme,
   enhanceApp({ app }) {
     app.component('Tabs', Tabs)
     app.component('TabItem', TabItem)
   }
-}
+} satisfies Theme
 

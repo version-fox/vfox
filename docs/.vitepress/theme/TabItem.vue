@@ -20,8 +20,8 @@
   </div>
 </template>
 
-<script setup>
-import { computed, inject, ref } from 'vue'
+<script setup lang="ts">
+import { computed, inject, type Ref } from 'vue'
 
 const props = defineProps({
   label: {
@@ -30,8 +30,8 @@ const props = defineProps({
   }
 })
 
-const activeTab = inject('activeTab')
-const tabs = inject('tabs')
+const activeTab = inject<Ref<number>>('activeTab')
+const tabs = inject<{ label: string }[]>('tabs')
 
 // 计算当前 TabItem 的索引
 const currentIndex = computed(() => {

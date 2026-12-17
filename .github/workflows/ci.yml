@@ -253,6 +253,14 @@ jobs:
         run: |
           npm ci --prefix scripts/markdownlint --ignore-scripts --no-audit --no-fund
           scripts/markdownlint/node_modules/.bin/markdownlint-cli2
+      - name: Type-check the docs site
+        # vue-tsc, TypeScript and the site's dependencies are pinned, with their
+        # SHA-512 digests, in docs/package-lock.json. Settings in docs/tsconfig.json.
+        # The VitePress build does not check types, and documentation.yml builds
+        # the site only on pushes to main, so this is the check a pull request gets.
+        run: |
+          npm ci --prefix docs --ignore-scripts --no-audit --no-fund
+          npm run --prefix docs docs:typecheck
       - name: Lint YAML
         # yamllint and its dependencies are pinned, with the SHA-256 digests of
         # their files, in scripts/yamllint/requirements.txt, and pip refuses a file
