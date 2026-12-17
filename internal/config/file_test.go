@@ -275,6 +275,7 @@ func TestSetCacheDuration(t *testing.T) {
 		"-1":    cache.Duration(-1),
 		"0":     cache.Duration(0),
 		"0s":    cache.Duration(0),
+		"1.5s":  cache.Duration(1500 * time.Millisecond),
 		"30m":   cache.Duration(30 * time.Minute),
 		"1h30m": cache.Duration(90 * time.Minute),
 		"24H":   cache.Duration(24 * time.Hour),
@@ -286,7 +287,7 @@ func TestSetCacheDuration(t *testing.T) {
 			t.Fatalf("%s: %v:\n%s", value, err, readConfigFile(t, path))
 		}
 		if loaded.Cache.AvailableHookDuration != want {
-			t.Errorf("cache.availableHookDuration %s = %v, want %v", value, loaded.Cache.AvailableHookDuration, want)
+			t.Errorf("cache.availableHookDuration %s = %v, want %v", value, time.Duration(loaded.Cache.AvailableHookDuration), time.Duration(want))
 		}
 	}
 }

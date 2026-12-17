@@ -76,8 +76,12 @@ func (d Duration) String() string {
 		return "0"
 	}
 
-	var str string
 	duration := time.Duration(d)
+	if duration >= time.Second && duration%time.Second != 0 {
+		return duration.String()
+	}
+
+	var str string
 	if h := int(duration.Hours()); h > 0 {
 		str = fmt.Sprintf("%dh", h)
 	}
