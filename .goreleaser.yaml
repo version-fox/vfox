@@ -190,7 +190,7 @@ nfpms:
     rpm:
       group: Development/Tools
 
-#winget:
+# winget:
 #  - name: vfox
 #    publisher: lihan
 #    license: 'Apache-2.0'

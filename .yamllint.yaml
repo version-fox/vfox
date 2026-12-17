@@ -1,0 +1,42 @@
+# Copyright 2026 Han Li and contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yamllint settings, used by the `Lint YAML` step of the `lint` job in
+# .github/workflows/ci.yml (the release is pinned in
+# scripts/yamllint/requirements.txt). Run it from the repository root:
+#   python3 -m venv .yamllint-venv
+#   .yamllint-venv/bin/pip install --require-hashes -r scripts/yamllint/requirements.txt
+#   .yamllint-venv/bin/yamllint --strict .
+# Rules are on with their defaults unless listed here.
+extends: default
+
+ignore: |
+  # actionlint checks the workflows, with their GitHub Actions schema.
+  /.github/workflows/
+  # Not part of the repository (see .gitignore).
+  /.yamllint-venv/
+  /docs/node_modules/
+  /scripts/markdownlint/node_modules/
+  /docs/.vitepress/cache/
+  /docs/.vitepress/dist/
+  /.gocache/
+  /.vfox/
+
+rules:
+  # No file here holds more than one document, and every file starts with the
+  # license header, so a `---` line would only add noise.
+  document-start: disable
+  # The long lines are URLs, Go linker flags and the release notes template,
+  # which can't be wrapped without changing what they say.
+  line-length: disable

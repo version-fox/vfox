@@ -213,6 +213,7 @@ jobs:
         # only, PTY tests are Unix only), so each one is linted.
         run: |
           golangci-lint version
+          golangci-lint config verify
           status=0
           for goos in linux darwin windows; do
             echo "::group::GOOS=${goos}"
@@ -252,6 +253,16 @@ jobs:
         run: |
           npm ci --prefix scripts/markdownlint --ignore-scripts --no-audit --no-fund
           scripts/markdownlint/node_modules/.bin/markdownlint-cli2
+      - name: Lint YAML
+        # yamllint and its dependencies are pinned, with the SHA-256 digests of
+        # their files, in scripts/yamllint/requirements.txt, and pip refuses a file
+        # whose digest differs. Settings in .yamllint.yaml, which leaves the
+        # workflows to actionlint.
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/yamllint"
+          "${RUNNER_TEMP}/yamllint/bin/pip" install --quiet --no-deps --require-hashes -r scripts/yamllint/requirements.txt
+          "${RUNNER_TEMP}/yamllint/bin/yamllint" --version
+          "${RUNNER_TEMP}/yamllint/bin/yamllint" --strict --format github .
 
   format:
     if: github.repository == 'version-fox/vfox'
