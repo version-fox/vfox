@@ -176,6 +176,9 @@ jobs:
       LUA_LS_SHA256: 93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947
       PSSCRIPTANALYZER_VERSION: 1.25.0
       PSSCRIPTANALYZER_SHA256: 14e634c828eb98efb9f40b2918ba90f139ed5eccdf663a2a747736d996995d60
+      # The release the nushell job tests with; bump both together.
+      NU_VERSION: 0.117.0
+      NU_SHA256: 33b907da92b0e80bd10fea9fa0e8a1624cabfebd89ee2568e365da3c492ffc68
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -238,6 +241,19 @@ jobs:
           $findings = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
           $findings | Format-List ScriptPath, Line, Severity, RuleName, Message
           if ($findings) { exit 1 }
+      - name: Install zsh, Fish and Nushell
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y zsh fish
+          archive="nu-${NU_VERSION}-x86_64-unknown-linux-gnu"
+          scripts/ci-download.sh "https://github.com/nushell/nushell/releases/download/${NU_VERSION}/${archive}.tar.gz" \
+            "${RUNNER_TEMP}/nu.tar.gz" "${NU_SHA256}"
+          tar --extract --gzip --file "${RUNNER_TEMP}/nu.tar.gz" --directory "${RUNNER_TEMP}/bin" \
+            --strip-components 1 "${archive}/nu"
+      - name: Lint the shell code vfox prints
+        # Builds vfox and checks what `vfox activate` and `vfox env` print for each
+        # shell; the script lists the checkers.
+        run: scripts/lint-printed-shell.sh "${RUNNER_TEMP}/PSScriptAnalyzer/PSScriptAnalyzer.psd1"
       - name: Lint Lua
         # Settings in .luarc.json. The check exits non-zero when it finds a problem.
         run: |
