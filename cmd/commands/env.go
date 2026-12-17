@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -162,58 +163,30 @@ func envFlag(cmd *cli.Command) error {
 		return err
 	}
 
-	// 2. Collect config file paths for change detection
-	// Only include paths that actually exist to avoid false positives
-	configPaths := map[env.UseScope]string{}
-	// The times stored with the output are the ones from when the files were
-	// read, so a change written since then still counts as one.
-	configMtimes := map[env.UseScope]int64{}
-	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
-		if toml, ok := chain.GetTomlByScope(scope); ok && toml != nil && toml.Path != "" {
-			// Only track files that exist (empty configs have a Path but don't exist yet)
-			if _, err := os.Stat(toml.Path); err == nil {
-				configPaths[scope] = toml.Path
-				if toml.ModTime != 0 {
-					configMtimes[scope] = toml.ModTime
-				}
-			}
-		}
-	}
+	// 2. Collect what the output depends on, for change detection
+	inputs := readEnvInputs(runtimeEnvContext, chain)
 
 	// 3. Initialize and load state
-	// State file path: ~/.vfox/tmp/env-state.json
-	stateFile := filepath.Join(runtimeEnvContext.PathMeta.Working.SessionSdkDir, "env-state.json")
-	state := env.NewConfigState(stateFile)
+	state := env.NewConfigState(envStateFile(runtimeEnvContext))
 	if err := state.Load(); err != nil {
 		logger.Debugf("Failed to load state, will recalculate: %v\n", err)
 	}
 
 	// 4. Check if config has changed
-	changed, err := state.HasChanged(configPaths)
+	changed, err := state.HasChanged(inputs.configPaths)
 	if err != nil {
 		logger.Debugf("Failed to check config changes, will recalculate: %v\n", err)
 		changed = true // Assume changed on error
 	}
-	// Output rendered under another PATH ordering policy is stale. `path.mode`
-	// and `path.preserve` are in config.yaml, which configPaths does not track.
-	pathPolicy := runtimeEnvContext.PathPolicyKey()
-	if state.PathPolicyChanged(pathPolicy) {
+	if state.PathPolicyChanged(inputs.pathPolicy) {
 		changed = true
 	}
-	// What the tools resolve to also depends on files configPaths does not
-	// track: legacy version files (.nvmrc and the like) read into the project
-	// scope, the project SDK directory, the installed versions and plugins, the
-	// install root they live under, and the links the output points at. All of
-	// them go into the resolution key.
-	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
-	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
-	installRoot := installRootStamp(runtimeEnvContext)
 	links := linksStamp(runtimeEnvContext, chain) + additionLinksStamp(state.AdditionLinks())
-	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, links, installRoot)) {
+	if state.ResolutionKeyChanged(inputs.resolutionKey(links)) {
 		changed = true
 	}
 
-	logger.Debugf("Config changed: %v, configPaths: %+v\n", changed, configPaths)
+	logger.Debugf("Config changed: %v, configPaths: %+v\n", changed, inputs.configPaths)
 
 	// 5. Fast path: return cached output if no changes
 	if !changed {
@@ -226,6 +199,120 @@ func envFlag(cmd *cli.Command) error {
 	}
 
 	// 6. Slow path: recalculate env (full computation)
+	resolved, err := resolveShellEnv(manager, chain)
+	if err != nil {
+		return err
+	}
+
+	// 7. Export environment variables
+	exportEnvs := resolved.exports(runtimeEnvContext)
+	if len(resolved.envs.Variables) == 0 && *exportEnvs["PATH"] == "" {
+		return nil
+	}
+	exportStr := s.Export(exportEnvs)
+
+	// 8. Update state with new output
+	storeEnvOutput(runtimeEnvContext, chain, inputs, resolved, state, exportStr, shellName)
+
+	fmt.Print(exportStr)
+	return nil
+}
+
+// envInputs is what the output of `vfox env` is resolved from, apart from the
+// links it points at. It is read before the output is computed, so a change
+// made since then still counts as one.
+type envInputs struct {
+	configPaths  map[env.UseScope]string
+	configMtimes map[env.UseScope]int64
+	// Output rendered under another PATH ordering policy is stale. `path.mode`
+	// and `path.preserve` are in config.yaml, which configPaths does not track.
+	pathPolicy string
+	// What the tools resolve to also depends on files configPaths does not
+	// track: legacy version files (.nvmrc and the like) read into the project
+	// scope, the project SDK directory, the installed versions and plugins, the
+	// install root they live under, and the links the output points at. All of
+	// them go into the resolution key.
+	projectKey, installs, installRoot string
+}
+
+func readEnvInputs(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain) envInputs {
+	inputs := envInputs{
+		configPaths:  map[env.UseScope]string{},
+		configMtimes: map[env.UseScope]int64{},
+		pathPolicy:   ctx.PathPolicyKey(),
+		projectKey:   projectToolsKey(chain, ctx.PathMeta.Working.ProjectSdkDir),
+		installs:     scopeToolsDigest(chain) + "\n" + installsStamp(ctx, chain),
+		installRoot:  installRootStamp(ctx),
+	}
+	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
+		if toml, ok := chain.GetTomlByScope(scope); ok && toml != nil && toml.Path != "" {
+			// Only track files that exist (empty configs have a Path but don't exist yet)
+			if _, err := os.Stat(toml.Path); err == nil {
+				inputs.configPaths[scope] = toml.Path
+				if toml.ModTime != 0 {
+					inputs.configMtimes[scope] = toml.ModTime
+				}
+			}
+		}
+	}
+	return inputs
+}
+
+// resolutionKey is the key output resolved from these inputs is stored under,
+// with links the stamp of the links it points at.
+func (i envInputs) resolutionKey(links string) string {
+	return resolutionKey(i.projectKey, i.installs, links, i.installRoot)
+}
+
+// envStateFile is where a shell session caches the output of `vfox env`:
+// ~/.vfox/tmp/<session>/env-state.json
+func envStateFile(ctx *env.RuntimeEnvContext) string {
+	return filepath.Join(ctx.PathMeta.Working.SessionSdkDir, "env-state.json")
+}
+
+// storeEnvOutput caches output, which is what `vfox env` prints for the PATH of
+// this process, for the next prompts of the shell session.
+func storeEnvOutput(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain, inputs envInputs, resolved *shellEnv, state *env.ConfigState, output, shellName string) {
+	state.SetPathPolicy(inputs.pathPolicy)
+	// The slow path made the links again, so take their stamp after it. If a
+	// link could not be made, its stamp is the same as before the slow path,
+	// so recording it would keep later prompts on the cached output instead of
+	// trying again; an empty key never matches, so the next prompt retries.
+	state.SetAdditionLinks(resolved.additionLinks)
+	if resolved.linkFailed {
+		state.SetResolutionKey("")
+	} else {
+		links := linksStamp(ctx, chain) + additionLinksStamp(resolved.additionLinks)
+		state.SetResolutionKey(inputs.resolutionKey(links))
+	}
+	if err := state.UpdateWithMtimes(inputs.configPaths, inputs.configMtimes, output, shellName); err != nil {
+		logger.Debugf("Failed to update state: %v", err)
+	}
+}
+
+// shellEnv is what the tools of the version files add to the environment of a
+// shell.
+type shellEnv struct {
+	// envs holds the variables and the PATH entries of the tools, merged by
+	// scope priority. The PATH of the shell is not in it: see exports.
+	envs *env.Envs
+	// additionLinks are the links of the additions (see
+	// env.ConfigState.CachedAdditionLinks).
+	additionLinks []string
+	// linkFailed is set when a link could not be made; such output must not be
+	// cached.
+	linkFailed bool
+	// hookFailed is set when an added plugin could not be loaded or asked for
+	// its environment, so that the tool is missing from envs.
+	hookFailed bool
+}
+
+// resolveShellEnv makes the links of the installed versions the chain selects
+// and collects what their plugins export. `vfox env` and `vfox activate` share
+// it, so that activation can store its result for the first prompt.
+func resolveShellEnv(manager *internal.Manager, chain env.VfoxTomlChain) (*shellEnv, error) {
+	runtimeEnvContext := manager.RuntimeEnvContext
+
 	// Process each SDK concurrently (same logic as before)
 	// Each tool once: two goroutines on one SDK would race on its plugin and links.
 	toolNames := chain.ToolNames()
@@ -235,8 +322,7 @@ func envFlag(cmd *cli.Command) error {
 		env.Global:  env.NewEnvs(),
 	}
 	var mu sync.Mutex
-	// Set when a link could not be made; such output must not be cached.
-	linkFailed := false
+	linkFailed, hookFailed := false, false // see shellEnv
 
 	type sdkScopedEnvs struct {
 		scope     env.UseScope
@@ -256,6 +342,11 @@ func envFlag(cmd *cli.Command) error {
 			sdkObj, err := manager.LookupSdk(sdkName)
 			if err != nil {
 				logger.Debugf("SDK %s not found: %v", sdkName, err)
+				if !errors.As(err, &internal.NotFoundError{}) {
+					mu.Lock()
+					hookFailed = true
+					mu.Unlock()
+				}
 				return nil // Continue processing other SDKs
 			}
 
@@ -386,6 +477,9 @@ func envFlag(cmd *cli.Command) error {
 			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
+				mu.Lock()
+				hookFailed = true
+				mu.Unlock()
 				return nil // Continue processing other SDKs
 			}
 
@@ -401,7 +495,7 @@ func envFlag(cmd *cli.Command) error {
 
 	// Wait for all SDK processing to complete
 	if err := g.Wait(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Merge per-SDK envs in deterministic (sorted-by-name) order.
@@ -440,63 +534,41 @@ func envFlag(cmd *cli.Command) error {
 		}
 	}
 
-	// 7. Merge envs by scope priority: Project > Session > Global
+	// Merge envs by scope priority: Project > Session > Global
 	// This ensures proper priority for both PATH (Project first) and Vars (Project overrides)
 	finalEnvs := env.NewEnvs()
 	scopePriority := []env.UseScope{env.Project, env.Session, env.Global}
 	finalEnvs.MergeByScopePriority(envsByScope, scopePriority)
 
-	// 8. Build final PATH with proper priority:
-	// User-injected paths (e.g., virtualenv) > Project > Session > Global > Cleaned System PATH
-	//
+	return &shellEnv{envs: finalEnvs, additionLinks: additionLinks, linkFailed: linkFailed, hookFailed: hookFailed}, nil
+}
+
+// exports returns the variables to export to a shell that has the PATH of this
+// process. The format of PATH depends on env.HookFlag on Windows.
+//
+// Final PATH with proper priority:
+// User-injected paths (e.g., virtualenv) > Project > Session > Global > Cleaned System PATH
+func (e *shellEnv) exports(ctx *env.RuntimeEnvContext) env.Vars {
+	exportEnvs := make(env.Vars, len(e.envs.Variables)+1)
+	for k, v := range e.envs.Variables {
+		exportEnvs[k] = v
+	}
+	path := e.path(ctx).String()
+	exportEnvs["PATH"] = &path
+	return exportEnvs
+}
+
+func (e *shellEnv) path(ctx *env.RuntimeEnvContext) *env.Paths {
 	// SplitSystemPaths separates:
 	// - prefixPaths: paths appearing BEFORE first vfox path (user-injected, highest priority)
 	// - cleanSystemPaths: remaining non-vfox paths (lowest priority)
-	prefixPaths, cleanSystemPaths := runtimeEnvContext.SplitSystemPaths()
+	prefixPaths, cleanSystemPaths := ctx.SplitSystemPaths()
 
-	// Build final path order: prefix > vfox > clean system
-	// We need to prepend prefixPaths to maintain their highest priority
-	newPaths := env.NewPaths(env.EmptyPaths)
-	newPaths.Merge(prefixPaths)
-	newPaths.Merge(finalEnvs.Paths)
-	newPaths.Merge(cleanSystemPaths)
-	finalEnvs.Paths = newPaths
-
-	// 9. Export environment variables
-	if len(finalEnvs.Variables) == 0 && len(finalEnvs.Paths.Slice()) == 0 {
-		return nil
-	}
-
-	exportEnvs := make(env.Vars)
-	for k, v := range finalEnvs.Variables {
-		exportEnvs[k] = v
-	}
-
-	// Add PATH with proper priority
-	pathStr := finalEnvs.Paths.String()
-	exportEnvs["PATH"] = &pathStr
-
-	exportStr := s.Export(exportEnvs)
-
-	// 10. Update state with new output
-	state.SetPathPolicy(pathPolicy)
-	// The slow path made the links again, so take their stamp after it. If a
-	// link could not be made, its stamp is the same as before the slow path,
-	// so recording it would keep later prompts on the cached output instead of
-	// trying again; an empty key never matches, so the next prompt retries.
-	state.SetAdditionLinks(additionLinks)
-	if linkFailed {
-		state.SetResolutionKey("")
-	} else {
-		links = linksStamp(runtimeEnvContext, chain) + additionLinksStamp(additionLinks)
-		state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot))
-	}
-	if err := state.UpdateWithMtimes(configPaths, configMtimes, exportStr, shellName); err != nil {
-		logger.Debugf("Failed to update state: %v", err)
-	}
-
-	fmt.Print(exportStr)
-	return nil
+	paths := env.NewPaths(env.EmptyPaths)
+	paths.Merge(prefixPaths)
+	paths.Merge(e.envs.Paths)
+	paths.Merge(cleanSystemPaths)
+	return paths
 }
 
 // projectToolsKey describes the tools of the project scope, including those
