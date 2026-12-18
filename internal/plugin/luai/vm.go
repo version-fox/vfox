@@ -22,14 +22,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	lua "github.com/yuin/gopher-lua"
+	"github.com/yuin/gopher-lua/parse"
 
 	"github.com/version-fox/vfox/internal/plugin/luai/module"
 )
 
 //go:embed fixtures/preload.lua
 var preloadScript string
+
+// Only the embedded code is shared. Each VM binds and runs its own function.
+var compilePreload = sync.OnceValues(func() (*lua.FunctionProto, error) {
+	chunk, err := parse.Parse(strings.NewReader(preloadScript), "<string>")
+	if err != nil {
+		return nil, err
+	}
+	return lua.Compile(chunk, "<string>")
+})
 
 type LuaVM struct {
 	Instance *lua.LState
@@ -44,7 +55,12 @@ func NewLuaVM() *LuaVM {
 }
 
 func (vm *LuaVM) Prepare(options *module.PreloadOptions) error {
-	if err := vm.Instance.DoString(preloadScript); err != nil {
+	proto, err := compilePreload()
+	if err != nil {
+		return err
+	}
+	vm.Instance.Push(vm.Instance.NewFunctionFromProto(proto))
+	if err := vm.Instance.PCall(0, lua.MultRet, nil); err != nil {
 		return err
 	}
 
