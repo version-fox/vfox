@@ -40,6 +40,9 @@ workflows:
     '.github/workflows/license.yml':
         - 'actions/checkout@v7.0.1'
         - 'apache/skywalking-eyes@v0.9.0'
+    '.github/workflows/plumber.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'getplumber/plumber@v0.7.38'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
@@ -93,6 +96,11 @@ dependencies:
         commit: 'sha1-bbbca2ddaa5d8feaa63e36b76fdaad77386f024f'
         owner_id: 44036562
         repo_id: 192625955
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9':
+        ref: 'v7.0.2'
+        commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+        owner_id: 44036562
+        repo_id: 192625955
     'actions/upload-artifact@v7.0.2':
         ref: 'v7.0.2'
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
@@ -124,6 +132,19 @@ dependencies:
         repo_id: 200299178
         uses:
             - 'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd'
+    'getplumber/plumber@v0.7.38':
+        ref: 'v0.7.38'
+        commit: 'sha1-5af465042dd0f62daaecc670b7cae4c32100179e'
+        owner_id: 255179076
+        repo_id: 1137327132
+        uses:
+            - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
+            - 'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934'
+    'github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934':
+        ref: 'v4.39.5'
+        commit: 'sha1-915412ff23e8b7659517e607487dbeae018f2934'
+        owner_id: 9919
+        repo_id: 259445878
     'goreleaser/goreleaser-action@v7.3.0':
         ref: 'v7.3.0'
         commit: 'sha1-a4f02ab5355a589de60d917a659ce617ed19b3de'

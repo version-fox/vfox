@@ -1,0 +1,55 @@
+# Copyright 2026 Han Li and contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Plumber reads the workflows in this directory and fails the check when a
+# change adds a supply chain or token risk (a tag that can move, a token that
+# widens, a checkout that keeps its token). Settings: .plumber.yaml. Local run:
+# `plumber analyze` from the repository root.
+name: Plumber
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  plumber:
+    if: github.repository == 'version-fox/vfox'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets Plumber read the workflow states and one run log to check what
+      # the job tokens can really write.
+      actions: read
+      # Uploads the findings to code scanning.
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: getplumber/plumber@v0.7.38
+        with:
+          # Passes from 85 of 100 points, so one small finding does not block
+          # a pull request.
+          min-points: 85
+          # A pull request from a fork gets a read-only token, which cannot
+          # upload to code scanning.
+          upload-sarif: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
