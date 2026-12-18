@@ -505,6 +505,73 @@ func writeTar(t *testing.T, archivePath string, compress func(io.Writer) (io.Wri
 	}
 }
 
+func TestTarDecompressorsKeepLayoutWithoutRootFolder(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+
+			// As written by `tar czf sdk.tar.gz bin lib README`.
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "lib/libtool.so", Mode: 0644, Typeflag: tar.TypeReg}, body: "lib"},
+				{header: tar.Header{Name: "lib/tool", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "bin/tool"}},
+				{header: tar.Header{Name: "README", Mode: 0644, Typeflag: tar.TypeReg}, body: "readme"},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			for name, body := range map[string]string{
+				filepath.Join("bin", "tool"):       "tool",
+				filepath.Join("lib", "libtool.so"): "lib",
+				filepath.Join("lib", "tool"):       "tool",
+				"README":                           "readme",
+			} {
+				content, err := os.ReadFile(filepath.Join(dest, name))
+				if err != nil {
+					t.Errorf("%s was not extracted: %v", name, err)
+					continue
+				}
+				if string(content) != body {
+					t.Errorf("%s: expected %q, got %q", name, body, string(content))
+				}
+			}
+		})
+	}
+}
+
+func TestTarDecompressorsStripRootFolderAfterPAXGlobalHeader(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+
+			// As written by `git archive --prefix=sdk-1.0/`, like the source
+			// tarballs of GitHub.
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "0123456789abcdef"}}},
+				{header: tar.Header{Name: "sdk-1.0/", Mode: 0755, Typeflag: tar.TypeDir}},
+				{header: tar.Header{Name: "sdk-1.0/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			content, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
+			if err != nil {
+				t.Fatalf("bin/tool was not extracted: %v", err)
+			}
+			if string(content) != "tool" {
+				t.Errorf("bin/tool: expected %q, got %q", "tool", string(content))
+			}
+		})
+	}
+}
+
 func TestTarDecompressorsExtractHardLinks(t *testing.T) {
 	for _, format := range tarFormats {
 		t.Run(format.archive, func(t *testing.T) {
