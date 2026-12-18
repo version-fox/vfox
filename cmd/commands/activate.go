@@ -22,18 +22,15 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 	"text/template"
 
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/pathmeta"
-	"github.com/version-fox/vfox/internal/sdk"
 
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shell"
-	"golang.org/x/sync/errgroup"
 )
 
 var Activate = &cli.Command{
@@ -78,111 +75,25 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	// 2. Process each SDK: check if link is needed, create symlinks if necessary
-	// Collect envs by scope to ensure proper PATH priority: Project > Session > Global > System
-	// Each tool once: two goroutines on one SDK would race on its plugin and links.
-	toolNames := chain.ToolNames()
-	envsByScope := map[env.UseScope]*env.Envs{
-		env.Project: env.NewEnvs(),
-		env.Session: env.NewEnvs(),
-		env.Global:  env.NewEnvs(),
-	}
-	var mu sync.Mutex
-
-	// Process SDKs concurrently using errgroup
-	g, _ := errgroup.WithContext(ctx)
-
-	for _, sdkName := range toolNames {
-		sdkName := sdkName // Capture loop variable
-
-		g.Go(func() error {
-			// Lookup SDK
-			sdkObj, err := manager.LookupSdk(sdkName)
-			if err != nil {
-				logger.Debugf("SDK %s not found: %v", sdkName, err)
-				return nil // Continue processing other SDKs
-			}
-
-			// Resolve to the highest-priority installed version across scopes
-			toolConfig, scope, sdkVersion, ok := resolveInstalledToolConfig(chain, sdkObj, sdkName)
-			if !ok {
-				return nil
-			}
-
-			// Determine the actual scope to use
-			// - If the scope is Project but linking is not enabled, downgrade to Session
-			// - Global always uses link (no change)
-			// - Session always uses link (no change)
-			actualScope := scope
-			if env.Project == scope && sdk.IsUseUnLink(toolConfig.Attr) {
-				actualScope = env.Session
-			}
-
-			// Create symlinks if needed (internal logic checks if symlink already exists)
-			if err := sdkObj.CreateSymlinksForScope(sdkVersion, actualScope); err != nil {
-				logger.Debugf("Failed to create symlinks for %s@%s (scope: %s): %v",
-					sdkName, sdkVersion, actualScope.String(), err)
-				return nil // Continue processing other SDKs
-			}
-
-			// Get environment variables pointing to symlinks
-			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
-			if err != nil {
-				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
-				return nil // Continue processing other SDKs
-			}
-
-			// Collect envs by scope to ensure proper PATH priority (thread-safe)
-			mu.Lock()
-			envsByScope[actualScope].Merge(sdkEnvs)
-			mu.Unlock()
-
-			return nil
-		})
-	}
-
-	// Wait for all SDK processing to complete
-	if err := g.Wait(); err != nil {
+	// 2. Make the links of the selected versions and collect what they export,
+	// as `vfox env` does
+	inputs := readEnvInputs(runtimeEnvContext, chain)
+	resolved, err := resolveShellEnv(manager, chain)
+	if err != nil {
 		return err
 	}
 
-	// 3. Merge envs by scope priority: Project > Session > Global
-	// This ensures proper priority for both PATH (Project first) and Vars (Project overrides)
-	finalEnvs := env.NewEnvs()
-	scopePriority := []env.UseScope{env.Project, env.Session, env.Global}
-	finalEnvs.MergeByScopePriority(envsByScope, scopePriority)
-
-	// 3. Build final PATH with proper priority:
-	// User-injected paths (e.g., virtualenv) > Project > Session > Global > Cleaned System PATH
-	//
-	// SplitSystemPaths separates:
-	// - prefixPaths: paths appearing BEFORE first vfox path (user-injected, highest priority)
-	// - cleanSystemPaths: remaining non-vfox paths (lowest priority)
-	prefixPaths, cleanSystemPaths := runtimeEnvContext.SplitSystemPaths()
-
-	// Build final path order: prefix > vfox > clean system
-	// We need to prepend prefixPaths to maintain their highest priority
-	newPaths := env.NewPaths(env.EmptyPaths)
-	newPaths.Merge(prefixPaths)
-	newPaths.Merge(finalEnvs.Paths)
-	newPaths.Merge(cleanSystemPaths)
-	finalEnvs.Paths = newPaths
-
-	// 4. Export environment variables
+	// 3. Export environment variables
 	// Note: This step must be the first.
 	// the Paths will handle the path format of GitBash which is different from other shells.
 	// So we need to set the env.HookFlag first to let the Paths know
 	// which shell we are using.
 	_ = os.Setenv(env.HookFlag, name)
 
-	exportEnvs := make(env.Vars)
-	for k, v := range finalEnvs.Variables {
-		exportEnvs[k] = v
+	exportEnvs := resolved.exports(runtimeEnvContext)
+	if !env.IsIDEEnvironmentResolution() {
+		storeFirstPrompt(runtimeEnvContext, chain, inputs, resolved, name)
 	}
-
-	// Add PATH with proper priority
-	pathStr := finalEnvs.Paths.String()
-	exportEnvs["PATH"] = &pathStr
 
 	// Export the baseline in the format the shell uses for PATH (Git Bash
 	// wants POSIX-style paths), now that the shell is known.
@@ -207,6 +118,25 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	_, err = fmt.Fprint(cmd.Writer, script)
 	return err
+}
+
+// storeFirstPrompt caches what the first `vfox env` of the shell would print.
+// The shell runs it right after it evaluated the activation script, so without
+// this every plugin is loaded and asked for its environment a second time
+// before the first prompt shows. `vfox env` checks the stored output like its
+// own: it is not used once the PATH, a version file, a link or anything else
+// envInputs holds has changed since.
+func storeFirstPrompt(ctx *env.RuntimeEnvContext, chain env.VfoxTomlChain, inputs envInputs, resolved *shellEnv, shellName string) {
+	s := shell.NewShell(shellName)
+	if s == nil || resolved.linkFailed || resolved.hookFailed {
+		return // the first prompt tries again
+	}
+	// From here on this process has the PATH that the shell is going to have.
+	_ = os.Setenv(env.PathVarName, strings.Join(resolved.path(ctx).Slice(), string(os.PathListSeparator)))
+	// A new state, not the one of a shell that activates vfox again: that one can
+	// hold the time of a session version file, which activation does not read.
+	state := env.NewConfigState(envStateFile(ctx))
+	storeEnvOutput(ctx, chain, inputs, resolved, state, s.Export(resolved.exports(ctx)), shellName)
 }
 
 func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck bool) (string, error) {
