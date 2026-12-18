@@ -198,10 +198,13 @@ func TestConfigChangesOnlyTheNamedSettingWithYAMLAliases(t *testing.T) {
 // setting. The first reads the table, the second has nothing to show.
 func TestConfigReadsBelowATableOrASetting(t *testing.T) {
 	f := newCLIFixture(t, false)
-	f.writeUserConfig(t, "aliases:\n  nodejs:\n    lts: 20.0.0\n")
+	f.writeUserConfig(t, "aliases:\n  nodejs:\n    lts: 20.0.0\n    2.0.0: 1.0.0\n")
 
 	if got := f.run(t, "config", "aliases.nodejs.lts").mustSucceed(t, "get aliases.nodejs.lts").stdout; strings.TrimSpace(got) != "20.0.0" {
 		t.Errorf("aliases.nodejs.lts = %q, want 20.0.0", got)
+	}
+	if got := f.run(t, "config", "aliases.nodejs.2.0.0").mustSucceed(t, "get aliases.nodejs.2.0.0").stdout; strings.TrimSpace(got) != "1.0.0" {
+		t.Errorf("aliases.nodejs.2.0.0 = %q, want 1.0.0", got)
 	}
 	mustContain(t, "aliases.nodejs", f.run(t, "config", "aliases.nodejs").mustSucceed(t, "get aliases.nodejs").stdout, "lts:20.0.0")
 	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
