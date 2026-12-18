@@ -44,13 +44,14 @@ config:
   # The READMEs open with the centered logo before the `# vfox` heading.
   MD041:
     allow_preamble: true
-  # Inline HTML is allowed only for the docs site's Vue components (Badge, Tabs,
-  # TabItem and the script and style blocks of a page) and the centered logo,
-  # badges and images of the READMEs and the plugin list.
+  # Inline HTML is allowed only for the docs site's Vue components (Badge,
+  # ContributorList, Tabs, TabItem and the script and style blocks of a page) and
+  # the centered logo, badges and images of the READMEs and the plugin list.
   MD033:
     allowed_elements:
       - a
       - Badge
+      - ContributorList
       - div
       - h5
       - img

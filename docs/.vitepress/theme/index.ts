@@ -20,6 +20,7 @@ import type { Theme } from 'vitepress'
 import DefaultTheme from 'vitepress/theme'
 import Tabs from './Tabs.vue'
 import TabItem from './TabItem.vue'
+import './custom.css'
 
 export default {
   extends: DefaultTheme,

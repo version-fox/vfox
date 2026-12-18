@@ -40,6 +40,7 @@ function nav(): DefaultTheme.NavItem[] {
         {text: 'Documentation', link: '/guides/intro'},
         {text: 'FAQ', link: '/guides/faq'},
         {text: 'Available Plugins', link: '/plugins/available'},
+        {text: 'Contributors', link: '/contributors/'},
     ]
 }
 
