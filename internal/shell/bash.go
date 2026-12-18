@@ -47,6 +47,7 @@ if ! [[ "${PROMPT_COMMAND[*]:-}" =~ _vfox_hook ]]; then
   if [[ "$(declare -p PROMPT_COMMAND 2>&1)" == "declare -a"* ]]; then
     PROMPT_COMMAND=(_vfox_hook "${PROMPT_COMMAND[@]}")
   else
+    # shellcheck disable=SC2128,SC2178 # PROMPT_COMMAND is a string or unset here, not an array.
     PROMPT_COMMAND="_vfox_hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
   fi
 fi

@@ -51,6 +51,8 @@ if (-not $env:__VFOX_INITIALIZED) {
 	$env:__VFOX_INITIALIZED = '1';
 	$originalPrompt = $function:prompt;
 	function prompt {
+		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
+		param()
 		$export = & {{.SelfPath}} env -s pwsh;
 		if ($export) {
 			Invoke-Expression -Command $export;
