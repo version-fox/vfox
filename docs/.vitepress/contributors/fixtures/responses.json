@@ -1,0 +1,652 @@
+[
+  {
+    "operation": "Repositories",
+    "variables": { "org": "version-fox", "after": null },
+    "response": {
+      "data": {
+        "organization": {
+          "repositories": {
+            "pageInfo": { "hasNextPage": true, "endCursor": "R2" },
+            "nodes": [
+              { "name": "version-fox-plugins" },
+              { "name": "vfox" },
+              { "name": "vfox-nodejs" }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Repositories",
+    "variables": { "org": "version-fox", "after": "R2" },
+    "response": {
+      "data": {
+        "organization": {
+          "repositories": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              { "name": "vfox-plugin-template" },
+              { "name": "vfox-plugins" },
+              { "name": "vfox-plus" }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "version-fox-plugins", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": []
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "version-fox-plugins", "after": null, "files": false },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "version-fox-plugins", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": true, "endCursor": "C2" },
+                "nodes": [
+                  {
+                    "oid": "a500000000000000000000000000000000000000",
+                    "committedDate": "2024-03-05T07:00:00Z",
+                    "messageHeadline": "fix: keep the PATH order on Windows (#9)",
+                    "url": "https://github.com/version-fox/vfox/commit/a500000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 2,
+                      "nodes": [
+                        { "name": "Ada Lovelace", "email": "ada@example.org", "user": null },
+                        { "name": "Grace H", "email": "1004+grace-h@users.noreply.github.com", "user": null }
+                      ]
+                    }
+                  },
+                  {
+                    "oid": "a400000000000000000000000000000000000000",
+                    "committedDate": "2024-02-20T15:30:00Z",
+                    "messageHeadline": "docs: explain the cache (#2)",
+                    "url": "https://github.com/version-fox/vfox/commit/a400000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 2,
+                      "nodes": [
+                        {
+                          "name": "Octo Dev",
+                          "email": "octo@example.org",
+                          "user": { "databaseId": 1003, "login": "octo-dev", "name": "Octo Dev" }
+                        },
+                        { "name": "octo dev", "email": "octo@laptop.local", "user": null }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox", "after": "C2" },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [
+                  {
+                    "oid": "a300000000000000000000000000000000000000",
+                    "committedDate": "2024-02-01T09:00:00Z",
+                    "messageHeadline": "fix: read .tool-versions with CRLF line endings",
+                    "url": "https://github.com/version-fox/vfox/commit/a300000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 2,
+                      "nodes": [
+                        {
+                          "name": "Copilot",
+                          "email": "198982749+Copilot@users.noreply.github.com",
+                          "user": { "databaseId": 198982749, "login": "Copilot", "name": null }
+                        },
+                        {
+                          "name": "Octo Dev",
+                          "email": "octo@example.org",
+                          "user": { "databaseId": 1003, "login": "octo-dev", "name": "Octo Dev" }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "oid": "a200000000000000000000000000000000000000",
+                    "committedDate": "2024-01-10T02:00:00Z",
+                    "messageHeadline": "chore(deps): bump golang.org/x/sys from 0.15.0 to 0.16.0",
+                    "url": "https://github.com/version-fox/vfox/commit/a200000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 1,
+                      "nodes": [
+                        {
+                          "name": "dependabot[bot]",
+                          "email": "49699333+dependabot[bot]@users.noreply.github.com",
+                          "user": { "databaseId": 49699333, "login": "dependabot[bot]", "name": null }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "oid": "a100000000000000000000000000000000000000",
+                    "committedDate": "2023-12-09T08:57:59Z",
+                    "messageHeadline": "Initial commit",
+                    "url": "https://github.com/version-fox/vfox/commit/a100000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 1,
+                      "nodes": [
+                        {
+                          "name": "Mona Lisa",
+                          "email": "mona@example.org",
+                          "user": { "databaseId": 1001, "login": "mona", "name": "Mona Lisa" }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "vfox", "after": null, "files": true },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "id": "PR_vfox_2",
+                "number": 2,
+                "title": "docs: explain the cache",
+                "url": "https://github.com/version-fox/vfox/pull/2",
+                "createdAt": "2024-02-19T10:00:00Z",
+                "merged": true,
+                "authorAssociation": "CONTRIBUTOR",
+                "author": { "__typename": "User", "login": "octo-dev", "databaseId": 1003, "name": "Octo Dev" },
+                "mergeCommit": { "oid": "a400000000000000000000000000000000000000" },
+                "reviews": {
+                  "pageInfo": { "hasNextPage": true, "endCursor": "V2" },
+                  "nodes": [
+                    {
+                      "url": "https://github.com/version-fox/vfox/pull/2#pullrequestreview-1",
+                      "state": "APPROVED",
+                      "submittedAt": "2024-02-19T12:00:00Z",
+                      "authorAssociation": "MEMBER",
+                      "author": { "__typename": "User", "login": "mona", "databaseId": 1001, "name": "Mona Lisa" }
+                    },
+                    {
+                      "url": "https://github.com/version-fox/vfox/pull/2#pullrequestreview-2",
+                      "state": "COMMENTED",
+                      "submittedAt": "2024-02-19T13:00:00Z",
+                      "authorAssociation": "CONTRIBUTOR",
+                      "author": { "__typename": "User", "login": "octo-dev", "databaseId": 1003, "name": "Octo Dev" }
+                    }
+                  ]
+                },
+                "files": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": [
+                    { "path": "docs/guides/configuration.md" },
+                    { "path": "docs/zh-hans/guides/configuration.md" }
+                  ]
+                }
+              },
+              {
+                "id": "PR_vfox_3",
+                "number": 3,
+                "title": "chore(deps): bump vitepress from 1.6.3 to 1.6.4 in /docs",
+                "url": "https://github.com/version-fox/vfox/pull/3",
+                "createdAt": "2024-02-21T03:00:00Z",
+                "merged": false,
+                "authorAssociation": "CONTRIBUTOR",
+                "author": { "__typename": "Bot", "login": "dependabot" },
+                "mergeCommit": null,
+                "reviews": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": []
+                },
+                "files": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": [
+                    { "path": "docs/package.json" },
+                    { "path": "docs/package-lock.json" }
+                  ]
+                }
+              },
+              {
+                "id": "PR_vfox_4",
+                "number": 4,
+                "title": "fix: quote the SDK path",
+                "url": "https://github.com/version-fox/vfox/pull/4",
+                "createdAt": "2024-02-22T03:00:00Z",
+                "merged": false,
+                "authorAssociation": "NONE",
+                "author": null,
+                "mergeCommit": null,
+                "reviews": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": []
+                },
+                "files": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": [
+                    { "path": "internal/env/env.go" }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "MoreReviews",
+    "variables": { "id": "PR_vfox_2", "after": "V2" },
+    "response": {
+      "data": {
+        "node": {
+          "more": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "url": "https://github.com/version-fox/vfox/pull/2#pullrequestreview-3",
+                "state": "COMMENTED",
+                "submittedAt": "2024-02-19T14:00:00Z",
+                "authorAssociation": "NONE",
+                "author": { "__typename": "Bot", "login": "copilot-pull-request-reviewer" }
+              },
+              {
+                "url": "https://github.com/version-fox/vfox/pull/2#pullrequestreview-4",
+                "state": "COMMENTED",
+                "submittedAt": "2024-02-20T08:00:00Z",
+                "authorAssociation": "NONE",
+                "author": { "__typename": "User", "login": "Talbot3", "databaseId": 1002, "name": null }
+              },
+              {
+                "url": "https://github.com/version-fox/vfox/pull/2#pullrequestreview-5",
+                "state": "PENDING",
+                "submittedAt": null,
+                "authorAssociation": "MEMBER",
+                "author": { "__typename": "User", "login": "mona", "databaseId": 1001, "name": "Mona Lisa" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "vfox", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "number": 1,
+                "title": "vfox use does nothing in fish",
+                "url": "https://github.com/version-fox/vfox/issues/1",
+                "createdAt": "2023-12-21T09:10:13Z",
+                "authorAssociation": "NONE",
+                "author": { "__typename": "User", "login": "Talbot3", "databaseId": 1002, "name": null }
+              },
+              {
+                "number": 5,
+                "title": "Proxy settings are ignored",
+                "url": "https://github.com/version-fox/vfox/issues/5",
+                "createdAt": "2024-02-25T11:00:00Z",
+                "authorAssociation": "NONE",
+                "author": null
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox-nodejs", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [
+                  {
+                    "oid": "b100000000000000000000000000000000000000",
+                    "committedDate": "2024-01-05T08:00:00Z",
+                    "messageHeadline": "Add LTS aliases (#1)",
+                    "url": "https://github.com/version-fox/vfox-nodejs/commit/b100000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 1,
+                      "nodes": [
+                        {
+                          "name": "Octo Dev",
+                          "email": "octo@example.org",
+                          "user": { "databaseId": 1003, "login": "octo-dev", "name": "Octo Dev" }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "vfox-nodejs", "after": null, "files": false },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "id": "PR_vfox-nodejs_1",
+                "number": 1,
+                "title": "Add LTS aliases",
+                "url": "https://github.com/version-fox/vfox-nodejs/pull/1",
+                "createdAt": "2024-01-04T09:00:00Z",
+                "merged": true,
+                "authorAssociation": "CONTRIBUTOR",
+                "author": { "__typename": "User", "login": "octo-dev", "databaseId": 1003, "name": "Octo Dev" },
+                "mergeCommit": { "oid": "b100000000000000000000000000000000000000" },
+                "reviews": {
+                  "pageInfo": { "hasNextPage": false, "endCursor": null },
+                  "nodes": []
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "vfox-nodejs", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox-plugin-template", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": []
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "vfox-plugin-template", "after": null, "files": false },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "vfox-plugin-template", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox-plugins", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "defaultBranchRef": {
+            "target": {
+              "history": {
+                "pageInfo": { "hasNextPage": false, "endCursor": null },
+                "nodes": [
+                  {
+                    "oid": "c200000000000000000000000000000000000000",
+                    "committedDate": "2024-04-02T06:00:00Z",
+                    "messageHeadline": "Add the bun plugin",
+                    "url": "https://github.com/version-fox/vfox-plugins/commit/c200000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 2,
+                      "nodes": [
+                        {
+                          "name": "Claude",
+                          "email": "claude@example.org",
+                          "user": { "databaseId": 81847, "login": "claude", "name": "Claude" }
+                        },
+                        {
+                          "name": "Mona Lisa",
+                          "email": "mona@example.org",
+                          "user": { "databaseId": 1001, "login": "mona", "name": "Mona Lisa" }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "oid": "c100000000000000000000000000000000000000",
+                    "committedDate": "2024-04-01T00:00:00Z",
+                    "messageHeadline": "Update plugin index",
+                    "url": "https://github.com/version-fox/vfox-plugins/commit/c100000000000000000000000000000000000000",
+                    "authors": {
+                      "totalCount": 1,
+                      "nodes": [
+                        {
+                          "name": "github-actions[bot]",
+                          "email": "41898282+github-actions[bot]@users.noreply.github.com",
+                          "user": { "databaseId": 41898282, "login": "github-actions[bot]", "name": null }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "vfox-plugins", "after": null, "files": false },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "vfox-plugins", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "number": 1,
+                "title": "Plan: sign the plugin index",
+                "url": "https://github.com/version-fox/vfox-plugins/issues/1",
+                "createdAt": "2024-04-03T10:00:00Z",
+                "authorAssociation": "MEMBER",
+                "author": { "__typename": "User", "login": "mona", "databaseId": 1001, "name": "Mona Lisa" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Commits",
+    "variables": { "org": "version-fox", "repo": "vfox-plus", "after": null },
+    "response": {
+      "data": {
+        "repository": { "defaultBranchRef": null }
+      }
+    }
+  },
+  {
+    "operation": "PullRequests",
+    "variables": { "org": "version-fox", "repo": "vfox-plus", "after": null, "files": false },
+    "response": {
+      "data": {
+        "repository": {
+          "pullRequests": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Issues",
+    "variables": { "org": "version-fox", "repo": "vfox-plus", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "issues": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": []
+          }
+        }
+      }
+    }
+  },
+  {
+    "operation": "Releases",
+    "variables": { "org": "version-fox", "repo": "vfox", "after": null },
+    "response": {
+      "data": {
+        "repository": {
+          "releases": {
+            "pageInfo": { "hasNextPage": false, "endCursor": null },
+            "nodes": [
+              {
+                "tagName": "v0.1.0",
+                "isDraft": false,
+                "tagCommit": { "oid": "a200000000000000000000000000000000000000" }
+              },
+              {
+                "tagName": "v0.2.0",
+                "isDraft": false,
+                "tagCommit": { "oid": "a400000000000000000000000000000000000000" }
+              },
+              {
+                "tagName": "v0.3.0",
+                "isDraft": true,
+                "tagCommit": { "oid": "a500000000000000000000000000000000000000" }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+]

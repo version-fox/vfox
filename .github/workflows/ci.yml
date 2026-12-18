@@ -277,6 +277,11 @@ jobs:
         run: |
           npm ci --prefix docs --ignore-scripts --no-audit --no-fund
           npm run --prefix docs docs:typecheck
+      - name: Test the docs site
+        # Vitest is pinned like the type checker, in docs/package-lock.json. The
+        # tests of the contributors page read recorded answers of the GitHub API
+        # (docs/.vitepress/contributors/fixtures) and make no request.
+        run: npm run --prefix docs docs:test
       - name: Lint YAML
         # yamllint and its dependencies are pinned, with the SHA-256 digests of
         # their files, in scripts/yamllint/requirements.txt, and pip refuses a file

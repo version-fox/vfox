@@ -21,16 +21,31 @@ on:
       - "docs/**"
     branches:
       - main
+  # rebuild the contributors page every day
+  schedule:
+    - cron: "37 3 * * *"
   # trigger deployment manually
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One build at a time: each one continues the card numbers that the
+# deployment before it published.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
 jobs:
   build:
     if: github.repository == 'version-fox/vfox'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The contributors page counts the issues and pull requests of this
+      # repository. The other repositories of the organization are public.
+      issues: read
+      pull-requests: read
     defaults:
       run:
         working-directory: docs/
@@ -45,7 +60,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: "20"
+          # Node.js 24 runs the TypeScript of the contributors step as it is.
+          node-version: "24"
 
       - name: Cache dependencies
         uses: actions/cache@v6.1.0
@@ -60,6 +76,15 @@ jobs:
       - name: Install dependencies
         if: steps.npm-cache.outputs.cache-hit != 'true'
         run: npm install
+
+      - name: Collect contributors
+        # Writes the data of the contributors page from the history of every
+        # repository of the organization. It stops the build, and so the
+        # deployment, when it cannot read that history or the card
+        # numbers that the site has published.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run docs:contributors
 
       - name: Build VitePress site
         run: npm run docs:build

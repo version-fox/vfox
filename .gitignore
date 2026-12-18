@@ -20,6 +20,7 @@
 /docs/.vitepress/.temp/
 /docs/.vitepress/dist/
 /docs/.vitepress/cache/
+/docs/public/contributors/
 
 
 coverage.out

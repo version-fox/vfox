@@ -47,7 +47,8 @@ function nav(): DefaultTheme.NavItem[] {
         {text: '首页', link: '/zh-hans/'},
         {text: '文档', link: '/zh-hans/guides/intro'},
         {text: '常见问题', link: '/zh-hans/guides/faq'},
-        {text: '插件列表', link: '/zh-hans/plugins/available'}
+        {text: '插件列表', link: '/zh-hans/plugins/available'},
+        {text: '贡献者', link: '/zh-hans/contributors/'}
     ]
 }
 
