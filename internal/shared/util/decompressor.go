@@ -131,12 +131,13 @@ func setAside(target string, links []hardlink, asides []string) ([]string, error
 }
 
 // tarEntryTarget returns where the gzip, xz and bzip2 tar extractors put the
-// entry or hard link target name: in dest, without its first path element.
-func tarEntryTarget(dest, name string) (string, error) {
+// entry or hard link target name: in dest, without rootFolder, the folder that
+// holds every entry of the archive (findRootFolderInTar), if there is one.
+func tarEntryTarget(dest, name, rootFolder string) (string, error) {
 	// Split the file name into a slice
 	parts := strings.Split(name, "/")
-	if len(parts) > 1 {
-		// Remove the first element
+	if len(parts) > 1 && rootFolder != "" && parts[0] == rootFolder {
+		// Remove the root folder
 		parts = parts[1:]
 	}
 	// Join the remaining elements to get the new file name
@@ -161,6 +162,7 @@ func (g *GzipTarDecompressor) Decompress(dest string) (err error) {
 			removeNewLinks(dest, pre)
 		}
 	}()
+	rootFolder := findRootFolderInTar(g.src, gzipReader)
 	file, err := os.Open(g.src)
 	if err != nil {
 		return err
@@ -187,7 +189,7 @@ loop:
 		case header == nil:
 			continue
 		}
-		target, err := tarEntryTarget(dest, header.Name)
+		target, err := tarEntryTarget(dest, header.Name, rootFolder)
 		if err != nil {
 			return err
 		}
@@ -222,7 +224,7 @@ loop:
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
-			oldname, err := tarEntryTarget(dest, header.Linkname)
+			oldname, err := tarEntryTarget(dest, header.Linkname, rootFolder)
 			if err != nil {
 				return err
 			}
@@ -257,6 +259,7 @@ func (g *XZTarDecompressor) Decompress(dest string) (err error) {
 			removeNewLinks(dest, pre)
 		}
 	}()
+	rootFolder := findRootFolderInTar(g.src, xzReader)
 	file, err := os.Open(g.src)
 	if err != nil {
 		return err
@@ -282,7 +285,7 @@ loop:
 		case header == nil:
 			continue
 		}
-		target, err := tarEntryTarget(dest, header.Name)
+		target, err := tarEntryTarget(dest, header.Name, rootFolder)
 		if err != nil {
 			return err
 		}
@@ -317,7 +320,7 @@ loop:
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
-			oldname, err := tarEntryTarget(dest, header.Linkname)
+			oldname, err := tarEntryTarget(dest, header.Linkname, rootFolder)
 			if err != nil {
 				return err
 			}
@@ -352,6 +355,7 @@ func (b *Bzip2TarDecompressor) Decompress(dest string) (err error) {
 			removeNewLinks(dest, pre)
 		}
 	}()
+	rootFolder := findRootFolderInTar(b.src, bzip2Reader)
 	file, err := os.Open(b.src)
 	if err != nil {
 		return err
@@ -377,7 +381,7 @@ loop:
 			continue
 		}
 
-		target, err := tarEntryTarget(dest, header.Name)
+		target, err := tarEntryTarget(dest, header.Name, rootFolder)
 		if err != nil {
 			return err
 		}
@@ -412,7 +416,7 @@ loop:
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
-			oldname, err := tarEntryTarget(dest, header.Linkname)
+			oldname, err := tarEntryTarget(dest, header.Linkname, rootFolder)
 			if err != nil {
 				return err
 			}
@@ -448,7 +452,7 @@ func (z *ZstdTarDecompressor) Decompress(dest string) (err error) {
 			removeNewLinks(dest, pre)
 		}
 	}()
-	rootFolderInTar := findRootFolderInZstdTar(z.src)
+	rootFolderInTar := findRootFolderInTar(z.src, zstdReader)
 	file, err := os.Open(z.src)
 	if err != nil {
 		return err
@@ -537,20 +541,51 @@ loop:
 	return verifyLinksWithinDest(dest, pre)
 }
 
-func findRootFolderInZstdTar(tarFilePath string) string {
+// The readers of the tar compressions, for findRootFolderInTar.
+func gzipReader(r io.Reader) (io.ReadCloser, error) {
+	gzr, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return gzr, nil
+}
+
+func xzReader(r io.Reader) (io.ReadCloser, error) {
+	xzr, err := xz.NewReader(bufio.NewReader(r))
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(xzr), nil
+}
+
+func bzip2Reader(r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(bzip2.NewReader(r)), nil
+}
+
+func zstdReader(r io.Reader) (io.ReadCloser, error) {
+	zr, err := zstd.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	return zr.IOReadCloser(), nil
+}
+
+// findRootFolderInTar returns the folder that holds every entry of the tar
+// archive at tarFilePath, read through decompress, or "" if there is none.
+func findRootFolderInTar(tarFilePath string, decompress func(io.Reader) (io.ReadCloser, error)) string {
 	file, err := os.Open(tarFilePath)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = file.Close() }()
 
-	zr, err := zstd.NewReader(file)
+	dr, err := decompress(file)
 	if err != nil {
 		return ""
 	}
-	defer zr.Close()
+	defer func() { _ = dr.Close() }()
 
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(dr)
 	var firstElement string
 
 	for {
@@ -560,6 +595,11 @@ func findRootFolderInZstdTar(tarFilePath string) string {
 		}
 		if err != nil || header == nil {
 			return ""
+		}
+		// git archive, and so the source tarballs of GitHub, starts with a
+		// pax_global_header entry, which is not a file of the archive.
+		if header.Typeflag == tar.TypeXGlobalHeader {
+			continue
 		}
 
 		normalizedPath := strings.Trim(strings.ReplaceAll(header.Name, "\\", "/"), "/")
