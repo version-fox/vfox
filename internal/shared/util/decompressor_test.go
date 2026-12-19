@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -569,6 +570,59 @@ func TestTarDecompressorsStripRootFolderAfterPAXGlobalHeader(t *testing.T) {
 				t.Errorf("bin/tool: expected %q, got %q", "tool", string(content))
 			}
 		})
+	}
+}
+
+func TestTarDecompressorsExtractRootFolderEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		entries []tarEntry
+		want    []string
+	}{
+		// As written by `tar -C sdk -czf sdk.tar.gz .`.
+		{"dot", []tarEntry{
+			{header: tar.Header{Name: "./", Mode: 0755, Typeflag: tar.TypeDir}},
+			{header: tar.Header{Name: "./bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+			{header: tar.Header{Name: "./bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+			{header: tar.Header{Name: "./README", Mode: 0644, Typeflag: tar.TypeReg}, body: "readme"},
+		}, []string{"README", "bin"}},
+		// As written by `tar czf sdk.tar.gz sdk-1.0`.
+		{"root folder", []tarEntry{
+			{header: tar.Header{Name: "sdk-1.0/", Mode: 0755, Typeflag: tar.TypeDir}},
+			{header: tar.Header{Name: "sdk-1.0/bin/", Mode: 0755, Typeflag: tar.TypeDir}},
+			{header: tar.Header{Name: "sdk-1.0/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+		}, []string{"bin"}},
+	} {
+		for _, format := range tarFormats {
+			t.Run(tc.name+"/"+format.archive, func(t *testing.T) {
+				tempDir := t.TempDir()
+				archivePath := filepath.Join(tempDir, format.archive)
+				dest := filepath.Join(tempDir, "dest")
+				writeTar(t, archivePath, format.compress, tc.entries)
+
+				if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+					t.Fatalf("Failed to decompress: %v", err)
+				}
+				content, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
+				if err != nil {
+					t.Fatalf("bin/tool was not extracted: %v", err)
+				}
+				if string(content) != "tool" {
+					t.Errorf("bin/tool: expected %q, got %q", "tool", string(content))
+				}
+				entries, err := os.ReadDir(dest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var names []string
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				if !slices.Equal(names, tc.want) {
+					t.Errorf("expected %v in dest, got %v", tc.want, names)
+				}
+			})
+		}
 	}
 }
 
