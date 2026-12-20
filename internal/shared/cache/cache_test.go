@@ -71,6 +71,13 @@ func TestDurationUnmarshalYAML(t *testing.T) {
 			t.Errorf("yaml.Unmarshal(%s) = %v, want %v", text, time.Duration(d), time.Duration(want))
 		}
 	}
+	// "vfox config" refuses these, so the file does too.
+	for _, text := range []string{"-5m", "-1s", "500ms"} {
+		var d Duration
+		if err := yaml.Unmarshal([]byte(text), &d); err == nil {
+			t.Errorf("yaml.Unmarshal(%s) = %v, want an error", text, time.Duration(d))
+		}
+	}
 }
 
 func TestFileCache(t *testing.T) {

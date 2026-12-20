@@ -69,6 +69,12 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 		if err != nil {
 			return err
 		}
+		if pd < 0 {
+			return fmt.Errorf("invalid cache duration %q: must be -1 (never expires), 0 (does not cache) or a duration", va)
+		}
+		if pd > 0 && pd < time.Second {
+			return fmt.Errorf("invalid cache duration %q: must be at least 1s", va)
+		}
 		*d = Duration(pd)
 	}
 	return nil
