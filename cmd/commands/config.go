@@ -66,7 +66,12 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 	key := args.First()
 	unset := cmd.Bool("unset")
 	if !unset && args.Len() == 1 {
-		configGet(conf, strings.Split(key, "."))
+		limit := -1
+		if strings.HasPrefix(key, "aliases.") {
+			// In aliases.<sdk>.<alias>, only the alias can contain dots.
+			limit = 3
+		}
+		configGet(conf, strings.SplitN(key, ".", limit))
 		return nil
 	}
 
