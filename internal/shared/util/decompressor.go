@@ -1012,18 +1012,20 @@ func safeZstdTarTarget(dest string, name string, rootFolderInTar string) (string
 	if strings.HasPrefix(normalizedPath, "/") {
 		return "", fmt.Errorf("archive entry %q is outside destination", name)
 	}
-	normalizedPath = strings.Trim(normalizedPath, "/")
-	if normalizedPath == "" {
+	if strings.Trim(normalizedPath, "/") == "" {
 		return "", fmt.Errorf("archive entry %q is empty", name)
 	}
 
+	// Split with the trailing "/" of a directory kept, as tarEntryTarget does, so
+	// that the entry of the root folder ("sdk-1.0/", or the "./" that
+	// `tar -C dir -cf archive.tar .` writes) is the destination itself.
 	parts := strings.Split(normalizedPath, "/")
 	if len(parts) > 1 && rootFolderInTar != "" && parts[0] == rootFolderInTar {
 		parts = parts[1:]
 	}
 	fname := filepath.Clean(strings.Join(parts, "/"))
 	if fname == "." {
-		return "", fmt.Errorf("archive entry %q is empty", name)
+		return dest, nil
 	}
 	if !filepath.IsLocal(fname) {
 		return "", fmt.Errorf("archive entry %q is outside destination", name)
