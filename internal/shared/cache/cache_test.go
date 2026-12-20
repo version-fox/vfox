@@ -22,6 +22,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 type kv struct {
@@ -50,6 +52,23 @@ func TestDurationString(t *testing.T) {
 	} {
 		if got := Duration(d).String(); got != want {
 			t.Errorf("Duration(%v).String() = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestDurationUnmarshalYAML(t *testing.T) {
+	for text, want := range map[string]Duration{
+		"24H":   Duration(24 * time.Hour),
+		"1h30M": Duration(90 * time.Minute),
+		"'-1'":  -1,
+		"-1":    -1,
+		"0":     0,
+	} {
+		var d Duration
+		if err := yaml.Unmarshal([]byte(text), &d); err != nil {
+			t.Errorf("yaml.Unmarshal(%s) error: %v", text, err)
+		} else if d != want {
+			t.Errorf("yaml.Unmarshal(%s) = %v, want %v", text, time.Duration(d), time.Duration(want))
 		}
 	}
 }

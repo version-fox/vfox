@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -59,7 +60,12 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	case int:
 		*d = Duration(va)
 	case string:
-		pd, err := time.ParseDuration(va)
+		// Read what "vfox config" accepts: a quoted -1, and units in any case.
+		if va == "-1" {
+			*d = -1
+			return nil
+		}
+		pd, err := time.ParseDuration(strings.ToLower(va))
 		if err != nil {
 			return err
 		}
