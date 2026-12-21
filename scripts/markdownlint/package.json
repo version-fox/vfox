@@ -4,5 +4,8 @@
   "description": "Pins markdownlint-cli2 for the Lint Markdown step in .github/workflows/ci.yml. Settings are in .markdownlint-cli2.yaml at the repository root.",
   "devDependencies": {
     "markdownlint-cli2": "0.24.2"
+  },
+  "overrides": {
+    "katex": "0.18.2"
   }
 }
