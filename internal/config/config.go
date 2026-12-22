@@ -89,7 +89,10 @@ func cloneAliases(aliases map[string]map[string]string) map[string]map[string]st
 // that vfox creates must not declare these with their defaults: the first run
 // would otherwise pin them for good and a shared VFOX_HOME could no longer
 // decide them. A new section of this kind belongs in this list.
-var setOnDemand = map[string]bool{"diagnostics": true, "path": true, "aliases": true, "github": true}
+var setOnDemand = map[string]bool{
+	"diagnostics": true, "path": true, "aliases": true, "github": true,
+	"proxy": true, "gitignore": true, "legacyVersionFile": true,
+}
 
 // newFileContent is what a config file vfox creates holds: the defaults of every
 // section but the ones in setOnDemand.
@@ -280,11 +283,11 @@ func ensureDefaults(c *Config) *Config {
 	return c
 }
 
-// mergeProxy merges proxy configs with user taking precedence
-// If user config is not nil, it means user explicitly set proxy settings
-// (even if just to disable it), so use user config
+// mergeProxy merges proxy configs, with the same rules as mergeDiagnostics: a
+// section the user's file declares wins, even if it only disables the proxy,
+// and a file without the section (EmptyProxy) follows the shared one.
 func mergeProxy(shared, user *Proxy) *Proxy {
-	if user != nil {
+	if user != nil && user != EmptyProxy {
 		return user
 	}
 	if shared != nil {
@@ -315,9 +318,10 @@ func mergeRegistry(shared, user *Registry) *Registry {
 	return EmptyRegistry
 }
 
-// mergeLegacyVersionFile merges legacy version file configs with user taking precedence
+// mergeLegacyVersionFile merges legacy version file configs, with the same rules
+// as mergeDiagnostics.
 func mergeLegacyVersionFile(shared, user *LegacyVersionFile) *LegacyVersionFile {
-	if user != nil && !isLegacyVersionFileEmpty(user) {
+	if user != nil && user != EmptyLegacyVersionFile {
 		return user
 	}
 	if shared != nil {
@@ -346,11 +350,12 @@ func mergeCache(shared, user *Cache) *Cache {
 	return user
 }
 
-// mergeGitignore merges gitignore configs with user taking precedence.
-// If user config is non-nil, it is used as-is (so users can explicitly
-// disable the auto-update by setting enable: false).
+// mergeGitignore merges gitignore configs, with the same rules as
+// mergeDiagnostics: a section the user's file declares wins (so users can
+// disable the auto-update by setting enable: false), and a file without the
+// section (EmptyGitignore) follows the shared one.
 func mergeGitignore(shared, user *Gitignore) *Gitignore {
-	if user != nil {
+	if user != nil && user != EmptyGitignore {
 		return user
 	}
 	if shared != nil {
@@ -423,10 +428,6 @@ func isStorageEmpty(s *Storage) bool {
 
 func isRegistryEmpty(r *Registry) bool {
 	return r == nil || r.Address == ""
-}
-
-func isLegacyVersionFileEmpty(l *LegacyVersionFile) bool {
-	return l == nil
 }
 
 func isCacheEmpty(c *Cache) bool {
