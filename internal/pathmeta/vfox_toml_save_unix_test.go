@@ -1,0 +1,96 @@
+//go:build linux || darwin
+
+/*
+ *    Copyright 2026 Han Li and contributors
+ *
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
+ */
+
+package pathmeta
+
+import (
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+// TestSaveToPathKeepsTheFileWhenTheWriteFails is the report of issue #1009:
+// with a file size limit of 0 every write fails, as on a full disk, and the
+// project file must keep what it had instead of being truncated. The limit is
+// set in a child process so that it does not reach the rest of the tests.
+func TestSaveToPathKeepsTheFileWhenTheWriteFails(t *testing.T) {
+	const content = "[tools]\njava = \"21\"\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(executable, "-test.run=^TestSaveTomlWithAFileSizeLimitOfZero$")
+	child.Env = append(os.Environ(), "VFOX_TEST_SAVE_TOML_WITHOUT_FILE_SPACE="+path)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("the child process failed: %v\n%s", err, out)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != ".vfox.toml" {
+		t.Errorf("the directory holds %v, want only .vfox.toml", entries)
+	}
+}
+
+// TestSaveTomlWithAFileSizeLimitOfZero runs only as the child process of
+// TestSaveToPathKeepsTheFileWhenTheWriteFails. It ends with os.Exit so that
+// the test binary writes no file, such as coverage data, under the limit.
+func TestSaveTomlWithAFileSizeLimitOfZero(t *testing.T) {
+	path := os.Getenv("VFOX_TEST_SAVE_TOML_WITHOUT_FILE_SPACE")
+	if path == "" {
+		return
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	// Exceeding the limit sends SIGXFSZ, which ends the process unless it is
+	// ignored; ignored, the write returns EFBIG instead.
+	signal.Ignore(syscall.SIGXFSZ)
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	limit.Cur = 0
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(); err == nil {
+		_, _ = os.Stderr.WriteString("Save succeeded although no byte could be written\n")
+		os.Exit(1)
+	}
+	os.Exit(0)
+}

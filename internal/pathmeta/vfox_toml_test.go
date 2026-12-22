@@ -1144,3 +1144,48 @@ func TestLoadVfoxToml_IgnoresPathKey(t *testing.T) {
 		})
 	}
 }
+
+// A .vfox.toml that is a symlink (a dotfiles repository, for example) stays a
+// link when it is saved: the file it points to is replaced, with its mode.
+func TestSaveToPathKeepsSymlinkAndMode(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles.toml")
+	if err := os.WriteFile(target, []byte("[tools]\njava = \"21\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.Symlink(target, path); err != nil {
+		t.Skipf("symlinks are not available here: %v", err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	link, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is no longer a symlink", path)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+	saved, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := saved.GetToolVersion("java"); !ok || v != "22" {
+		t.Errorf("saved java = %q, %v; want \"22\", true", v, ok)
+	}
+}

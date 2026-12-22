@@ -19,10 +19,13 @@
 package pathmeta
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -334,11 +337,73 @@ func (v *VfoxToml) SaveToPath(path string) error {
 		return err
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := writeFileAtomic(path, data); err != nil {
 		return fmt.Errorf("failed to write vfox.toml: %w", err)
 	}
 
 	v.Path = path
+	return nil
+}
+
+// writeFileAtomic replaces the file at path with data. It writes a temporary
+// file next to the file, syncs it and renames it over the file, so a write
+// that fails (a full disk, for example) leaves the old file as it was instead
+// of truncating it first (#1009), as config.yaml already does (#854). A
+// symlink at path is kept: the file it points to is the one replaced, so a
+// .vfox.toml that lives in a dotfiles repository stays a link. The mode of
+// the old file is kept, and a read-only file stays unchanged.
+func writeFileAtomic(path string, data []byte) error {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// There is no file to lose: create it, following a dangling symlink
+		// to its target as before.
+		return os.WriteFile(path, data, 0644)
+	}
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	// The rename needs write access to the directory only. Keep the check
+	// that writing the file in place made, so that a read-only file stays
+	// unchanged.
+	probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	_ = probe.Close() // Opened only to check access; nothing was written.
+
+	dir := filepath.Dir(target)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) } // Best effort; the original error is returned.
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close() // Return the write error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close() // Return the sync error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		cleanup()
+		return err
+	}
 	return nil
 }
 
