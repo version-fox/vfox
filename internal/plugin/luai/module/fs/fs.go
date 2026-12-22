@@ -133,7 +133,15 @@ func (f *Operation) move(L *lua.LState) int {
 		destPath = filepath.Join(destPath, filepath.Base(srcPath))
 	}
 	// Like mv, a move across file systems copies and removes instead of
-	// failing with a cross-device rename error.
+	// failing with a cross-device rename error. The copy fallback
+	// refuses an existing destination where a rename replaces a file,
+	// so remove a destination file first to keep both paths replacing
+	// it, as mv does.
+	if srcInfo, err := os.Lstat(srcPath); err == nil && !srcInfo.IsDir() {
+		if destInfo, err := os.Lstat(destPath); err == nil && !destInfo.IsDir() && !os.SameFile(srcInfo, destInfo) {
+			raiseOnError(L, os.Remove(destPath))
+		}
+	}
 	raiseOnError(L, util.MovePath(srcPath, destPath))
 	return returnTrue(L)
 }

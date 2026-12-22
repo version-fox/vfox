@@ -219,6 +219,12 @@ func TestMoveAcrossFileSystems(t *testing.T) {
 	assertFileContent(t, filepath.Join(root, "dir", "n.txt"), "nested")
 	assertNotExist(t, filepath.Join(stage, "file.txt"))
 	assertNotExist(t, filepath.Join(stage, "dir"))
+	// A destination file is replaced across file systems too, as a
+	// same-file-system rename replaces it.
+	writeFile(t, filepath.Join(stage, "again.txt"), "new", 0o600)
+	writeFile(t, filepath.Join(root, "again.txt"), "old", 0o600)
+	runLua(t, root, `assert(require("fs").move("`+filepath.ToSlash(filepath.Join(rel, "again.txt"))+`", "again.txt") == true)`)
+	assertFileContent(t, filepath.Join(root, "again.txt"), "new")
 }
 
 func TestSymlinkFileAndDirectory(t *testing.T) {
