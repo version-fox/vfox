@@ -255,6 +255,10 @@ defaults and the shared configuration. Lists and tables (`path.preserve`, `diagn
 this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) for aliases.
 `legacyVersionFile.strategy` and `path.mode` accept only the values listed on this page; any other value is an error.
 
+Several `vfox` commands can change the same file at the same time, for example in a script that sets keys or selects
+SDKs in parallel: each waits for the others and keeps their changes. For that `vfox` leaves a lock file behind,
+`config.yaml.lock` and `.vfox.toml.lock` in `$HOME/.vfox`, and `.vfox/.vfox.toml.lock` in a project.
+
 **Options**
 
 - `-l, --list`: list all config.

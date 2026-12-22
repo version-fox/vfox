@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"gopkg.in/yaml.v3"
 )
 
@@ -43,6 +45,18 @@ type File struct {
 	// comments is what a file holds when it has comments and nothing else: the
 	// parser keeps no node for them, so they are written back as they were.
 	comments []byte
+}
+
+// LockFile keeps other processes from changing the config file at path until the
+// returned lock is closed. Take it before a LoadFile or LoadAliasFile whose
+// result is going to be saved: without it, two processes load the same file, and
+// the one that saves last drops the change of the other. It is not reentrant.
+func LockFile(path string) (io.Closer, error) {
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock the config: %w", err)
+	}
+	return lock, nil
 }
 
 // LoadFile reads the config file at path. A file that does not exist is an

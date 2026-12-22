@@ -157,6 +157,11 @@ func (m *Manager) RemoveAliasesFor(sdkName string, version sdk.Version) ([]strin
 // shared config stay out of it, and so does every default, which would turn a
 // section the user never set into one the user declared.
 func (m *Manager) updateAliases(change func(aliases map[string]map[string]string) error) error {
+	lock, err := config.LockFile(m.RuntimeEnvContext.PathMeta.User.Config)
+	if err != nil {
+		return fmt.Errorf("save user config: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
 	file, err := config.LoadAliasFile(m.RuntimeEnvContext.PathMeta.User.Config)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)

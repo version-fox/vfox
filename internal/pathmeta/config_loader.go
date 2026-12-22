@@ -21,6 +21,7 @@ package pathmeta
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -150,6 +151,13 @@ func migrateToVfoxToml(config *VfoxToml, dir string) error {
 	// Don't delete .tool-versions, let users decide
 
 	return nil
+}
+
+// HasConfig reports whether dir has a file that LoadConfig reads.
+func HasConfig(dir string) bool {
+	return slices.ContainsFunc(append([]string{".tool-versions"}, ConfigFileNames...), func(name string) bool {
+		return util.FileExists(filepath.Join(dir, name))
+	})
 }
 
 // DetermineConfigPath determines the default path for the config file

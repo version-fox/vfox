@@ -24,9 +24,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -55,6 +57,72 @@ func (m *RuntimeEnvContext) LoadVfoxTomlByScope(scope UseScope) (*pathmeta.VfoxT
 	}
 
 	return pathmeta.LoadConfig(dir)
+}
+
+// vfoxTomlLockName is the lock file that a change of a scope's config takes. It
+// stays in place after the change.
+const vfoxTomlLockName = ".vfox.toml.lock"
+
+// LockVfoxToml keeps other processes from changing the configs of scopes until
+// unlock is called. Take it before loading a config that is going to be saved:
+// without it, two processes load the same file, and the one that saves last
+// drops the change of the other. It is not reentrant.
+func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err error) {
+	var paths []string
+	for _, scope := range scopes {
+		path, err := m.vfoxTomlLockPath(scope)
+		if err != nil {
+			return nil, err
+		}
+		// In the home directory the project and the global scope share a lock.
+		if !slices.ContainsFunc(paths, func(p string) bool { return sameDir(filepath.Dir(p), filepath.Dir(path)) }) {
+			paths = append(paths, path)
+		}
+	}
+	// Every process takes several locks in the same order, so that no two of them
+	// wait for each other.
+	slices.Sort(paths)
+
+	var held []*os.File
+	unlock = func() {
+		for _, file := range held {
+			_ = file.Close() // Nothing was written to it; this only releases the lock.
+		}
+	}
+	for _, path := range paths {
+		if err := os.MkdirAll(filepath.Dir(path), pathmeta.ReadWriteAuth); err != nil {
+			unlock()
+			return nil, fmt.Errorf("cannot lock the version config: %w", err)
+		}
+		file, err := filelock.Acquire(path)
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("cannot lock the version config: %w", err)
+		}
+		held = append(held, file)
+	}
+	return unlock, nil
+}
+
+// vfoxTomlLockPath returns the lock file for the config of scope. It is next to
+// the config, except for a project: there it is in the .vfox directory, which
+// is not committed, unlike the .vfox.toml next to it.
+func (m *RuntimeEnvContext) vfoxTomlLockPath(scope UseScope) (string, error) {
+	home := m.PathMeta.User.Home
+	switch scope {
+	case Global:
+		return filepath.Join(home, vfoxTomlLockName), nil
+	case Project:
+		if sameDir(m.PathMeta.Working.Directory, home) {
+			// Run inside the vfox home, the project config is the global one.
+			return filepath.Join(home, vfoxTomlLockName), nil
+		}
+		return filepath.Join(filepath.Dir(m.PathMeta.Working.ProjectSdkDir), vfoxTomlLockName), nil
+	case Session:
+		return filepath.Join(m.PathMeta.Working.SessionSdkDir, vfoxTomlLockName), nil
+	default:
+		return "", fmt.Errorf("unknown scope: %v", scope)
+	}
 }
 
 // LoadVfoxTomlChainByScopes loads configs for multiple scopes and returns a chain

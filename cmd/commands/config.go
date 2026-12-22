@@ -92,6 +92,11 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 
 // editConfigFile changes one key in the user's own config file.
 func editConfigFile(path, key, value string, unset bool) error {
+	lock, err := config.LockFile(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	file, err := config.LoadFile(path)
 	if err != nil {
 		return err

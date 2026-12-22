@@ -114,13 +114,29 @@ func newFileContent() ([]byte, error) {
 	return yaml.Marshal(&doc)
 }
 
+// createConfigFile creates the config file at p with the defaults. It reports
+// false when the file has to be read instead, because another process created it
+// meanwhile. A file that cannot be written is no error: the defaults apply.
+func createConfigFile(p string) bool {
+	content, err := newFileContent()
+	if err != nil {
+		return false
+	}
+	lock, err := LockFile(p)
+	if err != nil {
+		return !util.FileExists(p)
+	}
+	defer func() { _ = lock.Close() }()
+	if util.FileExists(p) {
+		return false // It may already hold what the user set; do not overwrite it.
+	}
+	_ = os.WriteFile(p, content, 0666)
+	return true
+}
+
 func NewConfigWithPath(p string) (*Config, error) {
-	if !util.FileExists(p) {
-		content, err := newFileContent()
-		if err == nil {
-			_ = os.WriteFile(p, content, 0666)
-			return DefaultConfig, nil
-		}
+	if !util.FileExists(p) && createConfigFile(p) {
+		return DefaultConfig, nil
 	}
 	content, err := os.ReadFile(p)
 	if err != nil {

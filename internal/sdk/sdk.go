@@ -44,6 +44,7 @@ import (
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/shared"
 	"github.com/version-fox/vfox/internal/shared/cache"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
 	"github.com/version-fox/vfox/internal/shell"
@@ -992,8 +993,8 @@ func (b *impl) installationRunning(version Version) bool {
 		return false
 	}
 	defer func() { _ = file.Close() }() // Closing releases the lock if it was taken here.
-	err = lockInstallFile(file, exclusiveLock)
-	return err != nil && installLockHeld(err)
+	err = filelock.TryLock(file, exclusiveLock)
+	return err != nil && filelock.IsHeld(err)
 }
 
 // afterInstallListRecheck, when set by a test, runs right after an install has found
@@ -1600,6 +1601,11 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 	if len(fallbacks) > 0 {
 		return b.switchGlobal(version, fallbacks)
 	}
+	unlock, err := b.envContext.LockVfoxToml(env.Global)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	var registryEnvs, legacyEnvs *env.Envs
 	if err == nil && registryEnabled {
@@ -1656,6 +1662,11 @@ func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []st
 // what the config still asks for. In the registry the change the release made is
 // undone, whatever links made its entries, and changes made since then stay.
 func (b *impl) restoreGlobal(version, tookOver Version, before globalState) error {
+	unlock, err := b.envContext.LockVfoxToml(env.Global)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	after, err := b.linksOfScope(env.Global)
 	if err != nil {
 		return err
@@ -1693,7 +1704,8 @@ func undoRegistryRelease(before globalState) error {
 	return env.WriteRegistry(env.UndoRegistryChange(before.registry, before.released, current))
 }
 
-// restoreEntry writes entries back as the global entries of the SDK.
+// restoreEntry writes entries back as the global entries of the SDK. The caller
+// holds the lock of the global config.
 func (b *impl) restoreEntry(entries pathmeta.Tools) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	if err != nil {
@@ -2115,7 +2127,18 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 // version the scope selected before go, and so do its registry entries for the
 // global scope on Windows, as with unuse.
 func (b *impl) useSystem(scope env.UseScope) error {
-	prepared, err := b.PrepareUnuse(scope)
+	if scope == env.Project {
+		// The lock of the project's config is in there.
+		if err := b.ensureProjectDir(); err != nil {
+			return err
+		}
+	}
+	unlock, err := b.envContext.LockVfoxToml(scope)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prepared, err := b.prepareUnuse(scope)
 	if err != nil {
 		return err
 	}
@@ -2201,29 +2224,19 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 		return false, err
 	}
 
-	// Ensure .vfox directory exists for project scope
-	if env.Project == scope {
-		if !util.FileExists(b.envContext.PathMeta.Working.ProjectSdkDir) {
-			logger.Debugf("Creating project SDK directory: %s\n", b.envContext.PathMeta.Working.ProjectSdkDir)
-			err := os.MkdirAll(b.envContext.PathMeta.Working.ProjectSdkDir, pathmeta.ReadWriteAuth)
-			if err != nil {
-				logger.Debugf("Failed to create project SDK directory: %v\n", err)
-				return false, fmt.Errorf("failed to create .vfox directory: %w", err)
-			}
-		}
-
-		// Add .vfox/ to .gitignore if needed
-		if b.envContext.UserConfig.Gitignore.Enable {
-			added, err := ensureVfoxInGitignore(b.envContext.PathMeta.Working.Directory)
-			if err != nil {
-				logger.Debugf("Failed to update .gitignore: %v\n", err)
-			}
-			if added {
-				pterm.Printf("Added '.vfox/' to .gitignore\n")
-				logger.Debugf("Added .vfox/ to .gitignore\n")
-			}
+	if scope == env.Project {
+		if err := b.ensureProjectDir(); err != nil {
+			return false, err
 		}
 	}
+
+	// From the load of the config to its save, no other process may change it or
+	// the links of the scope, or the one that saves last drops the other's change.
+	unlock, err := b.envContext.LockVfoxToml(scope)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 
 	// Load config for the specified scope
 	logger.Debugf("Loading config for scope: %v\n", scope)
@@ -2317,6 +2330,32 @@ func (b *impl) setToolVersion(vfoxToml *pathmeta.VfoxToml, version Version, unli
 		return
 	}
 	vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
+}
+
+// ensureProjectDir creates the .vfox directory of the project, and adds it to the
+// project's .gitignore unless the user switched that off.
+func (b *impl) ensureProjectDir() error {
+	if !util.FileExists(b.envContext.PathMeta.Working.ProjectSdkDir) {
+		logger.Debugf("Creating project SDK directory: %s\n", b.envContext.PathMeta.Working.ProjectSdkDir)
+		err := os.MkdirAll(b.envContext.PathMeta.Working.ProjectSdkDir, pathmeta.ReadWriteAuth)
+		if err != nil {
+			logger.Debugf("Failed to create project SDK directory: %v\n", err)
+			return fmt.Errorf("failed to create .vfox directory: %w", err)
+		}
+	}
+
+	// Add .vfox/ to .gitignore if needed
+	if b.envContext.UserConfig.Gitignore.Enable {
+		added, err := ensureVfoxInGitignore(b.envContext.PathMeta.Working.Directory)
+		if err != nil {
+			logger.Debugf("Failed to update .gitignore: %v\n", err)
+		}
+		if added {
+			pterm.Printf("Added '.vfox/' to .gitignore\n")
+			logger.Debugf("Added .vfox/ to .gitignore\n")
+		}
+	}
+	return nil
 }
 
 // revertLinks undoes what apply did to the links of scope, which were links before.
@@ -3249,9 +3288,6 @@ func (b *impl) printUnset() {
 }
 
 type pendingUnuseScope struct {
-	vfoxtoml    *pathmeta.VfoxToml
-	hadEntry    bool
-	prevEntries pathmeta.Tools
 	symlinkPkg  *RuntimePackage
 	symlinkErr  error
 	registryEnv *env.Envs
@@ -3272,18 +3308,46 @@ type PreparedUnuse struct {
 
 // PrepareUnuse loads config, symlink, and Windows registry state so callers can persist config changes,
 // roll them back if plugin deletion fails, and remove links/registry entries after deletion succeeds.
+//
+// Each step locks the configs only while it runs, and the ones that change them
+// load them again: another process may have changed them since the step before.
 func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
+	unlock, err := b.envContext.LockVfoxToml(scopes...)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	prepared, err := b.prepareUnuse(scopes...)
+	if err != nil {
+		return nil, err
+	}
+	locked := func(step func() error) func() error {
+		return func() error {
+			unlock, err := b.envContext.LockVfoxToml(scopes...)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			return step()
+		}
+	}
+	prepared.ClearConfig = locked(prepared.ClearConfig)
+	prepared.RestoreConfig = locked(prepared.RestoreConfig)
+	return prepared, nil
+}
+
+// prepareUnuse is PrepareUnuse for a caller that holds the lock of the configs of
+// scopes, also while it runs the steps.
+func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	pending := make([]pendingUnuseScope, 0, len(scopes))
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
 			return nil, fmt.Errorf("failed to read %s config: %w", scope, err)
 		}
-		entry := pendingUnuseScope{vfoxtoml: vfoxtoml}
+		var entry pendingUnuseScope
 		// Check if the SDK is currently set in this scope
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
-			entry.hadEntry = true
-			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
 			if Version(toolCfg.Version) == SystemVersion {
 				// The system version has no links and no registry entries.
 				pending = append(pending, entry)
@@ -3325,24 +3389,35 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		pending = append(pending, entry)
 	}
 
+	// removed holds what ClearConfig took out of the config of each scope.
+	removed := make(map[env.UseScope]pathmeta.Tools, len(scopes))
 	return &PreparedUnuse{
 		ClearConfig: func() error {
-			for _, entry := range pending {
-				entry.vfoxtoml.RemoveTool(b.Name)
-				// Save all modified configs
-				if err := entry.vfoxtoml.Save(); err != nil {
+			for _, scope := range scopes {
+				vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
+				if err != nil {
+					return fmt.Errorf("failed to read %s config: %w", scope, err)
+				}
+				if _, ok := vfoxtoml.GetToolConfig(b.Name); !ok {
+					continue
+				}
+				entries := vfoxtoml.Tools.Entries(b.Name)
+				vfoxtoml.RemoveTool(b.Name)
+				if err := vfoxtoml.Save(); err != nil {
 					return fmt.Errorf("failed to save configs: %w", err)
 				}
+				removed[scope] = entries
 			}
 			return nil
 		},
 		RestoreConfig: func() error {
-			for _, entry := range pending {
-				if !entry.hadEntry {
-					continue
+			for scope, entries := range removed {
+				vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
+				if err != nil {
+					return fmt.Errorf("failed to restore configs: %w", err)
 				}
-				entry.vfoxtoml.Tools.Restore(b.Name, entry.prevEntries)
-				if err := entry.vfoxtoml.Save(); err != nil {
+				vfoxtoml.Tools.Restore(b.Name, entries)
+				if err := vfoxtoml.Save(); err != nil {
 					return fmt.Errorf("failed to restore configs: %w", err)
 				}
 			}
@@ -3381,7 +3456,18 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 
 // unuse is Unuse without the message.
 func (b *impl) unuse(scopes ...env.UseScope) error {
-	prepared, err := b.PrepareUnuse(scopes...)
+	// A project without a config has nothing to unset, and the lock file must not
+	// create a .vfox directory in it. Whether a config names the SDK is only
+	// certain under the lock: another process may be in the middle of a save.
+	selected := slices.DeleteFunc(slices.Clone(scopes), func(scope env.UseScope) bool {
+		return scope == env.Project && !pathmeta.HasConfig(b.envContext.PathMeta.Working.Directory)
+	})
+	unlock, err := b.envContext.LockVfoxToml(selected...)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prepared, err := b.prepareUnuse(selected...)
 	if err != nil {
 		return err
 	}
