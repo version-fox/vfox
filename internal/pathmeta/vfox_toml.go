@@ -59,9 +59,11 @@ func (t *ToolConfig) UnmarshalTOML(data interface{}) error {
 		for key, val := range v {
 			switch key {
 			case "version":
-				if version, ok := val.(string); ok {
-					t.Version = version
+				version, ok := val.(string)
+				if !ok {
+					return fmt.Errorf("version must be a string, not %T", val)
 				}
+				t.Version = version
 			default:
 				// Convert other attributes to strings
 				t.Attr[key] = fmt.Sprintf("%v", val)

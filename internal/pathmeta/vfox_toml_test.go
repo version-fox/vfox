@@ -580,6 +580,36 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 	}
 }
 
+// A version that TOML reads as something other than a string is refused, as it is
+// in the simple format: 1.10 cannot be recovered from the float it is parsed to.
+func TestLoadVfoxToml_TableVersionMustBeAString(t *testing.T) {
+	tests := map[string]struct{ version, wantType string }{
+		"integer": {"21", "int64"},
+		"float":   {"1.10", "float64"},
+		"boolean": {"true", "bool"},
+		"date":    {"2026-12-22", "time.Time"},
+		"array":   {`["21"]`, "[]interface {}"},
+		"table":   {`{ major = "21" }`, "map[string]interface {}"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			content := "[tools]\nalpha = { version = " + tt.version + ", vendor = \"demo\" }\n"
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadVfoxToml(path)
+			if err == nil {
+				t.Fatalf("LoadVfoxToml() accepted version = %s", tt.version)
+			}
+			want := "failed to unmarshal tool alpha: version must be a string, not " + tt.wantType
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("LoadVfoxToml() error = %q, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
 func TestVfoxToml_QuotedAttrKeyRoundTrip(t *testing.T) {
 	for _, key := range []string{"vendor.id", "vendor name"} {
 		t.Run(key, func(t *testing.T) {
