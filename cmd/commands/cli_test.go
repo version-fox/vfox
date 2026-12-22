@@ -197,7 +197,7 @@ func newEmptyCLIFixture(t testing.TB, splitShared bool) *cliFixture {
 	return f
 }
 
-func TestUpdateAllReportsFailuresAfterTryingEveryPlugin(t *testing.T) {
+func TestUpdateCLI(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/plain.json" {
 			w.Header().Set("Content-Type", "application/json")
@@ -251,6 +251,36 @@ func TestUpdateAllReportsFailuresAfterTryingEveryPlugin(t *testing.T) {
 			mustContain(t, "update failure summary", result.stderr, tc.summary)
 		})
 	}
+
+	t.Run("plugin directory cannot be listed", func(t *testing.T) {
+		f := newEmptyCLIFixture(t, false)
+		must(t, os.WriteFile(filepath.Join(f.shared, "plugin"), nil, 0644))
+		result := f.run(t, "update", "--all").mustFail(t, "update --all with an invalid plugin directory")
+		if result.code != 1 {
+			t.Errorf("update --all exited with %d, want 1; stderr: %q", result.code, result.stderr)
+		}
+		mustContain(t, "update --all stderr", result.stderr, "read plugins directory error")
+		mustNotContain(t, "update --all stdout", result.stdout, "Updating")
+	})
+
+	t.Run("singular update keeps its existing behavior", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, fmt.Sprintf("registry:\n  address: %q\n", server.URL))
+
+		result := f.run(t, "update", "plain").mustSucceed(t, "update plain")
+		mustContain(t, "update plain stdout", pterm.RemoveColorFromString(result.stdout), "plain is already the latest version")
+		mustNotContain(t, "update plain stdout", result.stdout, "Updating", "alpha")
+		if result.stderr != "" {
+			t.Errorf("successful single update wrote to stderr: %q", result.stderr)
+		}
+
+		result = f.run(t, "update", "alpha").mustFail(t, "update alpha")
+		mustContain(t, "update alpha stderr", result.stderr, "alpha plugin not support update")
+		mustNotContain(t, "update alpha stderr", result.stderr, "failed to update plugin:")
+
+		result = f.run(t, "update").mustFail(t, "update with no arguments")
+		mustContain(t, "update without a name stderr", result.stderr, "invalid arguments")
+	})
 }
 
 func must(t testing.TB, err error) {
