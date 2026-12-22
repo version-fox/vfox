@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -280,5 +281,25 @@ func TestAddRejectsSourceAndAliasWithMultiplePlugins(t *testing.T) {
 				t.Fatalf("expected plugin dir not to be created, stat err = %v", statErr)
 			}
 		})
+	}
+}
+
+func TestAddWithoutAPluginNameOrSourceFailsBeforeAskingTheRegistry(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, args := range [][]string{{"add"}, {"add", "--alias", "foo"}, {"add", ""}} {
+		f := newCLIFixture(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		res := f.runProcess(t, args...).mustFail(t, strings.Join(args, " "))
+		mustContain(t, strings.Join(args, " "), res.output(), "a plugin name or --source is required")
+		mustNotContain(t, strings.Join(args, " "), res.output(), "Fetching")
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the registry got %d requests, want none", n)
 	}
 }
