@@ -13,20 +13,24 @@
 // limitations under the License.
 
 import { en } from './en.mts'
-import type { Title } from './model.mts'
+import type { Title } from './title.mts'
 import { zh } from './zh.mts'
 
 /** The texts of the contributors page. en.mts and zh.mts each have every key. */
-export type Texts = Record<'count' | 'empty' | 'entry' | 'repository' | 'repositories' | Title, string>
+export type Texts = Record<keyof typeof en, string>
 
-/** What the list shows of a contributor. */
+/** What the page shows of a contributor. */
 export interface ListEntry {
   no: number
   name: string
   login?: string
   title: Title
+  maintainer?: true
   since: string
-  repos: number
+  repos: string[]
+  check: string
+  /** Whether the build has the avatar. */
+  avatar?: true
 }
 
 const NUMBER_DIGITS = 4
@@ -47,17 +51,31 @@ export function fill(text: string, values: Record<string, string | number>): str
   return text.replace(/\{(\w+)\}/g, (placeholder, key: string) => String(values[key] ?? placeholder))
 }
 
-/** The text version of a contributor in a language, with {name} left for the caller to fill. */
-export function describe(entry: ListEntry, lang: string): string {
+export const cardNumber = (no: number): string => String(no).padStart(NUMBER_DIGITS, '0')
+
+/** Writes what the page says about a contributor in a language. */
+export function writer(lang: string) {
   const texts = textsOf(lang)
-  const since = new Date(entry.since)
-  const one = new Intl.PluralRules(lang).select(entry.repos) === 'one'
-  return fill(texts.entry, {
-    no: String(entry.no).padStart(NUMBER_DIGITS, '0'),
-    title: texts[entry.title],
-    year: since.getUTCFullYear(),
-    month: since.getUTCMonth() + 1,
-    monthName: new Intl.DateTimeFormat(lang, { month: 'long', timeZone: 'UTC' }).format(since),
-    repositories: fill(one ? texts.repository : texts.repositories, { count: entry.repos }),
-  })
+  const plural = new Intl.PluralRules(lang)
+  const month = (length: 'long' | 'short') => new Intl.DateTimeFormat(lang, { month: length, timeZone: 'UTC' })
+  const long = month('long')
+  const short = month('short')
+  const values = ({ no, title, since, repos }: ListEntry) => {
+    const date = new Date(since)
+    return {
+      no: cardNumber(no),
+      title: texts[title],
+      year: date.getUTCFullYear(),
+      month: date.getUTCMonth() + 1,
+      monthName: long.format(date),
+      monthShort: short.format(date),
+      repositories: fill(plural.select(repos.length) === 'one' ? texts.repository : texts.repositories, { count: repos.length }),
+    }
+  }
+  return {
+    /** The text version of a card, with {name} left for the caller to fill. */
+    describe: (entry: ListEntry): string => fill(texts.entry, values(entry)),
+    /** The line on the card. */
+    line: (entry: ListEntry): string => fill(texts.line, values(entry)),
+  }
 }

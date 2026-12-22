@@ -13,23 +13,38 @@
 // limitations under the License.
 
 import { expect, it } from 'vitest'
-import { checkTexts, describe, fill } from './text.mts'
+import { checkTexts, fill, writer } from './text.mts'
 import type { ListEntry } from './text.mts'
 
-const HAN: ListEntry = { no: 1, name: 'Han Li', login: 'aooohan', title: 'nine-tailed-fox', since: '2023-12-09', repos: 28 }
+const HAN: ListEntry = {
+  no: 1,
+  name: 'Han Li',
+  login: 'aooohan',
+  title: 'nine-tailed-fox',
+  since: '2023-12-09',
+  repos: Array(28).fill('vfox'),
+  check: 'VF-0020-PVGR',
+}
 
 it.each([
-  ['en', 'Han Li, contributor No. 0001, Nine-Tailed Fox, since December 2023, 28 repositories'],
-  ['zh-Hans', 'Han Li，第 0001 号贡献者，九尾狐，2023 年 12 月起，28 个仓库'],
-])('gives the text version of a contributor in %s', (lang, text) => {
-  expect(fill(describe(HAN, lang), { name: HAN.name })).toBe(text)
+  [
+    'en',
+    'Han Li, contributor No. 0001, Nine-Tailed Fox, since December 2023, 28 repositories',
+    'since Dec 2023 · 28 repositories',
+  ],
+  ['zh-Hans', 'Han Li，第 0001 号贡献者，九尾狐，2023 年 12 月起，28 个仓库', '2023 年 12 月起 · 28 个仓库'],
+])('writes the text version and the line of a card in %s', (lang, text, line) => {
+  const write = writer(lang)
+
+  expect(fill(write.describe(HAN), { name: HAN.name })).toBe(text)
+  expect(write.line(HAN)).toBe(line)
 })
 
 it('counts a single repository in the singular, and keeps a first day of a month in that month', () => {
-  const entry: ListEntry = { ...HAN, no: 12345, title: 'scout', since: '2024-03-01', repos: 1 }
+  const entry: ListEntry = { ...HAN, no: 12345, title: 'scout', since: '2024-03-01', repos: ['vfox'] }
 
-  expect(describe(entry, 'en')).toBe('{name}, contributor No. 12345, Scout, since March 2024, 1 repository')
-  expect(describe(entry, 'zh-Hans')).toBe('{name}，第 12345 号贡献者，斥候，2024 年 3 月起，1 个仓库')
+  expect(writer('en').describe(entry)).toBe('{name}, contributor No. 12345, Scout, since March 2024, 1 repository')
+  expect(writer('zh-Hans').describe(entry)).toBe('{name}，第 12345 号贡献者，斥候，2024 年 3 月起，1 个仓库')
 })
 
 it('has every text in both languages', () => {
