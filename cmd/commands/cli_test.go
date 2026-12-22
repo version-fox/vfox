@@ -22,6 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,7 +79,7 @@ func TestCLIProcess(t *testing.T) {
 // pristine are the commands the tests exercise, copied before any run could
 // change the state cli keeps in them: which flags were set, and the streams.
 var pristine = cloneCommands(
-	Activate, Add, Alias, Config, Migrate, Current, Doctor, Env, Exec, IncludePath, Info, Install, LibPath, Link, List, Search, Uninstall, Unuse, Use,
+	Activate, Add, Alias, Config, Migrate, Current, Doctor, Env, Exec, IncludePath, Info, Install, LibPath, Link, List, Search, Uninstall, Unuse, Update, Use,
 )
 
 // newTestApp is vfox with a fresh copy of those commands.
@@ -193,6 +195,62 @@ func newEmptyCLIFixture(t testing.TB, splitShared bool) *cliFixture {
 		must(t, os.MkdirAll(dir, 0755))
 	}
 	return f
+}
+
+func TestUpdateAllReportsFailuresAfterTryingEveryPlugin(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/plain.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"name":"plain","version":"0.0.1"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+
+	for _, tc := range []struct {
+		name    string
+		plugins []string
+		failed  []string
+		summary string
+	}{
+		{"all fail", []string{"alpha", "beta"}, []string{"alpha", "beta"}, "failed to update plugins: alpha, beta"},
+		{"mixed", []string{"alpha", "plain"}, []string{"alpha"}, "failed to update plugin: alpha"},
+		{"all succeed", []string{"plain"}, nil, ""},
+		{"no plugins", nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			f.writeUserConfig(t, fmt.Sprintf("registry:\n  address: %q\n", server.URL))
+			for _, name := range tc.plugins {
+				f.writePlugin(t, name, strings.Replace(plainPlugin, `name="plain"`, fmt.Sprintf("name=%q", name), 1))
+			}
+
+			result := f.run(t, "update", "--all")
+			stdout := pterm.RemoveColorFromString(result.stdout)
+			for _, name := range tc.plugins {
+				mustContain(t, "update progress", stdout, "Updating "+name+" plugin")
+			}
+			if slices.Contains(tc.plugins, "plain") {
+				mustContain(t, "successful update check", stdout, "plain is already the latest version")
+			}
+			mustNotContain(t, "update stdout", stdout, "failed", "not support update")
+			if len(tc.failed) == 0 {
+				result.mustSucceed(t, "update --all")
+				if result.stderr != "" {
+					t.Errorf("successful update wrote to stderr: %q", result.stderr)
+				}
+				return
+			}
+			if result.code != 1 {
+				t.Errorf("update --all exited with %d, want 1; stderr: %q", result.code, result.stderr)
+			}
+			for _, name := range tc.failed {
+				mustContain(t, "update stderr", result.stderr, "Update plugin("+name+") failed", name+" plugin not support update")
+			}
+			mustContain(t, "update failure summary", result.stderr, tc.summary)
+		})
+	}
 }
 
 func must(t testing.TB, err error) {
