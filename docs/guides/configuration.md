@@ -128,7 +128,9 @@ default cache time is `12h`. Empty results and searches with plugin arguments ar
 
 - `-1`: Never expire
 - `0`: Do not cache
-  :::
+
+Any other value needs a unit. vfox refuses a config file with a bare number such as `3600`.
+:::
 
 ```yaml
 cache:

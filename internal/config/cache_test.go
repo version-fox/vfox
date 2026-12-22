@@ -50,6 +50,29 @@ func TestCacheDuration_MarshalYAML(t *testing.T) {
 	}
 }
 
+// A section without the duration, or with an empty one, keeps the default. It
+// does not switch the cache off.
+func TestCacheKeepsTheDefaultDuration(t *testing.T) {
+	for content, want := range map[string]cache.Duration{
+		"cache:\n":                              EmptyCache.AvailableHookDuration,
+		"cache: {}\n":                           EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration:\n":    EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration: ~\n":  EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration: 0\n":  0,
+		"cache:\n  availableHookDuration: -1\n": -1,
+	} {
+		loaded, err := NewConfigWithPath(writeConfigFile(t, content))
+		if err != nil {
+			t.Errorf("%q: %v", content, err)
+		} else if got := loaded.Cache.AvailableHookDuration; got != want {
+			t.Errorf("%q = %v, want %v", content, got, want)
+		}
+	}
+	if EmptyCache.AvailableHookDuration != cache.Duration(12*time.Hour) {
+		t.Errorf("reading a file changed the default to %v", EmptyCache.AvailableHookDuration)
+	}
+}
+
 func TestCacheDuration_UnmarshalYAML(t *testing.T) {
 	tests := []struct {
 		name    string
