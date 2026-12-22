@@ -18,6 +18,7 @@ package http
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -128,6 +129,40 @@ func TestDownloadFile(t *testing.T) {
 	}
 	if util.FileExists(missingPath) {
 		t.Error("a 404 must not create the target file")
+	}
+}
+
+func TestGzipEncodedResponse(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if _, err := zw.Write([]byte("the tar inside")); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	// download_file saves the file as the server has it; get still decodes text.
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "sdk.tar.gz"))
+	eval(fmt.Sprintf(`
+	local http = require("http")
+	local err = http.download_file({ url = %q }, %q)
+	assert(err == nil, tostring(err))
+	local resp, err = http.get({ url = %q })
+	assert(err == nil, tostring(err))
+	assert(resp.body == "the tar inside", resp.body)
+	`, srv.URL+"/sdk.tar.gz", target, srv.URL+"/sdk.tar.gz"), t)
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(got, archive.Bytes()) {
+		t.Fatalf("saved %d bytes %q, want the %d bytes the server sent", len(got), got, archive.Len())
 	}
 }
 
