@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -781,6 +783,65 @@ func TestUninstallKeepsAnInterruptedInstallation(t *testing.T) {
 	f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall alpha@2.0.0")
 	out := f.run(t, "doctor", "alpha").output()
 	mustContain(t, "doctor", out, "sdk.install-interrupted  alpha@3.0.0")
+}
+
+// An interrupted installation is discarded by its own uninstall, and the directory
+// of the SDK goes with it only when nothing else is installed there.
+func TestUninstallDiscardsAnInterruptedInstallation(t *testing.T) {
+	for _, other := range []bool{true, false} {
+		t.Run(fmt.Sprintf("another version installed=%v", other), func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			keepRegistry(t)
+			root := filepath.Join(f.shared, "cache", "alpha")
+			f.installOnDisk(t, "alpha", "2.0.0", "alpha")
+			must(t, os.WriteFile(filepath.Join(root, ".v-2.0.0.installing"), nil, 0600))
+			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
+			if other {
+				f.installOnDisk(t, "alpha", "1.0.0", "alpha")
+				f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+				f.run(t, "alias", "set", "alpha", "mine", "1.0.0").mustSucceed(t, "alias set")
+			}
+			out := f.run(t, "doctor", "alpha").output()
+			mustContain(t, "doctor", out, "sdk.install-interrupted  alpha@2.0.0",
+				"fix: vfox install alpha@2.0.0", "fix: vfox uninstall alpha@2.0.0")
+
+			out = f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall alpha@2.0.0").output()
+			mustContain(t, "uninstall", out, "Uninstalled alpha@2.0.0 successfully!")
+			mustNotContain(t, "uninstall", out, "Auto switch", "Removed the alias(es)")
+			mustNotContain(t, "doctor", f.run(t, "doctor", "alpha").output(), "sdk.install-interrupted")
+			if got := exists(root); got != other {
+				t.Errorf("the directory of alpha exists = %v, want %v", got, other)
+			}
+			if other {
+				if !exists(filepath.Join(root, "v-1.0.0")) {
+					t.Error("alpha@1.0.0 was removed")
+				}
+				mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
+				mustContain(t, "aliases", f.run(t, "alias", "ls").output(), "mine")
+			}
+		})
+	}
+}
+
+// A version whose lock another vfox holds is being installed, so it stays.
+func TestUninstallRefusesARunningInstallation(t *testing.T) {
+	f := newCLIFixture(t, false)
+	keepRegistry(t)
+	root := filepath.Join(f.shared, "cache", "alpha")
+	main := f.installOnDisk(t, "alpha", "2.0.0", "alpha")
+	marker := filepath.Join(root, ".v-2.0.0.installing")
+	must(t, os.WriteFile(marker, nil, 0600))
+	installLock, err := sdk.AcquireInstallLock(filepath.Join(root, ".v-2.0.0.lock"))
+	must(t, err)
+	defer func() { _ = installLock.Close() }()
+
+	out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
+	mustContain(t, "uninstall", out, "alpha@2.0.0: it is being installed right now")
+	for _, path := range []string{main, marker} {
+		if !exists(path) {
+			t.Errorf("%s was removed", path)
+		}
+	}
 }
 
 // When the global setting cannot be changed, nothing is removed, and a retry

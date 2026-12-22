@@ -150,7 +150,8 @@ func TestDiagnoseInterruptedAndIncompleteInstallations(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("findings by version = %v, want %v", got, want)
 	}
-	if f := findingByID(findings, FindingInstallInterrupted); f == nil || f.Severity != SeverityWarn || len(f.Fix) != 1 {
+	if f := findingByID(findings, FindingInstallInterrupted); f == nil || f.Severity != SeverityWarn ||
+		!reflect.DeepEqual(f.Fix, []string{"vfox install test-sdk@2.0.0", "vfox uninstall test-sdk@2.0.0"}) {
 		t.Errorf("finding = %+v", f)
 	}
 }

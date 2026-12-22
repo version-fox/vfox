@@ -100,7 +100,7 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 			return nil // `use` cannot select it
 		}
 		f := b.newFinding(version, FindingInstallInterrupted, SeverityWarn, label+" was not installed completely: an installation was interrupted.")
-		f.Fix = []string{"vfox install " + label}
+		f.Fix = []string{"vfox install " + label, "vfox uninstall " + label}
 		return []Finding{f}
 	}
 

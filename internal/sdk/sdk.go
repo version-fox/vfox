@@ -712,8 +712,8 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", rootErr
 		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
-		// Uninstall takes no SDK or version lock, only the root lock, so a
-		// version PreInstall was told is installed can be gone by now. The
+		// Uninstall takes no SDK or version lock for an installed version, only
+		// the root lock, so one PreInstall was told of can be gone by now. The
 		// plugin may have answered with no more than its name, so it is asked
 		// again rather than installing that answer. Also re-loop if we did not
 		// hold .root.lock and the version disappeared meanwhile.
@@ -1368,6 +1368,9 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 // the version is gone, and what can still fail is removing the global links into
 // it (ErrLinksLeft) and deleting its files (ErrFilesLeft). The next Uninstall of
 // the same version does what is left, whether it was installed again or not.
+//
+// What an interrupted installation of version left is removed the same way, but
+// without PreUninstall. A version that is being installed right now is refused.
 func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	label := b.Label(version)
 	logger.Debugf("Uninstalling SDK: %s\n", label)
@@ -1384,10 +1387,22 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		return fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
 	}
 
+	installLock, err := b.claimInterrupted(version)
+	if err != nil {
+		return err
+	}
+	interrupted := installLock != nil
+	// kept says what a version that could not be removed still is.
+	kept := "is still installed"
+	if interrupted {
+		defer func() { err = errors.Join(err, installLock.Close()) }()
+		kept = "is still an interrupted installation"
+	}
+
 	installed := b.CheckRuntimeExist(version)
 	// A link whose target has gone away no longer counts as installed, but it
 	// is still there to be removed.
-	if !installed && !b.brokenLink(version) {
+	if !installed && !interrupted && !b.brokenLink(version) {
 		linksLeft, err := b.linksLeft(version, globalEntry)
 		if err != nil {
 			return fmt.Errorf("could not read the global links: %w", err)
@@ -1480,7 +1495,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 			if current := b.globalVersion(); current != "" {
 				now = "the global version is " + b.Label(current) + " now"
 			}
-			return errors.Join(cause, fmt.Errorf("%s is still installed, but %s: it could not be set back, `vfox use -g %s` does it: %w", label, now, label, undoErr))
+			return errors.Join(cause, fmt.Errorf("%s %s, but %s: it could not be set back, `vfox use -g %s` does it: %w", label, kept, now, label, undoErr))
 		}
 		return cause
 	}
@@ -1515,8 +1530,10 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
-	if err = os.Rename(path, removing); err != nil {
-		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
+	err = os.Rename(path, removing)
+	// An installation can be interrupted before it creates the directory.
+	if err != nil && (!interrupted || !os.IsNotExist(err)) {
+		return undo(fmt.Errorf("could not remove %s, it %s%s: %w", label, kept, hookRan, err))
 	}
 
 	// The global links that pointed into the version now dangle: those of the
@@ -1528,6 +1545,13 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// install under the name.
 	if err := os.Remove(b.copyMarkerPath(version)); err != nil && !os.IsNotExist(err) {
 		linkErr = errors.Join(linkErr, fmt.Errorf("remove copy marker: %w", err))
+	}
+	// The installation marker goes after the directory, so that a partial
+	// installation never looks like a finished one.
+	if interrupted {
+		if err := os.Remove(b.installMarkerPath(version)); err != nil && !os.IsNotExist(err) {
+			linkErr = errors.Join(linkErr, fmt.Errorf("remove installation marker: %w", err))
+		}
 	}
 
 	// Files that an earlier uninstall of the version left go as well.
@@ -1556,6 +1580,29 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		b.printUnset()
 	}
 	return leftErr
+}
+
+// claimInterrupted takes the lock of version if an interrupted installation left
+// its marker, so that no installation of it starts until the lock is closed. It
+// returns nil when there is no such marker, and an error while another vfox is
+// installing the version.
+func (b *impl) claimInterrupted(version Version) (*os.File, error) {
+	if !b.hasPendingInstall(version) {
+		return nil, nil
+	}
+	label := b.Label(version)
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	if IsInstallLockHeld(err) {
+		return nil, fmt.Errorf("cannot uninstall %s: it is being installed right now, so nothing was removed: %w", label, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot uninstall %s: %w", label, err)
+	}
+	// The installation may have finished before the lock was taken.
+	if !b.hasPendingInstall(version) {
+		return nil, lock.Close()
+	}
+	return lock, nil
 }
 
 // globalState is what the global scope holds for the SDK: its config entry, the
