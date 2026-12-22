@@ -55,7 +55,14 @@ fi
 _vfox_cleanup() {
   "{{.SelfPath}}" env --cleanup;
 };
-trap -- '_vfox_cleanup' EXIT
+# Bash keeps one EXIT trap: one that was set before runs first, then the cleanup.
+_vfox_exit_trap="$(trap -p EXIT)";
+if [[ "$_vfox_exit_trap" != *_vfox_cleanup* ]]; then
+  # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT
+  eval "_vfox_exit_trap=($_vfox_exit_trap)";
+  trap -- "${_vfox_exit_trap[2]:-}"$'\n''_vfox_cleanup' EXIT;
+fi
+unset _vfox_exit_trap
 `
 
 type bash struct{}

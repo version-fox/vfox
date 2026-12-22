@@ -59,7 +59,10 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
   _vfox_cleanup() {
     "{{.SelfPath}}" env --cleanup;
   }
-  trap -- '_vfox_cleanup' EXIT
+  typeset -ag zshexit_functions;
+  if [[ -z "${zshexit_functions[(r)_vfox_cleanup]+1}" ]]; then
+    zshexit_functions=( _vfox_cleanup ${zshexit_functions[@]} )
+  fi
 fi
 `
 
