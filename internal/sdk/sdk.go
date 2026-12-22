@@ -1063,6 +1063,14 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 		_ = os.Remove(filePath)
 		_ = os.Remove(filepath.Dir(filePath))
 	}()
+	// A server can answer 200 with an empty body. An SDK payload is never
+	// 0 bytes, and without this check the empty file is installed and the
+	// install is reported as a success (#1051).
+	if downloaded, err := os.Stat(filePath); err != nil {
+		return fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
+	} else if downloaded.Size() == 0 {
+		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(info.Path))
+	}
 	checksum := info.Checksum()
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
 	verify := checksum.Verify(filePath)

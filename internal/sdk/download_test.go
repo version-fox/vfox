@@ -300,6 +300,42 @@ func TestSdk_moveRemoteFile_LeavesNoDownloadBehind(t *testing.T) {
 	}
 }
 
+// A server that answers 200 with an empty body must not produce an
+// installed 0-byte file reported as a success (#1051).
+func TestSdk_moveRemoteFile_RejectsEmptyDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	target := t.TempDir()
+	err := sdk.moveRemoteFile(&plugin.PreInstallPackageItem{Path: srv.URL + "/content"}, target)
+	if err == nil {
+		t.Fatal("moveRemoteFile() error = nil, want an error for the empty download")
+	}
+	if !strings.Contains(err.Error(), "downloaded file is empty") {
+		t.Fatalf("moveRemoteFile() error = %q, want it to say the downloaded file is empty", err)
+	}
+	if !strings.Contains(err.Error(), srv.URL+"/content") {
+		t.Fatalf("moveRemoteFile() error = %q, want it to name the download URL", err)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatalf("read target directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("moveRemoteFile() left %v in the target directory, want nothing", entries)
+	}
+	entries, err = os.ReadDir(sdk.InstallPath)
+	if err != nil {
+		t.Fatalf("read SDK directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("moveRemoteFile() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
 // A download that was stopped, for example with Ctrl+C, leaves its directory
 // behind. The next download removes those older than a day and keeps newer
 // ones, which may belong to a download that is still running.
