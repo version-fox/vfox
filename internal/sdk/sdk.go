@@ -2394,7 +2394,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		result, err := b.plugin.ParseLegacyFile(ctx)
 		if err != nil {
 			logger.Debugf("Parsing legacy file failed:%s , error:%v\n", legacyFilePath, err)
-			return "", err
+			return "", &LegacyHookError{Filename: filename, Err: err}
 		}
 		if result.Version != "" {
 			return Version(result.Version), nil
