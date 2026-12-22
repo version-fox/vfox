@@ -58,6 +58,11 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		if err != nil {
 			return nil, fmt.Errorf("%s not supported, error: %w", name, err)
 		}
+		// HasVersion also counts what the checks report on: an interrupted
+		// installation, a dangling link, a directory without a runtime.
+		if version != "" && !s.HasVersion(version) {
+			return nil, fmt.Errorf("%s@%s is not installed", name, version)
+		}
 		sdks = append(sdks, s)
 	} else {
 		all, err := m.LoadAllSdk()
