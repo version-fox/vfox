@@ -52,11 +52,11 @@ func RunSearch(sdkName string, availableArgs []string) error {
 	defer manager.Close()
 	source, err := manager.LookupSdkWithInstall(sdkName, false)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+		return err
 	}
 	result, err := source.Available(availableArgs)
 	if err != nil {
-		return fmt.Errorf("plugin [Available] method error: %w", err)
+		return err
 	}
 	if len(result) == 0 {
 		return fmt.Errorf("no available version")
