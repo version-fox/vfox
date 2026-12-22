@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // keepRegistry keeps the commands the test runs in this process from writing
@@ -123,6 +124,22 @@ func lock(t *testing.T, path string) (unlock func()) {
 	return unlock
 }
 
+// keepFiles makes the deletion of path, or of a directory it is in, fail and returns a function that lets it
+// succeed again.
+func keepFiles(t *testing.T, path string) (release func()) {
+	t.Helper()
+	removeTree := util.RemoveTree
+	release = func() { util.RemoveTree = removeTree }
+	t.Cleanup(release)
+	util.RemoveTree = func(p string) error {
+		if p == path || strings.HasPrefix(path, p+string(filepath.Separator)) {
+			return &os.PathError{Op: "unlinkat", Path: p, Err: os.ErrPermission}
+		}
+		return removeTree(p)
+	}
+	return release
+}
+
 // A version that cannot be removed at all stays installed, and the config and the
 // links are what they were. Once the cause is gone, the same command works.
 func TestUninstallChangesNothingWhenTheRemovalCannotStart(t *testing.T) {
@@ -191,17 +208,15 @@ func TestUninstallThatLeavesFilesIsFinishedByARetry(t *testing.T) {
 				f.installOnDisk(t, "alpha", v)
 			}
 			installs := filepath.Join(f.shared, "cache", "alpha")
-			inside := filepath.Join(installs, "v-2.0.0", "extra-2.0.0", "locked")
+			inside := filepath.Join(installs, "v-2.0.0", "extra-2.0.0")
 			must(t, os.MkdirAll(inside, 0755))
 			must(t, os.WriteFile(filepath.Join(inside, "file"), nil, 0644))
 			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
 			keepRegistry(t)
 			f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
 			f.run(t, "alias", "set", "alpha", "mine", "2.0.0").mustSucceed(t, "alias set")
-			must(t, os.Chmod(inside, 0555))
 			left := filepath.Join(installs, ".v-2.0.0.removing")
-			unlock := func() { _ = os.Chmod(filepath.Join(left, "extra-2.0.0", "locked"), 0755) }
-			t.Cleanup(unlock)
+			release := keepFiles(t, left)
 
 			out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
 			mustContain(t, "uninstall", out, "no longer installed", tc.says, "could not delete all files of alpha@2.0.0", left, "Removed the alias(es) mine")
@@ -217,7 +232,7 @@ func TestUninstallThatLeavesFilesIsFinishedByARetry(t *testing.T) {
 			out = f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0 again").output()
 			mustContain(t, "uninstall again", out, "could not delete all files of alpha@2.0.0")
 
-			unlock()
+			release()
 			f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "the last uninstall alpha@2.0.0")
 			if _, err := os.Lstat(left); !os.IsNotExist(err) {
 				t.Errorf("%s is still there: %v", left, err)
@@ -306,8 +321,7 @@ func TestUninstallReportsTheFilesOfAnEarlierOne(t *testing.T) {
 	left := filepath.Join(installs, ".v-2.0.0.removing")
 	must(t, os.MkdirAll(left, 0755))
 	must(t, os.WriteFile(filepath.Join(left, "file"), nil, 0644))
-	must(t, os.Chmod(left, 0555))
-	t.Cleanup(func() { _ = os.Chmod(left, 0755) })
+	release := keepFiles(t, left)
 
 	out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
 	mustContain(t, "uninstall", out, "alpha@2.0.0 is no longer installed", "could not delete all files of alpha@2.0.0", left)
@@ -318,7 +332,7 @@ func TestUninstallReportsTheFilesOfAnEarlierOne(t *testing.T) {
 		}
 	}
 
-	must(t, os.Chmod(left, 0755))
+	release()
 	out = f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall alpha@2.0.0 again").output()
 	mustContain(t, "uninstall again", out, "Removed what was left of alpha@2.0.0")
 	if _, err := os.Lstat(left); !os.IsNotExist(err) {
