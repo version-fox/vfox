@@ -49,18 +49,18 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 	defer manager.Close()
 	argArr := strings.Split(sdkArg, "@")
 	argsLen := len(argArr)
-	if argsLen != 2 {
+	// An empty version is refused: it must not stand for the version the project pins.
+	if argsLen != 2 || argArr[1] == "" {
 		return cli.Exit("sdk version is invalid", 1)
 	}
 
 	name := strings.ToLower(argArr[0])
-	version := sdk.Version(argArr[1])
+	typedVersion := sdk.Version(argArr[1])
 
 	source, err := manager.LookupSdk(name)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
-	typedVersion := manager.ResolveVersion(name, version)
 	resolvedVersion := manager.ResolveVersionName(name, source, typedVersion)
 	// Files and links left of a version that is gone are found under the name as
 	// typed, but only when nothing is installed under that name or without its "v".

@@ -177,7 +177,7 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK name
 
-`version`: The specific version number
+`version`: The specific version number. It is required: `vfox uninstall <sdk-name>@` with nothing after the `@` is refused.
 
 If the version is the global version, the newest other installed version becomes the global version. Copies made with `install --as` are used only when nothing else is left. A version the plugin cannot set up is skipped with a warning, and if no version can take over, nothing is removed. When it was the only installed version, the global version is unset. A version that is linked into the directory of the one being uninstalled cannot take over either: it stops working, and a warning names it. If it is the global version, nothing is removed until the global version is switched or unset. The entry of a version that stops working is kept, and [`vfox doctor`](#doctor) reports it. If some files of the version, or global links to it, cannot be deleted, the version is uninstalled all the same, the command fails and says what is left, and the next uninstall of that version deletes the rest, whether it was installed again or not.
 

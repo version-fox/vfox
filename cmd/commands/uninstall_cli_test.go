@@ -62,6 +62,25 @@ func TestUninstallLeavesTheGlobalVersionOfOtherScopes(t *testing.T) {
 	})
 }
 
+// An empty version after the @ is refused like a missing @, also in a project
+// that pins the SDK: it must not stand for the version the project asks for.
+func TestUninstallRefusesAnEmptyVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		f.installOnDisk(t, "alpha", v)
+	}
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+
+	out := f.run(t, "uninstall", "alpha@").mustFail(t, "uninstall alpha@").output()
+	mustContain(t, "uninstall alpha@", out, "sdk version is invalid")
+	mustNotContain(t, "uninstall alpha@", out, "Uninstalled")
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		if _, err := os.Stat(filepath.Join(f.shared, "cache", "alpha", "v-"+v)); err != nil {
+			t.Errorf("alpha@%s is gone: %v", v, err)
+		}
+	}
+}
+
 // Uninstalling the global version in a shell that was not activated still moves
 // the global version to one that is left, and succeeds: the global scope does not
 // need the hook.
