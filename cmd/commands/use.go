@@ -155,7 +155,10 @@ func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Ve
 	}
 
 	// Try to resolve version first
-	resolvedVersion := manager.ResolveVersion(name, version)
+	resolvedVersion, err := manager.ResolveVersion(name, version)
+	if err != nil {
+		return "", err
+	}
 	if resolvedVersion != "" {
 		return resolvedVersion, nil
 	}

@@ -179,7 +179,10 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				version = latestVersion
 			}
 
-			var resolvedVersion = manager.ResolveVersion(sdkMetadata.Name, version)
+			resolvedVersion, err := manager.ResolveVersion(sdkMetadata.Name, version)
+			if err != nil {
+				return err
+			}
 			logger.Debugf("resolved version: %s\n", resolvedVersion)
 			if resolvedVersion == "" {
 				if useAfterInstall {

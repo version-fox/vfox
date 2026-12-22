@@ -124,21 +124,23 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	return s, nil
 }
 
-func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) sdk.Version {
+// ResolveVersion returns version, or the version the project config selects
+// when version is empty. A project config that cannot be read is returned as
+// an error rather than treated as having no version.
+func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) (sdk.Version, error) {
 	if version == "" {
 		// when version is empty, try to get version from workspace config
 		workspaceConfig, err := m.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project)
 		if err != nil {
-			logger.Errorf("Failed to get workspace config: %v", err)
-			return version
+			return "", fmt.Errorf("failed to load workspace config: %w", err)
 		}
 
 		logger.Debugf("workspace config: %+v\n", workspaceConfig.GetAllTools())
 		if v, ok := workspaceConfig.Tools.GetVersion(sdkName); ok {
-			return sdk.Version(v)
+			return sdk.Version(v), nil
 		}
 	}
-	return version
+	return version, nil
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {

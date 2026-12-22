@@ -16,7 +16,11 @@
 
 package logger
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+	"strings"
+)
 
 type LoggerLevel int
 
@@ -36,13 +40,17 @@ func SetLevel(_level LoggerLevel) {
 
 func Log(level LoggerLevel, args ...interface{}) {
 	if currentLevel <= level {
-		fmt.Println(args...)
+		fmt.Fprintln(os.Stderr, args...)
 	}
 }
 
 func Logf(level LoggerLevel, message string, args ...interface{}) {
 	if currentLevel <= level {
-		fmt.Printf(message, args...)
+		text := fmt.Sprintf(message, args...)
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		fmt.Fprint(os.Stderr, text)
 	}
 }
 
