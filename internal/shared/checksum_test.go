@@ -20,8 +20,10 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -63,5 +65,65 @@ func TestChecksumVerifyIgnoresHexCase(t *testing.T) {
 				t.Errorf("%s %s: Verify = true, want false", typ, value)
 			}
 		}
+	}
+}
+
+func TestChecksumVerifyReadsWholeFile(t *testing.T) {
+	// Several times the size of the copy buffer, and no two parts are the same.
+	content := make([]byte, 3<<20+1)
+	_, _ = rand.NewChaCha8([32]byte{}).Read(content)
+	path := filepath.Join(t.TempDir(), "sdk.tar.gz")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	c := &Checksum{Type: "sha256", Value: hex.EncodeToString(sum[:])}
+	if !c.Verify(path) {
+		t.Error("Verify = false, want true")
+	}
+	content[len(content)-1] ^= 1
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c.Verify(path) {
+		t.Error("Verify = true after the last byte changed, want false")
+	}
+}
+
+func TestChecksumVerifyDoesNotLoadFileIntoMemory(t *testing.T) {
+	const size = 64 << 20
+	path := filepath.Join(t.TempDir(), "sdk.tar.gz")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+	for _, typ := range []string{"sha256", "sha512", "sha1", "md5", "none"} {
+		c := &Checksum{Type: typ}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		c.Verify(path)
+		runtime.ReadMemStats(&after)
+		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > size/8 {
+			t.Errorf("%s: Verify allocated %d bytes for a file of %d bytes", typ, allocated, size)
+		}
+	}
+}
+
+func TestChecksumVerifyFileThatCannotBeRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.tar.gz")
+	if c := (&Checksum{Type: "sha256", Value: strings.Repeat("0", 64)}); c.Verify(path) {
+		t.Error("sha256: Verify = true for a missing file, want false")
+	}
+	// A directory can be opened but not read. The digest of no bytes must not
+	// match when the read fails.
+	empty := sha256.Sum256(nil)
+	if c := (&Checksum{Type: "sha256", Value: hex.EncodeToString(empty[:])}); c.Verify(t.TempDir()) {
+		t.Error("sha256: Verify = true for a directory, want false")
+	}
+	// There is nothing to compare without a checksum, so the file is not read.
+	if !NoneChecksum.Verify(path) {
+		t.Error("none: Verify = false, want true")
 	}
 }
