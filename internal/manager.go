@@ -1086,6 +1086,12 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
 func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
+	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, output, nil)
+}
+
+// ParseLegacyFileForSDKWithErrors also reports failures to an optional observer.
+// A failure for one SDK does not stop discovery for the others.
+func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version string), onError func(sdkname string, err error)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1112,6 +1118,8 @@ func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdknam
 				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 					logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
 					output(s.Metadata().Name, string(version))
+				} else if err != nil && onError != nil {
+					onError(s.Metadata().Name, err)
 				}
 			}
 		}
