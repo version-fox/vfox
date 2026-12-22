@@ -45,7 +45,7 @@ $Error.Clear()
 Invoke-Expression "$(& $env:VFOX_TEST_VFOX activate pwsh)"
 $nl = [char]10
 $hookErrors = ($Error | ForEach-Object { $_.ToString() }) -join $nl
-$report = 'CP=' + $codePage + $nl + 'PATH=' + $env:PATH + $nl + 'INITIALIZED=' + $env:__VFOX_INITIALIZED + $nl + 'ERRORS=' + $hookErrors
+$report = 'CP=' + $codePage + $nl + 'PATH=' + $env:PATH + $nl + 'INITIALIZED=' + ($env:__VFOX_INITIALIZED -eq $pid) + $nl + 'ERRORS=' + $hookErrors
 [Console]::Out.Write([System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($report)))
 `
 
@@ -114,11 +114,41 @@ func TestPowerShellSessionKeepsNonASCIIPath(t *testing.T) {
 			if !slices.Contains(strings.Split(path, string(os.PathListSeparator)), entry) {
 				t.Errorf("the session starts with PATH %q, which lost the entry %q", path, entry)
 			}
-			if initialized != "1" {
-				t.Errorf("the hook did not finish (__VFOX_INITIALIZED = %q)", initialized)
+			if initialized != "True" {
+				t.Error("the hook did not finish (__VFOX_INITIALIZED is not the PID of the session)")
 			}
 			if hookErrors != "" {
 				t.Errorf("activating vfox reported errors:\n%s", hookErrors)
+			}
+		})
+	}
+}
+
+// TestPowerShellHookInNestedSession activates vfox in a PowerShell that was
+// started from an activated one, so that it inherits that session's variables,
+// and checks that it gets its own prompt hook. Activating a second time in the
+// same session must not wrap the prompt again.
+func TestPowerShellHookInNestedSession(t *testing.T) {
+	const probe = `
+$activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+Invoke-Expression $activation
+Invoke-Expression $activation
+$hook = 'env -s pwsh'
+Write-Output ('hooked=' + ($function:prompt -match $hook) + ' twice=' + ($originalPrompt -match $hook))
+`
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	f.env["__VFOX_SHELL"] = "pwsh"
+	f.env["__VFOX_PID"] = "1"
+	f.env["__VFOX_INITIALIZED"] = "1"
+
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got, want := strings.TrimSpace(r.stdout), "hooked=True twice=False"; got != want {
+				t.Errorf("the nested session reports %q, want %q\nstderr: %s", got, want, r.stderr)
 			}
 		})
 	}
