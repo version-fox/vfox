@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -72,9 +73,29 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return doctorAdopt(cmd, manager, name, version)
 	}
 
-	findings, err := manager.Diagnose(name, version, versionInEffect(manager), versionRequired(manager))
+	inEffect := versionInEffect(manager)
+	var legacyFindings []sdk.Finding
+	required := versionRequired(manager, func(sdkName string, err error) {
+		if version != "" || (name != "" && !strings.EqualFold(name, sdkName)) {
+			return
+		}
+		var failure *sdk.LegacyHookError
+		if errors.As(err, &failure) {
+			legacyFindings = append(legacyFindings, sdk.Finding{
+				ID: sdk.FindingLegacyParseFailed, Severity: sdk.SeverityWarn, SDK: sdkName,
+				Message: fmt.Sprintf("The plugin could not parse the project version file %q.", failure.Filename),
+				Hints:   []string{"Check the file's contents, or run vfox --debug doctor for the plugin error."},
+			})
+		}
+	})
+	findings, err := manager.Diagnose(name, version, inEffect, required)
 	if err != nil {
 		return err
+	}
+	if len(legacyFindings) > 0 {
+		sdk.ApplyIgnore(legacyFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+		findings = append(findings, legacyFindings...)
+		sdk.SortFindings(findings)
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
 	sdk.ApplyIgnore(findings, ignore.Ignores)
