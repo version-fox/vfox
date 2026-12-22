@@ -61,6 +61,7 @@ const (
 	FindingLinkDangling       = "sdk.link-dangling"
 	FindingPayloadEmpty       = "sdk.payload-empty"
 	FindingEnvKeysFailed      = "sdk.envkeys-failed"
+	FindingLegacyParseFailed  = "sdk.legacy-parse-failed"
 	FindingNoReceipt          = "sdk.no-receipt"
 	FindingInstallInterrupted = "sdk.install-interrupted"
 	FindingNotInstalled       = "sdk.not-installed"
@@ -68,6 +69,15 @@ const (
 	FindingPluginIncompatible = "plugin.incompatible"
 	FindingAliasDangling      = "alias.dangling"
 )
+
+// LegacyHookError identifies the file a plugin failed to parse.
+type LegacyHookError struct {
+	Filename string
+	Err      error
+}
+
+func (e *LegacyHookError) Error() string { return e.Err.Error() }
+func (e *LegacyHookError) Unwrap() error { return e.Err }
 
 // Finding is one thing a check found.
 type Finding struct {
