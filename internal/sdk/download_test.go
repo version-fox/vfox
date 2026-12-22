@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"fmt"
@@ -487,6 +488,29 @@ func TestSdk_Install_EmptyDownloadLeavesNothingInstalled(t *testing.T) {
 	}
 	if !sdk.CheckRuntimeExist("1.0.0") {
 		t.Fatal("CheckRuntimeExist() = false after a successful install, want true")
+	}
+}
+
+// An unpacked SDK keeps the file times stored in its archive.
+func TestSdk_moveRemoteFile_KeepsArchiveTimes(t *testing.T) {
+	stored := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		zw := zip.NewWriter(w)
+		_, _ = zw.CreateHeader(&zip.FileHeader{Name: "sdk/tool", Modified: stored})
+		_ = zw.Close()
+	}))
+	defer srv.Close()
+
+	target := t.TempDir()
+	if err := newDownloadTestSDK(t).moveRemoteFile(&plugin.PreInstallPackageItem{Path: srv.URL + "/sdk.zip"}, target); err != nil {
+		t.Fatalf("moveRemoteFile() error = %v", err)
+	}
+	info, err := os.Stat(filepath.Join(target, "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(stored) {
+		t.Fatalf("tool has the time %v, want the stored %v", info.ModTime(), stored)
 	}
 }
 

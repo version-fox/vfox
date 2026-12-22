@@ -1110,7 +1110,7 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 		fmt.Printf("Checksum error, file: %s\n", filePath)
 		return errors.New("checksum error")
 	}
-	decompressor := util.NewDecompressor(filePath)
+	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
 	if decompressor == nil {
 		// If it is not a compressed file, move file to the corresponding sdk directory,
 		// and the rest be handled by the PostInstall function.

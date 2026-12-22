@@ -997,6 +997,7 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 		}
 	} else {
 		logger.Debugf("Unpacking wrapper %s to %s \n", localPath, tempInstallPath)
+		// Without KeepModTimes: the env cache notices an updated plugin by its file times.
 		if err = util.NewDecompressor(localPath).Decompress(tempInstallPath); err != nil {
 			logger.Debugf("Failed to decompress plugin: %v\n", err)
 			return nil, fmt.Errorf("install wrapper error: %w", err)
