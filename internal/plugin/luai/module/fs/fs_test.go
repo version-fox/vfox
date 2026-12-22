@@ -194,6 +194,33 @@ func TestMoveIntoExistingDirectory(t *testing.T) {
 	}
 }
 
+func TestMoveAcrossFileSystems(t *testing.T) {
+	root := t.TempDir()
+	stage, err := os.MkdirTemp("/dev/shm", "vfox-fsmove-")
+	if err != nil {
+		t.Skipf("no /dev/shm: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	// Probe: only meaningful when /dev/shm is another file system.
+	probe := filepath.Join(stage, "probe.txt")
+	writeFile(t, probe, "probe", 0o600)
+	if err := os.Rename(probe, filepath.Join(root, "probe.txt")); err == nil {
+		t.Skip("/dev/shm and the temp dir share a file system")
+	}
+	writeFile(t, filepath.Join(stage, "file.txt"), "hello", 0o600)
+	writeFile(t, filepath.Join(stage, "dir", "n.txt"), "nested", 0o600)
+	rel, err := filepath.Rel(root, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runLua(t, root, `assert(require("fs").move("`+filepath.ToSlash(filepath.Join(rel, "file.txt"))+`", "file.txt") == true)`)
+	runLua(t, root, `assert(require("fs").move("`+filepath.ToSlash(filepath.Join(rel, "dir"))+`", "dir") == true)`)
+	assertFileContent(t, filepath.Join(root, "file.txt"), "hello")
+	assertFileContent(t, filepath.Join(root, "dir", "n.txt"), "nested")
+	assertNotExist(t, filepath.Join(stage, "file.txt"))
+	assertNotExist(t, filepath.Join(stage, "dir"))
+}
+
 func TestSymlinkFileAndDirectory(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "target.txt"), "file", 0o600)

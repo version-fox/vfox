@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/version-fox/vfox/internal/shared/util"
 	lua "github.com/yuin/gopher-lua"
 )
 
@@ -131,7 +132,9 @@ func (f *Operation) move(L *lua.LState) int {
 	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
 		destPath = filepath.Join(destPath, filepath.Base(srcPath))
 	}
-	raiseOnError(L, os.Rename(srcPath, destPath))
+	// Like mv, a move across file systems copies and removes instead of
+	// failing with a cross-device rename error.
+	raiseOnError(L, util.MovePath(srcPath, destPath))
 	return returnTrue(L)
 }
 
