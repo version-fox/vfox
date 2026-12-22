@@ -13,7 +13,7 @@ vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox link <sdk-name>@<version> <path>  把本机上已有的 SDK 当作一个版本来用（vfox link --detect <sdk-name> 让插件自己去找）
 vfox alias set|list|unset           给已安装的版本起自己的短名字
 vfox doctor [<sdk-name>[@<version>]] 检查 vfox 和已安装的 SDK 有没有问题
-vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specified version of SDK for different scope
+vfox use [--global --project --session] [--unlink] <sdk-name>[@<version>]   Use the specified version of SDK for different scope
 vfox unuse [--global --project --session] <sdk-name>   Unset the SDK version from the specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK

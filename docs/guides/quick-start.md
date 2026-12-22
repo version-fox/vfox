@@ -364,6 +364,8 @@ $ node -v
 v20.9.0
 ```
 
+In `.vfox.toml`, a tool can also be written as a table: `java = { version = "21", vendor = "openjdk" }`. `version` is the version, as in the plain form; a table without it gets the version `unknown`. The other keys are attributes. vfox itself reads one, `unlink`, which `vfox use -p --unlink` writes.
+
 ::: warning 💡 Highly Recommended
 Commit `.vfox.toml` to your repository and add `.vfox` directory to `.gitignore`. This way team members can share version configuration.
 :::

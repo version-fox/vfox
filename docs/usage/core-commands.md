@@ -120,6 +120,7 @@ vfox u [options] <sdk-name>[@<version>]
 - `-g, --global`: Effective globally
 - `-p, --project`: Effective in the current directory(`$PWD`)
 - `-s, --session`: Effective within the current Shell session
+- `--unlink`: With `-p`, do not create the symlinks in the project directory. The version is still recorded in `.vfox.toml`, and the project scope downgrades to the session scope (see the [Quick Start](../guides/quick-start.md)).
 
 ::: tip Default scope
 
@@ -566,5 +567,7 @@ When no version is given, `exec` reads the project's version files the way `env`
 ::: warning Environment Variables
 
 The `exec` command sets the correct environment variables (such as PATH, JAVA_HOME, etc.) in a subprocess, but does not affect your current Shell session.
+
+`exec` puts only the SDKs it names (and those of an outer `exec`) on `PATH`. An SDK that is only selected in a scope is not: name every SDK the command needs, for example `vfox exec nodejs golang -- <command>`. Variables the shell exported for a selected SDK are passed on unchanged.
 
 :::

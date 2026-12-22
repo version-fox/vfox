@@ -121,6 +121,7 @@ vfox u [options] <sdk-name>[@<version>]
 - `-g, --global`: 全局生效
 - `-p, --project`: 当前目录下生效
 - `-s, --session`: 当前 Shell 会话内生效
+- `--unlink`: 与 `-p` 一起使用时，不在项目目录中创建符号链接。版本仍会记录在 `.vfox.toml` 中，项目作用域降级为会话作用域（见[快速开始](../guides/quick-start.md)）。
 
 ::: tip 默认作用域
 `Windows`: 默认`Global`作用域
@@ -567,5 +568,7 @@ vfox x maven@3.9.1 -- mvn clean
 ::: warning 环境变量
 
 `exec` 命令会在子进程中设置正确的环境变量（如 PATH、JAVA_HOME 等），但不会影响当前 Shell 会话。
+
+`exec` 只会把它所指定的 SDK（以及外层 `exec` 指定的 SDK）放到 `PATH` 上。仅在某个作用域中选定的 SDK 不会：请指定命令需要的每一个 SDK，例如 `vfox exec nodejs golang -- <command>`。shell 为选定的 SDK 导出的变量会原样传给命令。
 
 :::
