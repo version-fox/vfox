@@ -28,7 +28,12 @@ import (
 var IsTTY = defaultIsTTY
 
 func defaultIsTTY() bool {
-	return term.IsTerminal(int(os.Stdout.Fd())) || isCygwinTerminal(os.Stdout.Fd())
+	return IsTerminal(os.Stdout)
+}
+
+// IsTerminal reports whether f is a terminal, or the pty of Git Bash in mintty.
+func IsTerminal(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd())) || isCygwinTerminal(f.Fd())
 }
 
 // CanReadKeys reports whether single key presses can be read from stdin, as
