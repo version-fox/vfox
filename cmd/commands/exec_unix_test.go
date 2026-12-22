@@ -26,6 +26,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -113,5 +114,37 @@ func TestExecPassesOnePath(t *testing.T) {
 	}
 	if len(paths) != 1 || !strings.Contains(paths[0], "v-1.0.0") {
 		t.Errorf("PATH of the command = %q, want one, with alpha@1.0.0 in it", paths)
+	}
+}
+
+// A shell started with `exec vfox exec` has the process id of the activated shell
+// it replaces. It is still a new shell: its activation has work to do, and ends
+// what exec selected.
+func TestExecInPlaceOfAnActivatedShell(t *testing.T) {
+	f := newCLIFixture(t, false)
+	first := f.installOnDisk(t, "alpha", "1.0.0")
+	second := f.installOnDisk(t, "alpha", "2.0.0")
+	for _, dir := range []string{first, second} {
+		must(t, os.Mkdir(filepath.Join(dir, "include"), 0755))
+	}
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+	exe, err := os.Executable()
+	must(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// exec does not pass VFOX_ variables on.
+	inner := `export VFOX_TEST_CLI=1
+[ "$__VFOX_PID" != $$ ] && echo new shell
+"$VFOX" -test.run='^TestCLIProcess$' -- include-path alpha
+export __VFOX_PID=$$
+"$VFOX" -test.run='^TestCLIProcess$' -- include-path alpha`
+	cmd := f.command(ctx, "/bin/sh", "-c", `export __VFOX_PID=$$
+exec "$VFOX" -test.run='^TestCLIProcess$' -- exec alpha@1.0.0 -- /bin/sh -c "$INNER"`)
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1", "VFOX="+exe, "INNER="+inner)
+	got := runCommand(t, cmd)
+	lines := strings.Split(strings.TrimSpace(got.stdout), "\n")
+	if len(lines) != 3 || lines[0] != "new shell" || !strings.Contains(lines[1], "1.0.0") || !strings.Contains(lines[2], "2.0.0") {
+		t.Errorf("got %q (stderr %q), want a new shell, then alpha 1.0.0, then 2.0.0 once it is activated", lines, got.stderr)
 	}
 }
