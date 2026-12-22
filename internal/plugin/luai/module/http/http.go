@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -81,6 +82,22 @@ func requestContext(L *lua.LState) context.Context {
 //	    status_code = 200,
 //	    headers = table
 //	}
+func setRequestHeaders(req *http.Request, headersTable lua.LValue) {
+	if headersTable == lua.LNil {
+		return
+	}
+	if table, ok := headersTable.(*lua.LTable); ok {
+		table.ForEach(func(key lua.LValue, value lua.LValue) {
+			k, v := key.String(), value.String()
+			if strings.EqualFold(k, "Host") {
+				req.Host = v
+				return
+			}
+			req.Header.Add(k, v)
+		})
+	}
+}
+
 func (m *Module) Get(L *lua.LState) int {
 	param := L.CheckTable(1)
 	urlStr := param.RawGetString("url")
@@ -97,14 +114,7 @@ func (m *Module) Get(L *lua.LState) int {
 		return 2
 	}
 
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
-	}
+	setRequestHeaders(req, param.RawGetString("headers"))
 	m.ensureUserAgent(L, req)
 
 	resp, err := m.client.Do(req)
@@ -150,14 +160,7 @@ func (m *Module) Head(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 2
 	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
-	}
+	setRequestHeaders(req, param.RawGetString("headers"))
 	m.ensureUserAgent(L, req)
 
 	resp, err := m.client.Do(req)
@@ -210,14 +213,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 1
 	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
-	}
+	setRequestHeaders(req, param.RawGetString("headers"))
 	m.ensureUserAgent(L, req)
 	util.KeepContentEncoding(req)
 	resp, err := m.downloadClient.Do(req)

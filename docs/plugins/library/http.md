@@ -31,7 +31,7 @@ local http = require("http")
 local resp, err = http.get({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 --- return parameters
@@ -44,7 +44,7 @@ assert(resp.body == 'xxxxx')
 resp, err = http.head({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 assert(err == nil, err)

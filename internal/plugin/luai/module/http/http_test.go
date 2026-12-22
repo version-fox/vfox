@@ -446,3 +446,45 @@ func TestDownloadUsesSeparateDeadline(t *testing.T) {
 		t.Fatalf("download = %q, err = %v", body, err)
 	}
 }
+
+func TestHostHeaderOverride(t *testing.T) {
+	for _, key := range []string{"Host", "host"} {
+		for _, method := range []string{"get", "head", "download_file"} {
+			t.Run(key+"/"+method, func(t *testing.T) {
+				var gotHost, gotControl string
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotHost = r.Host
+					gotControl = r.Header.Get("X-One")
+					if r.Method == http.MethodHead {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					_, _ = w.Write([]byte("ok"))
+				}))
+				defer server.Close()
+
+				m := newModule(config.EmptyProxy, nil)
+				ls := lua.NewState()
+				defer ls.Close()
+				ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+				ls.SetGlobal("url", lua.LString(server.URL))
+				ls.SetGlobal("hostKey", lua.LString(key))
+				ls.SetGlobal("destination", lua.LString(filepath.Join(t.TempDir(), "download")))
+
+				script := fmt.Sprintf(`local resp, err = http.%s({url = url, headers = {[hostKey] = "example.test", ["X-One"] = "1"}}); assert(err == nil, err); assert(resp.status_code == 200)`, method)
+				if method == "download_file" {
+					script = `local err = http.download_file({url = url, headers = {[hostKey] = "example.test", ["X-One"] = "1"}}, destination); assert(err == nil, err)`
+				}
+				if err := ls.DoString(script); err != nil {
+					t.Fatal(err)
+				}
+				if gotHost != "example.test" {
+					t.Fatalf("Host = %q, want %q", gotHost, "example.test")
+				}
+				if gotControl != "1" {
+					t.Fatalf("X-One = %q, want %q", gotControl, "1")
+				}
+			})
+		}
+	}
+}
