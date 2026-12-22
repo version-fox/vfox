@@ -114,11 +114,7 @@ For more details, see the [Available Plugins](https://vfox.dev/plugins/available
 
 ## Contributors
 
-> Thanks to following people who contributed to this project. 🎉🎉🙏🙏
-
-<a href="https://github.com/version-fox/vfox/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=version-fox/vfox" alt="vfox contributors" />
-</a>
+> Thanks to [everyone who has contributed](https://vfox.dev/contributors/) to this project. 🎉🎉🙏🙏
 
 ## Contributing
 

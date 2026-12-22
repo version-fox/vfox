@@ -106,11 +106,7 @@ $ node -v
 
 ## 贡献者
 
-> 感谢以下贡献者对本项目的贡献。🎉🎉🙏🙏
-
-<a href="https://github.com/version-fox/vfox/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=version-fox/vfox" alt="vfox 贡献者" />
-</a>
+> 感谢[所有贡献者](https://vfox.dev/zh-hans/contributors/)对本项目的贡献。🎉🎉🙏🙏
 
 ## 参与贡献
 
