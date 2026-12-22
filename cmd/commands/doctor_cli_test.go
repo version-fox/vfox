@@ -346,6 +346,59 @@ func TestDoctorFollowsALegacyVersionFileLikeEnv(t *testing.T) {
 	mustNotContain(t, "doctor legacy", f.run(t, "doctor", "legacy").mustSucceed(t, "doctor legacy").stdout, "path.shadowed")
 }
 
+// A plugin can fail to interpret an existing project version file even though
+// its installations are healthy. This should be visible to doctor, not env.
+func TestDoctorReportsLegacyHookFailure(t *testing.T) {
+	f := newCLIFixture(t, false)
+	const readVersion = `  local version = content:gsub("%s+", "")`
+	const validateVersion = `  if not version:match("^%d+%.%d+%.%d+$") then error("expected a numeric version") end`
+	if !strings.Contains(legacyPlugin, readVersion) {
+		t.Fatal("legacy fixture no longer reads the version as expected")
+	}
+	f.writePlugin(t, "legacy", strings.Replace(legacyPlugin, readVersion, readVersion+"\n"+validateVersion, 1))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	f.run(t, "doctor", "--adopt", "legacy@1.0.0").mustSucceed(t, "adopt legacy test installation")
+	file := filepath.Join(f.work, ".legacy-version")
+	doctor := func() doctorJSON {
+		return parseDoctor(t, f.run(t, "doctor", "legacy", "--json").mustSucceed(t, "doctor legacy --json"))
+	}
+	const findingID = "sdk.legacy-parse-failed"
+	for _, value := range []string{"", "1.0.0\n"} {
+		if value != "" {
+			must(t, os.WriteFile(file, []byte(value), 0644))
+		}
+		if got := doctor(); len(got.Findings) != 0 {
+			t.Errorf("doctor for %q = %+v, want no findings", value, got)
+		}
+	}
+	must(t, os.Remove(file))
+	withoutFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env without file").output()
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	withInvalidFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env with invalid file").output()
+	if withoutFile != withInvalidFile {
+		t.Errorf("legacy parse failure changed env: before %q, after %q", withoutFile, withInvalidFile)
+	}
+	report := doctor()
+	if !report.OK || len(report.Findings) != 1 {
+		t.Fatalf("doctor = %+v, want one non-fatal finding", report)
+	}
+	finding := report.Findings[0]
+	if finding.ID != findingID || finding.Severity != "warn" || finding.SDK != "legacy" || finding.Ignored {
+		t.Errorf("finding = %+v, want active warning for legacy", finding)
+	}
+	mustContain(t, "doctor finding message", finding.Message, ".legacy-version")
+	mustNotContain(t, "normal diagnostics", finding.Message, "expected a numeric version")
+	text := f.run(t, "doctor", "legacy").mustSucceed(t, "plain doctor").stdout
+	mustContain(t, "plain doctor", text, "warn   sdk.legacy-parse-failed  legacy", ".legacy-version")
+	mustNotContain(t, "explicit installed version", f.run(t, "doctor", "legacy@1.0.0").mustSucceed(t, "doctor legacy@1.0.0").stdout, findingID)
+	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.legacy-parse-failed:legacy\n")
+	ignored := doctor()
+	if len(ignored.Findings) != 1 || !ignored.Findings[0].Ignored {
+		t.Errorf("ignored doctor = %+v, want marked ignored finding", ignored)
+	}
+}
+
 // Linking a system or Homebrew installation is the usual way to meet this: a
 // directory in front of vfox's holds a link to the very command the SDK provides.
 func TestDoctorDoesNotCallALinkToTheSDKsOwnCommandAShadow(t *testing.T) {
