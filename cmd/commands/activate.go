@@ -179,6 +179,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	for k, v := range finalEnvs.Variables {
 		exportEnvs[k] = v
 	}
+	env.TrackSDKVars(exportEnvs)
 
 	// Add PATH with proper priority
 	pathStr := finalEnvs.Paths.String()

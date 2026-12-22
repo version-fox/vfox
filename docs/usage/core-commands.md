@@ -162,6 +162,8 @@ vfox unuse [options] <sdk-name>
 
 ::: warning Effect
 After using `unuse`, the SDK will no longer be active in the specified scope. If the SDK is configured in other scopes, those will take precedence according to vfox's scope hierarchy (Project > Session > Global).
+
+Otherwise the variables the SDK set, such as `JAVA_HOME`, get back the value they had before vfox set them, or are unset, at the next prompt. The same happens when you leave a project that selects the SDK. A variable you have changed yourself in the meantime is left as it is.
 :::
 
 ## Uninstall

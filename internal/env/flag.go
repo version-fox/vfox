@@ -35,6 +35,11 @@ const (
 	// ExecVersionsFlag tells the processes `vfox exec` starts which SDK versions
 	// it selected for them, and where on PATH it put each. See ExecSelections.
 	ExecVersionsFlag = "__VFOX_EXEC_VERSIONS"
+	// SDKVarsFlag records the variables other than PATH that vfox set in this
+	// shell and what they were before, so that they can be put back when their
+	// SDK is no longer active. It describes the variables next to it, so unlike
+	// the other flags it has to go wherever they are inherited. See TrackSDKVars.
+	SDKVarsFlag = "__VFOX_SDK_VARS"
 )
 
 func IsHookEnv() bool {
