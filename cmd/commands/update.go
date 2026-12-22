@@ -19,6 +19,8 @@ package commands
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -47,31 +49,37 @@ func updateCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	if cmd.Bool(allFlag) {
-		if sdks, err := manager.LoadAllSdk(); err == nil {
-			var (
-				index int
-				total = len(sdks)
-			)
-			for _, s := range sdks {
-				sdkName := s.Metadata().Name
-				index++
-				pterm.Printf("[%s/%d]: Updating %s plugin...\n", pterm.Green(index), total, pterm.Green(sdkName))
-				if err = manager.Update(sdkName); err != nil {
-					pterm.Println(fmt.Sprintf("Update plugin(%s) failed, %s", sdkName, err.Error()))
-				}
-			}
-		} else {
-			return cli.Exit(err.Error(), 1)
-		}
-	} else {
+	if !cmd.Bool(allFlag) {
 		args := cmd.Args()
-		l := args.Len()
-		if l < 1 {
+		if args.Len() < 1 {
 			return cli.Exit("invalid arguments", 1)
 		}
-
 		return manager.Update(args.First())
+	}
+
+	sdks, err := manager.LoadAllSdk()
+	if err != nil {
+		return cli.Exit(err.Error(), 1)
+	}
+	errOut := cmd.ErrWriter
+	if errOut == nil {
+		errOut = os.Stderr
+	}
+
+	var failed []string
+	for index, s := range sdks {
+		sdkName := s.Metadata().Name
+		pterm.Printf("[%s/%d]: Updating %s plugin...\n", pterm.Green(index+1), len(sdks), pterm.Green(sdkName))
+		if err := manager.Update(sdkName); err != nil {
+			_, _ = fmt.Fprintf(errOut, "Update plugin(%s) failed: %s\n", sdkName, err)
+			failed = append(failed, sdkName)
+		}
+	}
+	if len(failed) == 1 {
+		return fmt.Errorf("failed to update plugin: %s", failed[0])
+	}
+	if len(failed) > 1 {
+		return fmt.Errorf("failed to update plugins: %s", strings.Join(failed, ", "))
 	}
 	return nil
 }
