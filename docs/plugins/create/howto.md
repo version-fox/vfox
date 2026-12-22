@@ -55,6 +55,8 @@ Every hook can read the current vfox runtime information from the global `RUNTIM
 `RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
 values specific to each hook.
 
+`RUNTIME.osType` and `RUNTIME.archType` are Go's `GOOS` and `GOARCH` names, such as `linux` and `amd64`, and `RUNTIME.version` is the version of `vfox`. `RUNTIME.pluginDirPath` is the plugin's own directory: `$VFOX_HOME/plugin/<name>` (`~/.vfox/plugin/<name>` by default), or the directory given to `vfox plugin run` and `vfox plugin test`. It does not say where SDKs are installed, since `storage.sdkPath` can move them elsewhere; `PostInstall` gets the paths of an installation in `ctx.rootPath` and `ctx.sdkInfo`.
+
 On Linux, `RUNTIME.envType` gives `"gnu"` or `"musl"` when vfox recognizes the interpreter of the host shell
 (or `/usr/bin/env` if the shell has none). On other systems, on older vfox, or when detection fails it is `nil`.
 Read the field directly: the host is probed only on first access, so `pairs(RUNTIME)` does not enumerate the
@@ -149,7 +151,9 @@ For example: `https://example.com/1234567890#/filename.zip`.
 
 A plugin does not need a retry loop of its own: users can turn on retries for this download with `plugin.http.retries`, and the functions of the `http` module take `retries`. See [HTTP Library](../library/http.md).
 
-if the return value of version is empty, it means that the version is not found, and `vfox` will ask the user whether to perform a search operation.
+`ctx.version` is the version to install as the user typed it after `@`, or as `.vfox.toml` names it, so `PreInstall` must resolve a partial version such as `1` or `lts/*` itself. The version it returns becomes the name of the installation: returning `ctx.version` for `sdk@1` installs a version called `1`. `vfox` changes two things in a version typed on the command line before it calls the hook: `vfox install` and `vfox exec` drop a leading `v`, unless a version of that exact name exists, and `vfox install` replaces `latest` with the first version [`Available`](#available) returns. `latest` still reaches the hook from `vfox exec <sdk>@latest`, from `vfox plugin run`, and from a `.vfox.toml` that says `latest` (`vfox install --all`, or `vfox install <sdk>` without a version), so a plugin that accepts it there has to resolve it.
+
+A result without a `version` is an error and `vfox` asks the user nothing: `{}` ends with `plugin [PreInstall] method error: no version number provided` and `nil` with `no installable runtime provided`. `vfox` only offers to pick from the available versions when `vfox install <sdk>` is typed in a terminal without a version and the project's `.vfox.toml` does not name one, and it does so before `PreInstall` runs. See [Errors in hooks](#errors-in-hooks) for failing with a message of your own.
 
 The version returned, and the `name` and `version` of each item in `addition`, become parts of folder names, so they must not be `.` or `..` or contain `/` or `\`. `vfox` refuses such a result before it writes anything, with an error such as `plugin [PreInstall] method error: invalid version "x/.."` (`invalid addition name` or `invalid addition version` for an addition). The version asked for may hold a slash (for example `lts/*`), as long as `PreInstall` resolves it to a version that does not.
 
@@ -171,7 +175,7 @@ Options come from a file in a project that the user may have just cloned. Check 
 
 ```lua
 function PLUGIN:PreInstall(ctx)
-    --- input parameters
+    --- the version to install, as typed: it can be partial, such as "1"
     local version = ctx.version
     --- the current version of vfox running
     local runtimeVersion = RUNTIME.version
@@ -221,6 +225,8 @@ A checksum is the bare hexadecimal digest of the downloaded file. A trailing new
 This hook function is called when the `vfox search` command is executed. It is used to return the current available
 version
 list. Return an empty array if there are no versions, or raise an error if the version list could not be read.
+
+`vfox install <sdk>@latest` and `vfox use <sdk>@latest` take the first entry of the list, whatever its version number is, so put the version that `latest` should mean first.
 
 ```lua
 function PLUGIN:Available(ctx)
@@ -286,6 +292,8 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+`ctx.main.path` is the directory to build `PATH` and variables such as `JAVA_HOME` from. `ctx.path` holds the same value, and so does the `path` of the entry in `ctx.sdkInfo` that has the plugin's name. When `vfox` sets up a shell for a version in use, it is the link of the scope: `<project>/.vfox/sdks/<sdk>`, `~/.vfox/sdks/<sdk>` or a link in the directory of the session, each pointing at the runtime directory of the version. `vfox` also calls the hook with the runtime directory itself, for example in `vfox exec` and `vfox doctor`, and when `vfox use` checks the version it switched to.
+
 `ctx.sdkInfo` lists the main runtime under the plugin's name and each `addition` under the `name` that `PreInstall`
 returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that run after the installation, such as
 `EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
@@ -316,7 +324,7 @@ To run a program such as `./configure` or `make`, use the [Process Library](../l
 
 ```lua
 function PLUGIN:PostInstall(ctx)
-    --- SDK installation root path
+    --- directory of this installation: <install root>/<sdk>/v-<version>
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
     --- Main SDK entry
@@ -331,6 +339,10 @@ function PLUGIN:PostInstall(ctx)
     local options = ctx.options or {}
 end
 ```
+
+The unpacked runtime is inside `ctx.rootPath`, at `ctx.sdkInfo['sdk-name'].path`. `ctx.rootPath` is neither the install root (`$VFOX_HOME/cache`, or `storage.sdkPath` when it is set) nor the directory of the SDK in it.
+
+What `PostInstall` returns is ignored. To report a failure, raise an error (see [Errors in hooks](#errors-in-hooks)).
 
 For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release. The `note` value reaches `PostInstall` and only the first `Fingerprint` call after the install; when `vfox doctor` runs `Fingerprint` again later, `sdkInfo.note` is an empty string.
 
@@ -355,9 +367,12 @@ This hook does not run for a manual move, a copied home, or on older vfox releas
 
 ### PreUse
 
-When the user uses `vfox use`, the plugin's `PreUse` function is called. The purpose of this function is to return the
-version information entered by the user. If the `PreUse` function returns version information, `vfox` will use this new
-version. `ctx.installedSdks` lists the installations of versions only: a copy made with `vfox install --as` is left out, since it is selected only by its own name.
+When the user uses `vfox use`, the plugin's `PreUse` function is called. It can replace the version the user entered with
+another installed one. `ctx.installedSdks` lists the installations of versions only: a copy made with `vfox install --as` is left out, since it is selected only by its own name. It is a table keyed by version and has no order, so sort its keys if the order matters.
+
+- If `PreUse` returns a table with a non-empty `version`, `vfox` uses exactly that version, which must be installed. It does not match prefixes afterwards, so with `return { version = ctx.version }`, `vfox use sdk@21` fails with `sdk@21 is not installed`.
+- If it returns `nil` or `{}`, `vfox` resolves what the user typed: the installed version of that exact name, otherwise the newest installed version whose name starts with the typed text and a dot. `21` finds `21.0.12+8-tem`, but `21.0.12` does not.
+- Any other result, such as `return "1.2.3"`, is an error.
 
 ```lua
 function PLUGIN:PreUse(ctx)
@@ -370,7 +385,12 @@ function PLUGIN:PreUse(ctx)
     --- installed sdks (keyed by version string)
     --- For example, if you have version "1.19.2" installed, use:
     --- local sdkInfo = ctx.installedSdks['1.19.2']
+    --- Only the exact name of an installed version has an entry: for "1" this can be nil
     local sdkInfo = ctx.installedSdks[version]
+    if sdkInfo == nil then
+        --- let vfox resolve what the user typed
+        return nil
+    end
     local path = sdkInfo.path
     local name = sdkInfo.name
     local sdkVersion = sdkInfo.version
@@ -408,6 +428,8 @@ When implementing this hook function, you can access the user-configured parsing
 `getInstalledVersions()` lists the installations of versions only: a copy made with `vfox install --as` is left out, since it is selected only by its own name.
 :::
 
+`ctx.getInstalledVersions()` returns the versions newest first, in the order of `vfox list`: numbers compare as numbers (`10.0.0` comes before `9.0.0`), a pre-release comes after its release (`2.0.0` before `2.0.0-rc1`), and names that do not start with a number, such as `dev`, come last.
+
 **location**: `metadata.lua`
 
 ```lua
@@ -427,7 +449,8 @@ function PLUGIN:ParseLegacyFile(ctx)
     --- Parsing strategy (latest_installed, latest_available, specified)
     local strategy = ctx.strategy
     --- Get the list of versions of the current plugin installed
-    local versions = ctx:getInstalledVersions()
+    --- It takes no arguments: call it with a dot, not a colon
+    local versions = ctx.getInstalledVersions()
 
     return {
         --- need to return the specific version
@@ -528,9 +551,13 @@ This hook finds SDKs that are already on the machine and that `vfox` did not ins
 package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls it. If you return a link such as
 `current`, vfox links the directory it points to at detection time, so the version stays on that release. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name to link it under. The name is used as
-written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and
-`-`, and must not be `latest`. Entries that are already linked or installed, whose name is an alias of the SDK, or whose path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), are skipped by `vfox`.
+Return the SDK directory (the one `EnvKeys` receives as `ctx.main.path`, directly or through a link `vfox` makes) and the name to link it under. The name is used as
+written, so make it something a user would type, like `21.0.3-tem`. It must start with a letter or digit and may then contain letters, digits, `.`, `_`, `+` and
+`-`. `latest` and `system` are reserved.
+
+`vfox` skips an entry with any other name or without a `path`, and says so. It drops an entry that repeats a name returned before it without a message. It also skips an entry, and says so, when a version of that name already exists, when the name is an alias of the SDK, when a linked version already points at the same path, when the path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), or when the directory does not look like one of the plugin's SDKs. Links in the path are not resolved when it is compared with linked versions.
+
+`ctx` is an empty table. Use `RUNTIME` for the platform.
 
 [`vfox.managers`](../library/managers.md) lists what mise, asdf, Scoop, Homebrew and nvm installed, so the hook does not have to know their directories. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
@@ -646,6 +673,18 @@ os.sleep(0.5)
 `seconds` may have a fraction. A missing or negative value, NaN, infinity, a number of seconds beyond about 292 years, or a value that is not a number raises a Lua error. Under `vfox plugin test` and `vfox plugin run`, the wait also ends with a Lua error when `--timeout` expires.
 
 `os.sleep` is not in vfox 1.1.1 and earlier. A plugin that needs it sets `minRuntimeVersion` in `metadata.lua` to the first vfox release that has it, so that an older vfox refuses the plugin. A plugin that also has to work on an older vfox can check `if os.sleep then` and keep its own way to wait.
+
+## Errors in hooks
+
+To stop an installation from `PreInstall` or `PostInstall`, raise an error with a string:
+
+```lua
+error("1.2.3 is not available for " .. RUNTIME.osType)
+```
+
+`vfox` prints `plugin [PreInstall] method error: <file>:<line>: <message>` and a Lua stack traceback, exits with status 1 and leaves no installed version behind. A table raised as an error is only printed as `table: 0x...`.
+
+Do not call `os.exit` in a hook. It ends `vfox` itself with that status and without a message, and in `PostInstall` it leaves an unfinished installation behind. Under `vfox plugin run` and `vfox plugin test` it becomes a Lua error.
 
 ## Test Plugin
 
