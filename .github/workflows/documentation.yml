@@ -86,6 +86,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run docs:contributors
 
+      - name: Download avatars
+        # Writes the avatar of every contributor into the site as WebP. It has
+        # no token, because the requests go to avatars.githubusercontent.com.
+        # A card whose avatar is missing shows an initial. When more than one in
+        # twenty is missing, this step stops the build and the deployment.
+        timeout-minutes: 5
+        run: npm run docs:avatars
+
       - name: Build VitePress site
         run: npm run docs:build
 

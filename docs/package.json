@@ -2,6 +2,7 @@
   "devDependencies": {
     "@types/markdown-it": "14.1.2",
     "@types/node": "24.19.5",
+    "sharp": "0.35.6",
     "typescript": "6.0.3",
     "vitepress": "^1.6.4",
     "vitepress-plugin-tabs": "^0.7.3",
@@ -14,7 +15,8 @@
     "docs:preview": "vitepress preview",
     "docs:typecheck": "vue-tsc --noEmit",
     "docs:test": "vitest run",
-    "docs:contributors": "node .vitepress/contributors/main.mts"
+    "docs:contributors": "node .vitepress/contributors/main.mts",
+    "docs:avatars": "node .vitepress/contributors/avatars-main.mts"
   },
   "dependencies": {
     "axios": "^1.23.0"
