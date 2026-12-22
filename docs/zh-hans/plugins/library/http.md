@@ -22,6 +22,8 @@ vfox config plugin.http.downloadTimeout 45m
 
 时长支持 `ms`、`s`、`m`、`h` 等单位。未设置的字段或 `0s` 会继承共享配置的对应值，再分别回退到 30 秒和 30 分钟；零值不会禁用超时保护。负数和无效时长会报错。使用 `vfox config --unset plugin.http.timeout` 可恢复该字段的继承行为。
 
+vfox 自身发出的请求（插件仓库、插件下载、`PreInstall` 返回的压缩包以及 `vfox upgrade`）同样使用 `plugin.http.timeout`：它限制建立连接、等待响应头以及每次等待后续数据的时间。这些请求没有总超时，只要持续收到数据，较慢的下载就会继续；`plugin.http.downloadTimeout` 对它们不生效。
+
 **使用**
 
 ```lua

@@ -26,7 +26,8 @@ type Plugin struct {
 	HTTP *HTTP `yaml:"http"`
 }
 
-// HTTP configures the Lua HTTP module. Zero inherits the shared setting, or
+// HTTP configures the Lua HTTP module. Timeout also limits how long vfox's own
+// requests wait for a silent server (RuntimeEnvContext.HttpClient). Zero inherits the shared setting, or
 // uses the built-in default when no shared setting is provided.
 type HTTP struct {
 	Timeout         time.Duration `yaml:"timeout"`

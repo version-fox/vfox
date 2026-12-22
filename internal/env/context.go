@@ -20,10 +20,12 @@ package env
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -76,20 +78,27 @@ func (m *RuntimeEnvContext) LoadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxT
 
 // HttpClient creates an HTTP client based on the proxy settings in the user configuration.
 // Its requests carry the vfox User-Agent unless they set one themselves.
+// A server that does not answer cannot hang them: connecting, waiting for the
+// response headers and each wait for more of the body end after
+// plugin.http.timeout. The transfer as a whole has no limit.
 // It returns an error when the proxy is enabled and its URL does not parse.
 func (m *RuntimeEnvContext) HttpClient() (*http.Client, error) {
-	transport := http.DefaultTransport
+	timeout, _ := m.UserConfig.Plugin.HTTP.Timeouts()
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+	}).DialContext
+	transport.ResponseHeaderTimeout = timeout
 	if m.UserConfig.Proxy.Enable {
 		uri, err := url.Parse(m.UserConfig.Proxy.Url)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy url: %w", util.RedactError(err))
 		}
-		transport = &http.Transport{
-			Proxy: http.ProxyURL(uri),
-		}
+		transport.Proxy = http.ProxyURL(uri)
 	}
 	return &http.Client{
-		Transport: util.WithDefaultUserAgent(transport, util.UserAgent(m.RuntimeVersion, "", "")),
+		Transport: util.WithDefaultUserAgent(util.WithBodyIdleTimeout(transport, timeout), util.UserAgent(m.RuntimeVersion, "", "")),
 	}, nil
 }
 
