@@ -225,6 +225,33 @@ rust = { version = "1.75.0", nightly = false }
 	}
 }
 
+// A table without a version names no version: its version is blank, as an
+// empty version string is, and the attributes it has are still read.
+func TestLoadVfoxToml_TableWithoutVersionIsBlank(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\nalpha = { vendor = \"acme\" }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, ok := config.GetToolConfig("alpha")
+	if !ok {
+		t.Fatal("alpha not found")
+	}
+	if alpha.Version != "" {
+		t.Errorf("alpha version = %q, want blank (no version configured)", alpha.Version)
+	}
+	if alpha.Attr["vendor"] != "acme" {
+		t.Errorf("alpha vendor = %q, want acme", alpha.Attr["vendor"])
+	}
+	if version, ok := config.GetToolVersion("alpha"); !ok || version != "" {
+		t.Errorf("GetToolVersion(alpha) = %q, %v; want \"\", true", version, ok)
+	}
+}
+
 func TestVfoxToml_Save(t *testing.T) {
 	// Create a config
 	config := NewVfoxToml()

@@ -68,13 +68,13 @@ func (t *ToolConfig) UnmarshalTOML(data interface{}) error {
 			}
 		}
 
-		// If no explicit version field, check Attr
+		// If no explicit version field, check Attr. A table with no version
+		// names none: its version stays blank, as an empty version string is,
+		// so the tool configures nothing instead of asking for "unknown".
 		if t.Version == "" {
 			if version, ok := t.Attr["version"]; ok {
 				t.Version = version
 				delete(t.Attr, "version") // Avoid duplication
-			} else {
-				t.Version = "unknown"
 			}
 		}
 	default:
