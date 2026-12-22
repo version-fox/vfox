@@ -60,7 +60,9 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		}
 		sdks = append(sdks, s)
 	} else {
-		all, err := m.LoadAllSdk()
+		all, err := m.loadAllSdk(false, func(name, path string, err error) {
+			findings = append(findings, pluginLoadFinding(name, path, err))
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -192,6 +194,22 @@ func pluginFindings(meta *sdk.Metadata) []sdk.Finding {
 		Message:  fmt.Sprintf("The %s plugin needs vfox %s or newer; this is %s.", meta.Name, required, RuntimeVersion),
 		Fix:      []string{"vfox upgrade"},
 	}}
+}
+
+// pluginLoadFinding reports a plugin that is added but does not load, so that
+// the commands that go through all SDKs leave its SDK out. There is no fix to
+// run: update and remove load the plugin first, and fail as well.
+func pluginLoadFinding(name, path string, err error) sdk.Finding {
+	return sdk.Finding{
+		ID:       sdk.FindingPluginLoadFailed,
+		Severity: sdk.SeverityError,
+		SDK:      name,
+		Message:  fmt.Sprintf("The %s plugin does not load, so vfox leaves %s out: %s", name, name, strings.TrimSpace(err.Error())),
+		Detail:   map[string]string{"path": path},
+		Hints: []string{
+			fmt.Sprintf("Correct the plugin, or delete %s and add the plugin again. The installed versions are kept.", path),
+		},
+	}
 }
 
 // orphanedInstallFindings reports SDK directories that have installed versions

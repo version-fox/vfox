@@ -175,6 +175,27 @@ func TestDoctorReportsInstalledVersionsWithoutPlugin(t *testing.T) {
 	mustContain(t, "doctor", r.stdout, "warn   sdk.plugin-missing  orphan", "fix: vfox add orphan")
 }
 
+func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.writePlugin(t, "alpha", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "alpha")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a plugin that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "parse error", "delete "+dir)
+
+	report := parseDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json with a plugin that does not load"))
+	if severity, _ := report.find("plugin.load-failed"); report.OK || severity != "error" {
+		t.Errorf("report = %+v, want the plugin as an error", report)
+	}
+	// It is added, only broken.
+	if _, found := report.find("sdk.plugin-missing"); found {
+		t.Errorf("report = %+v, want no missing plugin", report)
+	}
+
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:alpha").mustSucceed(t, "doctor with the plugin ignored")
+}
+
 func TestDoctorReportsAPluginThatNeedsANewerVfox(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "future", strings.Replace(plainPlugin, `name="plain"`, `name="future"`, 1)+"PLUGIN.minRuntimeVersion = \"99.0.0\"\n")
