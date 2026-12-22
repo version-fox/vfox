@@ -169,6 +169,9 @@ func decodeConfig(content []byte) (*Config, error) {
 	if err := config.Plugin.HTTP.Validate(); err != nil {
 		return nil, err
 	}
+	if err := config.Storage.validatePath(); err != nil {
+		return nil, err
+	}
 	return config, nil
 }
 
@@ -182,6 +185,9 @@ func NewConfig(path string) (*Config, error) {
 // values as if the user had chosen them. Use File for that.
 func (c *Config) SaveConfig(path string) error {
 	if err := c.Plugin.HTTP.Validate(); err != nil {
+		return err
+	}
+	if err := c.Storage.validatePath(); err != nil {
 		return err
 	}
 	p := filepath.Join(path, filename)

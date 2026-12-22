@@ -202,6 +202,37 @@ func TestApplyStoragePath(t *testing.T) {
 	})
 }
 
+func TestApplyStoragePathRejectsNonAbsoluteWithoutSideEffects(t *testing.T) {
+	for _, storagePath := range []string{"sdks", "./sdks", "../sdks", "~/vfox-sdks", "~", "C:sdks"} {
+		t.Run(storagePath, func(t *testing.T) {
+			cwd := t.TempDir()
+			t.Chdir(cwd)
+			original := filepath.Join(t.TempDir(), "default-installs")
+			meta := &PathMeta{
+				Shared: SharedPaths{
+					Root:     t.TempDir(),
+					Installs: original,
+				},
+			}
+
+			err := meta.ApplyStoragePath(storagePath)
+			if err == nil || err.Error() != "storage.sdkPath must be an absolute path" {
+				t.Fatalf("ApplyStoragePath(%q) = %v, want %q", storagePath, err, "storage.sdkPath must be an absolute path")
+			}
+			if meta.Shared.Installs != original {
+				t.Fatalf("Installs = %q, want it unchanged at %q", meta.Shared.Installs, original)
+			}
+			entries, err := os.ReadDir(cwd)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("ApplyStoragePath(%q) created entries in the working directory: %v", storagePath, entries)
+			}
+		})
+	}
+}
+
 func TestNewPathMetaSharedDirectories(t *testing.T) {
 	t.Run("creates immediate shared subdirs only when shared root already exists", func(t *testing.T) {
 		root := t.TempDir()

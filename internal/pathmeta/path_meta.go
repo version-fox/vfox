@@ -247,6 +247,9 @@ func (p *PathMeta) ApplyStoragePath(storagePath string) error {
 	if storagePath == "" {
 		return nil
 	}
+	if !filepath.IsAbs(storagePath) {
+		return errors.New("storage.sdkPath must be an absolute path")
+	}
 
 	// Update the Installs path to use the configured storage path
 	p.Shared.Installs = filepath.Join(storagePath)

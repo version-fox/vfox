@@ -17,8 +17,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 type Storage struct {
@@ -30,8 +32,11 @@ var EmptyStorage = &Storage{
 }
 
 func (s *Storage) Validate() error {
-	if s.SdkPath == "" {
+	if s == nil || s.SdkPath == "" {
 		return nil
+	}
+	if err := s.validatePath(); err != nil {
+		return err
 	}
 	stat, err := os.Stat(s.SdkPath)
 	if err != nil {
@@ -51,4 +56,17 @@ func (s *Storage) Validate() error {
 	// Best effort: the file only probes that the directory is writable.
 	_ = os.Remove(name)
 	return closeErr
+}
+
+// validatePath checks that storage.sdkPath can name one stable directory
+// regardless of the process working directory. An empty path leaves the
+// default install root in effect.
+func (s *Storage) validatePath() error {
+	if s == nil || s.SdkPath == "" {
+		return nil
+	}
+	if !filepath.IsAbs(s.SdkPath) {
+		return errors.New("storage.sdkPath must be an absolute path")
+	}
+	return nil
 }
