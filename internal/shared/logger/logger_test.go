@@ -107,3 +107,21 @@ func TestLogfEndsEveryLine(t *testing.T) {
 		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
+
+// TestNilStderrIsIgnored covers a command that hides its streams around a
+// spinner, such as install --all. A diagnostic is dropped there instead of
+// being written to a nil *os.File.
+func TestNilStderrIsIgnored(t *testing.T) {
+	origLevel := currentLevel
+	origStderr := os.Stderr
+	t.Cleanup(func() {
+		SetLevel(origLevel)
+		os.Stderr = origStderr
+	})
+	SetLevel(DebugLevel)
+	os.Stderr = nil
+
+	Debugf("dropped %d", 1)
+	Logf(WarnLevel, "dropped %s", "too")
+	Log(ErrorLevel, "dropped")
+}

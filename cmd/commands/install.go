@@ -181,6 +181,8 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 
 			resolvedVersion, err := manager.ResolveVersion(sdkMetadata.Name, version)
 			if err != nil {
+				// The workspace config is shared by every argument: report the
+				// error once and stop instead of trying the remaining SDKs.
 				return err
 			}
 			logger.Debugf("resolved version: %s\n", resolvedVersion)

@@ -14,6 +14,9 @@
  *    limitations under the License.
  */
 
+// Package logger writes vfox diagnostics to stderr. stdout is left for the
+// command's own result: a JSON document, shell code or a path. A formatted
+// message ends with a newline.
 package logger
 
 import (
@@ -39,13 +42,13 @@ func SetLevel(_level LoggerLevel) {
 }
 
 func Log(level LoggerLevel, args ...interface{}) {
-	if currentLevel <= level {
+	if currentLevel <= level && os.Stderr != nil {
 		fmt.Fprintln(os.Stderr, args...)
 	}
 }
 
 func Logf(level LoggerLevel, message string, args ...interface{}) {
-	if currentLevel <= level {
+	if currentLevel <= level && os.Stderr != nil {
 		text := fmt.Sprintf(message, args...)
 		if !strings.HasSuffix(text, "\n") {
 			text += "\n"
