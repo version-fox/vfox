@@ -773,7 +773,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if len(installInfo.Addition) > 0 {
 		pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
 		for _, oSdk := range installInfo.Addition {
-			path, err = b.preInstallSdk(oSdk, filepath.Join(newDirPath, additionDirName(oSdk)))
+			path, err = b.preInstallSdk(oSdk, filepath.Join(newDirPath, additionDirName(oSdk.Name, oSdk.Version)))
 			if err != nil {
 				return "", err
 			}
@@ -1120,11 +1120,11 @@ func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
 // additionDirName names the directory of an additional runtime inside its version
 // directory: add-{name}-{version}, or add-{name} when it has no version. The main
 // runtime is named by mainRuntimePath.
-func additionDirName(info *plugin.PreInstallPackageItem) string {
-	if info.Version == "" {
-		return additionRuntimePrefix + info.Name
+func additionDirName(name, version string) string {
+	if version == "" {
+		return additionRuntimePrefix + name
 	}
-	return additionRuntimePrefix + info.Name + "-" + info.Version
+	return additionRuntimePrefix + name + "-" + version
 }
 
 func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string) (string, error) {
@@ -2768,11 +2768,21 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 	if err != nil {
 		return nil, err
 	}
+	recorded := recordedAdditions(versionPath)
 	for _, d := range dir {
 		// DirEntry.IsDir() is false for a symlink or junction, which is how a
 		// linked runtime is stored, so ask the file system about the target.
 		if fi, err := os.Stat(filepath.Join(versionPath, d.Name())); err == nil && fi.IsDir() {
-			if strings.HasSuffix(d.Name(), string(version)) {
+			// An additional runtime is not always named after the installation:
+			// it has a version of its own, or none.
+			if addition, ok := recorded[d.Name()]; ok {
+				name := additionRuntimePrefix + addition.Name
+				items[name] = &Runtime{
+					Name:    name,
+					Version: Version(addition.Version),
+					Path:    filepath.Join(versionPath, d.Name()),
+				}
+			} else if strings.HasSuffix(d.Name(), string(version)) {
 				name := strings.TrimSuffix(d.Name(), "-"+string(version))
 				if name == "" {
 					continue
@@ -2807,6 +2817,25 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 		return nil, ErrRuntimeNotFound
 	}
 	return p2, nil
+}
+
+// recordedAdditions returns the additional runtimes that the receipt of an
+// installation lists, by the name of their directory (see additionDirName). A
+// version without a readable receipt has none.
+func recordedAdditions(packagePath string) map[string]ReceiptSource {
+	additions := make(map[string]ReceiptSource)
+	receipt, err := readReceipt(packagePath)
+	if err != nil {
+		logger.Debugf("Ignoring unreadable receipt of %s: %v\n", packagePath, err)
+	}
+	if receipt == nil || len(receipt.Sources) == 0 {
+		return additions
+	}
+	// The first source is the main runtime (see recordInstall).
+	for _, source := range receipt.Sources[1:] {
+		additions[additionDirName(source.Name, source.Version)] = source
+	}
+	return additions
 }
 
 func (b *impl) CheckRuntimeExist(version Version) bool {
