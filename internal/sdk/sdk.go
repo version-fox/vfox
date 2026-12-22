@@ -179,13 +179,10 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 		return hookResult, nil
 	}
 	result, err := b.invokeAvailable(args)
-	if err != nil {
+	if err != nil || len(result) == 0 {
 		return result, err
 	}
 	fullKey := argsKey + availableEnvSuffix(availableEnvNames(b.plugin.Plugin))
-	if result == nil {
-		fileCache.Set(fullKey, nil, cache.ExpireTime(cacheDuration))
-	}
 	if value, err := cache.NewValue(result); err == nil {
 		logger.Debugf("Available hook cache set: %s\n", availableKeyForLog(fullKey))
 		fileCache.Set(fullKey, value, cache.ExpireTime(cacheDuration))
@@ -232,8 +229,8 @@ func isCurrentAvailableKey(key string) bool {
 // cachedAvailable returns the first stored result for argsKey whose
 // environment matches the current one. An entry is checked against the
 // variable names in its own key, so entries built from different sets of
-// variables live side by side and do not hide each other. An entry that
-// cannot be decoded is skipped.
+// variables live side by side and do not hide each other. Skip entries that
+// cannot be decoded or were written with an empty result by an older vfox.
 func cachedAvailable(fileCache *cache.FileCache, argsKey string) ([]*AvailableRuntimePackage, bool) {
 	keys := fileCache.Keys()
 	sort.Strings(keys)
@@ -247,7 +244,7 @@ func cachedAvailable(fileCache *cache.FileCache, argsKey string) ([]*AvailableRu
 			continue
 		}
 		var hookResult []*AvailableRuntimePackage
-		if err := value.Unmarshal(&hookResult); err != nil {
+		if err := value.Unmarshal(&hookResult); err != nil || len(hookResult) == 0 {
 			continue
 		}
 		return hookResult, true
