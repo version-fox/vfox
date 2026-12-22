@@ -103,7 +103,7 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Determine if should unlink (only valid for project scope)
-	unlink := cmd.IsSet("unlink")
+	unlink := cmd.Bool("unlink")
 
 	// Execute use operation
 	return sdkSource.UseWithConfig(resolvedVersion, scope, unlink)
@@ -123,10 +123,10 @@ func parseSdkArg(sdkArg string) (name string, version sdk.Version) {
 
 // determineScopeFromFlags determines the scope based on command flags
 func determineScopeFromFlags(cmd *cli.Command) env.UseScope {
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		return env.Global
 	}
-	if cmd.IsSet("project") {
+	if cmd.Bool("project") {
 		return env.Project
 	}
 	// Default to session if no scope specified

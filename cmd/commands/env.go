@@ -67,9 +67,9 @@ var Env = &cli.Command{
 }
 
 func envCmd(ctx context.Context, cmd *cli.Command) error {
-	if cmd.IsSet("json") {
+	if cmd.Bool("json") {
 		return outputJSON()
-	} else if cmd.IsSet("cleanup") {
+	} else if cmd.Bool("cleanup") {
 		return cleanTmp()
 	} else {
 		return envFlag(cmd)

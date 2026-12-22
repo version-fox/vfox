@@ -56,9 +56,9 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	scope := env.Session
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		scope = env.Global
-	} else if cmd.IsSet("project") {
+	} else if cmd.Bool("project") {
 		scope = env.Project
 	}
 
