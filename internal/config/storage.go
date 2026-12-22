@@ -35,7 +35,7 @@ func (s *Storage) Validate() error {
 	if s == nil || s.SdkPath == "" {
 		return nil
 	}
-	if err := s.validatePath(); err != nil {
+	if err := s.ValidatePath(); err != nil {
 		return err
 	}
 	stat, err := os.Stat(s.SdkPath)
@@ -58,10 +58,10 @@ func (s *Storage) Validate() error {
 	return closeErr
 }
 
-// validatePath checks that storage.sdkPath can name one stable directory
-// regardless of the process working directory. An empty path leaves the
-// default install root in effect.
-func (s *Storage) validatePath() error {
+// ValidatePath checks that a non-empty storage.sdkPath can name one stable
+// directory regardless of the process working directory, without touching the
+// filesystem. An empty path leaves the default install root in effect.
+func (s *Storage) ValidatePath() error {
 	if s == nil || s.SdkPath == "" {
 		return nil
 	}

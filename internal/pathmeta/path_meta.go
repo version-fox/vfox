@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
@@ -247,8 +248,8 @@ func (p *PathMeta) ApplyStoragePath(storagePath string) error {
 	if storagePath == "" {
 		return nil
 	}
-	if !filepath.IsAbs(storagePath) {
-		return errors.New("storage.sdkPath must be an absolute path")
+	if err := (&config.Storage{SdkPath: storagePath}).ValidatePath(); err != nil {
+		return err
 	}
 
 	// Update the Installs path to use the configured storage path

@@ -169,7 +169,7 @@ func decodeConfig(content []byte) (*Config, error) {
 	if err := config.Plugin.HTTP.Validate(); err != nil {
 		return nil, err
 	}
-	if err := config.Storage.validatePath(); err != nil {
+	if err := config.Storage.ValidatePath(); err != nil {
 		return nil, err
 	}
 	return config, nil
@@ -187,7 +187,7 @@ func (c *Config) SaveConfig(path string) error {
 	if err := c.Plugin.HTTP.Validate(); err != nil {
 		return err
 	}
-	if err := c.Storage.validatePath(); err != nil {
+	if err := c.Storage.ValidatePath(); err != nil {
 		return err
 	}
 	p := filepath.Join(path, filename)
