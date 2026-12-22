@@ -176,10 +176,6 @@ func configureDevelopmentOutput(L *lua.LState, output io.Writer, testing bool) {
 	redirectLuaIO(L, func() io.Writer { return output }, true)
 	ioModule := L.GetGlobal("io").(*lua.LTable)
 	osModule := L.GetGlobal("os").(*lua.LTable)
-	osModule.RawSetString("exit", L.NewFunction(func(L *lua.LState) int {
-		L.RaiseError("os.exit(%d) called", L.OptInt(1, 0))
-		return 0
-	}))
 	if testing {
 		for _, entry := range []struct {
 			table       *lua.LTable

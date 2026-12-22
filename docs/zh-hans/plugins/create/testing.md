@@ -81,7 +81,7 @@ hook 名称区分大小写：`Available`、`PreInstall`、`EnvKeys`、`PostInsta
 
 `--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
 
-开发入口将 `os.exit` 转为 Lua 错误。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
+`os.exit` 会转为 Lua 错误，vfox 运行已安装插件的 hook 时也是如此。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
 
 ```lua
 local commands = {}
