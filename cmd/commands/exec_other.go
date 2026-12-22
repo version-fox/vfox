@@ -18,8 +18,24 @@
 
 package commands
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+	"syscall"
+)
 
 func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
 	return exec.Command(execPath, args...), nil
+}
+
+// runExecCommand replaces vfox with the command, so that signals reach the command
+// and its exit status is the one the caller sees. It returns only when the command
+// cannot be started. Tests that run in this process replace it.
+var runExecCommand = func(cmd *exec.Cmd) error {
+	if cmd.Err != nil {
+		return cmd.Err
+	}
+	// Environ drops the duplicates that cmd.Env has, such as the PATH of vfox itself.
+	err := syscall.Exec(cmd.Path, cmd.Args, cmd.Environ())
+	return &os.PathError{Op: "exec", Path: cmd.Path, Err: err}
 }

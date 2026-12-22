@@ -740,8 +740,7 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
 
-	// Start process and wait
-	return execCmd.Run()
+	return runExecCommand(execCmd)
 }
 
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
