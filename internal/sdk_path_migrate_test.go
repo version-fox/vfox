@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -3096,4 +3097,65 @@ func TestMigrateCleansAndSkipsLeftoverMigratingTempFiles(t *testing.T) {
 			t.Fatalf("MigrateSdkPath with directory .vfox-migrating-userdir = %v, want unmanaged entry refusal", err)
 		}
 	})
+}
+
+func TestFormatMigrateValidateError(t *testing.T) {
+	cases := []struct {
+		name     string
+		dest     string
+		probeDir string
+		err      error
+		want     string
+	}{
+		{
+			name:     "unwritable ancestor for nonexistent destination",
+			dest:     "/nonexistent/dir/x",
+			probeDir: "/",
+			err:      &fs.PathError{Op: "open", Path: "/.vfox-write-check-123", Err: syscall.EACCES},
+			want:     "cannot create /nonexistent/dir/x: / is not writable (" + syscall.EACCES.Error() + ")",
+		},
+		{
+			name:     "unwritable existing destination",
+			dest:     "/ro-dest",
+			probeDir: "/ro-dest",
+			err:      &fs.PathError{Op: "open", Path: "/ro-dest/.vfox-write-check-999", Err: fs.ErrPermission},
+			want:     "/ro-dest is not writable (permission denied)",
+		},
+		{
+			name:     "other path error on ancestor",
+			dest:     "/mnt/x",
+			probeDir: "/mnt",
+			err:      &fs.PathError{Op: "open", Path: "/mnt/.vfox-write-check-1", Err: syscall.EROFS},
+			want:     "cannot create /mnt/x: " + syscall.EROFS.Error(),
+		},
+		{
+			name:     "other path error on destination",
+			dest:     "/ro-dest",
+			probeDir: "/ro-dest",
+			err:      &fs.PathError{Op: "open", Path: "/ro-dest/.vfox-write-check-1", Err: syscall.EROFS},
+			want:     "/ro-dest: " + syscall.EROFS.Error(),
+		},
+		{
+			name:     "non-path error kept as is",
+			dest:     "/some/file",
+			probeDir: "/some/file",
+			err:      errors.New("/some/file is not a directory"),
+			want:     "/some/file is not a directory",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatMigrateValidateError(tc.dest, tc.probeDir, tc.err)
+			if got == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if strings.Contains(got.Error(), ".vfox-write-check-") {
+				t.Fatalf("error leaked probe filename: %q", got.Error())
+			}
+			if got.Error() != tc.want {
+				t.Fatalf("got %q, want %q", got.Error(), tc.want)
+			}
+		})
+	}
 }
