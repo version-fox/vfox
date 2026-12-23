@@ -1064,7 +1064,7 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 		_ = os.Remove(filepath.Dir(filePath))
 	}()
 	checksum := info.Checksum()
-	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
+	pterm.Printf("Verifying checksum %s...\n", checksum.Digest())
 	verify := checksum.Verify(filePath)
 	if !verify {
 		fmt.Printf("Checksum error, file: %s\n", filePath)

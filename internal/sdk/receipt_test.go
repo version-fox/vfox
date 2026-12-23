@@ -157,3 +157,21 @@ func TestReceiptSource(t *testing.T) {
 		t.Errorf("no checksum was given, recorded %q", got.Checksum)
 	}
 }
+
+func TestReceiptSourceRecordsChecksumDigestOnly(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	for value, want := range map[string]string{
+		digest + "  tool.tar.gz\n": "sha256:" + digest,
+		// A blank value never verifies, so there is no digest to record.
+		"\n": "",
+	} {
+		item := &plugin.PreInstallPackageItem{CheckSumItem: &plugin.CheckSumItem{Sha256: value}}
+		if got := receiptSource(item).Checksum; got != want {
+			t.Errorf("%q: receipt checksum = %q, want %q", value, got, want)
+		}
+		// A blank value is still a checksum, not "not provided".
+		if got := item.Checksum().Type; got != "sha256" {
+			t.Errorf("%q: checksum type = %q, want sha256", value, got)
+		}
+	}
+}
