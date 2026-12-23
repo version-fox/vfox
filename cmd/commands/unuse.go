@@ -68,7 +68,7 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 
-	source, err := manager.LookupSdk(sdkName)
+	source, err := manager.LookupRemovable(sdkName)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}

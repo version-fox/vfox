@@ -120,6 +120,15 @@ type Sdk interface {
 	Close()
 }
 
+// Removable is the part of an Sdk that calls no plugin hook, so it is there for
+// a plugin that does not load too.
+type Removable interface {
+	Unuse(scopes ...env.UseScope) error
+	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
+	Metadata() *Metadata
+	Close()
+}
+
 // impl represents a software development kit managed by the SDK manager.
 type impl struct {
 	// TODO: check this name what is it
@@ -127,6 +136,11 @@ type impl struct {
 	envContext  *env.RuntimeEnvContext // Environment context
 	plugin      *plugin.Wrapper        // Plugin wrapper
 	InstallPath string                 // Installation path of the SDK
+}
+
+// loaded reports whether the plugin loaded, see NewUnloadedSdk.
+func (b *impl) loaded() bool {
+	return b.plugin.Plugin != nil
 }
 
 func (b *impl) Metadata() *Metadata {
@@ -2404,7 +2418,9 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 }
 
 func (b *impl) Close() {
-	b.plugin.Close()
+	if b.loaded() {
+		b.plugin.Close()
+	}
 }
 
 // createSymlinksForScope creates symlinks in the appropriate SDK directory for the scope
@@ -3069,6 +3085,22 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				pending = append(pending, entry)
 				continue
 			}
+			if !b.loaded() {
+				// PLUGIN.name, which names the runtime directory and the links,
+				// is unknown, and so are the registry entries. The links are
+				// those that lead into the directory of the SDK.
+				links, err := b.linksOfScope(scope)
+				if err != nil {
+					logger.Debugf("Failed to read the %s links: %v\n", scope, err)
+				}
+				for name, target := range links {
+					if isInside(b.InstallPath, target) {
+						entry.staleLinks = append(entry.staleLinks, filepath.Join(b.envContext.GetLinkDirPathByScope(scope), name))
+					}
+				}
+				pending = append(pending, entry)
+				continue
+			}
 			if registryEnabled && scope == env.Global {
 				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
 			}
@@ -3165,6 +3197,30 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 		return nil, fmt.Errorf("failed to create plugin: %w", err)
 	}
 
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin:      plugin,
+	}, nil
+}
+
+// NewUnloadedSdk creates the SDK of a plugin that does not load. All that is
+// known of the plugin is the name of its directory.
+func NewUnloadedSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) Removable {
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin: &plugin.Wrapper{
+			Metadata:      &plugin.Metadata{Name: sdkName},
+			InstalledPath: pluginPath,
+		},
+	}
+}
+
+func sdkInstallPath(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) string {
 	// SDK install path fixed to shared root (single location)
 	installPath := filepath.Join(
 		runtimeEnvContext.PathMeta.Shared.Installs,
@@ -3178,13 +3234,7 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 			installPath = newVar
 		}
 	}
-
-	return &impl{
-		Name:        sdkName,
-		InstallPath: installPath,
-		envContext:  runtimeEnvContext,
-		plugin:      plugin,
-	}, nil
+	return installPath
 }
 
 // ensureVfoxInGitignore adds .vfox/ to .gitignore if needed
