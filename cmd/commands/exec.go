@@ -324,8 +324,8 @@ func execUsageError() error {
 
 // redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
 // stderr until the returned function restores the caller's stdout. exec restores
-// it before running the target command; include-path and lib-path write their
-// path to the stdout they kept.
+// it before running the target command; include-path, lib-path, env and activate
+// write their result to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
