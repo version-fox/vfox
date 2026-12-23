@@ -356,6 +356,8 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+没有任何作用域设置版本，而插件无法读取项目的旧版本文件时，`vfox current <sdk>` 会指出该文件并给出原因。
+
 使用 `--json` 时，会列出每个已添加的 SDK，没有可报告的内容时为 `null`：
 
 ```json

@@ -38,26 +38,37 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 // loadToolChainForSDK limits legacy file discovery to the requested SDK.
 // An empty name selects all SDKs, as for the shell environment.
 func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	chain, _, err := loadToolChainReportingFailures(manager, name, scopes...)
+	return chain, err
+}
+
+// loadToolChainReportingFailures is loadToolChainForSDK that also returns the
+// legacy version files that could not be read, for a command that explains a
+// missing version. `env` and `activate` print nothing about them.
+func loadToolChainReportingFailures(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, []*sdk.LegacyFileError, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
-		return chain, err
+		return chain, nil, err
 	}
 
 	projectToml, ok := chain.GetTomlByScope(env.Project)
 	if !ok || projectToml == nil {
-		return chain, nil
+		return chain, nil, nil
 	}
 	// Give a chance to legacy file to set tool versions if not already set in vfox.toml
 	// This allows backward compatibility with older projects using legacy files
 	// New projects should use vfox.toml directly
-	_ = manager.ParseLegacyFileForSDK(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
+	var failures []*sdk.LegacyFileError
+	_ = manager.ParseLegacyFileReportingFailures(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)
 		}
+	}, func(failure *sdk.LegacyFileError) {
+		failures = append(failures, failure)
 	})
-	return chain, nil
+	return chain, failures, nil
 }
 
 // versionFromLegacyFile reports whether the version the chain holds for name can

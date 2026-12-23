@@ -1085,7 +1085,14 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 }
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
+// A file that cannot be read is skipped without a word; see ParseLegacyFileReportingFailures.
 func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
+	return m.ParseLegacyFileReportingFailures(dirPath, name, output, nil)
+}
+
+// ParseLegacyFileReportingFailures is ParseLegacyFileForSDK that also hands the
+// files that could not be read to failed, unless that is nil.
+func (m *Manager) ParseLegacyFileReportingFailures(dirPath, name string, output func(sdkname, version string), failed func(*sdk.LegacyFileError)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1109,7 +1116,12 @@ func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdknam
 				//The .tool-version in the current directory has the highest priority,
 				//checking to see if the version information in the legacy file exists in the former,
 				// and updating to the former record (Don’t fall into the file!) if it doesn't.
-				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
+				version, err := s.ParseLegacyFile(dirPath)
+				var fileErr *sdk.LegacyFileError
+				if failed != nil && errors.As(err, &fileErr) {
+					failed(fileErr)
+				}
+				if err == nil && version != "" {
 					logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
 					output(s.Metadata().Name, string(version))
 				}

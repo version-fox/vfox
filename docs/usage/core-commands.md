@@ -356,6 +356,8 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+When no scope sets a version and a legacy version file of the project could not be read, `vfox current <sdk>` names that file and the reason.
+
 With `--json`, every added SDK is listed, with `null` where there is nothing to report:
 
 ```json

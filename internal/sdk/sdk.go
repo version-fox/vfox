@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pterm/pterm"
 	"github.com/schollz/progressbar/v3"
@@ -2355,8 +2356,36 @@ func (b *impl) Current() Version {
 	return ""
 }
 
+// LegacyFileError says why a legacy version file that exists gave no version.
+type LegacyFileError struct {
+	Filename string // as the plugin declares it, such as .nvmrc
+	Path     string
+	Err      error
+}
+
+func (e *LegacyFileError) Error() string {
+	return fmt.Sprintf("legacy version file %s could not be read: %v", e.Path, e.Err)
+}
+
+func (e *LegacyFileError) Unwrap() error {
+	return e.Err
+}
+
+// Reason is the first line of the cause, without the Lua stack traceback that
+// follows it. An error of a plugin can quote the file, which anyone can write,
+// so control characters such as escape sequences are left out.
+func (e *LegacyFileError) Reason() string {
+	line, _, _ := strings.Cut(strings.TrimSpace(e.Err.Error()), "\n")
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, line))
+}
+
 // ParseLegacyFile tries to parse legacy version files to get the Runtime version.
-// It returns the first valid version found.
+// It returns the first valid version found. The error is a *LegacyFileError.
 func (b *impl) ParseLegacyFile(path string) (Version, error) {
 	legacyFilenames := b.plugin.LegacyFilenames
 	if len(legacyFilenames) == 0 {
@@ -2373,7 +2402,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		// The path is handed to the plugin, which opens it. A link to a FIFO or to a
 		// device such as /dev/ptmx would make that read hang, or never end for /dev/zero.
 		if info, err := os.Stat(legacyFilePath); err == nil && !info.Mode().IsRegular() {
-			return "", fmt.Errorf("legacy version file %s is not a regular file", legacyFilePath)
+			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: errors.New("it is not a regular file")}
 		}
 		logger.Debugf("Parsing legacy file %s \n", legacyFilePath)
 		ctx := &plugin.ParseLegacyFileHookCtx{
@@ -2394,7 +2423,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		result, err := b.plugin.ParseLegacyFile(ctx)
 		if err != nil {
 			logger.Debugf("Parsing legacy file failed:%s , error:%v\n", legacyFilePath, err)
-			return "", err
+			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
 		}
 		if result.Version != "" {
 			return Version(result.Version), nil

@@ -97,7 +97,7 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 	sdkName := cmd.Args().First()
-	chain, err := loadToolChainForSDK(manager, sdkName, env.Global, env.Session, env.Project)
+	chain, legacyFailures, err := loadToolChainReportingFailures(manager, sdkName, env.Global, env.Session, env.Project)
 	if err != nil {
 		// as Sdk.Current did: version files that cannot be read configure nothing
 		logger.Debugf("Cannot read the version files: %v\n", err)
@@ -148,6 +148,10 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	if !current.Installed && !current.isSystem() {
 		if current.Required != nil {
 			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled())
+		}
+		if len(legacyFailures) > 0 { // of this SDK only
+			failure := legacyFailures[0]
+			return fmt.Errorf("no current version of %s (%s could not be read: %s)", sdkName, failure.Filename, failure.Reason())
 		}
 		return fmt.Errorf("no current version of %s", sdkName)
 	}
