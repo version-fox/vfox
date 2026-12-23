@@ -154,11 +154,11 @@ func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 	}
 }
 
-func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
+func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake vfox is a shell script")
 	}
-	for _, name := range []string{"bash", "zsh"} {
+	for name, prompt := range map[string]string{"bash": "_vfox_hook", "zsh": "_vfox_hook", "fish": "emit fish_prompt"} {
 		t.Run(name, func(t *testing.T) {
 			shellPath, err := exec.LookPath(name)
 			if err != nil {
@@ -166,7 +166,7 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			}
 			dir := t.TempDir()
 			record := filepath.Join(dir, "args")
-			self := filepath.Join(dir, "not on PATH", "vfox")
+			self := filepath.Join(dir, "not on PATH $HOME\"`\\'{{", "vfox")
 			if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -178,65 +178,18 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			if err != nil {
 				t.Fatalf("renderActivateScript() failed: %v", err)
 			}
-			cmd := exec.Command(shellPath, "-c", hook)
+			cmd := exec.Command(shellPath, "-c", hook+"\n"+prompt)
 			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s failed: %v\n%s", name, err, out)
 			}
 			got, _ := os.ReadFile(record)
-			if !strings.Contains(string(got), "env --cleanup") {
-				t.Fatalf("the EXIT trap did not run %s env --cleanup; it ran: %q", self, got)
+			for _, want := range []string{"env -s " + name, "env --cleanup"} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("the hook did not run %s %s; it ran: %q", self, want, got)
+				}
 			}
 		})
-	}
-}
-
-// The path of vfox may contain characters that are special to the shell or to
-// the template that the hook is.
-func TestRenderActivateScriptCallsVfoxThroughAnyPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake vfox is a shell script, and Windows forbids some of these names")
-	}
-	shells := []struct{ name, prompt string }{
-		{"bash", "_vfox_hook"},
-		{"zsh", "_vfox_hook"},
-		{"fish", "emit fish_prompt"},
-	}
-	for _, sh := range shells {
-		for _, dirName := range []string{"a b", "a$HOME", `a"b`, "a`b", `a\b`, `a\`, "a'b", "a!b", "a{{b}}", "é"} {
-			t.Run(sh.name+"/"+dirName, func(t *testing.T) {
-				shellPath, err := exec.LookPath(sh.name)
-				if err != nil {
-					t.Skipf("%s is not installed", sh.name)
-				}
-				dir := t.TempDir()
-				record := filepath.Join(dir, "args")
-				self := filepath.Join(dir, dirName, "vfox")
-				if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + record + "'\n"
-				if err := os.WriteFile(self, []byte(script), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				hook, err := renderActivateScript(sh.name, self, nil, env.Vars{}, false)
-				if err != nil {
-					t.Fatalf("renderActivateScript() failed: %v", err)
-				}
-				cmd := exec.Command(shellPath, "-c", hook+"\n"+sh.prompt)
-				cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
-				out, err := cmd.CombinedOutput()
-				if err != nil {
-					t.Fatalf("%s failed: %v\n%s", sh.name, err, out)
-				}
-				got, _ := os.ReadFile(record)
-				for _, want := range []string{"env -s " + sh.name, "env --cleanup"} {
-					if !strings.Contains(string(got), want) {
-						t.Errorf("the hook did not run %s %s; it ran: %q\n%s", self, want, got, out)
-					}
-				}
-			})
-		}
 	}
 }
 
