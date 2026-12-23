@@ -22,6 +22,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -1178,7 +1179,8 @@ func TestSaveToPathKeepsSymlinkAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
+	// Windows has no POSIX permission bits to preserve.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
 	}
 	saved, err := LoadVfoxToml(path)
