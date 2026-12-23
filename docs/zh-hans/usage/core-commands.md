@@ -304,12 +304,13 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 | 检查项                    | 级别  | 含义                                                                                                              |
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |
-| `path.shadowed`           | warn  | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
-| `path.not-activated`      | error | 当前 shell 没有设置 `vfox activate`                                                                               |
+| `path.shadowed`           | warn（位于 `path.preserve` 中，或属于已激活的 virtualenv 或 conda 目录时为 info） | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
+| `path.not-activated`      | error（Windows 上为 warn） | 当前 shell 没有设置 `vfox activate`                                                                               |
 | `path.unusable`           | error | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
-| `sdk.drift`               | warn  | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
-| `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
+| `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
 | `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
