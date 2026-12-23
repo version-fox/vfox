@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,5 +93,62 @@ func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
 	version, err := sdk.ParseLegacyFile(projectDir)
 	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
+	}
+}
+
+// quotingPlugin raises an error that quotes the legacy version file.
+const quotingPlugin = `PLUGIN = {name="quoting", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0", legacyFilenames={".quoting-version"}}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local content = f:read("*a")
+  f:close()
+  error("no version in " .. content)
+end
+`
+
+// The reason is printed in a terminal, so it is one line without the control
+// characters that a file can put into the error of the plugin.
+func TestSdkParseLegacyFile_SaysWhyThePluginFailed(t *testing.T) {
+	envContext := &env.RuntimeEnvContext{
+		UserConfig:     config.DefaultConfig,
+		RuntimeVersion: "test",
+	}
+	pluginDir := filepath.Join(t.TempDir(), "quoting")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(quotingPlugin), 0644); err != nil {
+		t.Fatal(err)
+	}
+	plug, err := plugin.CreatePlugin(pluginDir, envContext)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	defer plug.Close()
+
+	projectDir := t.TempDir()
+	legacyFile := filepath.Join(projectDir, ".quoting-version")
+	if err := os.WriteFile(legacyFile, []byte("lts/*\x1b[31m\nsecond line\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	sdk := &impl{Name: "quoting", envContext: envContext, plugin: plug}
+	version, err := sdk.ParseLegacyFile(projectDir)
+	var failure *LegacyFileError
+	if version != "" || !errors.As(err, &failure) {
+		t.Fatalf("got version %q and error %v, want a LegacyFileError", version, err)
+	}
+	if failure.Filename != ".quoting-version" || failure.Path != legacyFile || !strings.Contains(err.Error(), legacyFile) {
+		t.Errorf("error %q names %q at %q, want .quoting-version at %q", err, failure.Filename, failure.Path, legacyFile)
+	}
+	if failure.Err == nil || !errors.Is(err, failure.Err) {
+		t.Errorf("error %v does not wrap its cause", err)
+	}
+	reason := failure.Reason()
+	if !strings.Contains(reason, "no version in lts/*") || strings.Contains(reason, "second line") || strings.ContainsAny(reason, "\x1b\n") {
+		t.Errorf("Reason() = %q, want the first line without control characters", reason)
 	}
 }
