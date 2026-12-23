@@ -23,10 +23,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+// colorSequence matches the color control sequences pterm writes around its
+// text. Colors are on when NO_COLOR is unset, as on the Windows CI runner, so
+// text read from stdout has to be compared without them.
+var colorSequence = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
 const loggerOutputPlugin = `PLUGIN = {name="alpha", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
 function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
@@ -199,8 +205,11 @@ func TestOldPluginWarningGoesToStderr(t *testing.T) {
 			if tc.json && !json.Valid([]byte(stdout)) {
 				t.Errorf("stdout is not one JSON document: %q", stdout)
 			}
-			if tc.name == "list" && !strings.HasPrefix(stdout, "All installed sdk versions") {
-				t.Errorf("list output = %q, want it to start with the list heading", stdout)
+			if tc.name == "list" {
+				plain := colorSequence.ReplaceAllString(stdout, "")
+				if !strings.HasPrefix(plain, "All installed sdk versions") {
+					t.Errorf("list output = %q (without color sequences %q), want it to start with the list heading", stdout, plain)
+				}
 			}
 		})
 	}
