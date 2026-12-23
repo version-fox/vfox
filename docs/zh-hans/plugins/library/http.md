@@ -2,7 +2,7 @@
 
 `vfox`提供了一个简单的 http 能力，当前支持`Get`、`Head`两种请求类型，以及文件下载。
 
-GET 和 HEAD 请求默认总超时为 30 秒，包含响应体读取。文件下载默认使用独立的 30 分钟总超时。两者的连接超时和等待响应头超时均使用 `plugin.http.timeout`，配置代理时同样生效。超时通过现有的 Lua 错误返回值返回。
+GET 和 HEAD 请求默认总超时为 30 秒，包含响应体读取。文件下载默认使用独立的 30 分钟总超时。两者的连接超时和等待响应头超时均使用 `plugin.http.timeout`，配置代理时同样生效。TLS 握手另有 10 秒的上限，调大 `plugin.http.timeout` 不会延长它：握手更慢时，请求会以 `net/http: TLS handshake timeout` 失败。超时通过现有的 Lua 错误返回值返回。
 
 可在 `config.yaml` 中覆盖：
 
@@ -34,7 +34,7 @@ local resp, err = http.get({
     }
 })
 --- 返回参数
-assert(err == nil)
+assert(err == nil, err)
 assert(resp.status_code == 200)
 assert(resp.headers['Content-Type'] == 'application/json')
 assert(resp.body == 'xxxxxxxx')
@@ -46,7 +46,7 @@ resp, err = http.head({
       ['Host'] = "localhost"
     }
 })
-assert(err == nil)
+assert(err == nil, err)
 assert(resp.status_code == 200)
 assert(resp.content_length ~= 0)
 
@@ -55,6 +55,8 @@ err = http.download_file({
     url = "https://version-fox.github.io/vfox-plugins/index.json",
     headers = {}
 }, "/usr/local/file")
-assert(err == nil, [[must be nil]] )
+assert(err == nil, err)
 
 ```
+
+`http.get` 和 `http.head` 在请求本身失败时（例如 DNS、连接、TLS 或超时错误）返回 `nil, err`。404 或 503 仍然是正常响应，此时 `err == nil`，所以使用 `resp.body` 之前要先检查 `resp.status_code`。`http.download_file` 对 200 以外的任何状态都返回错误字符串（404 为 `file not found`），且不会创建文件。
