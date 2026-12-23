@@ -153,22 +153,32 @@ func TestUpdateChecksManifestSha256(t *testing.T) {
 	recorded := zipPlugin(t, fmt.Sprintf(updateTestPlugin, "2.0.0", ""))
 	replaced := zipPlugin(t, fmt.Sprintf(updateTestPlugin, "2.0.0", `, homepage="replaced"`))
 	cases := map[string]struct {
-		sha256   string
-		served   []byte
-		mismatch bool
+		sha256      string
+		served      []byte
+		manifestUrl bool
+		mismatch    bool
 	}{
-		"matching":     {sha256: sha256Hex(recorded), served: recorded},
-		"not recorded": {served: replaced},
-		"replaced zip": {sha256: sha256Hex(recorded), served: replaced, mismatch: true},
+		"matching":                  {sha256: sha256Hex(recorded), served: recorded},
+		"not recorded":              {served: replaced},
+		"replaced zip":              {sha256: sha256Hex(recorded), served: replaced, mismatch: true},
+		"manifestUrl, matching":     {sha256: sha256Hex(recorded), served: recorded, manifestUrl: true},
+		"manifestUrl, replaced zip": {sha256: sha256Hex(recorded), served: replaced, manifestUrl: true, mismatch: true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := checksumFixture(t, c.sha256, c.served)
+			var manifestUrl string
+			if c.manifestUrl {
+				// The registry answers 404, so the plugin's own manifest is used.
+				registry := f.RuntimeEnvContext.UserConfig.Registry
+				manifestUrl = fmt.Sprintf(`, manifestUrl="%s/demo.json"`, registry.Address)
+				registry.Address += "/missing"
+			}
 			pluginDir := filepath.Join(f.meta.Shared.Plugins, "demo")
 			if err := os.MkdirAll(pluginDir, 0755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), fmt.Appendf(nil, updateTestPlugin, "0.0.1", ""), 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), fmt.Appendf(nil, updateTestPlugin, "0.0.1", manifestUrl), 0644); err != nil {
 				t.Fatal(err)
 			}
 

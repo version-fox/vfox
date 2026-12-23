@@ -44,7 +44,6 @@ import (
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
-	"github.com/version-fox/vfox/internal/shared"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -362,6 +361,7 @@ func (m *Manager) Update(pluginName string) error {
 	sdkMetadata := source.Metadata()
 	pterm.Printf("Checking plugin manifest...\n")
 	// Update search priority: updateUrl > registry > manifestUrl
+	// updateUrl comes without a manifest, so only the other two can record a sha256.
 	pluginMetadata := sdkMetadata.PluginMetadata
 	downloadUrl := pluginMetadata.UpdateUrl
 	var manifest *RegistryPluginManifest
@@ -964,16 +964,17 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 // verifyPluginChecksum reports an error unless the file at path has the sha256
 // that the manifest records.
 func verifyPluginChecksum(path string, manifest *RegistryPluginManifest) error {
-	checksum := shared.Checksum{Value: manifest.Sha256, Type: "sha256"}
-	if checksum.Verify(path) {
-		return nil
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("verify %s plugin error: %w", manifest.Name, err)
 	}
-	actual := sha256.Sum256(data)
-	return fmt.Errorf("checksum mismatch for %s plugin: the manifest records sha256 %s, the downloaded file has %s", manifest.Name, manifest.Sha256, hex.EncodeToString(actual[:]))
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	// A digest is often published in upper case, see shared.Checksum.
+	if strings.EqualFold(actual, manifest.Sha256) {
+		return nil
+	}
+	return fmt.Errorf("checksum mismatch for %s plugin: the manifest records sha256 %s, the downloaded file has %s", manifest.Name, manifest.Sha256, actual)
 }
 
 func (m *Manager) Available() (RegistryIndex, error) {
