@@ -66,9 +66,18 @@ var Use = &cli.Command{
 }
 
 func useCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkArg := cmd.Args().First()
+	args := cmd.Args()
+	sdkArg := args.First()
 	if len(sdkArg) == 0 {
 		return fmt.Errorf("invalid parameter. format: <sdk-name>[@<version>]")
+	}
+	if args.Len() > 1 {
+		usage := "usage: vfox use <sdk>[@<version>]"
+		version := args.Get(1)
+		if args.Len() == 2 && version != "" && !strings.Contains(sdkArg, "@") && !strings.Contains(version, "@") {
+			usage += fmt.Sprintf("\nTo specify a version, write %s@%s", sdkArg, version)
+		}
+		return cli.Exit(usage, 1)
 	}
 
 	// Parse SDK name and version

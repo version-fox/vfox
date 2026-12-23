@@ -18,9 +18,11 @@ package commands
 
 import (
 	"context"
+	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
+
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -28,8 +30,8 @@ import (
 
 var Remove = &cli.Command{
 	Name:      "remove",
-	Usage:     "Remove a plugin",
-	ArgsUsage: "<plugin-name>",
+	Usage:     "Remove one or more plugins",
+	ArgsUsage: "<plugin>...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "yes",
@@ -43,8 +45,7 @@ var Remove = &cli.Command{
 
 func removeCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
-	l := args.Len()
-	if l < 1 {
+	if args.Len() == 0 {
 		return cli.Exit("invalid arguments", 1)
 	}
 	yes := cmd.Bool("yes")
@@ -54,7 +55,7 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	pterm.Println("Removing this plugin will remove the installed sdk along with the plugin.")
+	pterm.Printf("Removing the following plugins will also remove their installed SDKs: %s\n", strings.Join(args.Slice(), ", "))
 
 	if !yes {
 		if util.IsNonInteractiveTerminal() {
@@ -70,5 +71,5 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 
-	return manager.Remove(args.First())
+	return forEachArg(cmd, manager.Remove)
 }

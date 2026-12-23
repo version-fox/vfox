@@ -92,6 +92,9 @@ func (c currentVersion) notInstalled() string {
 }
 
 func currentCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Args().Len() > 1 {
+		return cli.Exit("usage: vfox current [<sdk>]", 1)
+	}
 	if cmd.Bool("json") {
 		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
 		// to stderr.

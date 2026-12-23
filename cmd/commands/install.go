@@ -86,6 +86,9 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 		if named {
 			return cli.Exit("--as cannot be combined with --all", 1)
 		}
+		if cmd.Args().Len() > 0 {
+			return cli.Exit("usage: vfox install --all [-y]", 1)
+		}
 		return installAll(yes)
 	}
 
