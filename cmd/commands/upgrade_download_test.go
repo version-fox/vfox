@@ -108,9 +108,12 @@ func TestUpgradeWithGitHubMirror(t *testing.T) {
 		if err != nil || tag != "v1.2.3" {
 			t.Fatalf("tag = %q, err = %v", tag, err)
 		}
-		archive, diff := generateUrls("v1", tag, mirror)
+		archive, diff, err := generateUrls("v1", tag, "linux", "amd64", mirror)
+		if err != nil {
+			t.Fatal(err)
+		}
 		base := srv.URL + "/https://github.com/version-fox/vfox/"
-		if archive != base+"releases/download/"+tag+"/"+constructBinaryName(tag) || diff != base+"compare/v1..."+tag {
+		if archive != base+"releases/download/"+tag+"/vfox_1.2.3_linux_x86_64.tar.gz" || diff != base+"compare/v1..."+tag {
 			t.Fatalf("unexpected URLs %q, %q", archive, diff)
 		}
 	}
@@ -223,5 +226,46 @@ func TestFetchLatestVersionRejectsInvalidTag(t *testing.T) {
 		if tag, err := fetchLatestVersion(client, nil); err == nil {
 			t.Fatalf("fetchLatestVersion(%q) = %q, nil; want error", rawTag, tag)
 		}
+	}
+}
+
+// The published archive names follow .goreleaser.yaml, not Go's GOARCH
+// spellings. These expectations are independent of constructBinaryName.
+func TestUpgradeReleaseArchiveNames(t *testing.T) {
+	for _, tc := range []struct{ goos, goarch, want string }{
+		{"linux", "386", "linux_i386.tar.gz"},
+		{"linux", "amd64", "linux_x86_64.tar.gz"},
+		{"linux", "arm", "linux_armv7.tar.gz"},
+		{"linux", "arm64", "linux_aarch64.tar.gz"},
+		{"linux", "loong64", "linux_loong64.tar.gz"},
+		{"darwin", "amd64", "macos_x86_64.tar.gz"},
+		{"darwin", "arm64", "macos_aarch64.tar.gz"},
+		{"windows", "386", "windows_i386.zip"},
+		{"windows", "amd64", "windows_x86_64.zip"},
+		{"windows", "arm64", "windows_aarch64.zip"},
+	} {
+		t.Run(tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			got, err := constructBinaryName("v1.1.1", tc.goos, tc.goarch)
+			if err != nil || got != "vfox_1.1.1_"+tc.want {
+				t.Fatalf("archive = %q, %v; want %q", got, err, "vfox_1.1.1_"+tc.want)
+			}
+		})
+	}
+}
+
+func TestUpgradeUnsupportedPlatforms(t *testing.T) {
+	for _, tc := range []struct{ goos, goarch string }{
+		{"windows", "arm"},
+		{"windows", "loong64"},
+		{"darwin", "loong64"},
+		{"linux", "riscv64"},
+		{"freebsd", "amd64"},
+	} {
+		t.Run(tc.goos+"/"+tc.goarch, func(t *testing.T) {
+			archive, diff, err := generateUrls("v1", "v1.1.1", tc.goos, tc.goarch, nil)
+			if err == nil || !strings.Contains(err.Error(), tc.goos+"/"+tc.goarch) || archive != "" || diff != "" {
+				t.Fatalf("URLs = %q, %q, %v; want no URLs and a platform error", archive, diff, err)
+			}
+		})
 	}
 }

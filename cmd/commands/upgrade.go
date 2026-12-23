@@ -84,34 +84,55 @@ func fetchLatestVersion(c *http.Client, github *config.GitHub) (string, error) {
 	return release.Tag, nil
 }
 
-func constructBinaryName(tagName string) string {
-	osType := strings.ToLower(runtime.GOOS)
-	if osType == "darwin" {
+func constructBinaryName(tagName, goos, goarch string) (string, error) {
+	// Keep the platform matrix and archive spellings aligned with
+	// .goreleaser.yaml. Unsupported builds have no release archive.
+	supported := false
+	switch goos {
+	case "linux":
+		supported = goarch == "386" || goarch == "amd64" || goarch == "arm" || goarch == "arm64" || goarch == "loong64"
+	case "darwin":
+		supported = goarch == "amd64" || goarch == "arm64"
+	case "windows":
+		supported = goarch == "386" || goarch == "amd64" || goarch == "arm64"
+	}
+	if !supported {
+		return "", fmt.Errorf("no vfox release archive for platform %s/%s", goos, goarch)
+	}
+
+	osType := goos
+	if goos == "darwin" {
 		osType = "macos"
 	}
 
-	archType := runtime.GOARCH
-	if archType == "arm64" {
+	archType := goarch
+	switch goarch {
+	case "386":
+		archType = "i386"
+	case "arm":
+		archType = "armv7"
+	case "arm64":
 		archType = "aarch64"
-	}
-	if archType == "amd64" {
+	case "amd64":
 		archType = "x86_64"
 	}
 
 	extName := "tar.gz"
-	if osType == "windows" {
+	if goos == "windows" {
 		extName = "zip"
 	}
 
-	fileName := fmt.Sprintf("vfox_%s_%s_%s.%s", tagName[1:], osType, archType, extName)
-	return fileName
+	return fmt.Sprintf("vfox_%s_%s_%s.%s", tagName[1:], osType, archType, extName), nil
 }
 
-func generateUrls(currVersion string, tagName string, github *config.GitHub) (string, string) {
-	fileName := constructBinaryName(tagName)
+func generateUrls(currVersion, tagName, goos, goarch string, github *config.GitHub) (string, string, error) {
+	fileName, err := constructBinaryName(tagName, goos, goarch)
+	if err != nil {
+		return "", "", err
+	}
 	binURL := github.WebBase() + fmt.Sprintf("/version-fox/vfox/releases/download/%s/%s", tagName, fileName)
 	diffURL := github.WebBase() + fmt.Sprintf("/version-fox/vfox/compare/%s...%s", currVersion, tagName)
-	return binURL, diffURL
+	return binURL, diffURL, nil
 }
 
 func downloadFile(c *http.Client, filepath string, url string) error {
@@ -167,11 +188,14 @@ func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
 	if currVersion == latestVersion {
 		return cli.Exit("vfox is already up to date.", 0)
 	}
+	binURL, diffURL, err := generateUrls(currVersion, latestVersion, runtime.GOOS, runtime.GOARCH, github)
+	if err != nil {
+		return cli.Exit(err.Error(), 1)
+	}
 	if err = RequestPermission(); err != nil {
 		return err
 	}
 	exeDir, exeName := filepath.Split(exePath)
-	binURL, diffURL := generateUrls(currVersion, latestVersion, github)
 	tempFile := "vfox_latest.tar.gz"
 	if runtime.GOOS == "windows" {
 		tempFile = "vfox_latest.zip"
