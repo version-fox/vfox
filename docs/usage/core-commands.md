@@ -485,6 +485,8 @@ The first `--` always separates SDK specs from `<command>`, so anything before t
 
 `command`: The command to execute
 
+On Unix, a bare command name is searched for in PATH order, skipping directories and files the current user cannot execute, including files in the selected SDKs. For example, a non-executable `node` in an SDK's `bin` directory does not prevent an executable `node` later on PATH from being used. Explicit paths such as `./node` are checked directly and do not fall back to PATH.
+
 `args`: Arguments to pass to the command
 
 **Description**

@@ -750,7 +750,7 @@ func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
 	}
 
 	if runtime.GOOS != "windows" {
-		// Keep main's exact Unix lookup (including '.' entries formatted as './<command>').
+		// Preserve Unix lookup paths (including '.' entries formatted as './<command>').
 		if strings.Contains(command, "/") || strings.Contains(command, "\\") {
 			return exec.LookPath(command)
 		}
@@ -759,7 +759,9 @@ func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
 				continue
 			}
 			fullPath := dir + string(os.PathSeparator) + command
-			if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
+			// LookPath checks whether the current user can execute this candidate,
+			// including filesystem permissions, without searching PATH again.
+			if _, err := exec.LookPath(fullPath); err == nil {
 				return fullPath, nil
 			}
 		}
