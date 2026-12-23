@@ -751,3 +751,32 @@ func TestSdk_Download_InvalidProxyURL(t *testing.T) {
 		t.Fatal("Download() error = nil, want an error for the proxy URL")
 	}
 }
+
+func TestSdk_Download_HostHeaderOverride(t *testing.T) {
+	for _, key := range []string{"Host", "host"} {
+		t.Run(key, func(t *testing.T) {
+			var gotHost, gotControl string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotHost = r.Host
+				gotControl = r.Header.Get("X-One")
+				_, _ = w.Write([]byte("ok"))
+			}))
+			defer srv.Close()
+
+			sdk := newDownloadTestSDK(t)
+			u, err := url.Parse(srv.URL + "/archive.tar.gz")
+			if err != nil {
+				t.Fatalf("parse url: %v", err)
+			}
+			if _, err = sdk.Download(u, map[string]string{key: "example.test", "X-One": "1"}); err != nil {
+				t.Fatalf("Download() error = %v", err)
+			}
+			if gotHost != "example.test" {
+				t.Fatalf("Host = %q, want %q", gotHost, "example.test")
+			}
+			if gotControl != "1" {
+				t.Fatalf("X-One = %q, want %q", gotControl, "1")
+			}
+		})
+	}
+}
