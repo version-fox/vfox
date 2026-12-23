@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -31,6 +32,9 @@ var Available = &cli.Command{
 	Usage:    "Show all available plugins",
 	Action:   availableCmd,
 	Category: CategoryPlugin,
+	Flags: []cli.Flag{
+		&cli.BoolFlag{Name: "long", Usage: "Show plugin descriptions from the registry"},
+	},
 }
 
 func availableCmd(ctx context.Context, cmd *cli.Command) error {
@@ -39,12 +43,11 @@ func availableCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	//categoryName := cmd.Args().First()
 	available, err := manager.Available()
 	if err != nil {
 		return err
 	}
-	printAvailable(available)
+	printAvailable(available, cmd.Bool("long"))
 	return nil
 }
 
@@ -52,7 +55,7 @@ func availableCmd(ctx context.Context, cmd *cli.Command) error {
 // name padded to a common width, a mark telling whether the plugin is official,
 // and the homepage. The Clink completion script, internal/shell/clink_vfox.lua,
 // reads the plugin names from these lines; clink_format_test.go locks the layout.
-func printAvailable(available internal.RegistryIndex) {
+func printAvailable(available internal.RegistryIndex, long bool) {
 	pterm.Println(pterm.Bold.Sprint("AVAILABLE PLUGINS"))
 	pterm.Println()
 
@@ -73,7 +76,16 @@ func printAvailable(available internal.RegistryIndex) {
 		}
 
 		nameCol := fmt.Sprintf("%-*s", nameWidth, item.Name)
-		pterm.Printf("  %s %s  %s\n", pterm.FgCyan.Sprint(nameCol), official, pterm.FgLightWhite.Sprint(item.Homepage))
+		homepage := pterm.FgLightWhite.Sprint(item.Homepage)
+		if long {
+			description := strings.Join(strings.FieldsFunc(item.Desc, func(r rune) bool {
+				return unicode.IsSpace(r) || unicode.IsControl(r)
+			}), " ")
+			if description != "" {
+				homepage += "  " + description
+			}
+		}
+		pterm.Printf("  %s %s  %s\n", pterm.FgCyan.Sprint(nameCol), official, homepage)
 	}
 
 	pterm.Println()

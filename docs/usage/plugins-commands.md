@@ -14,6 +14,8 @@ View all available plugins.
 vfox available
 ```
 
+Use `vfox available --long` to include descriptions from the registry when present.
+
 ## Add
 
 Add a plugin from the official repository or a custom source.

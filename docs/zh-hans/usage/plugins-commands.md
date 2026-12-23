@@ -14,6 +14,8 @@
 vfox available
 ```
 
+使用 `vfox available --long` 可同时显示索引仓库提供的插件描述。
+
 ## Add
 
 添加插件,支持安装[仓库插件](../plugins/available.md)和自定义插件。
