@@ -49,6 +49,8 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		return cli.Exit("shell name is required", 1)
 	}
 	if env.IsInheritedHookSession() {
+		// Otherwise GetPid supplies the previous shell's PID for the new session directory.
+		_ = os.Unsetenv(env.PidFlag)
 		_ = os.Unsetenv(pathmeta.HookCurTmpPath)
 		// The baseline belongs to the shell that recorded it, not to its children.
 		_ = os.Unsetenv(env.OrigPathFlag)
