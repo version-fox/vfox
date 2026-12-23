@@ -20,8 +20,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"text/template"
@@ -267,6 +269,67 @@ func TestPowerShellEscapeEvaluatesToTheValueInPowerShell(t *testing.T) {
 				if string(raw) != value {
 					t.Errorf("%s reads %s as %q, want %q", shell, PowerShellEscape(value), raw, value)
 				}
+			}
+		})
+	}
+}
+
+// TestPwshPromptKeepsStatusOfLastCommand draws the prompt that the hook wraps
+// after commands that end in different ways, in each PowerShell on this machine.
+// A prompt theme reads $? and $LASTEXITCODE first, so the vfox that the hook
+// runs before it must not change them.
+func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
+	shells := powerShells(t)
+
+	// A stand-in for vfox: a native command that succeeds and prints an export.
+	self := filepath.Join(t.TempDir(), "vfox")
+	stub := "#!/bin/sh\necho \"\\$env:HOOK_RUNS=1+\\$env:HOOK_RUNS;\"\n"
+	exit := "& sh -c 'exit %CODE%'"
+	if runtime.GOOS == "windows" {
+		self += ".cmd"
+		stub = "@echo $env:HOOK_RUNS=1+$env:HOOK_RUNS;\r\n"
+		exit = "& cmd /c 'exit %CODE%'"
+	}
+	if err := os.WriteFile(self, []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	activate, err := Pwsh.Activate(ActivateConfig{SelfPath: self})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := strings.Join([]string{
+		"$env:__VFOX_INITIALIZED = $null;",
+		"function prompt { $ok = $?; $code = $global:LASTEXITCODE; \"ok=$ok code=$code\" }",
+		strings.ReplaceAll(activate, "{{.EnvContent}}", ""),
+		"$env:HOOK_RUNS = 0; $Error.Clear();",
+		strings.ReplaceAll(exit, "%CODE%", "3"),
+		"prompt",
+		strings.ReplaceAll(exit, "%CODE%", "0"),
+		"prompt",
+		"Get-Item -LiteralPath 'no such file' -ErrorAction SilentlyContinue",
+		"prompt",
+		"\"runs=$env:HOOK_RUNS errors=$($Error.Count)\"",
+	}, "\n")
+	want := strings.Join([]string{
+		"ok=False code=3",
+		"ok=True code=0",
+		"ok=False code=0",
+		"runs=3 errors=1", // the error of Get-Item, none from the hook
+	}, "\n")
+
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(script))
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, stderr.String())
+			}
+			if got := strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")); got != want {
+				t.Errorf("the prompt under the hook in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr.String())
 			}
 		})
 	}
