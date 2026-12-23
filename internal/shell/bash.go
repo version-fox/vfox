@@ -39,7 +39,7 @@ _vfox_hook() {
     export __VFOX_PID=$$;
   fi
   {{end}}
-  eval "$("{{.SelfPath}}" env -s bash)";
+  eval "$({{.SelfPath}} env -s bash)";
   trap - SIGINT;
   return $previous_exit_status;
 };
@@ -53,7 +53,7 @@ if ! [[ "${PROMPT_COMMAND[*]:-}" =~ _vfox_hook ]]; then
 fi
 
 _vfox_cleanup() {
-  "{{.SelfPath}}" env --cleanup;
+  {{.SelfPath}} env --cleanup;
 };
 trap -- '_vfox_cleanup' EXIT
 `
@@ -63,7 +63,7 @@ type bash struct{}
 var Bash = bash{}
 
 func (b bash) Activate(config ActivateConfig) (string, error) {
-	return bashHook, nil
+	return withSelfPath(bashHook, `"`+doubleQuoted.Replace(config.SelfPath)+`"`), nil
 }
 
 func (b bash) Export(envs env.Vars) (out string) {

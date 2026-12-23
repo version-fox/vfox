@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"text/template"
@@ -198,8 +199,8 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 
 	logger.Debugf("Export envs: %+v", exportEnvs)
 
-	vfoxPath := runtimeEnvContext.PathMeta.Executable
-	vfoxPath = strings.ReplaceAll(vfoxPath, "\\", "/")
+	// Only Windows separates directories with a backslash; elsewhere it is part of a name.
+	vfoxPath := filepath.ToSlash(runtimeEnvContext.PathMeta.Executable)
 
 	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment())
 	if err != nil {
