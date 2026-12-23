@@ -98,12 +98,15 @@ type Sdk interface {
 	ReportedPath(version Version, name string) (string, error)
 	// Link registers an existing SDK directory as a version, without copying or downloading anything.
 	Link(version Version, target string, opts LinkOptions) error
+	// CheckLinkTarget returns the error Link would return for target, without linking anything.
+	CheckLinkTarget(version Version, target string) error
 	// Adopt writes a receipt for a version that has none. It reports whether it wrote one.
 	Adopt(version Version) (bool, error)
 	// Diagnose checks installed versions and reports what looks wrong.
 	Diagnose(opts DiagnoseOptions) []Finding
 	// Detect lists SDKs on this machine that the plugin knows how to find and vfox did not install.
-	Detect() ([]DetectedRuntime, error)
+	// The second result explains, one line each, what the plugin reported and vfox cannot use.
+	Detect() ([]DetectedRuntime, []string, error)
 	ParseLegacyFile(path string) (Version, error) // Parse legacy version file to get the runtime version
 	Current() Version
 	Metadata() *Metadata // Get the metadata of the SDK

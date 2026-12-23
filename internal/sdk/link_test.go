@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -449,7 +450,7 @@ func TestALinkInsideAnInstalledVersionIsNotALinkedVersion(t *testing.T) {
 func TestDetect(t *testing.T) {
 	t.Run("plugin without the hook", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{})
-		if _, err := s.Detect(); !errors.Is(err, ErrDetectNotSupported) {
+		if _, _, err := s.Detect(); !errors.Is(err, ErrDetectNotSupported) {
 			t.Errorf("err = %v, want ErrDetectNotSupported", err)
 		}
 	})
@@ -457,12 +458,12 @@ func TestDetect(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return nil, plugin.ErrNoResultProvide
 		}})
-		found, err := s.Detect()
-		if err != nil || len(found) != 0 {
-			t.Errorf("found = %v, err = %v", found, err)
+		found, skipped, err := s.Detect()
+		if err != nil || len(found) != 0 || len(skipped) != 0 {
+			t.Errorf("found = %v, skipped = %v, err = %v", found, skipped, err)
 		}
 	})
-	t.Run("unusable entries are dropped", func(t *testing.T) {
+	t.Run("unusable entries are dropped and reported", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return []*plugin.DetectHookResultItem{
 				{Version: "21.0.3-tem", Path: "/jdk/21", Note: "found"},
@@ -474,7 +475,7 @@ func TestDetect(t *testing.T) {
 				{Version: "11", Path: "/jdk/11"},
 			}, nil
 		}})
-		found, err := s.Detect()
+		found, skipped, err := s.Detect()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,12 +483,16 @@ func TestDetect(t *testing.T) {
 		if len(found) != len(want) || found[0] != want[0] || found[1] != want[1] {
 			t.Errorf("found = %+v, want %+v", found, want)
 		}
+		wantSkipped := []string{"17: the plugin gave no path", `"latest": not a usable version name`, `"a/b": not a usable version name`}
+		if !slices.Equal(skipped, wantSkipped) {
+			t.Errorf("skipped = %q, want %q", skipped, wantSkipped)
+		}
 	})
 	t.Run("hook error", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return nil, errors.New("boom")
 		}})
-		if _, err := s.Detect(); err == nil || !strings.Contains(err.Error(), "boom") {
+		if _, _, err := s.Detect(); err == nil || !strings.Contains(err.Error(), "boom") {
 			t.Errorf("err = %v", err)
 		}
 	})
