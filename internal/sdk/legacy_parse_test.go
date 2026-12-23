@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -92,5 +93,44 @@ func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
 	version, err := sdk.ParseLegacyFile(projectDir)
 	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
+	}
+}
+
+func TestSdkParseLegacyFilePreservesHookError(t *testing.T) {
+	const source = `PLUGIN = {name="fixture", version="1.0.0", description="test", author="test", legacyFilenames={".fixture-version"}}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:ParseLegacyFile(ctx) error("unsupported version format") end
+`
+	envContext := &env.RuntimeEnvContext{
+		UserConfig:     config.DefaultConfig,
+		RuntimeVersion: "test",
+	}
+	pluginDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(source), 0644); err != nil {
+		t.Fatal(err)
+	}
+	plug, err := plugin.CreatePlugin(pluginDir, envContext)
+	if err != nil {
+		t.Fatalf("create plugin: %v", err)
+	}
+	defer plug.Close()
+	projectDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(projectDir, ".fixture-version"), []byte("not a version\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := &impl{Name: "fixture", envContext: envContext, plugin: plug}
+	version, err := s.ParseLegacyFile(projectDir)
+	var hookErr *LegacyHookError
+	if version != "" || !errors.As(err, &hookErr) {
+		t.Fatalf("parse result = %q, %v; want no version and a LegacyHookError", version, err)
+	}
+	if hookErr.Filename != ".fixture-version" {
+		t.Errorf("legacy filename = %q, want .fixture-version", hookErr.Filename)
+	}
+	cause := errors.Unwrap(err)
+	if cause == nil || err.Error() != cause.Error() || !strings.Contains(cause.Error(), "unsupported version format") {
+		t.Errorf("hook error = %v, cause = %v; want the original parse failure", err, cause)
 	}
 }
