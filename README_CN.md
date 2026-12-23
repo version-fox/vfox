@@ -68,6 +68,12 @@ mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
+PowerShell 补全会在输入时读取 vfox 的命令和选项。发布压缩包中包含 `completions/powershell_autocomplete.ps1`（Homebrew、DEB 和 RPM 软件包不会安装它）。如果通过压缩包或源码安装，请在 PowerShell 配置文件（`$PROFILE`）中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
+
 ### 3.添加插件
 
 ```bash

@@ -71,6 +71,16 @@ mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
+PowerShell completion reads vfox's commands and flags as you type. The release
+archive contains `completions/powershell_autocomplete.ps1` (Homebrew, DEB, and
+RPM packages do not install it). For archive or source installations, add a line
+to your PowerShell profile that dot-sources the script from the extracted
+archive or repository checkout:
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
+
 ### 3. Add an SDK plugin
 
 ```bash

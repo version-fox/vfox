@@ -449,3 +449,215 @@ printf '%s\n' "${COMPREPLY[@]}"`
 		}
 	}
 }
+
+// powerShellCompletionDriver is run by each PowerShell on the machine. It
+// loads the completion script from its own directory, asks PowerShell's
+// completion engine for the candidates of several typed lines, and prints them
+// as key=value lines for the Go test to compare. "set" mode starts with
+// SHELL=/bin/zsh, as a parent zsh leaves it; the other mode starts without
+// SHELL. At the end it prints the SHELL the session is left with.
+const powerShellCompletionDriver = `param([string]$ShellMode)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'completion.ps1')
+
+if ($ShellMode -eq 'set') {
+    # A parent zsh can leave SHELL set to zsh, whose candidate format has
+    # descriptions. Completion must still offer plain names, and must put this
+    # value back when it is done.
+    $env:SHELL = '/bin/zsh'
+}
+
+$cases = [ordered]@{
+    'commands'               = 'vfox '
+    'partial-command'        = 'vfox in'
+    'partial-command-prefix' = 'vfox ins'
+    'partial-flag'           = 'vfox use --g'
+    'quoted-flag'            = 'vfox use "--g'
+    'global-flag'            = 'vfox --de'
+    'install-flag'           = 'vfox install --y'
+    'global-option'          = 'vfox --debug use --s'
+    'flag-after-sdk'         = 'vfox use nodejs --p'
+    'add-flag'               = 'vfox add --a'
+    'quoted-command'         = 'vfox "in"'
+    'unclosed-quote'         = 'vfox "in'
+    'empty-quote'            = 'vfox "'
+    'quoted-argument'        = "vfox info 'sdk with spaces' --f"
+    'case-variant'           = 'vfox IN'
+}
+
+foreach ($case in $cases.GetEnumerator()) {
+    $line = $case.Value
+    $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+    $matches = @($result.CompletionMatches | ForEach-Object { $_.CompletionText })
+    Write-Output ($case.Key + '=' + ($matches -join ','))
+}
+
+# The cursor can be before the end of the command line: only the text before
+# it is completed.
+$result = [System.Management.Automation.CommandCompletion]::CompleteInput('vfox use --g extra', 12, $null)
+$matches = @($result.CompletionMatches | ForEach-Object { $_.CompletionText })
+Write-Output ('cursor-before-end=' + ($matches -join ','))
+
+# Completion sets SHELL while it runs vfox. It must restore the session's
+# value, including when SHELL was not set at all.
+if (Test-Path Env:SHELL) {
+    Write-Output ('shell=[' + $env:SHELL + ']')
+}
+else {
+    Write-Output 'shell=<unset>'
+}
+`
+
+// TestPowerShellCompletion loads the shipped completion script from a file
+// whose name is not vfox.ps1 and asks each PowerShell on the machine for the
+// candidates of typed lines. The script has to register itself for vfox and
+// keep only the candidates that match the word being completed; PowerShell
+// offers everything a native completer returns.
+func TestPowerShellCompletion(t *testing.T) {
+	var shells []string
+	for _, name := range []string{"powershell", "pwsh"} {
+		if path, err := exec.LookPath(name); err == nil {
+			shells = append(shells, path)
+		}
+	}
+	if len(shells) == 0 {
+		t.Skip("neither powershell nor pwsh is installed")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "completions", "powershell_autocomplete.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	if runtime.GOOS == "windows" {
+		// installCompletionTestCLI writes a POSIX shell wrapper; PowerShell on
+		// Windows resolves vfox.cmd from PATH instead.
+		wrapper := "@echo off\r\n\"%VFOX_COMPLETION_TEST_EXECUTABLE%\" \"-test.run=^TestShellCompletionProcess$\" -- %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "bin", "vfox.cmd"), []byte(wrapper), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither the shipped file name nor vfox.ps1: the registration must not
+	// depend on the name the file happens to have.
+	if err := os.WriteFile(filepath.Join(dir, "completion.ps1"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := filepath.Join(dir, "drive-completion.ps1")
+	if err := os.WriteFile(driver, []byte(powerShellCompletionDriver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			for _, mode := range []struct {
+				name      string
+				arg       string
+				wantShell string
+			}{
+				// The session had SHELL=/bin/zsh and keeps it.
+				{name: "shell-set", arg: "set", wantShell: "[/bin/zsh]"},
+				// The session had no SHELL and still has none.
+				{name: "shell-unset", arg: "unset", wantShell: "<unset>"},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					command := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-File", driver, mode.arg)
+					command.Dir = dir
+					command.Env = withoutEnvironment(os.Environ(), "SHELL")
+					var stdout, stderr bytes.Buffer
+					command.Stdout = &stdout
+					command.Stderr = &stderr
+					if err := command.Run(); err != nil {
+						t.Fatalf("PowerShell completion: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+					}
+
+					candidates := map[string][]string{}
+					for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+						key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+						if !ok {
+							t.Fatalf("PowerShell completion printed %q, want a key=value line\nstderr: %s", line, stderr.String())
+						}
+						if value != "" {
+							candidates[key] = strings.Split(value, ",")
+						} else {
+							candidates[key] = nil
+						}
+					}
+
+					for _, tt := range []struct {
+						name     string
+						want     []string
+						contains []string
+						absent   []string
+					}{
+						{name: "commands", contains: []string{"install", "use"}, absent: []string{"activate", "completion"}},
+						{name: "partial-command", want: []string{"info", "install", "include-path"}},
+						{name: "partial-command-prefix", want: []string{"install"}},
+						{name: "partial-flag", want: []string{"--global"}},
+						{name: "quoted-flag", want: []string{"--global"}},
+						{name: "global-flag", want: []string{"--debug"}},
+						{name: "install-flag", want: []string{"--yes"}},
+						{name: "global-option", want: []string{"--session"}},
+						{name: "flag-after-sdk", want: []string{"--project"}},
+						{name: "add-flag", want: []string{"--alias"}},
+						{name: "quoted-command", want: []string{"info", "install", "include-path"}},
+						{name: "unclosed-quote", want: []string{"info", "install", "include-path"}},
+						{name: "empty-quote", contains: []string{"install", "use"}},
+						{name: "quoted-argument", want: []string{"--format"}},
+						{name: "case-variant", want: []string{"info", "install", "include-path"}},
+						{name: "cursor-before-end", want: []string{"--global"}},
+					} {
+						got := candidates[tt.name]
+						if tt.want != nil {
+							want := slices.Clone(tt.want)
+							slices.Sort(want)
+							sorted := slices.Clone(got)
+							slices.Sort(sorted)
+							if !slices.Equal(sorted, want) {
+								t.Errorf("PowerShell completion %s = %q, want exactly %q", tt.name, got, tt.want)
+							}
+						}
+						for _, candidate := range tt.contains {
+							if !slices.Contains(got, candidate) {
+								t.Errorf("PowerShell completion %s = %q, want it to contain %q", tt.name, got, candidate)
+							}
+						}
+						for _, candidate := range tt.absent {
+							if slices.Contains(got, candidate) {
+								t.Errorf("PowerShell completion %s = %q, want it not to contain %q", tt.name, got, candidate)
+							}
+						}
+					}
+
+					if got := strings.Join(candidates["shell"], ","); got != mode.wantShell {
+						t.Errorf("PowerShell left SHELL=%s after completion, want %s (stdout: %s)", got, mode.wantShell, stdout.String())
+					}
+				})
+			}
+		})
+	}
+}
+
+// withoutEnvironment returns environ without the named variables. Names are
+// matched without regard to case, as Windows does.
+func withoutEnvironment(environ []string, names ...string) []string {
+	filtered := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		drop := false
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}

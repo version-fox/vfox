@@ -189,6 +189,12 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 
 Type `Y` and press Enter to confirm.
 
+vfox can also complete its commands and flags in PowerShell. The release archive contains `completions/powershell_autocomplete.ps1`; the Homebrew, DEB, and RPM packages do not install it. For archive or source installations, add a line to your `$PROFILE` that dot-sources the script from the extracted archive or repository checkout:
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
+
 </TabItem>
 <TabItem label="Clink & Cmder">
 
