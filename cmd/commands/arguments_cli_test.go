@@ -29,6 +29,7 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		want string
 	}{
 		{[]string{"use", "-g", "alpha@1.0.0", "plain@1.0.0"}, "usage: vfox use"},
+		{[]string{"use", "alpha", "beta"}, "If beta is a version, use alpha@beta"},
 		{[]string{"use", "-g", "alpha", "2.0.0"}, "alpha@2.0.0"},
 		{[]string{"current", "alpha", "plain"}, "usage: vfox current"},
 		{[]string{"list", "alpha", "plain"}, "usage: vfox list"},
@@ -70,6 +71,9 @@ func TestCommandsProcessEveryArgument(t *testing.T) {
 		{[]string{"uninstall", "alpha@1.1.0", "alpha@2.0.0"}, nil},
 		{[]string{"remove", "-y", "alpha", "plain"}, nil},
 		{[]string{"unuse", "-g", "alpha", "plain"}, nil},
+		{[]string{"uninstall", "alpha@9.9.9", "alpha@1.1.0", "alpha@2.0.0"}, []string{"alpha@9.9.9"}},
+		{[]string{"remove", "-y", "missing", "alpha", "plain"}, []string{"missing"}},
+		{[]string{"unuse", "-g", "missing", "alpha", "plain"}, []string{"missing"}},
 		{[]string{"uninstall", "alpha@1.1.0", "malformed", "alpha@9.9.9", "alpha@2.0.0"}, []string{"malformed", "alpha@9.9.9"}},
 		{[]string{"remove", "-y", "alpha", "missing1", "missing2", "plain"}, []string{"missing1", "missing2"}},
 		{[]string{"unuse", "-g", "alpha", "missing1", "missing2", "plain"}, []string{"missing1", "missing2"}},
@@ -111,5 +115,47 @@ func TestCommandsProcessEveryArgument(t *testing.T) {
 				mustNotContain(t, "global config", readFile(t, global), "alpha", "plain")
 			}
 		})
+	}
+}
+
+func TestUninstallMultipleVersionsFollowsGlobalFallbacks(t *testing.T) {
+	f := newCLIFixture(t, false)
+	for _, version := range []string{"1.0.0", "1.1.0", "2.0.0"} {
+		f.installOnDisk(t, "alpha", version, "alphatool")
+	}
+	f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
+
+	// The first fallback is itself the next version to uninstall.
+	out := f.run(t, "uninstall", "alpha@2.0.0", "alpha@1.1.0").mustSucceed(t, "uninstall").output()
+	mustContain(t, "uninstall", out,
+		"Auto switch to the other version: alpha@1.1.0",
+		"Auto switch to the other version: alpha@1.0.0")
+	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
+	assertLinkedTo(t, filepath.Join(f.userHome, "sdks", "alpha"), "alpha-1.0.0")
+}
+
+func TestUnuseMultipleSDKsPreservesOtherSelections(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	writeGlobalVersion(t, f, "alpha", "1.0.0")
+	project := filepath.Join(f.work, ".vfox.toml")
+	links := filepath.Join(f.work, ".vfox", "sdks")
+	const keep = "[tools]\nnodejs = \"20.0.0\"\n"
+	must(t, os.WriteFile(project, []byte(keep), 0644))
+	for _, name := range []string{"alpha", "plain"} {
+		f.installOnDisk(t, name, "2.0.0", name+"tool")
+		f.run(t, "use", "-p", name+"@2.0.0").mustSucceed(t, "use -p "+name)
+		assertLinkedTo(t, filepath.Join(links, name), name+"-2.0.0")
+	}
+
+	f.run(t, "unuse", "-p", "alpha", "plain").mustSucceed(t, "unuse -p alpha plain")
+	if got := readFile(t, project); got != keep {
+		t.Errorf("project config = %q, want %q", got, keep)
+	}
+	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
+	for _, name := range []string{"alpha", "plain"} {
+		if exists(filepath.Join(links, name)) {
+			t.Errorf("project link for %s still exists", name)
+		}
 	}
 }

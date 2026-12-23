@@ -75,7 +75,7 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 		usage := "usage: vfox use <sdk>[@<version>]"
 		version := args.Get(1)
 		if args.Len() == 2 && version != "" && !strings.Contains(sdkArg, "@") && !strings.Contains(version, "@") {
-			usage += fmt.Sprintf("\nTo specify a version, write %s@%s", sdkArg, version)
+			usage += fmt.Sprintf("\nIf %s is a version, use %s@%s", version, sdkArg, version)
 		}
 		return cli.Exit(usage, 1)
 	}
