@@ -1291,15 +1291,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	if installed && !linked && b.plugin.HasFunction("PreUninstall") {
 		logger.Debugf("Calling PreUninstall hook for %s\n", label)
 		// Give the plugin a chance before actually uninstalling targeted version.
-		main := convertRuntime2InstalledPackageItem(sdkPackage.Runtime)
-		sdkInfo := map[string]*plugin.InstalledPackageItem{}
-		for _, addition := range sdkPackage.Additions {
-			sdkInfo[addition.Name] = convertRuntime2InstalledPackageItem(addition)
-		}
-		sdkInfo[main.Name] = main
 		preUninstallCtx := &plugin.PreUninstallHookCtx{
-			Main:    main,
-			SdkInfo: sdkInfo,
+			Main:    convertRuntime2InstalledPackageItem(sdkPackage.Runtime),
+			SdkInfo: sdkInfoOf(sdkPackage),
 		}
 		err = b.plugin.PreUninstall(preUninstallCtx)
 		if err != nil {
@@ -1718,17 +1712,9 @@ func noSwitchError(errs []error) error {
 
 // EnvKeys Only return the really installed path of this SDK
 func (b *impl) EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error) {
-	sdkInfos := make(map[string]*plugin.InstalledPackageItem)
-	mainSdk := convertRuntime2InstalledPackageItem(runtimePackage.Runtime)
-	sdkInfos[mainSdk.Name] = mainSdk
-
-	for _, addition := range runtimePackage.Additions {
-		sdkInfos[addition.Name] = convertRuntime2InstalledPackageItem(addition)
-	}
-
 	envKeysCtx := &plugin.EnvKeysHookCtx{
-		Main:    mainSdk,
-		SdkInfo: sdkInfos,
+		Main:    convertRuntime2InstalledPackageItem(runtimePackage.Runtime),
+		SdkInfo: sdkInfoOf(runtimePackage),
 		Path:    runtimePackage.Path,
 	}
 	envKeysHookResultItems, err := b.plugin.EnvKeys(envKeysCtx)

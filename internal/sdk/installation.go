@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -231,10 +232,22 @@ func (b *impl) ReportedPath(version Version, name string) (string, error) {
 	return cleaned, nil
 }
 
+// sdkInfoOf is the ctx.sdkInfo of an installed version. An addition is listed
+// under the name PreInstall gave it, as in PostInstall, and under the add-<name>
+// of its directory, which released plugins look up (#1039).
 func sdkInfoOf(pkg *RuntimePackage) map[string]*plugin.InstalledPackageItem {
 	info := map[string]*plugin.InstalledPackageItem{pkg.Name: convertRuntime2InstalledPackageItem(pkg.Runtime)}
 	for _, addition := range pkg.Additions {
 		info[addition.Name] = convertRuntime2InstalledPackageItem(addition)
+	}
+	for _, addition := range pkg.Additions {
+		name := strings.TrimPrefix(addition.Name, additionRuntimePrefix)
+		if _, taken := info[name]; taken || name == "" {
+			continue
+		}
+		item := convertRuntime2InstalledPackageItem(addition)
+		item.Name = name
+		info[name] = item
 	}
 	return info
 }
