@@ -17,6 +17,8 @@
 package internal
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +44,7 @@ import (
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -361,6 +364,7 @@ func (m *Manager) Update(pluginName string) error {
 	// Update search priority: updateUrl > registry > manifestUrl
 	pluginMetadata := sdkMetadata.PluginMetadata
 	downloadUrl := pluginMetadata.UpdateUrl
+	var manifest *RegistryPluginManifest
 	if pluginMetadata.UpdateUrl == "" {
 		address := m.GetRegistryAddress(pluginMetadata.Name + ".json")
 		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
@@ -382,10 +386,10 @@ func (m *Manager) Update(pluginName string) error {
 			return nil
 		}
 		downloadUrl = registryManifest.DownloadUrl
-
+		manifest = registryManifest
 	}
 	logger.Debugf("Installing plugin update from: %s\n", util.RedactSourceURL(downloadUrl))
-	tempPlugin, err := m.installPluginToTemp(downloadUrl)
+	tempPlugin, err := m.installPluginToTemp(downloadUrl, manifest)
 	if err != nil {
 		logger.Debugf("Failed to install plugin to temp: %v\n", err)
 		return err
@@ -800,19 +804,21 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 		}
 		dirChecked = true
 	}
+	var manifest *RegistryPluginManifest
 	// official plugin
 	if len(url) == 0 {
 		fmt.Printf("Fetching %s manifest... \n", pterm.Green(pluginName))
 		logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
-		pluginManifest, err := m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
+		var err error
+		manifest, err = m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
 		if err != nil {
 			return "", err
 		}
-		pluginPath = pluginManifest.DownloadUrl
+		pluginPath = manifest.DownloadUrl
 		logger.Debugf("Official plugin download URL: %s\n", util.RedactSourceURL(pluginPath))
 	}
 	logger.Debugf("Installing plugin to temp from: %s\n", util.RedactSourceURL(pluginPath))
-	tempPlugin, err := m.installPluginToTemp(pluginPath)
+	tempPlugin, err := m.installPluginToTemp(pluginPath, manifest)
 	if err != nil {
 		logger.Debugf("Failed to install plugin to temp: %v\n", err)
 		return "", err
@@ -873,7 +879,8 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 //
 //	1.only support .lua or .zip file type plugin.
 //	2.install plugin to temp dir first, then validate the plugin, if success, return *LuaPlugin
-func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
+//	3.manifest is the one path was read from, or nil. When it records a sha256, the file is checked before it is unpacked.
+func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManifest) (*plugin.Wrapper, error) {
 	logger.Debugf("Installing plugin to temp from: %s\n", util.RedactSourceURL(path))
 
 	ext := pluginSourceExt(path)
@@ -899,6 +906,12 @@ func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
 			// entries older than 24 hours.
 			_ = os.RemoveAll(filepath.Dir(localPath))
 		}()
+	}
+	if manifest != nil && manifest.Sha256 != "" {
+		if err := verifyPluginChecksum(localPath, manifest); err != nil {
+			logger.Debugf("Failed to verify plugin: %v\n", err)
+			return nil, err
+		}
 	}
 	success := false
 	tempInstallPath, err := os.MkdirTemp(m.RuntimeEnvContext.PathMeta.User.Temp, "vfox-")
@@ -946,6 +959,21 @@ func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
 	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
 
 	return wrapper, nil
+}
+
+// verifyPluginChecksum reports an error unless the file at path has the sha256
+// that the manifest records.
+func verifyPluginChecksum(path string, manifest *RegistryPluginManifest) error {
+	checksum := shared.Checksum{Value: manifest.Sha256, Type: "sha256"}
+	if checksum.Verify(path) {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("verify %s plugin error: %w", manifest.Name, err)
+	}
+	actual := sha256.Sum256(data)
+	return fmt.Errorf("checksum mismatch for %s plugin: the manifest records sha256 %s, the downloaded file has %s", manifest.Name, manifest.Sha256, hex.EncodeToString(actual[:]))
 }
 
 func (m *Manager) Available() (RegistryIndex, error) {

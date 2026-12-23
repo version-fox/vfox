@@ -421,7 +421,7 @@ func TestInstallPluginToTempNamesFileWithAcceptedExtension(t *testing.T) {
 		"/dl?token=abc123&file=plugin.zip",
 	} {
 		t.Run(p, func(t *testing.T) {
-			wrapper, err := f.installPluginToTemp(srv.URL + p)
+			wrapper, err := f.installPluginToTemp(srv.URL+p, nil)
 			if err != nil {
 				t.Fatalf("installPluginToTemp() error = %v", err)
 			}

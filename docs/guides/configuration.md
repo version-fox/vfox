@@ -110,7 +110,7 @@ Only `https://github.com` and `http://github.com`, and path-proxy bases ending i
 If sudo uses root’s home, set root’s mirror with `sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`.
 
 ::: warning
-`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The archive is not verified against a checksum or signature, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
+`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. The archive of `vfox` itself is not verified against a checksum or signature, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
 :::
 
 ## Cache Settings
