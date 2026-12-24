@@ -189,6 +189,53 @@ vfox un <sdk-name>@<version>
 卸载用 [`vfox link`](#link) 登记的版本，只会删除链接，它指向的 SDK 不会被动。
 :::
 
+## Prune
+
+删除已安装的、并且在 `vfox` 所知范围内没有被任何地方选用的版本。
+
+**用法**
+
+```shell
+vfox prune [<sdk-name>...] [--dry-run] [-y]
+```
+
+`sdk-name`: SDK 名，不传则检查所有 SDK。
+
+**选项**
+
+- `--dry-run`: 显示将会删除哪些版本以及原因，但不删除任何内容；与 `-y` 同时使用时也是如此。
+- `-y, --yes`: 不询问，直接删除。
+
+请先使用 `--dry-run` 查看：
+
+```shell
+$ vfox prune --dry-run
+nodejs  18.20.4  182 MB  installed 2026-03-02  not selected by global, 2 shells, the current directory, 3 known projects
+nodejs  20.11.0  190 MB  installed 2026-05-14  not selected by global, 2 shells, the current directory, 3 known projects
+Would remove 2 versions (372 MB). Nothing was removed.
+```
+
+不带 `--dry-run` 时，`vfox prune` 会显示同样的列表，询问一次，然后像 [`vfox uninstall`](#uninstall) 那样逐个删除这些版本。在非交互式 shell 中需要加上 `-y`：否则不会删除任何内容，并且在有可删除的版本时退出码为 `1`。某个版本无法删除时，其余版本仍会继续删除；命令会指出失败的版本，并以 `1` 退出。如果轮到某个版本时它已经被选用，或者已经被另一个 shell 删除，则会跳过它。
+
+以下版本会被保留：
+
+- 全局作用域、已打开的 shell 的会话、当前目录以及 `vfox` 已知的项目所设置的版本。`vfox env` 会读取的旧版本文件（例如 `.nvmrc`）同样算在内。`20` 这样的部分版本号只保留 `vfox use` 会为它选中的那一个版本。
+- [别名](#alias)指向的版本。
+- 用 [`vfox link`](#link) 登记的版本，以及有其他版本链接到其目录中的版本。
+- 用 `vfox install --as` 创建的副本。
+- 没有回执的版本，即由较早的 `vfox` 安装的版本（`vfox doctor --adopt` 可以补写回执）。
+- 正在安装的版本。
+
+如果其中某个版本文件无法读取，`vfox prune` 会停止，不删除任何内容。
+
+::: warning 没有被选用不等于没有在使用
+只有在项目中执行过 `vfox use -p` 或 `vfox install --all`，`vfox` 才知道这个项目。项目路径保存在用户目录（如果 `~/.version-fox` 目录存在，就是它，否则是 `~/.vfox`）下的 `projects` 文件中，每行一个。你也可以手动添加项目。
+
+`vfox` 不知道从未执行过这两个命令的项目、只在命令中指定的版本（例如 `vfox exec nodejs@18 -- npm test`），也不知道[共享 `VFOX_HOME`](../guides/multi-user-sharing.md) 的其他用户选用了哪些版本。确认之前请先检查列表。
+:::
+
+如果已知项目的目录或版本文件已经不存在，它就不再保留任何版本。`vfox prune` 会列出这些项目，并在删除版本时把它们从已知项目中移除。如果某个项目位于尚未连接的磁盘上，请先连接该磁盘。
+
 ## List
 
 查看当前已安装的所有 SDK 版本。

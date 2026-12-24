@@ -89,6 +89,9 @@ type Sdk interface {
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
 	// interrupted installation of one.
 	HasVersionDirs() bool
+	// Dependents returns the other installed versions that are linked into the directory of version,
+	// so that they stop working when it is uninstalled.
+	Dependents(version Version) []Version
 
 	// Installation describes an installed version: who owns it and what vfox recorded about it.
 	Installation(version Version) (*Installation, error)
@@ -1282,7 +1285,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 
 	// Versions linked into the directory of this one break when it goes. The global
 	// version must not.
-	dependents := b.dependents(version)
+	dependents := b.Dependents(version)
 	if globalEntry != nil {
 		if global := Version(globalEntry.Version); slices.Contains(dependents, global) {
 			return fmt.Errorf("the global version %s is linked into the directory of %s, so nothing was removed: switch or unset the global version first (vfox unuse -g %s)", b.Label(global), label, strings.ToLower(b.Name))
@@ -1680,9 +1683,9 @@ func (b *impl) switchGlobal(removed Version, candidates []Version) (Version, err
 	return "", noSwitchError(errs)
 }
 
-// dependents returns the other installed versions that break when the directory of
+// Dependents returns the other installed versions that break when the directory of
 // version is moved.
-func (b *impl) dependents(version Version) []Version {
+func (b *impl) Dependents(version Version) []Version {
 	var dependents []Version
 	for _, v := range b.InstalledList() {
 		if v != version && b.dependsOn(v, version) {

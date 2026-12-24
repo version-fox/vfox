@@ -189,6 +189,53 @@ If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` i
 Uninstalling a version registered with [`vfox link`](#link) removes the link only. The SDK it points to is left untouched.
 :::
 
+## Prune
+
+Remove the installed versions that nothing `vfox` knows of selects.
+
+**Usage**
+
+```shell
+vfox prune [<sdk-name>...] [--dry-run] [-y]
+```
+
+`sdk-name`: SDK name, if not passed, every SDK is checked.
+
+**Options**
+
+- `--dry-run`: Show which versions would be removed and why, and remove nothing, also together with `-y`.
+- `-y, --yes`: Remove the versions without asking.
+
+Run it with `--dry-run` first:
+
+```shell
+$ vfox prune --dry-run
+nodejs  18.20.4  182 MB  installed 2026-03-02  not selected by global, 2 shells, the current directory, 3 known projects
+nodejs  20.11.0  190 MB  installed 2026-05-14  not selected by global, 2 shells, the current directory, 3 known projects
+Would remove 2 versions (372 MB). Nothing was removed.
+```
+
+Without `--dry-run`, `vfox prune` shows the same list, asks once and then removes each version the way [`vfox uninstall`](#uninstall) does. In a non-interactive shell it needs `-y`: without it, nothing is removed and the exit status is `1` if there is something to remove. A version that cannot be removed does not stop the others: the command names it and exits with `1`. A version that something selects by the time it is its turn, or that another shell has removed, is left alone.
+
+These versions are kept:
+
+- the versions set in the global scope, in the session of an open shell, in the current directory and in the projects `vfox` knows. Legacy version files such as `.nvmrc` count where `vfox env` reads them. A partial version such as `20` keeps the one version that `vfox use` picks for it.
+- a version that an [alias](#alias) names.
+- [linked](#link) versions, and a version that another one is linked into.
+- copies made with `vfox install --as`.
+- versions without a receipt, which an older `vfox` installed (`vfox doctor --adopt` writes one).
+- versions that are still being installed.
+
+If one of the version files cannot be read, `vfox prune` stops and removes nothing.
+
+::: warning Not selected does not mean unused
+`vfox` knows a project once `vfox use -p` or `vfox install --all` ran in it. It keeps the paths in the file `projects` in the user root (`~/.version-fox` if that directory exists, otherwise `~/.vfox`), one per line. You can add a project by hand.
+
+It does not know the projects where neither command ran, versions that are only named in a command such as `vfox exec nodejs@18 -- npm test`, and what other users of a [shared `VFOX_HOME`](../guides/multi-user-sharing.md) select. Look through the list before you confirm.
+:::
+
+A known project whose directory or version file is gone keeps no version. `vfox prune` lists such projects, and forgets them when it removes versions. If one is on a drive that is not connected, connect the drive first.
+
 ## List
 
 View all installed sdks.

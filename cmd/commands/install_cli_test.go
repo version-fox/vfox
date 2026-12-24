@@ -757,9 +757,8 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 	})
 }
 
-// forceInteractiveTerminal makes install --all take its terminal path: a fake
-// TTY, no CI variables, and the answer to its question read as a line from
-// stdin.
+// forceInteractiveTerminal makes a command take its terminal path: a fake TTY,
+// no CI variables, and the answer to its question read as a line from stdin.
 func forceInteractiveTerminal(t *testing.T, answer string) {
 	t.Helper()
 	origIsTTY := util.IsTTY

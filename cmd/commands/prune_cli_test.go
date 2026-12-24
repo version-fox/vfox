@@ -98,6 +98,20 @@ func mustOffer(t *testing.T, f *cliFixture, sdk string, want ...string) cliResul
 	return r
 }
 
+// mustHave checks which versions of an SDK are on disk, whole or not.
+func mustHave(t *testing.T, f *cliFixture, sdk string, want ...string) {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(f.shared, "cache", sdk, "v-*"))
+	must(t, err)
+	var got []string
+	for _, dir := range dirs {
+		got = append(got, strings.TrimPrefix(filepath.Base(dir), "v-"))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("versions of %s on disk = %q, want %q", sdk, got, want)
+	}
+}
+
 // #1129: 3.0.0 is global, one project pins 1.1.0, another 2.0.0, and nothing
 // selects 1.0.0.
 func TestPruneDryRunListsWhatNothingSelects(t *testing.T) {
@@ -160,6 +174,10 @@ func TestPruneKeepsWhatIsSelected(t *testing.T) {
 			must(t, os.RemoveAll(alpha(f, "1.0.0")))
 			f.run(t, "link", "alpha@1.0.0", f.external(t, "alphatool")).mustSucceed(t, "link")
 		}},
+		{"linked into by another version", func(t *testing.T, f *cliFixture) {
+			f.run(t, "link", "alpha@mine", filepath.Join(alpha(f, "1.0.0"), "alpha-1.0.0")).mustSucceed(t, "link")
+			writeTools(t, f.work, "alpha", "mine")
+		}},
 		{"copy", func(t *testing.T, f *cliFixture) {
 			must(t, os.RemoveAll(alpha(f, "1.0.0")))
 			installWith(t, f, "alpha", "1.0.0", "1.0.0-db", "--as", "1.0.0-db")
@@ -170,6 +188,11 @@ func TestPruneKeepsWhatIsSelected(t *testing.T) {
 			mustOffer(t, f, "alpha", "2.0.0", "1.0.0")
 			tt.keep(t, f)
 			mustOffer(t, f, "alpha", "2.0.0")
+
+			f.run(t, "prune", "-y").mustSucceed(t, "prune -y")
+			if kept, err := filepath.Glob(alpha(f, "1.0.0*")); err != nil || len(kept) != 1 || exists(alpha(f, "2.0.0")) {
+				t.Errorf("prune -y kept %q, %v, want 1.0.0 without 2.0.0", kept, err)
+			}
 		})
 	}
 }
@@ -247,12 +270,149 @@ func TestPruneNothingToPrune(t *testing.T) {
 	mustContain(t, "prune --dry-run", r.stdout, "Nothing to prune. Checked global, 1 shell, the current directory, 2 known projects.")
 }
 
-// The first part of #1129 cannot remove anything.
-func TestPruneWithoutDryRunStops(t *testing.T) {
+func TestPruneRemovesWhatNothingSelects(t *testing.T) {
 	f := pruneFixture(t)
-	r := f.run(t, "prune").mustFail(t, "prune")
-	mustContain(t, "prune", r.output(), "cannot remove versions yet", "vfox prune --dry-run")
-	mustOffer(t, f, "alpha", "2.0.0", "1.0.0")
+	installWith(t, f, "alpha", "3.0.0", "3.0.0")
+	installWith(t, f, "plain", "1.0.0", "1.0.0")
+	f.project(t, "web", "1.0.0")
+	global := filepath.Join(f.userHome, ".vfox.toml")
+	writeTools(t, f.userHome, "alpha", "1.0.0")
+	before := readFile(t, global)
+
+	out := f.run(t, "prune", "-y").mustSucceed(t, "prune -y").stdout
+	mustContain(t, "prune -y", out,
+		"3 versions (", ") can be removed.", "Uninstalled alpha@3.0.0", "Uninstalled alpha@2.0.0", "Uninstalled plain@1.0.0", "Removed 3 versions (")
+	mustNotContain(t, "prune -y", out, "Nothing was removed", "Would remove", "Auto switch")
+	mustHave(t, f, "alpha", "1.0.0")
+	if exists(filepath.Join(f.shared, "cache", "plain")) {
+		t.Error("the directory of plain is left, and no version is in it")
+	}
+	if after := readFile(t, global); after != before {
+		t.Errorf("the global config changed from %q to %q", before, after)
+	}
+
+	out = f.run(t, "prune", "-y").mustSucceed(t, "prune -y again").stdout
+	mustContain(t, "prune -y again", out, "Nothing to prune.")
+}
+
+func TestPruneAsksBeforeItRemoves(t *testing.T) {
+	f := pruneFixture(t)
+	forceInteractiveTerminal(t, "\n") // Enter alone must not remove anything
+	out := f.run(t, "prune").mustSucceed(t, "prune, answered with Enter").stdout
+	mustContain(t, "prune", out, "not selected by", "Remove 2 versions?", "Nothing was removed.")
+	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
+
+	forceInteractiveTerminal(t, "y\n")
+	out = f.run(t, "prune").mustSucceed(t, "prune, answered with yes").stdout
+	mustContain(t, "prune", out, "Remove 2 versions?", "Removed 2 versions (")
+	mustHave(t, f, "alpha")
+}
+
+func TestPruneNeedsYesWithoutATerminal(t *testing.T) {
+	f := pruneFixture(t)
+	r := f.run(t, "prune")
+	if r.code != 1 {
+		t.Errorf("prune without a terminal exits with %d, want 1", r.code)
+	}
+	mustContain(t, "stdout", r.stdout, "alpha  2.0.0", "alpha  1.0.0")
+	mustContain(t, "stderr", r.stderr, "Nothing was removed", "Use the -y flag to automatically confirm")
+	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
+
+	// With nothing to remove there is nothing to confirm.
+	f.project(t, "web", "1.0.0")
+	f.project(t, "api", "2.0.0")
+	f.run(t, "prune").mustSucceed(t, "prune with nothing to remove")
+}
+
+func TestPruneDryRunWinsOverYes(t *testing.T) {
+	f := pruneFixture(t)
+	r := f.run(t, "prune", "-y", "--dry-run").mustSucceed(t, "prune -y --dry-run")
+	mustContain(t, "prune -y --dry-run", r.stdout, "Would remove 2 versions")
+	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
+}
+
+// One removal that fails does not stop the others, and the exit status tells.
+func TestPruneGoesOnAfterARemovalThatFails(t *testing.T) {
+	f := pruneFixture(t)
+	installWith(t, f, "alpha", "3.0.0", "3.0.0")
+	f.writePlugin(t, "alpha", alphaPlugin+`function PLUGIN:PreUninstall(ctx)
+  if ctx.main.version == "2.0.0" then error("PreUninstall refused") end
+end`)
+
+	r := f.run(t, "prune", "-y")
+	if r.code != 1 {
+		t.Errorf("prune exits with %d, want 1", r.code)
+	}
+	mustContain(t, "stdout", r.stdout, "Uninstalled alpha@3.0.0", "Could not remove alpha@2.0.0", "PreUninstall refused", "Uninstalled alpha@1.0.0", "Removed 2 versions (")
+	mustContain(t, "stderr", r.stderr, "failed to remove alpha@2.0.0")
+	mustHave(t, f, "alpha", "2.0.0")
+}
+
+// Another shell can select a version while the question waits for an answer or
+// the versions before it are removed. Here the removal of 3.0.0 does that.
+func TestPruneLeavesAVersionThatIsSelectedMeanwhile(t *testing.T) {
+	for name, file := range map[string]struct{ path, content string }{
+		"version file": {"tmp/test-session/.vfox.toml", "[tools]\nalpha = '2.0.0'\n"},
+		"alias":        {"config.yaml", "aliases:\n  alpha:\n    old: 2.0.0\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := pruneFixture(t)
+			installWith(t, f, "alpha", "3.0.0", "3.0.0")
+			f.env["ALPHA_SELECT"] = filepath.Join(f.userHome, filepath.FromSlash(file.path))
+			f.env["ALPHA_CONTENT"] = file.content
+			must(t, os.MkdirAll(filepath.Dir(f.env["ALPHA_SELECT"]), 0755))
+			f.writePlugin(t, "alpha", alphaPlugin+`function PLUGIN:PreUninstall(ctx)
+  local f = io.open(os.getenv("ALPHA_SELECT"), "w")
+  f:write(os.getenv("ALPHA_CONTENT"))
+  f:close()
+end`)
+
+			out := f.run(t, "prune", "-y").mustSucceed(t, "prune -y").stdout
+			mustContain(t, "prune -y", out, "3 versions (", "Left alpha@2.0.0 alone", "Removed 2 versions (")
+			mustHave(t, f, "alpha", "2.0.0")
+		})
+	}
+}
+
+// Two prunes can run at once. Here the directory of 2.0.0 goes, as another one
+// would take it, right before this one gets to it.
+func TestPruneLeavesAVersionThatIsRemovedMeanwhile(t *testing.T) {
+	f := pruneFixture(t)
+	f.env["ALPHA_DIR"] = filepath.Join(f.shared, "cache", "alpha", "v-2.0.0")
+	f.env["ALPHA_TAKEN"] = filepath.Join(f.root, "taken")
+	f.writePlugin(t, "alpha", alphaPlugin+`function PLUGIN:PreUninstall(ctx)
+  if ctx.main.version == "2.0.0" then assert(os.rename(os.getenv("ALPHA_DIR"), os.getenv("ALPHA_TAKEN"))) end
+end`)
+
+	out := f.run(t, "prune", "-y").mustSucceed(t, "prune -y").stdout
+	mustContain(t, "prune -y", out, "Left alpha@2.0.0 alone", "Uninstalled alpha@1.0.0", "Removed 1 version (")
+	mustNotContain(t, "prune -y", out, "Could not remove")
+	mustHave(t, f, "alpha")
+}
+
+// A version whose files could not all be deleted is gone as well, but there is
+// something to do about it.
+func TestPruneFailsWhenItLeavesFiles(t *testing.T) {
+	f := pruneFixture(t)
+	left := filepath.Join(f.shared, "cache", "alpha", ".v-2.0.0.removing")
+	keepFiles(t, left)
+	r := f.run(t, "prune", "-y").mustFail(t, "prune -y")
+	mustContain(t, "stdout", r.stdout, "could not delete all files of alpha@2.0.0", left, "Uninstalled alpha@1.0.0")
+	mustContain(t, "stderr", r.stderr, "failed to remove alpha@2.0.0")
+}
+
+// The same goes for a version with a global link that could not be removed.
+func TestPruneFailsWhenItLeavesLinks(t *testing.T) {
+	skipUnlessPermissionsHold(t)
+	f := pruneFixture(t)
+	must(t, os.MkdirAll(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "extra-1.0.0"), 0755))
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+	f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
+	lock(t, filepath.Join(f.userHome, "sdks"))
+	r := f.run(t, "prune", "-y").mustFail(t, "prune -y")
+	mustContain(t, "stdout", r.stdout, "could not remove all links to alpha@1.0.0")
+	mustContain(t, "stderr", r.stderr, "failed to remove alpha@1.0.0")
+	mustHave(t, f, "alpha", "2.0.0")
 }
 
 func TestPruneLimitsTheRunToTheGivenSDKs(t *testing.T) {
@@ -268,6 +428,11 @@ func TestPruneLimitsTheRunToTheGivenSDKs(t *testing.T) {
 	r := f.run(t, "prune", "--dry-run", "alpha", "nosuch").mustFail(t, "prune nosuch")
 	mustContain(t, "prune nosuch", r.output(), "nosuch not supported")
 	mustNotContain(t, "prune nosuch", r.output(), "Would remove")
+
+	f.run(t, "prune", "-y", "alpha", "nosuch").mustFail(t, "prune -y nosuch")
+	f.run(t, "prune", "plain", "-y").mustSucceed(t, "prune plain -y")
+	mustHave(t, f, "plain")
+	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
 }
 
 // A plugin author keeps the plugin in a checkout and links it into the plugin
@@ -287,12 +452,13 @@ func TestPruneSkipsAnSDKWhosePluginDoesNotLoad(t *testing.T) {
 	mustContain(t, "stderr", r.stderr, "Skipping broken, its plugin cannot be loaded")
 }
 
-// A project that is gone is skipped. The dry run leaves the list as it is: the
-// project may be on a drive that is not there now.
+// A project that is gone is skipped, and forgotten once versions are removed.
+// Until then the list stays as it is: the project may be on a drive that is not
+// there now.
 func TestPruneSkipsVanishedProjects(t *testing.T) {
 	f := pruneFixture(t)
-	f.project(t, "web", "1.0.0")
-	must(t, os.RemoveAll(f.project(t, "gone", "2.0.0")))
+	web, gone := f.project(t, "web", "1.0.0"), f.project(t, "gone", "2.0.0")
+	must(t, os.RemoveAll(gone))
 	must(t, os.Remove(filepath.Join(f.project(t, "moved-on", "2.0.0"), ".vfox.toml")))
 	file := filepath.Join(f.root, "a-file-now")
 	must(t, os.WriteFile(file, nil, 0644))
@@ -300,10 +466,30 @@ func TestPruneSkipsVanishedProjects(t *testing.T) {
 	before := readFile(t, f.projectsFile())
 
 	r := mustOffer(t, f, "alpha", "2.0.0")
-	mustContain(t, "prune --dry-run", r.stdout, "1 known project\n", "Skipped 3 known projects whose version file is gone or empty.")
+	mustContain(t, "prune --dry-run", r.stdout,
+		"1 known project\n", "Skipped 3 known projects whose version file is gone or empty:\n  "+gone+"\n", "on a drive that is not connected")
+	forceInteractiveTerminal(t, "\n")
+	f.run(t, "prune").mustSucceed(t, "prune, answered with Enter")
 	if after := readFile(t, f.projectsFile()); after != before {
-		t.Errorf("prune --dry-run changed the projects file from %q to %q", before, after)
+		t.Errorf("a prune that removed nothing changed the projects file from %q to %q", before, after)
 	}
+
+	f.run(t, "prune", "-y").mustSucceed(t, "prune -y")
+	mustHave(t, f, "alpha", "1.0.0")
+	mustKnow(t, f, web)
+}
+
+// The versions are gone by then, so there is nothing to fail for.
+func TestPruneReportsProjectsItCannotForget(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory this user may not write to")
+	}
+	f := pruneFixture(t)
+	must(t, os.RemoveAll(f.project(t, "gone", "2.0.0")))
+	must(t, os.Chmod(f.userHome, 0555))
+	t.Cleanup(func() { _ = os.Chmod(f.userHome, 0755) })
+	out := f.run(t, "prune", "-y").mustSucceed(t, "prune -y").stdout
+	mustContain(t, "prune -y", out, "Could not update the known projects", "Removed 2 versions (")
 }
 
 // What a version file that cannot be read selects is not known, so prune must
@@ -339,6 +525,8 @@ func TestPruneStopsAtAVersionFileItCannotRead(t *testing.T) {
 			r := f.run(t, "prune", "--dry-run").mustFail(t, "prune --dry-run")
 			mustContain(t, "error", r.stderr, "cannot tell which", tt.want)
 			mustNotContain(t, "prune --dry-run", r.stdout, "Would remove")
+			f.run(t, "prune", "-y").mustFail(t, "prune -y")
+			mustHave(t, f, "alpha", "1.0.0", "2.0.0")
 		})
 	}
 }

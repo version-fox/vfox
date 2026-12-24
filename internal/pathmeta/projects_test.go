@@ -15,8 +15,10 @@
 package pathmeta
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 )
@@ -84,5 +86,88 @@ func TestLoadProjects(t *testing.T) {
 	}
 	if got, err := LoadProjects(file); err == nil {
 		t.Errorf("LoadProjects() = %q, want an error for a relative path", got)
+	}
+}
+
+// What stays keeps its spelling and its line ending, and the file its mode.
+func TestForgetProjects(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "projects")
+	web, api, cli := filepath.Join(root, "web"), filepath.Join(root, "api"), filepath.Join(root, "cli")
+	slash := string(filepath.Separator)
+	if err := os.WriteFile(file, []byte("\ufeff"+web+"\r\n"+api+slash+"\r\n\r\n"+cli+slash+"\n"+web), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0644); err != nil { // whatever the umask is
+		t.Fatal(err)
+	}
+	if err := ForgetProjects(file, []string{web, cli, filepath.Join(root, "unknown")}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := api + slash + "\r\n\r\n"; string(got) != want {
+		t.Errorf("projects file = %q, want %q", got, want)
+	}
+	if info, err := os.Stat(file); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
+		t.Errorf("mode = %v, %v, want it to stay 0644", info.Mode(), err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("the directory holds %v, %v, want the projects file only", entries, err)
+	}
+}
+
+// The projects file can be a link into a directory of dotfiles.
+func TestForgetProjectsKeepsALink(t *testing.T) {
+	root := t.TempDir()
+	web, api := filepath.Join(root, "web"), filepath.Join(root, "api")
+	target, file := filepath.Join(t.TempDir(), "vfox-projects"), filepath.Join(root, "projects")
+	if err := os.WriteFile(target, []byte(web+"\n"+api+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, file); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skipf("a symlink takes a privilege on Windows: %v", err)
+		}
+		t.Fatal(err)
+	}
+	if err := ForgetProjects(file, []string{web}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(file); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the projects file is no link any more: %v, %v", info, err)
+	}
+	if got, err := os.ReadFile(target); err != nil || string(got) != api+"\n" {
+		t.Errorf("the file behind the link = %q, %v, want %q", got, err, api+"\n")
+	}
+}
+
+// A project another shell records while the file is rewritten is not lost, and
+// the rewrite is done all the same.
+func TestRewriteFileStartsOverWhenTheFileChanged(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "projects")
+	if err := os.WriteFile(file, []byte("gone\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	err := rewriteFile(file, func(data []byte) []byte {
+		if calls++; calls == 1 {
+			if err := os.WriteFile(file, append(data, "recorded meanwhile\n"...), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return bytes.Replace(data, []byte("gone\n"), nil, 1)
+	})
+	if err != nil || calls != 2 {
+		t.Errorf("rewriteFile() = %v after %d edits, want 2", err, calls)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "recorded meanwhile\n" {
+		t.Errorf("file = %q, %v, want only what was recorded meanwhile", got, err)
+	}
+	if entries, err := os.ReadDir(filepath.Dir(file)); err != nil || len(entries) != 1 {
+		t.Errorf("the directory holds %v, %v, want the projects file only", entries, err)
 	}
 }

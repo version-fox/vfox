@@ -75,19 +75,25 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 	if !source.HasVersion(resolvedVersion) && source.HasLeftovers(typedVersion) {
 		resolvedVersion = typedVersion
 	}
+	return uninstallResolved(manager, name, source, resolvedVersion)
+}
+
+// uninstallResolved removes an installed version and what must not outlive it:
+// its aliases, and the directory of the SDK once no version is left in it.
+func uninstallResolved(manager *internal.Manager, name string, source sdk.Sdk, version sdk.Version) error {
 	// If the global scope asks for this version, Uninstall switches it to the
 	// first of these that can be used. A version only a project or session asks
 	// for is left alone.
-	fallbacks := fallbackVersions(source, otherVersions(source.InstalledList(), resolvedVersion))
-	uninstallErr := source.Uninstall(resolvedVersion, fallbacks...)
+	fallbacks := fallbackVersions(source, otherVersions(source.InstalledList(), version))
+	uninstallErr := source.Uninstall(version, fallbacks...)
 	if uninstallErr != nil && !errors.Is(uninstallErr, sdk.ErrFilesLeft) && !errors.Is(uninstallErr, sdk.ErrLinksLeft) {
 		return uninstallErr
 	}
 	// An alias must not outlive the version it names.
-	if removed, err := manager.RemoveAliasesFor(name, resolvedVersion); err != nil {
-		pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Could not update the aliases of %s@%s: %v", name, resolvedVersion, err)))
+	if removed, err := manager.RemoveAliasesFor(name, version); err != nil {
+		pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Could not update the aliases of %s@%s: %v", name, version, err)))
 	} else if len(removed) > 0 {
-		pterm.Printf("Removed the alias(es) %s of %s@%s.\n", strings.Join(removed, ", "), name, resolvedVersion)
+		pterm.Printf("Removed the alias(es) %s of %s@%s.\n", strings.Join(removed, ", "), name, version)
 	}
 	// A version that no longer works keeps its directory: doctor reports it.
 	if !source.HasVersionDirs() {
