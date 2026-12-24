@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,7 +89,14 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 }
 
 func notADuration(node *yaml.Node) error {
-	return fmt.Errorf("line %d: invalid cache duration %q: must be -1 (never expires), 0 (does not cache) or a duration such as 12h", node.Line, node.Value)
+	value := strconv.Quote(node.Value)
+	switch node.Kind { // these have no value of their own
+	case yaml.SequenceNode:
+		value = "(a list)"
+	case yaml.MappingNode:
+		value = "(a mapping)"
+	}
+	return fmt.Errorf("line %d: invalid cache duration %s: must be -1 (never expires), 0 (does not cache) or a duration such as 12h", node.Line, value)
 }
 
 func (d Duration) String() string {

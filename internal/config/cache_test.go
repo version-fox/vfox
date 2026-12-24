@@ -17,6 +17,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,21 @@ func TestCacheKeepsTheDefaultDuration(t *testing.T) {
 	}
 	if EmptyCache.AvailableHookDuration != cache.Duration(12*time.Hour) {
 		t.Errorf("reading a file changed the default to %v", EmptyCache.AvailableHookDuration)
+	}
+}
+
+// The error says where the value is and what it is.
+func TestCacheDurationErrorNamesTheValue(t *testing.T) {
+	for value, want := range map[string]string{
+		"3600":        `line 2: invalid cache duration "3600": must be -1`,
+		"true":        `line 2: invalid cache duration "true": must be -1`,
+		"[12h]":       `line 2: invalid cache duration (a list): must be -1`,
+		"{hours: 12}": `line 2: invalid cache duration (a mapping): must be -1`,
+	} {
+		_, err := NewConfigWithPath(writeConfigFile(t, "cache:\n  availableHookDuration: "+value+"\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("availableHookDuration: %s gives the error %v, want %q in it", value, err, want)
+		}
 	}
 }
 
