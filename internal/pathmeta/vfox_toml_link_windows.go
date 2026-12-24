@@ -38,3 +38,15 @@ func linkCount(path string, _ fs.FileInfo) (uint64, error) {
 	}
 	return uint64(data.NumberOfLinks), nil
 }
+
+// keepOwnership has nothing to keep on Windows, which has no POSIX owner
+// and group for the replacement to take.
+func keepOwnership(_ string, _ fs.FileInfo) error {
+	return nil
+}
+
+// isMountPoint is always false on Windows: a file there is not mounted on
+// its own name the way a bind mount is.
+func isMountPoint(_ string, _ fs.FileInfo) (bool, error) {
+	return false, nil
+}

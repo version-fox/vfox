@@ -205,3 +205,126 @@ func TestSaveToPathRefusesReadOnlyFile(t *testing.T) {
 		t.Errorf("the file was changed: %q", got)
 	}
 }
+
+// A file the save creates takes the mode the umask gives a new file, as
+// writing it in place did, instead of 0644 whatever the umask says.
+func TestSaveToPathNewFileRespectsUmask(t *testing.T) {
+	for _, tc := range []struct {
+		umask int
+		want  os.FileMode
+	}{
+		{0077, 0600},
+		{0027, 0640},
+		{0022, 0644},
+	} {
+		old := syscall.Umask(tc.umask)
+		dir := t.TempDir()
+		path := filepath.Join(dir, ".vfox.toml")
+		config := NewVfoxToml()
+		config.SetTool("java", "21")
+		err := config.SaveToPath(path)
+		syscall.Umask(old)
+		if err != nil {
+			t.Fatalf("umask %04o: %v", tc.umask, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != tc.want {
+			t.Errorf("umask %04o: mode = %v, want %v", tc.umask, info.Mode().Perm(), tc.want)
+		}
+	}
+}
+
+// The replacement keeps the group of the file it replaces, not the
+// saver's primary group.
+func TestSaveToPathKeepsGroup(t *testing.T) {
+	gid := -1
+	if os.Geteuid() == 0 {
+		gid = 2000
+	} else {
+		groups, err := os.Getgroups()
+		if err != nil {
+			t.Skipf("cannot list groups: %v", err)
+		}
+		for _, g := range groups {
+			if g != os.Getegid() {
+				gid = g
+				break
+			}
+		}
+	}
+	if gid < 0 {
+		t.Skip("no second group to keep")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\njava = \"21\"\n"), 0664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, -1, gid); err != nil {
+		t.Skipf("cannot set the group: %v", err)
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Skip("no syscall.Stat_t here")
+	}
+	if int(stat.Gid) != gid {
+		t.Errorf("group = %d, want %d", stat.Gid, gid)
+	}
+	if info.Mode().Perm() != 0664 {
+		t.Errorf("mode = %v, want 0664", info.Mode().Perm())
+	}
+}
+
+// A file mounted on its own name lives on another device than its
+// directory; an ordinary file in a directory does not. Mounting needs
+// privileges the test does not have, so the mounted case uses
+// /etc/resolv.conf where the system mounts it there, and skips elsewhere.
+func TestIsMountPoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mount, err := isMountPoint(path, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mount {
+		t.Errorf("%s reported as a mount point", path)
+	}
+
+	const mounted = "/etc/resolv.conf"
+	info, err = os.Stat(mounted)
+	if err != nil {
+		t.Skipf("no %s here", mounted)
+	}
+	mount, err = isMountPoint(mounted, info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !mount {
+		t.Skipf("%s is not mounted on its own name here", mounted)
+	}
+}
