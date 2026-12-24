@@ -120,7 +120,7 @@ end
 
 This hook function is called when the `vfox search` command is executed. It is used to return the current available
 version
-list. If there is no version, return an empty array.
+list. Return an empty array if there are no versions, or raise an error if the version list could not be read.
 
 ```lua
 function PLUGIN:Available(ctx)
@@ -143,8 +143,8 @@ end
 
 ::: warning Cache
 
-`vfox` will cache the results of the `Available` hook to reduce the number of network requests. The default cache time is
-`12h`. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
+`vfox` caches non-empty results from the `Available` hook to reduce network requests. The default cache time is `12h`.
+After an empty result, the next search runs the hook again. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
 
 A search with plugin arguments, such as `vfox search <sdk-name> --no-cache`, is not cached, so the hook runs every time. If
 your plugin refreshes its list on such a flag, also delete `.available.cache` in the plugin directory, so that the next
@@ -362,7 +362,7 @@ package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls i
 
 Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name to link it under. The name is used as
 written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and
-`-`, and must not be `latest`. Entries that are already linked or installed, or whose name is an alias of the SDK, are skipped by `vfox`.
+`-`, and must not be `latest`. Entries that are already linked or installed, whose name is an alias of the SDK, or whose path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), are skipped by `vfox`.
 
 **Location**: `hooks/detect.lua`
 

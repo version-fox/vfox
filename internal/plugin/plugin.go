@@ -164,8 +164,13 @@ func DirPath(pluginsDir, name string) string {
 		return path
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && strings.EqualFold(entry.Name(), name) {
-			return filepath.Join(pluginsDir, entry.Name())
+		if !strings.EqualFold(entry.Name(), name) {
+			continue
+		}
+		// DirEntry.IsDir() is false for a symlink or junction.
+		dir := filepath.Join(pluginsDir, entry.Name())
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
 		}
 	}
 	return path

@@ -191,6 +191,76 @@ func TestLinkDetect(t *testing.T) {
 	})
 }
 
+func TestLinkDetectSkipsVfoxDirectories(t *testing.T) {
+	expectSkipped := func(t *testing.T, f *cliFixture, path, reason string) {
+		t.Helper()
+		f.env["ALPHA_DETECT_DIR"] = path
+		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+		mustContain(t, "output", out, "Skipping found-1: "+path+" is inside vfox's own "+reason, "No new alpha installations found.")
+		f.env["ALPHA_DETECT_DIR"] = ""
+		if list := f.run(t, "list", "alpha").output(); strings.Contains(list, "found-1") {
+			t.Errorf("%s was linked:\n%s", path, list)
+		}
+	}
+
+	t.Run("an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		expectSkipped(t, f, f.installOnDisk(t, "alpha", "1.0.0", "alphatool"), "install directory")
+	})
+	t.Run("an installed version under storage.sdkPath", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		storage := filepath.Join(f.root, "storage")
+		main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		must(t, os.Rename(filepath.Join(f.shared, "cache"), storage))
+		f.writeUserConfig(t, "storage:\n  sdkPath: '"+storage+"'\n")
+		rel, err := filepath.Rel(filepath.Join(f.shared, "cache"), main)
+		must(t, err)
+		expectSkipped(t, f, filepath.Join(storage, rel), "install directory")
+	})
+	t.Run("an installed version reached through a link", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		link := filepath.Join(f.root, "elsewhere")
+		linkDirectory(t, f.installOnDisk(t, "alpha", "1.0.0", "alphatool"), link)
+		expectSkipped(t, f, link, "install directory")
+	})
+	t.Run("the global link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g")
+		expectSkipped(t, f, filepath.Join(f.userHome, "sdks", "alpha"), "global link directory")
+	})
+	t.Run("the global link of a linked version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.run(t, "link", "alpha@sys", f.external(t, "alphatool")).mustSucceed(t, "link")
+		f.run(t, "use", "-g", "alpha@sys").mustSucceed(t, "use -g")
+		expectSkipped(t, f, filepath.Join(f.userHome, "sdks", "alpha"), "global link directory")
+	})
+	t.Run("the project link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-p", "alpha@1.0.0").mustSucceed(t, "use -p")
+		expectSkipped(t, f, filepath.Join(f.work, ".vfox", "sdks", "alpha"), "project link directory")
+	})
+	t.Run("the session link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-s", "alpha@1.0.0").mustSucceed(t, "use -s")
+		expectSkipped(t, f, filepath.Join(f.userHome, "tmp", "test-session", "sdks", "alpha"), "session link directory")
+	})
+	t.Run("the directory of a plugin", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		expectSkipped(t, f, filepath.Join(f.shared, "plugin", "alpha"), "plugin directory")
+	})
+	t.Run("a directory whose name only starts like the install directory", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		sibling := filepath.Join(f.shared, "cache-of-mine")
+		must(t, os.Rename(f.external(t, "alphatool"), sibling))
+		f.env["ALPHA_DETECT_DIR"] = sibling
+		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+		mustContain(t, "output", out, "Linked", "alpha@found-1")
+	})
+}
+
 func TestLinkedVersionCanBeSelected(t *testing.T) {
 	f := newCLIFixture(t, false)
 	external := f.external(t, "alphatool")

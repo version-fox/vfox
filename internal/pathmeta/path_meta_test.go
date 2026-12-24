@@ -414,17 +414,17 @@ func TestNewPathMetaSharedDirectories(t *testing.T) {
 				}
 
 				_, outDebug, errDebug := captureNewPathMeta(logger.DebugLevel)
-				if errDebug != "" {
-					t.Fatalf("NewPathMeta wrote unexpected stderr at DebugLevel: %q", errDebug)
+				if outDebug != "" {
+					t.Fatalf("NewPathMeta wrote unexpected stdout at DebugLevel: %q", outDebug)
 				}
-				if !strings.Contains(outDebug, tc.wantDebug) {
-					t.Fatalf("NewPathMeta debug output = %q, want substring %q", outDebug, tc.wantDebug)
+				if !strings.Contains(errDebug, tc.wantDebug) {
+					t.Fatalf("NewPathMeta debug output = %q, want substring %q", errDebug, tc.wantDebug)
 				}
-				if tc.blockTemp && strings.Count(outDebug, tc.wantDebug) != 1 {
-					t.Fatalf("NewPathMeta logged duplicate temp dir failure at DebugLevel: %q", outDebug)
+				if tc.blockTemp && strings.Count(errDebug, tc.wantDebug) != 1 {
+					t.Fatalf("NewPathMeta logged duplicate temp dir failure at DebugLevel: %q", errDebug)
 				}
-				if strings.Contains(outDebug, "create shared directory") {
-					t.Fatalf("NewPathMeta logged shared directory failure when Shared.Root does not exist: %q", outDebug)
+				if strings.Contains(errDebug, "create shared directory") {
+					t.Fatalf("NewPathMeta logged shared directory failure when Shared.Root does not exist: %q", errDebug)
 				}
 			})
 		}

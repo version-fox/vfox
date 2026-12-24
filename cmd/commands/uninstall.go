@@ -60,7 +60,10 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
-	typedVersion := manager.ResolveVersion(name, version)
+	typedVersion, err := manager.ResolveVersion(name, version)
+	if err != nil {
+		return err
+	}
 	resolvedVersion := manager.ResolveVersionName(name, source, typedVersion)
 	// Files and links left of a version that is gone are found under the name as
 	// typed, but only when nothing is installed under that name or without its "v".

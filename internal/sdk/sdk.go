@@ -120,6 +120,15 @@ type Sdk interface {
 	Close()
 }
 
+// Removable is the part of an Sdk that calls no plugin hook, so it is there for
+// a plugin that does not load too.
+type Removable interface {
+	Unuse(scopes ...env.UseScope) error
+	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
+	Metadata() *Metadata
+	Close()
+}
+
 // impl represents a software development kit managed by the SDK manager.
 type impl struct {
 	// TODO: check this name what is it
@@ -127,6 +136,11 @@ type impl struct {
 	envContext  *env.RuntimeEnvContext // Environment context
 	plugin      *plugin.Wrapper        // Plugin wrapper
 	InstallPath string                 // Installation path of the SDK
+}
+
+// loaded reports whether the plugin loaded, see NewUnloadedSdk.
+func (b *impl) loaded() bool {
+	return b.plugin.Plugin != nil
 }
 
 func (b *impl) Metadata() *Metadata {
@@ -179,13 +193,10 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 		return hookResult, nil
 	}
 	result, err := b.invokeAvailable(args)
-	if err != nil {
+	if err != nil || len(result) == 0 {
 		return result, err
 	}
 	fullKey := argsKey + availableEnvSuffix(availableEnvNames(b.plugin.Plugin))
-	if result == nil {
-		fileCache.Set(fullKey, nil, cache.ExpireTime(cacheDuration))
-	}
 	if value, err := cache.NewValue(result); err == nil {
 		logger.Debugf("Available hook cache set: %s\n", availableKeyForLog(fullKey))
 		fileCache.Set(fullKey, value, cache.ExpireTime(cacheDuration))
@@ -232,8 +243,8 @@ func isCurrentAvailableKey(key string) bool {
 // cachedAvailable returns the first stored result for argsKey whose
 // environment matches the current one. An entry is checked against the
 // variable names in its own key, so entries built from different sets of
-// variables live side by side and do not hide each other. An entry that
-// cannot be decoded is skipped.
+// variables live side by side and do not hide each other. Skip entries that
+// cannot be decoded or were written with an empty result by an older vfox.
 func cachedAvailable(fileCache *cache.FileCache, argsKey string) ([]*AvailableRuntimePackage, bool) {
 	keys := fileCache.Keys()
 	sort.Strings(keys)
@@ -247,7 +258,7 @@ func cachedAvailable(fileCache *cache.FileCache, argsKey string) ([]*AvailableRu
 			continue
 		}
 		var hookResult []*AvailableRuntimePackage
-		if err := value.Unmarshal(&hookResult); err != nil {
+		if err := value.Unmarshal(&hookResult); err != nil || len(hookResult) == 0 {
 			continue
 		}
 		return hookResult, true
@@ -759,7 +770,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 
 	// The main runtime is where mainRuntimePath looks for it, so it is named after the
 	// installation, which for a copy is not the version the plugin resolved to.
-	path, err := b.preInstallSdk(mainSdk, b.mainRuntimePath(key))
+	// Progress and download errors name the SDK as installed by the user,
+	// but the plugin and its receipt still identify it by PLUGIN.name.
+	mainDownload := *mainSdk
+	mainDownload.Name = strings.ToLower(b.Name)
+	path, err := b.preInstallSdk(&mainDownload, b.mainRuntimePath(key))
 
 	if err != nil {
 		return "", err
@@ -1128,7 +1143,7 @@ func additionDirName(info *plugin.PreInstallPackageItem) string {
 }
 
 func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string) (string, error) {
-	pterm.Printf("Preinstalling %s...\n", info.Name+"@"+info.Version)
+	pterm.Printf("Preinstalling %s...\n", info.Label())
 
 	path := sdkDestPath
 	if !util.FileExists(path) {
@@ -1937,7 +1952,7 @@ func (b *impl) useSystem(scope env.UseScope) error {
 	if err != nil {
 		return err
 	}
-	vfoxToml.SetTool(b.Name, string(SystemVersion))
+	b.setToolVersion(vfoxToml, SystemVersion, false)
 	// Save the config before touching the links, as unuse does.
 	if err := vfoxToml.Save(); err != nil {
 		return fmt.Errorf("failed to save tool versions, err:%w", err)
@@ -2076,15 +2091,9 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 	// Determine link flag based on scope and unlink parameter
 	if scope == env.Project && unlink {
 		logger.Debugf("Setting unlink flag for project scope\n")
-		attr := pathmeta.Attr{
-			UnLinkAttrFlag: BoolYes,
-		}
-		// Update version record
-		vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
-	} else {
-		// Update version record
-		vfoxToml.SetTool(b.Name, string(version))
 	}
+	// Update version record, keeping the attributes the entry already has.
+	b.setToolVersion(vfoxToml, version, scope == env.Project && unlink)
 	if err := vfoxToml.Save(); err != nil {
 		logger.Debugf("Failed to save tool versions: %v\n", err)
 		return false, errors.Join(fmt.Errorf("failed to save tool versions, err:%w", err), b.revertLinks(links, scope))
@@ -2114,6 +2123,29 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 		}
 	}
 	return inRegistry, nil
+}
+
+// setToolVersion records version for the SDK in vfoxToml, keeping the attributes
+// the entry already has. The unlink flag is vfox's own: it is set when unlink is
+// true and removed otherwise, while every other attribute belongs to the user. A
+// plain version entry stays plain unless unlink needs a table.
+func (b *impl) setToolVersion(vfoxToml *pathmeta.VfoxToml, version Version, unlink bool) {
+	attr := make(pathmeta.Attr)
+	if config, ok := vfoxToml.GetToolConfig(b.Name); ok {
+		for key, value := range config.Attr {
+			if key != UnLinkAttrFlag {
+				attr[key] = value
+			}
+		}
+	}
+	if unlink {
+		attr[UnLinkAttrFlag] = BoolYes
+	}
+	if len(attr) == 0 {
+		vfoxToml.SetTool(b.Name, string(version))
+		return
+	}
+	vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
 }
 
 // revertLinks undoes what apply did to the links of scope, which were links before.
@@ -2373,7 +2405,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		// The path is handed to the plugin, which opens it. A link to a FIFO or to a
 		// device such as /dev/ptmx would make that read hang, or never end for /dev/zero.
 		if info, err := os.Stat(legacyFilePath); err == nil && !info.Mode().IsRegular() {
-			return "", fmt.Errorf("legacy version file %s is not a regular file", legacyFilePath)
+			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
 		}
 		logger.Debugf("Parsing legacy file %s \n", legacyFilePath)
 		ctx := &plugin.ParseLegacyFileHookCtx{
@@ -2394,7 +2426,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		result, err := b.plugin.ParseLegacyFile(ctx)
 		if err != nil {
 			logger.Debugf("Parsing legacy file failed:%s , error:%v\n", legacyFilePath, err)
-			return "", err
+			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
 		}
 		if result.Version != "" {
 			return Version(result.Version), nil
@@ -2404,7 +2436,9 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 }
 
 func (b *impl) Close() {
-	b.plugin.Close()
+	if b.loaded() {
+		b.plugin.Close()
+	}
 }
 
 // createSymlinksForScope creates symlinks in the appropriate SDK directory for the scope
@@ -2915,6 +2949,7 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	if req.Header.Get("User-Agent") == "" && b.plugin != nil && b.plugin.Metadata != nil {
 		req.Header.Set("User-Agent", util.UserAgent(b.envContext.RuntimeVersion, b.plugin.Name, b.plugin.Version))
 	}
+	util.KeepContentEncoding(req)
 	client, err := b.envContext.HttpClient()
 	if err != nil {
 		return "", err
@@ -3041,6 +3076,8 @@ type pendingUnuseScope struct {
 	// alias (see staleLinks).
 	staleLinks       []string
 	staleRegistryEnv *env.Envs
+	// registryUnknown is set if only the plugin could tell the registry entries.
+	registryUnknown bool
 }
 
 // PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
@@ -3066,6 +3103,23 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
 			if Version(toolCfg.Version) == SystemVersion {
 				// The system version has no links and no registry entries.
+				pending = append(pending, entry)
+				continue
+			}
+			if !b.loaded() {
+				// PLUGIN.name, which names the runtime directory and the links,
+				// is unknown, and so are the registry entries. The links are
+				// those that lead into the directory of the SDK.
+				links, err := b.linksOfScope(scope)
+				if err != nil {
+					logger.Debugf("Failed to read the %s links: %v\n", scope, err)
+				}
+				for name, target := range links {
+					if isInside(b.InstallPath, target) {
+						entry.staleLinks = append(entry.staleLinks, filepath.Join(b.envContext.GetLinkDirPathByScope(scope), name))
+					}
+				}
+				entry.registryUnknown = registryEnabled && scope == env.Global
 				pending = append(pending, entry)
 				continue
 			}
@@ -3129,6 +3183,9 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				if err := removeAll(entry.staleLinks); err != nil {
 					logger.Debugf("Failed to remove old symlinks: %v\n", err)
 				}
+				if entry.registryUnknown {
+					pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
+				}
 				if entry.staleRegistryEnv != nil {
 					if err := env.RemoveEnvsFromRegistry(entry.staleRegistryEnv); err != nil {
 						logger.Debugf("Failed to remove old registry envs: %v\n", err)
@@ -3165,6 +3222,30 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 		return nil, fmt.Errorf("failed to create plugin: %w", err)
 	}
 
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin:      plugin,
+	}, nil
+}
+
+// NewUnloadedSdk creates the SDK of a plugin that does not load. All that is
+// known of the plugin is the name of its directory.
+func NewUnloadedSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) Removable {
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin: &plugin.Wrapper{
+			Metadata:      &plugin.Metadata{Name: sdkName},
+			InstalledPath: pluginPath,
+		},
+	}
+}
+
+func sdkInstallPath(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) string {
 	// SDK install path fixed to shared root (single location)
 	installPath := filepath.Join(
 		runtimeEnvContext.PathMeta.Shared.Installs,
@@ -3178,13 +3259,7 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 			installPath = newVar
 		}
 	}
-
-	return &impl{
-		Name:        sdkName,
-		InstallPath: installPath,
-		envContext:  runtimeEnvContext,
-		plugin:      plugin,
-	}, nil
+	return installPath
 }
 
 // ensureVfoxInGitignore adds .vfox/ to .gitignore if needed

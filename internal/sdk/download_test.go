@@ -18,6 +18,7 @@ package sdk
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -102,6 +103,61 @@ func TestSdk_Download_NotFoundKeepsMessage(t *testing.T) {
 	_, err = sdk.Download(u, nil)
 	if err == nil || !strings.Contains(err.Error(), "source file not found") {
 		t.Fatalf("Download() error = %v, want source file not found", err)
+	}
+}
+
+// A server can label a .tar.gz with "Content-Encoding: gzip". The saved file is
+// still the one the URL names, which is what a published checksum covers.
+func TestSdk_Download_KeepsArchiveLabelledAsGzipEncoded(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if _, err := zw.Write([]byte("the tar inside")); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/sdk.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	path, err := newDownloadTestSDK(t).Download(u, nil)
+	if err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(got, archive.Bytes()) {
+		t.Fatalf("saved %d bytes %q, want the %d bytes the server sent", len(got), got, archive.Len())
+	}
+}
+
+// An Accept-Encoding among the PreInstall headers reaches the server unchanged.
+func TestSdk_Download_KeepsAcceptEncodingOfThePlugin(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Accept-Encoding")
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/sdk.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err := newDownloadTestSDK(t).Download(u, map[string]string{"Accept-Encoding": "br"}); err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	if got != "br" {
+		t.Fatalf("Accept-Encoding = %q, want the %q the plugin set", got, "br")
 	}
 }
 

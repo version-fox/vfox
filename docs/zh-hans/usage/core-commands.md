@@ -23,7 +23,7 @@ vfox search -- clang --help   # clang 是 SDK 名称，--help 传给插件
 
 ::: warning 缓存
 
-`vfox`会缓存`search`的结果, 默认缓存时间为`12h`。带插件参数的 `search` 不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
+`vfox`会缓存`search`的非空结果，默认缓存时间为`12h`。空结果不缓存，下一次 `search` 会再次调用插件。带插件参数的 `search` 也不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
 
 如果你想禁用，可以通过`vfox config`命令进行配置。
 
@@ -40,7 +40,7 @@ vfox config cache.availableHookDuration 0
 :::
 
 ::: tip 自动安装
-如果本地没有安装 SDK，`search`命令会从远端仓库检索插件并安装到本地。
+如果本地没有安装 SDK，`search` 命令会询问是否从远端仓库检索插件并安装到本地；在非交互式终端中不会询问，而是提示先运行 `vfox add <plugin-name>`。
 :::
 
 ## Install
@@ -313,6 +313,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
 | `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
+| `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
 | `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |

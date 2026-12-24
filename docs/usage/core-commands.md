@@ -23,7 +23,7 @@ vfox search -- clang --help   # clang is the SDK name, --help goes to the plugin
 
 ::: warning Cache
 
-`vfox` will cache the results of the `search` command to reduce the number of network requests. The default cache time is `12h`. A search with plugin arguments is not cached, so the plugin runs every time. A plugin that refreshes its list on a flag such as `--no-cache` should also delete `.available.cache` in its directory, so that the next search without arguments is fresh too.
+`vfox` will cache the non-empty results of the `search` command to reduce the number of network requests. The default cache time is `12h`. An empty result is not cached, so the next search runs the plugin again. A search with plugin arguments is not cached either, so the plugin runs every time. A plugin that refreshes its list on a flag such as `--no-cache` should also delete `.available.cache` in its directory, so that the next search without arguments is fresh too.
 
 You can disable it through the following command.
 
@@ -39,7 +39,7 @@ Select the target version, and press Enter to install quickly.
 :::
 
 ::: tip
-`search` command will retrieve the plugin from the remote repository and add it locally if it is not installed locally.
+If the plugin is not installed locally, `search` asks to fetch it from the remote repository and add it. In a non-interactive shell it does not ask: it stops and tells you to run `vfox add <plugin-name>` first.
 :::
 
 ## Install
@@ -313,6 +313,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.link-dangling`       | error   | The directory a linked version points to is gone                                                                         |
 | `sdk.payload-empty`       | error   | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
+| `sdk.legacy-parse-failed` | warn    | The plugin could not parse a legacy project version file, such as `.nvmrc`, or the file is not a regular file. The message names the file and the first line of the error; `vfox --debug doctor` shows the full plugin error. |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
 | `sdk.not-installed`       | warn    | The version your project (`.vfox.toml` or a legacy version file), session or global settings ask for first is not installed, so `vfox env` falls back to another one or to none. Fix: `vfox install <sdk>@<version>`. `vfox env` matches the version as written, while install resolves `latest` and a partial version such as `22` to a full version and drops the `v` of `v1.0.0` (not of a name such as `vendor`), so for these the version file must name the version install put there; when it is already installed, no install is suggested. That is also the case for a version that install renamed, such as `21.0.5-tem` installed as `21.0.5+11-tem`, which doctor finds through the receipt. A version such as `8.10` may be a release of its own, so for it the install stays the fix and an installed `8.10.2` is offered as an alternative. Copies made with `vfox install --as` are left out, as by `vfox use`. A broken version on disk, such as a dangling link, gets only its own finding. A version that is not a usable version name, such as a range or one holding `;`, `$(`, a newline or an escape sequence, is shown quoted in the message only, with no fix, since the project file that holds it may come from anyone. Doctor does not run the plugin's `PreUse` hook to match versions. `system` is not reported, since vfox installs nothing for it |
 | `sdk.no-receipt`          | info    | Installed before receipts existed, so changes to it cannot be detected (`vfox doctor --adopt`)                            |
