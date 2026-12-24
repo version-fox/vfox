@@ -134,6 +134,45 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	}
 }
 
+// The bar goes to stderr: nothing of it when that is a file, unless
+// VFOX_PROGRESS asks for the percentage.
+func TestSdk_Download_ProgressGoesToStderr(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+
+	for _, progress := range []string{"", "1"} {
+		t.Setenv("VFOX_PROGRESS", progress)
+		log, err := os.Create(filepath.Join(t.TempDir(), "err.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = log
+		_, err = newDownloadTestSDK(t).Download(u, nil)
+		os.Stderr = stderr
+		if closeErr := log.Close(); err != nil || closeErr != nil {
+			t.Fatalf("Download() error = %v, close error = %v", err, closeErr)
+		}
+		got, err := os.ReadFile(log.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress == "" && strings.ContainsAny(string(got), "\r\x1b") {
+			t.Errorf("stderr is a file and holds %q, want no bar", got)
+		}
+		if progress != "" && !strings.Contains(string(got), "100%") {
+			t.Errorf("VFOX_PROGRESS=%s: stderr holds %q, want the percentage", progress, got)
+		}
+	}
+}
+
 // A file left in the SDK directory by an earlier download, for example one
 // that was cut off or of another version whose archive has the same name, must
 // not end up in the new download.

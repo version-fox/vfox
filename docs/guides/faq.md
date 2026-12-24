@@ -62,8 +62,9 @@ with `vfox` instead.
 
 ## How do I turn off colours and the progress bar?
 
-Set `NO_COLOR` to any value to print without colour codes, for example `NO_COLOR=1 vfox install nodejs@24.0.0`. The
-download bar is only drawn when stderr is a terminal, so it does not end up in a log file or a pipe.
+Set `NO_COLOR` to any non-empty value to print without colour codes, for example `NO_COLOR=1 vfox install nodejs@24.0.0`. The
+download bar is only drawn when stderr is a terminal, so it does not end up in a log file or a pipe. A program that reads
+the percentage from a pipe can set `VFOX_PROGRESS` to any non-empty value to keep the bar.
 
 ## How do I select a version with `use` and `search` in GitBash?
 

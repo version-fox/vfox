@@ -47,25 +47,34 @@ func TestDownloadBarColor(t *testing.T) {
 	}
 }
 
-func TestDownloadBarIsNotDrawnInAFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "err.log")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bar := NewDownloadBar(f, 4, "sdk.zip")
-	if _, err := bar.Write([]byte("data")); err != nil {
-		t.Fatal(err)
-	}
-	_ = bar.Close()
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 0 {
-		t.Errorf("the bar wrote %q to a file", got)
+func TestDownloadBarInAFile(t *testing.T) {
+	for _, tc := range []struct {
+		progress string
+		drawn    bool
+	}{{"", false}, {"1", true}} {
+		t.Setenv("VFOX_PROGRESS", tc.progress)
+		path := filepath.Join(t.TempDir(), "err.log")
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bar := NewDownloadBar(f, 4, "Downloading...")
+		if _, err := bar.Write([]byte("data")); err != nil {
+			t.Fatal(err)
+		}
+		_ = bar.Close()
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tc.drawn && len(got) != 0 {
+			t.Errorf("the bar wrote %q to a file", got)
+		}
+		if tc.drawn && !strings.Contains(string(got), "Downloading... 100%") {
+			t.Errorf("VFOX_PROGRESS=%s: the file holds %q, want the percentage", tc.progress, got)
+		}
 	}
 }

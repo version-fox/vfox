@@ -24,13 +24,18 @@ import (
 	"github.com/schollz/progressbar/v3"
 )
 
+// progressEnv names the environment variable that, when it is not empty, keeps
+// the bar when it is not drawn on a terminal, for a program that reads the
+// percentage from stderr.
+const progressEnv = "VFOX_PROGRESS"
+
 // NewDownloadBar returns the progress bar of a download of size bytes, drawn on
-// w. Nothing is drawn when w is a file or a pipe, and a non-empty NO_COLOR
-// (https://no-color.org) takes the colour away.
+// w. Nothing is drawn when w is a file or a pipe, unless VFOX_PROGRESS asks for
+// it, and a non-empty NO_COLOR (https://no-color.org) takes the colour away.
 func NewDownloadBar(w io.Writer, size int64, description string) *progressbar.ProgressBar {
 	visible := true
 	if f, ok := w.(*os.File); ok {
-		visible = IsTerminal(f)
+		visible = os.Getenv(progressEnv) != "" || IsTerminal(f)
 	}
 	// The tags of the coloured theme are printed as they are without color codes.
 	color := os.Getenv("NO_COLOR") == ""
