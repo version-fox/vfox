@@ -17,10 +17,10 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+
+	"github.com/version-fox/vfox/internal/shared/storagepath"
 )
 
 type Storage struct {
@@ -33,7 +33,7 @@ var EmptyStorage = &Storage{
 
 // ErrStoragePathNotAbsolute reports a storage.sdkPath that would be resolved
 // against each command's working directory instead of naming a fixed root.
-var ErrStoragePathNotAbsolute = errors.New("storage.sdkPath must be an absolute path")
+var ErrStoragePathNotAbsolute = storagepath.ErrNotAbsolute
 
 func (s *Storage) Validate() error {
 	if s == nil || s.SdkPath == "" {
@@ -69,8 +69,5 @@ func (s *Storage) validatePath() error {
 	if s == nil || s.SdkPath == "" {
 		return nil
 	}
-	if !filepath.IsAbs(s.SdkPath) {
-		return ErrStoragePathNotAbsolute
-	}
-	return nil
+	return storagepath.Validate(s.SdkPath)
 }

@@ -117,8 +117,8 @@ func repairUserConfig(path, key, value string, unset bool) error {
 	if err := editConfigFile(path, key, value, unset); err != nil {
 		return err
 	}
-	if _, err := config.LoadConfigWithFallback("", path); err != nil {
-		return err
+	if _, err := config.NewConfigWithPath(path); err != nil {
+		return &config.LoadError{Kind: "user", Path: path, Err: err}
 	}
 	return nil
 }
