@@ -27,8 +27,9 @@ import (
 )
 
 var Config = &cli.Command{
-	Name:  "config",
-	Usage: "Setup, view config",
+	Name:      "config",
+	Usage:     "Setup, view config",
+	ArgsUsage: "[<key>] [<value>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "list",

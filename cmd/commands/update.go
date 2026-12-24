@@ -28,8 +28,9 @@ import (
 const allFlag = "all"
 
 var Update = &cli.Command{
-	Name:  "update",
-	Usage: "Update specified plugin, use --all/-a to update all installed plugins",
+	Name:      "update",
+	Usage:     "Update specified plugin, use --all/-a to update all installed plugins",
+	ArgsUsage: "[<plugin-name>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    allFlag,

@@ -30,10 +30,11 @@ import (
 )
 
 var Current = &cli.Command{
-	Name:      "current",
-	Aliases:   []string{"c"},
-	Usage:     "Show current version of the target SDK",
-	UsageText: "Show current version of all SDK's if no parameters are passed",
+	Name:        "current",
+	Aliases:     []string{"c"},
+	Usage:       "Show current version of the target SDK",
+	ArgsUsage:   "[<sdk-name>]",
+	Description: "Show current version of all SDK's if no parameters are passed",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:  "json",

@@ -30,11 +30,12 @@ import (
 )
 
 var List = &cli.Command{
-	Name:     "list",
-	Aliases:  []string{"ls"},
-	Usage:    "List all versions of the target SDK",
-	Action:   listCmd,
-	Category: CategorySDK,
+	Name:      "list",
+	Aliases:   []string{"ls"},
+	Usage:     "List all versions of the target SDK",
+	ArgsUsage: "[<sdk-name>]",
+	Action:    listCmd,
+	Category:  CategorySDK,
 }
 
 func listCmd(ctx context.Context, cmd *cli.Command) error {
