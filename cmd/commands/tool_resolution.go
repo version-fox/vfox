@@ -54,16 +54,22 @@ func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onErr
 	if !ok || projectToml == nil {
 		return chain, nil
 	}
-	// Give a chance to legacy file to set tool versions if not already set in vfox.toml
-	// This allows backward compatibility with older projects using legacy files
-	// New projects should use vfox.toml directly
-	_ = manager.ParseLegacyFileForSDKWithErrors(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
+	addLegacyVersions(manager, projectToml, runtimeEnvContext.CurrentWorkingDir, name, onError)
+	return chain, nil
+}
+
+// addLegacyVersions gives the legacy version files in dir a chance to set the tools
+// that projectToml, the .vfox.toml of dir, does not. This allows backward compatibility
+// with older projects using legacy files; new projects should use .vfox.toml directly.
+// An empty name selects all SDKs. onError, if not nil, hears about each file that is
+// there but gave no version.
+func addLegacyVersions(manager *internal.Manager, projectToml *pathmeta.VfoxToml, dir, name string, onError func(sdkName string, err error)) {
+	_ = manager.ParseLegacyFileForSDKWithErrors(dir, name, func(sdkname, version string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)
 		}
 	}, onError)
-	return chain, nil
 }
 
 // versionFromLegacyFile reports whether the version the chain holds for name can

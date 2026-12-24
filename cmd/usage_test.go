@@ -70,6 +70,7 @@ var argumentsOfCommand = map[string]string{
 	"link":         "<sdk>@<version> <path> | --detect <sdk>",
 	"doctor":       "[<sdk>[@<version>]]",
 	"migrate":      "<path>",
+	"prune":        "[<sdk>...]",
 	"exec":         "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...]",
 }
 
