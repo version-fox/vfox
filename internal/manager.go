@@ -218,7 +218,8 @@ func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
 		normalizedName := strings.ToLower(sdkName)
 		path := filepath.Join(dir, sdkName)
 
-		if f.IsDir() {
+		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			if reuseOpen {
 				// Distinct directories can have the same lower-case name.
 				if existing, _ := m.cachedSdk(normalizedName); existing != nil && existing.Metadata().PluginInstalledPath == path {
