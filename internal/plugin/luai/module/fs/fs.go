@@ -18,6 +18,7 @@ package fs
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -147,10 +148,16 @@ func (f *Operation) move(L *lua.LState) int {
 func movePath(srcPath, destPath string) error {
 	srcInfo, srcErr := os.Lstat(srcPath)
 	destInfo, destErr := os.Lstat(destPath)
+	if srcErr == nil && destErr == nil && srcInfo.IsDir() && !destInfo.IsDir() {
+		// Refuse before renaming: on Windows the rename would replace
+		// the file with the directory, where mv (and a Unix rename)
+		// refuse and leave the file in place.
+		return fmt.Errorf("cannot move directory %s onto existing file %s", srcPath, destPath)
+	}
 	if srcErr != nil || destErr != nil || srcInfo.IsDir() || destInfo.IsDir() {
 		// No destination to replace, or a directory is involved:
 		// MovePath renames, copies across file systems, and reports
-		// a directory moved onto a file without touching the file.
+		// a directory moved onto a directory.
 		return util.MovePath(srcPath, destPath)
 	}
 	if os.SameFile(srcInfo, destInfo) {
