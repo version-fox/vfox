@@ -403,7 +403,7 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 	if len(notRegular.Findings) != 1 || notRegular.Findings[0].ID != findingID {
 		t.Fatalf("doctor for a directory = %+v, want one legacy-parse finding", notRegular)
 	}
-	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not a regular file")
+	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not an ordinary file")
 	must(t, os.Remove(file))
 	// A link to a device would make the plugin's read hang, so it is refused too.
 	// On Windows a link to NUL reads as an ordinary empty file, so this is not
@@ -417,7 +417,7 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 		if len(linked.Findings) != 1 || linked.Findings[0].ID != findingID {
 			t.Fatalf("doctor for a link to %s = %+v, want one legacy-parse finding", os.DevNull, linked)
 		}
-		mustContain(t, "link to a device", linked.Findings[0].Message, "is not a regular file")
+		mustContain(t, "link to a device", linked.Findings[0].Message, "is not an ordinary file")
 		must(t, os.Remove(file))
 	}
 

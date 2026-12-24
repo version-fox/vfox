@@ -83,11 +83,21 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		if !errors.As(err, &failure) {
 			failure = &sdk.LegacyFileError{Filename: sdkName, Err: err}
 		}
-		legacyFindings = append(legacyFindings, sdk.Finding{
+		finding := sdk.Finding{
 			ID: sdk.FindingLegacyParseFailed, Severity: sdk.SeverityWarn, SDK: sdkName,
-			Message: fmt.Sprintf("The plugin could not parse the project version file %q: %s.", failure.Filename, failure.Reason()),
+			Message: fmt.Sprintf("The plugin could not parse the project version file %q.", failure.Filename),
 			Hints:   []string{"Fix the file's contents, or run vfox --debug doctor to see the plugin error."},
-		})
+		}
+		if reason := failure.Reason(); reason != "" {
+			finding.Message = fmt.Sprintf("The plugin could not parse the project version file %q: %s.", failure.Filename, reason)
+		}
+		// The plugin is never asked to read a file that is not an ordinary one,
+		// and a directory has no contents to fix.
+		if errors.Is(err, sdk.ErrNotRegularFile) {
+			finding.Message = fmt.Sprintf("The project version file %q is not an ordinary file, so the plugin cannot read it.", failure.Filename)
+			finding.Hints = []string{"Replace it with an ordinary file, or remove it."}
+		}
+		legacyFindings = append(legacyFindings, finding)
 	})
 	findings, err := manager.Diagnose(name, version, inEffect, required)
 	if err != nil {
