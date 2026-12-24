@@ -123,3 +123,34 @@ func TestPowerShellSessionKeepsNonASCIIPath(t *testing.T) {
 		})
 	}
 }
+
+func TestPowerShellRunsCleanupOnExit(t *testing.T) {
+	shells := powerShells(t)
+	vfox := buildVfox(t)
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			f.env["VFOX_TEST_VFOX"] = vfox
+			f.env["VFOX_TEST_TMP"] = filepath.Join(f.userHome, "tmp")
+			const probe = `
+$ErrorActionPreference = 'Stop'
+Invoke-Expression "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+# Make a sweep due only after activation, so startup cleanup cannot pass the test.
+$stale = Join-Path $env:VFOX_TEST_TMP 'vfox-dl-stale'
+New-Item -ItemType Directory -Path $stale | Out-Null
+[IO.Directory]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddDays(-2))
+[IO.File]::WriteAllText((Join-Path $env:VFOX_TEST_TMP '.cleanup'), '0')
+exit 0
+`
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if r.code != 0 {
+				t.Fatalf("PowerShell exited with %d:\n%s", r.code, r.output())
+			}
+			if _, err := os.Stat(filepath.Join(f.userHome, "tmp", "vfox-dl-stale")); !os.IsNotExist(err) {
+				t.Fatalf("PowerShell exit did not remove the stale directory: stat error = %v\n%s", err, r.output())
+			}
+		})
+	}
+}

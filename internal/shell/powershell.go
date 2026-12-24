@@ -60,7 +60,7 @@ if (-not $env:__VFOX_INITIALIZED) {
 		&$originalPrompt;	
 	}
 		
-	Register-EngineEvent -SourceIdentifier VfoxCleanup -Action {
+	Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
         & {{.SelfPath}} env --cleanup
     } | Out-Null;
 }
