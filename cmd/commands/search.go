@@ -50,7 +50,7 @@ func RunSearch(sdkName string, availableArgs []string) error {
 		return err
 	}
 	defer manager.Close()
-	source, err := manager.LookupSdkWithInstall(sdkName, false)
+	source, err := manager.LookupSdkForSearch(sdkName)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}

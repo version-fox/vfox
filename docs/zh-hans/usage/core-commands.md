@@ -40,7 +40,7 @@ vfox config cache.availableHookDuration 0
 :::
 
 ::: tip 自动安装
-如果本地没有安装 SDK，`search`命令会从远端仓库检索插件并安装到本地。
+如果本地没有安装 SDK，`search` 命令会询问是否从远端仓库检索插件并安装到本地；在非交互式终端中不会询问，而是提示先运行 `vfox add <plugin-name>`。
 :::
 
 ## Install

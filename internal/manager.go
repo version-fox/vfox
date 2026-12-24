@@ -144,6 +144,16 @@ func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) (sdk.Versi
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, autoConfirm, "Use the -y flag to automatically install plugins in non-interactive environments")
+}
+
+// LookupSdkForSearch preserves the interactive install prompt. In a
+// non-interactive shell, search can only suggest adding the plugin separately.
+func (m *Manager) LookupSdkForSearch(name string) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, false, "Run 'vfox add <plugin-name>' first")
+}
+
+func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInteractiveHint string) (sdk.Sdk, error) {
 	logger.Debugf("Looking up SDK with auto-install option: %s (autoConfirm=%v)\n", name, autoConfirm)
 
 	source, err := m.LookupSdk(name)
@@ -154,7 +164,7 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 			if autoConfirm {
 				fmt.Printf("[%s] not added yet, automatically proceeding with installation.\n", pterm.LightBlue(name))
 			} else if util.IsNonInteractiveTerminal() {
-				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. Use the -y flag to automatically install plugins in non-interactive environments", name), 1)
+				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. %s", name, nonInteractiveHint), 1)
 			} else {
 				fmt.Printf("[%s] not added yet, confirm that you want to use [%s]? \n", pterm.LightBlue(name), pterm.LightRed(name))
 				result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.

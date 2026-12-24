@@ -39,7 +39,7 @@ Select the target version, and press Enter to install quickly.
 :::
 
 ::: tip
-`search` command will retrieve the plugin from the remote repository and add it locally if it is not installed locally.
+If the plugin is not installed locally, `search` asks to fetch it from the remote repository and add it. In a non-interactive shell it does not ask: it stops and tells you to run `vfox add <plugin-name>` first.
 :::
 
 ## Install
