@@ -19,11 +19,16 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/urfave/cli/v3"
 )
 
 const unsafeBatchChars = "%!\"\r\n\x00"
@@ -105,4 +110,19 @@ func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
 		CmdLine: buildBatchCmdLine(execPath, args),
 	}
 	return cmd, nil
+}
+
+// runExecCommand runs the command and exits with its exit code. The console sends
+// Ctrl+C to the command as well, so vfox only waits for it to finish.
+func runExecCommand(cmd *exec.Cmd) error {
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return cli.Exit("", exitErr.ExitCode())
+	}
+	return err
 }

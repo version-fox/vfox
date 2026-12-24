@@ -396,6 +396,14 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	}
 	envMap["PATH"] = buildExecPath(mergedEnvs.Paths)
 	maps.Copy(outer, selected)
+	if os.Getenv(env.PidFlag) == strconv.Itoa(os.Getpid()) {
+		// `exec vfox exec` in an activated shell: the command gets the process id of
+		// that shell, and a shell started this way would take itself for it. No
+		// process has the id 0.
+		if err := os.Setenv(env.PidFlag, "0"); err != nil {
+			return nil, err
+		}
+	}
 	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
 }
@@ -740,8 +748,7 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
 
-	// Start process and wait
-	return execCmd.Run()
+	return runExecCommand(execCmd)
 }
 
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
