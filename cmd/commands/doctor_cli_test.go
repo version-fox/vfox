@@ -207,6 +207,28 @@ func TestDoctorReportsAPluginThatDoesNotLoadInLowerCase(t *testing.T) {
 	f.run(t, "doctor", "--ignore", "plugin.load-failed:beta").mustSucceed(t, "doctor ignoring the plugin")
 }
 
+// The install directory can have the old spelling as well.
+func TestDoctorReportsAMixedCasePluginThatLostItsFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", "Gamma"), 0755))
+	f.installOnDisk(t, "Gamma", "1.0.0", "gammatool")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with an empty mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  gamma")
+}
+
+// A plugin without main.lua is loaded from metadata.lua and its hooks.
+func TestDoctorReportsAPluginWhoseMetadataDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", strings.Replace(plainPlugin, `name="plain"`, `name="alpha"`, 1))
+	dir := filepath.Join(f.shared, "plugin", "delta")
+	must(t, os.MkdirAll(filepath.Join(dir, "hooks"), 0755))
+	must(t, os.WriteFile(filepath.Join(dir, "metadata.lua"), []byte("this is not lua ("), 0644))
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a metadata.lua that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  delta", "parse error")
+}
+
 func TestDoctorLeavesOutDirectoriesThatAreNoPlugin(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "plain", plainPlugin)
