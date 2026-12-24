@@ -339,8 +339,8 @@ printf '%s\n' "${COMPREPLY[@]}"`
 
 // TestPowerShellCompletionPassesWordsAsTyped is the PowerShell counterpart of
 // the Bash test above: a subexpression on the line must not run when Tab is
-// pressed. It also completes a quoted argument and a quoted program path, whose
-// quotes must not reach the program.
+// pressed. It also completes a quoted argument, and a program given as a quoted
+// path with a space, which is not on PATH. The quotes must reach neither.
 func TestPowerShellCompletionPassesWordsAsTyped(t *testing.T) {
 	var shells []string
 	for _, name := range []string{"powershell", "pwsh"} {
@@ -374,14 +374,15 @@ func TestPowerShellCompletionPassesWordsAsTyped(t *testing.T) {
 	}
 	driver := `$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'vfox.ps1')
-foreach ($line in @(
-    'vfox use $(New-Item -ItemType File ./evaluated.txt) --g',
-    'vfox info ''sdk with spaces'' --f',
-    '& ''./bin/vfox'' use --g'
-)) {
+function Write-Completion($line) {
     $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
     Write-Output (($result.CompletionMatches | ForEach-Object { $_.CompletionText }) -join ',')
 }
+Write-Completion 'vfox use $(New-Item -ItemType File ./evaluated.txt) --g'
+Write-Completion 'vfox info ''sdk with spaces'' --f'
+# Moving the wrapper takes it off PATH, so only the path on the line can start it.
+Rename-Item ./bin 'my tools'
+Write-Completion '& ''./my tools/vfox'' use --g'
 `
 	if err := os.WriteFile(filepath.Join(dir, "driver.ps1"), []byte(driver), 0o644); err != nil {
 		t.Fatal(err)
