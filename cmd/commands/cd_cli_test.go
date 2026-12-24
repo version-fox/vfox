@@ -98,6 +98,21 @@ func TestCdFallsBackOnlyForALegacyVersionThatIsNotInstalled(t *testing.T) {
 	mustContain(t, "cd without a fallback", runCd(t, f, "legacy").mustFail(t, "cd without a fallback").output(), "no current version of legacy")
 }
 
+// `vfox env` skips a session version that is not installed as well, and cd opens
+// the global version it falls back to.
+func TestCdFallsBackPastASessionVersionThatIsNotInstalled(t *testing.T) {
+	skipWithoutSh(t)
+	f := newLegacyCurrentFixture(t, "1.0.0")
+	global := f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	session := filepath.Join(f.userHome, "tmp", "test-session")
+	must(t, os.MkdirAll(session, 0755))
+	must(t, os.WriteFile(filepath.Join(session, ".vfox.toml"), []byte("[tools]\nlegacy = \"9.9.9\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+	r := runCd(t, f, "legacy")
+	mustOpenIn(t, "cd with a session version that is not installed", r, global)
+	mustContain(t, "cd stderr", r.stderr, "SDK legacy@3.0.0 from a legacy version file is not installed, using 1.0.0 instead")
+}
+
 // system in a legacy file leaves the SDK to PATH and has no directory, so cd opens
 // the version the .vfox.toml files select. system in .vfox.toml has none below it.
 func TestCdOpensTheSelectedVersionForSystemInALegacyFile(t *testing.T) {
