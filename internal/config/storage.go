@@ -31,11 +31,15 @@ var EmptyStorage = &Storage{
 	SdkPath: "",
 }
 
+// ErrStoragePathNotAbsolute reports a storage.sdkPath that would be resolved
+// against each command's working directory instead of naming a fixed root.
+var ErrStoragePathNotAbsolute = errors.New("storage.sdkPath must be an absolute path")
+
 func (s *Storage) Validate() error {
 	if s == nil || s.SdkPath == "" {
 		return nil
 	}
-	if err := s.ValidatePath(); err != nil {
+	if err := s.validatePath(); err != nil {
 		return err
 	}
 	stat, err := os.Stat(s.SdkPath)
@@ -58,15 +62,15 @@ func (s *Storage) Validate() error {
 	return closeErr
 }
 
-// ValidatePath checks that a non-empty storage.sdkPath can name one stable
+// validatePath checks that a non-empty storage.sdkPath can name one stable
 // directory regardless of the process working directory, without touching the
 // filesystem. An empty path leaves the default install root in effect.
-func (s *Storage) ValidatePath() error {
+func (s *Storage) validatePath() error {
 	if s == nil || s.SdkPath == "" {
 		return nil
 	}
 	if !filepath.IsAbs(s.SdkPath) {
-		return errors.New("storage.sdkPath must be an absolute path")
+		return ErrStoragePathNotAbsolute
 	}
 	return nil
 }

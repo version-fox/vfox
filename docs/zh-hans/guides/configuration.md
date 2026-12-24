@@ -68,7 +68,7 @@ storage:
 
 `storage.sdkPath` 表示 SDK 的根目录。例如当 `sdkPath` 为 `/tmp` 时，Node.js 会安装到 `/tmp/nodejs/`。
 
-`storage.sdkPath` 必须是绝对路径，无论通过 `vfox config storage.sdkPath` 设置，还是从 `config.yaml` 读取。相对路径会被拒绝并报错 `storage.sdkPath must be an absolute path`，开头的 `~` 也不会展开；请写出主目录的完整路径。留空则继续使用默认安装根目录。
+`storage.sdkPath` 必须是绝对路径，无论通过 `vfox config storage.sdkPath` 设置，还是从 `config.yaml` 读取。相对路径会被拒绝并报错 `storage.sdkPath must be an absolute path`，开头的 `~` 也不会展开；请写出主目录的完整路径。留空则继续使用默认安装根目录。如果你自己的 `config.yaml` 中已经有相对路径，可以用 `vfox config --unset storage.sdkPath` 或 `vfox config storage.sdkPath /absolute/path` 修复；即使配置因此无法加载，这两个修改命令仍可使用。共享配置中的相对路径需要直接修改共享配置文件。
 
 `vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
 

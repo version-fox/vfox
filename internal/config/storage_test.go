@@ -114,6 +114,9 @@ func TestConfigLoadNamesFileForNonAbsoluteSdkPath(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), badPath) || !strings.Contains(err.Error(), storagePathNotAbsolute) {
 				t.Fatalf("LoadConfigWithFallback = %v, want the config path %q and %q", err, badPath, storagePathNotAbsolute)
 			}
+			if !strings.Contains(err.Error(), "set storage.sdkPath to an absolute path or remove the key") || !strings.Contains(err.Error(), "vfox config --unset storage.sdkPath") {
+				t.Fatalf("LoadConfigWithFallback = %v, want guidance for repairing the config", err)
+			}
 			entries, err := os.ReadDir(cwd)
 			if err != nil {
 				t.Fatal(err)
@@ -209,6 +212,9 @@ func TestSaveRefusesNonAbsoluteSdkPath(t *testing.T) {
 	err = file.Save()
 	if err == nil || !strings.Contains(err.Error(), "would not load") || !strings.Contains(err.Error(), storagePathNotAbsolute) {
 		t.Fatalf("Save = %v, want a refusal containing %q", err, storagePathNotAbsolute)
+	}
+	if !strings.Contains(err.Error(), "vfox config --unset storage.sdkPath") {
+		t.Fatalf("Save = %v, want guidance for removing the key", err)
 	}
 	if got := readConfigFile(t, path); got != content {
 		t.Fatalf("the file was changed: %q", got)

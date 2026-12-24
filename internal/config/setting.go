@@ -49,7 +49,7 @@ func (f *File) Set(key, value string) error {
 		return fmt.Errorf("%s holds a list or a table, which cannot be set from the command line: edit %s", key, f.path)
 	}
 	if key == "storage.sdkPath" {
-		if err := (&Storage{SdkPath: value}).ValidatePath(); err != nil {
+		if err := (&Storage{SdkPath: value}).validatePath(); err != nil {
 			return err
 		}
 	}

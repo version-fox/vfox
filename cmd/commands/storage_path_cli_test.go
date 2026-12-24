@@ -101,6 +101,7 @@ func TestConfigLoadRejectsRelativeStorageSdkPath(t *testing.T) {
 
 			res := f.run(t, "list").mustFail(t, "list with sdkPath "+value)
 			mustContain(t, "load error", res.output(), storagePathNotAbsolute, userConfig)
+			mustContain(t, "repair guidance", res.output(), "set storage.sdkPath to an absolute path or remove the key", "vfox config --unset storage.sdkPath")
 			if got := readFile(t, userConfig); got != content {
 				t.Fatalf("config file changed after load refusal:\n%s", got)
 			}
@@ -123,11 +124,89 @@ func TestConfigLoadRejectsRelativeStorageSdkPath(t *testing.T) {
 		} {
 			res := f.run(t, args...).mustFail(t, strings.Join(args, " "))
 			mustContain(t, strings.Join(args, " ")+" error", res.output(), storagePathNotAbsolute, userConfig)
+			mustContain(t, strings.Join(args, " ")+" error", res.output(), "set storage.sdkPath to an absolute path or remove the key", "vfox config --unset storage.sdkPath")
 			if entries := workEntries(t, f.work); len(entries) != 0 {
 				t.Fatalf("%s created entries in the working directory: %v", strings.Join(args, " "), entries)
 			}
 		}
 	})
+}
+
+func TestConfigUnsetRepairsRelativeStorageSdkPath(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.run(t, "install", "alpha@1.0.0").mustSucceed(t, "install alpha before breaking config")
+	userConfig := filepath.Join(f.userHome, "config.yaml")
+	f.writeUserConfig(t, "storage:\n    sdkPath: sdks\n# keep me\nproxy:\n    enable: true\n")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+
+	bad := f.run(t, "list", "alpha").mustFail(t, "list with relative sdkPath")
+	mustContain(t, "load error", bad.output(), storagePathNotAbsolute, userConfig, "vfox config --unset storage.sdkPath")
+
+	f.run(t, "config", "--unset", "storage.sdkPath").mustSucceed(t, "config --unset storage.sdkPath")
+	user := readFile(t, userConfig)
+	mustContain(t, "repaired user config", user, "# keep me", "proxy:", "enable: true")
+	mustNotContain(t, "repaired user config", user, "storage:", "sdkPath")
+
+	listed := f.run(t, "list", "alpha").mustSucceed(t, "list after unset repair")
+	mustContain(t, "list after unset repair", listed.output(), "1.0.0")
+	act := f.run(t, "activate", "bash").mustSucceed(t, "activate after unset repair")
+	wantBin := shellPath(filepath.Join(f.work, ".vfox", "sdks", "alpha", "bin"))
+	if indexOf(pathOf(t, act), wantBin) < 0 {
+		t.Fatalf("activate after unset repair does not put %s on PATH:\n%s\nstderr: %s", wantBin, act.stdout, act.stderr)
+	}
+	for _, stray := range []string{"sdks", "~"} {
+		if exists(filepath.Join(f.work, stray)) {
+			t.Fatalf("config repair created a stray %q directory", stray)
+		}
+	}
+}
+
+func TestConfigAbsoluteSdkPathRepairsRelativeStorageSdkPath(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, true)
+	userConfig := filepath.Join(f.userHome, "config.yaml")
+	f.writeUserConfig(t, "# keep me\nstorage:\n    sdkPath: '~/vfox-sdks'\nproxy:\n    enable: true\n")
+
+	bad := f.run(t, "config", "storage.sdkPath").mustFail(t, "get sdkPath with relative config")
+	mustContain(t, "load error", bad.output(), storagePathNotAbsolute, userConfig, "vfox config storage.sdkPath <absolute path>")
+
+	store := filepath.Join(f.root, "repaired-store")
+	f.run(t, "config", "storage.sdkPath", store).mustSucceed(t, "config storage.sdkPath <absolute path>")
+	user := readFile(t, userConfig)
+	mustContain(t, "repaired user config", user, "# keep me", "proxy:", "enable: true", "storage:", "sdkPath: "+store)
+	mustNotContain(t, "repaired user config", user, "~/vfox-sdks")
+
+	f.run(t, "install", "alpha@1.0.0").mustSucceed(t, "install alpha after setting absolute sdkPath")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	listed := f.run(t, "list", "alpha").mustSucceed(t, "list after setting absolute sdkPath")
+	mustContain(t, "list after setting absolute sdkPath", listed.output(), "1.0.0")
+	if !exists(filepath.Join(store, "alpha", "v-1.0.0")) {
+		t.Fatalf("install after repair did not use %s", store)
+	}
+	act := f.run(t, "activate", "bash").mustSucceed(t, "activate after setting absolute sdkPath")
+	wantBin := shellPath(filepath.Join(f.work, ".vfox", "sdks", "alpha", "bin"))
+	if indexOf(pathOf(t, act), wantBin) < 0 {
+		t.Fatalf("activate after setting an absolute sdkPath does not put %s on PATH:\n%s\nstderr: %s", wantBin, act.stdout, act.stderr)
+	}
+	if got := strings.TrimSpace(f.run(t, "config", "storage.sdkPath").mustSucceed(t, "get repaired sdkPath").stdout); got != store {
+		t.Fatalf("storage.sdkPath = %q, want %q", got, store)
+	}
+	for _, stray := range []string{"sdks", "~"} {
+		if exists(filepath.Join(f.work, stray)) {
+			t.Fatalf("setting an absolute sdkPath after a relative one created a stray %q directory", stray)
+		}
+	}
+}
+
+func TestConfigCannotRepairRelativeStorageSdkPathInSharedConfig(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, true)
+	sharedConfig := filepath.Join(f.shared, "config.yaml")
+	must(t, os.WriteFile(sharedConfig, []byte("storage:\n    sdkPath: sdks\n"), 0644))
+
+	res := f.run(t, "config", "--unset", "storage.sdkPath").mustFail(t, "config --unset storage.sdkPath with a shared relative path")
+	mustContain(t, "shared config error", res.output(), storagePathNotAbsolute, sharedConfig, "vfox config --unset storage.sdkPath")
+	if exists(filepath.Join(f.userHome, "config.yaml")) {
+		t.Fatal("vfox config wrote a user config while the shared config still prevented loading")
+	}
 }
 
 func TestAbsoluteStorageSdkPathRemainsFoundAcrossDirectories(t *testing.T) {

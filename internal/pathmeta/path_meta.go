@@ -27,7 +27,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
@@ -119,14 +118,24 @@ func newTempPath(pid int) string {
 	return name
 }
 
-// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
-// If not provide sharedRoot, it will use userHome as sharedRoot.
-func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
+func userVfoxHome(userHome string) string {
 	vfoxUserHome := filepath.Join(userHome, oldVfoxDirPrefix)
 	// Compatibility check for old directory
 	if !util.FileExists(vfoxUserHome) {
 		vfoxUserHome = filepath.Join(userHome, vfoxDirPrefix)
 	}
+	return vfoxUserHome
+}
+
+// UserConfigPath returns the path of the user's config file for userHome.
+func UserConfigPath(userHome string) string {
+	return filepath.Join(userVfoxHome(userHome), configFilePrefix)
+}
+
+// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
+// If not provide sharedRoot, it will use userHome as sharedRoot.
+func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
+	vfoxUserHome := userVfoxHome(userHome)
 	// Use userHome as sharedRoot if not provided
 	if len(sharedRoot) == 0 {
 		sharedRoot = vfoxUserHome
@@ -248,8 +257,8 @@ func (p *PathMeta) ApplyStoragePath(storagePath string) error {
 	if storagePath == "" {
 		return nil
 	}
-	if err := (&config.Storage{SdkPath: storagePath}).ValidatePath(); err != nil {
-		return err
+	if !filepath.IsAbs(storagePath) {
+		return errors.New("storage.sdkPath must be an absolute path")
 	}
 
 	// Update the Installs path to use the configured storage path
