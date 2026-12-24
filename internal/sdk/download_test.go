@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,17 +309,26 @@ func TestSdk_moveRemoteFile_RejectsEmptyDownload(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	u, err := url.Parse(srv.URL + "/content?token=abc123")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	u.User = url.UserPassword("user", "s3cret")
+
 	sdk := newDownloadTestSDK(t)
 	target := t.TempDir()
-	err := sdk.moveRemoteFile(&plugin.PreInstallPackageItem{Path: srv.URL + "/content"}, target)
+	err = sdk.moveRemoteFile(&plugin.PreInstallPackageItem{Path: u.String()}, target)
 	if err == nil {
 		t.Fatal("moveRemoteFile() error = nil, want an error for the empty download")
 	}
 	if !strings.Contains(err.Error(), "downloaded file is empty") {
 		t.Fatalf("moveRemoteFile() error = %q, want it to say the downloaded file is empty", err)
 	}
-	if !strings.Contains(err.Error(), srv.URL+"/content") {
-		t.Fatalf("moveRemoteFile() error = %q, want it to name the download URL", err)
+	if msg := err.Error(); strings.Contains(msg, "s3cret") || strings.Contains(msg, "abc123") {
+		t.Fatalf("moveRemoteFile() error = %q, want the password and the query token redacted", msg)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "user:xxxxx@") || !strings.Contains(msg, "token=xxxxx") {
+		t.Fatalf("moveRemoteFile() error = %q, want the redacted userinfo and query", msg)
 	}
 	entries, err := os.ReadDir(target)
 	if err != nil {
@@ -333,6 +343,55 @@ func TestSdk_moveRemoteFile_RejectsEmptyDownload(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("moveRemoteFile() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
+// An empty download must fail the whole install and leave no version
+// directory behind, and installing again once the server serves a body
+// must succeed (#1051).
+func TestSdk_Install_EmptyDownloadLeavesNothingInstalled(t *testing.T) {
+	var serveBody atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveBody.Load() {
+			_, _ = w.Write([]byte("the archive bytes"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	p := (&testPlugin{
+		preInstall: func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{
+				Name:    "test-sdk",
+				Version: ctx.Version,
+				Path:    srv.URL + "/content",
+			}}, nil
+		},
+	}).withCommand(t, "tool")
+	sdk := newTestSDK(t, p)
+	sdk.envContext.UserConfig.Proxy = config.EmptyProxy
+
+	err := sdk.Install("1.0.0")
+	if err == nil {
+		t.Fatal("Install() error = nil, want an error for the empty download")
+	}
+	if !strings.Contains(err.Error(), "downloaded file is empty") {
+		t.Fatalf("Install() error = %q, want it to say the downloaded file is empty", err)
+	}
+	if sdk.CheckRuntimeExist("1.0.0") {
+		t.Fatal("CheckRuntimeExist() = true after the empty download, want false")
+	}
+	if exists(sdk.packagePath("1.0.0")) {
+		t.Fatalf("Install() left %s behind after the empty download", sdk.packagePath("1.0.0"))
+	}
+
+	serveBody.Store(true)
+	if err := sdk.Install("1.0.0"); err != nil {
+		t.Fatalf("Install() after the server serves a body: %v", err)
+	}
+	if !sdk.CheckRuntimeExist("1.0.0") {
+		t.Fatal("CheckRuntimeExist() = false after a successful install, want true")
 	}
 }
 
