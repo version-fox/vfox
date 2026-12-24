@@ -19,6 +19,7 @@ package fs
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -259,6 +260,9 @@ func TestMoveDirectoryOntoExistingFileKeepsFile(t *testing.T) {
 }
 
 func TestFailedMoveKeepsExistingDestination(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows ignores directory permission bits")
+	}
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
