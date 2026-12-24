@@ -112,7 +112,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
-`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件以及下载插件的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox` 自身的归档文件不会验证校验和或签名，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
+`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件以及下载插件的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，或者镜像源没有提供 `checksums.txt`，则停止升级。但该文件同样来自这个镜像源，其签名不会被验证，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
 :::
 
 ## 缓存
