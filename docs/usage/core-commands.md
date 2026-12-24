@@ -209,6 +209,8 @@ $ vfox list java
 -> 17.0.9-tem [alias: j17] <— current
 ```
 
+`<— current` marks the version that [`vfox current`](#current) reports, legacy version files such as `.nvmrc` included. No version is marked when the version asked for is not installed.
+
 ## Link
 
 Use an SDK that is already on your machine as a version of `vfox`. That can be a JDK from your system package manager, one an IDE downloaded, or one a CI runner ships in its tool cache.
@@ -421,6 +423,8 @@ vfox cd [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK name, if not passed, default `VFOX_HOME`.
+
+With an SDK name, the shell starts in the directory of the version that [`vfox current`](#current) reports. When a legacy version file such as `.nvmrc` names a version that is not installed, `vfox cd` opens the installed version that `vfox env` falls back to and says so on stderr. When the file says `system`, which has no directory, it opens the version your session or global settings select, with the same notice.
 
 **Options**
 

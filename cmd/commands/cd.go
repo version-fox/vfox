@@ -58,7 +58,7 @@ func cdCmd(ctx context.Context, cmd *cli.Command) error {
 		if cmd.Bool("plugin") {
 			dir = sdk.Metadata().PluginInstalledPath
 		} else {
-			current := sdk.Current()
+			current := cdVersion(manager, sdkName, sdk)
 			if current == "" {
 				return fmt.Errorf("no current version of %s", sdkName)
 			}

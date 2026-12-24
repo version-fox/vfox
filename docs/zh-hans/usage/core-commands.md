@@ -209,6 +209,8 @@ $ vfox list java
 -> 17.0.9-tem [alias: j17] <— current
 ```
 
+`<— current` 标注的是 [`vfox current`](#current) 报告的版本，旧版本文件（例如 `.nvmrc`）同样有效。要求的版本没有安装时，不会标注任何版本。
+
 ## Link
 
 把本机上已经存在的 SDK 当作 `vfox` 的一个版本来用，比如系统包管理器装的 JDK、IDE 下载的 JDK，或者 CI runner 工具缓存里自带的 JDK。
@@ -421,6 +423,8 @@ vfox cd [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK 名称, 不传默认为 `VFOX_HOME`。
+
+指定 SDK 名称时，shell 会在 [`vfox current`](#current) 报告的版本的目录下启动。如果旧版本文件（例如 `.nvmrc`）要求的版本没有安装，`vfox cd` 会打开 `vfox env` 所回退到的已安装版本，并在 stderr 上说明。如果文件中写的是 `system`（它没有对应的目录），则会打开会话或全局设置所选的版本，并给出同样的说明。
 
 **选项**
 

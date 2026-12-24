@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/version-fox/vfox/internal"
@@ -30,7 +32,7 @@ import (
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
 // worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
-// `vfox exec` and the path commands all use it.
+// `vfox list`, `vfox cd`, `vfox exec` and the path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	return loadToolChainForSDK(manager, "", scopes...)
 }
@@ -83,7 +85,7 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 		}
 	}
 	fromLegacyFile := false
-	_ = manager.ParseLegacyFile(manager.RuntimeEnvContext.CurrentWorkingDir, func(sdkName, sdkVersion string) {
+	_ = manager.ParseLegacyFileForSDK(manager.RuntimeEnvContext.CurrentWorkingDir, name, func(sdkName, sdkVersion string) {
 		// SDK names are not case-sensitive, as in the version files above.
 		if strings.EqualFold(sdkName, name) && sdkVersion == version {
 			fromLegacyFile = true
@@ -129,6 +131,40 @@ func versionRequired(manager *internal.Manager, onLegacyError func(sdkName strin
 		}
 		return sdk.Version(*current.Required), *current.Scope
 	}
+}
+
+// currentVersionForSDK is what `vfox current <name>` reports for s. As there,
+// version files that cannot be read configure nothing.
+func currentVersionForSDK(manager *internal.Manager, name string, s sdk.Sdk) currentVersion {
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		chain = env.NewVfoxTomlChain()
+	}
+	return currentVersionOf(chain, s)
+}
+
+// cdVersion is the version whose directory `vfox cd <name>` opens: the current
+// one, or "" when there is none. When only a legacy version file names a version
+// that is not installed, it is the one `vfox env` falls back to, as for exec. env
+// falls back to none for system, which has no directory to open: cd then opens the
+// version the .vfox.toml files select.
+func cdVersion(manager *internal.Manager, name string, s sdk.Sdk) sdk.Version {
+	current := currentVersionForSDK(manager, name, s)
+	if current.Installed {
+		return sdk.Version(*current.Required)
+	}
+	fallback := s.Current()
+	if current.Active != nil {
+		fallback = sdk.Version(*current.Active)
+	}
+	if fallback == "" || current.Required == nil ||
+		!versionFromLegacyFile(manager, s.Metadata().Name, *current.Required) {
+		return ""
+	}
+	fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+		name, *current.Required, fallback)
+	return fallback
 }
 
 // pathCommandVersion is the version include-path and lib-path use when none is
