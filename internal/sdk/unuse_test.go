@@ -65,3 +65,20 @@ func TestUnuseKeepsGlobalLinkWhenConfigSaveFails(t *testing.T) {
 		t.Errorf("global link points at %s, want 1.0.0", target)
 	}
 }
+
+// Only the plugin knows what it put in the registry, so without it the user is
+// told that the entries are still there.
+func TestUnuseOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
+	s := installedSDK(t)
+	removedFromRegistry(t)
+	out := capturePterm(t)
+	mustMakeGlobal(t, s, "1.0.0")
+
+	unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+	if err := unloaded.Unuse(env.Global); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "were left there") {
+		t.Errorf("output %q does not mention the registry entries left behind", out)
+	}
+}

@@ -3057,6 +3057,8 @@ type pendingUnuseScope struct {
 	// alias (see staleLinks).
 	staleLinks       []string
 	staleRegistryEnv *env.Envs
+	// registryUnknown is set if only the plugin could tell the registry entries.
+	registryUnknown bool
 }
 
 // PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
@@ -3098,6 +3100,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 						entry.staleLinks = append(entry.staleLinks, filepath.Join(b.envContext.GetLinkDirPathByScope(scope), name))
 					}
 				}
+				entry.registryUnknown = registryEnabled && scope == env.Global
 				pending = append(pending, entry)
 				continue
 			}
@@ -3160,6 +3163,9 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				}
 				if err := removeAll(entry.staleLinks); err != nil {
 					logger.Debugf("Failed to remove old symlinks: %v\n", err)
+				}
+				if entry.registryUnknown {
+					pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
 				}
 				if entry.staleRegistryEnv != nil {
 					if err := env.RemoveEnvsFromRegistry(entry.staleRegistryEnv); err != nil {
