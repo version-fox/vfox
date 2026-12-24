@@ -2373,7 +2373,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		// The path is handed to the plugin, which opens it. A link to a FIFO or to a
 		// device such as /dev/ptmx would make that read hang, or never end for /dev/zero.
 		if info, err := os.Stat(legacyFilePath); err == nil && !info.Mode().IsRegular() {
-			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: errors.New("it is not a regular file")}
+			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
 		}
 		logger.Debugf("Parsing legacy file %s \n", legacyFilePath)
 		ctx := &plugin.ParseLegacyFileHookCtx{
