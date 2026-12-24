@@ -69,16 +69,30 @@ func TestUnuseKeepsGlobalLinkWhenConfigSaveFails(t *testing.T) {
 // Only the plugin knows what it put in the registry, so without it the user is
 // told that the entries are still there.
 func TestUnuseOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
-	s := installedSDK(t)
-	removedFromRegistry(t)
-	out := capturePterm(t)
-	mustMakeGlobal(t, s, "1.0.0")
+	for _, tt := range []struct {
+		scope env.UseScope
+		warns bool
+	}{
+		{env.Global, true},
+		// Only the global scope writes the registry.
+		{env.Project, false},
+	} {
+		t.Run(tt.scope.String(), func(t *testing.T) {
+			s := installedSDK(t)
+			removedFromRegistry(t)
+			out := capturePterm(t)
+			setScopeVersion(t, s, tt.scope, "1.0.0")
 
-	unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
-	if err := unloaded.Unuse(env.Global); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "were left there") {
-		t.Errorf("output %q does not mention the registry entries left behind", out)
+			unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+			if err := unloaded.Unuse(tt.scope); err != nil {
+				t.Fatal(err)
+			}
+			if got := scopeVersion(t, s, tt.scope); got != "" {
+				t.Errorf("the %s scope still asks for %q after unuse", tt.scope, got)
+			}
+			if got := strings.Contains(out.String(), "were left there"); got != tt.warns {
+				t.Errorf("mentions the registry entries left behind = %v, want %v, in output %q", got, tt.warns, out)
+			}
+		})
 	}
 }
