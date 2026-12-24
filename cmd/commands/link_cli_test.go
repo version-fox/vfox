@@ -235,6 +235,22 @@ func TestLinkDetectSkipsVfoxDirectories(t *testing.T) {
 		f.run(t, "use", "-g", "alpha@sys").mustSucceed(t, "use -g")
 		expectSkipped(t, f, filepath.Join(f.userHome, "sdks", "alpha"), "global link directory")
 	})
+	t.Run("the project link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-p", "alpha@1.0.0").mustSucceed(t, "use -p")
+		expectSkipped(t, f, filepath.Join(f.work, ".vfox", "sdks", "alpha"), "project link directory")
+	})
+	t.Run("the session link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-s", "alpha@1.0.0").mustSucceed(t, "use -s")
+		expectSkipped(t, f, filepath.Join(f.userHome, "tmp", "test-session", "sdks", "alpha"), "session link directory")
+	})
+	t.Run("the directory of a plugin", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		expectSkipped(t, f, filepath.Join(f.shared, "plugin", "alpha"), "plugin directory")
+	})
 	t.Run("a directory whose name only starts like the install directory", func(t *testing.T) {
 		f := newCLIFixture(t, false)
 		sibling := filepath.Join(f.shared, "cache-of-mine")
