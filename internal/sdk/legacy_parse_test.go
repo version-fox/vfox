@@ -171,6 +171,16 @@ func TestLegacyFileErrorReason(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "a message that ends with a colon",
+			err:  errors.New("main.lua:5: unsupported version, expected one of:\n  lts/*\n  latest"),
+			want: "main.lua:5: unsupported version, expected one of:",
+		},
+		{
+			name: "a message that ends with a colon and nothing else",
+			err:  errors.New("main.lua:5: invalid version: "),
+			want: "main.lua:5: invalid version:",
+		},
+		{
 			name: "control characters are dropped",
 			err:  errors.New("main.lua:19: bad \x1b[31mred\x1b[0m version"),
 			want: "main.lua:19: bad [31mred[0m version",

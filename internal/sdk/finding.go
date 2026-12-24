@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -115,18 +116,28 @@ func (e *LegacyFileError) Reason() string {
 			lines = append(lines, line)
 		}
 	}
-	// The position of a plugin error stands alone on its line when the message
-	// itself starts with a newline, or when the hook raised an empty one.
-	for i, line := range lines {
-		if !strings.HasSuffix(line, ":") {
-			return cutReason(line)
-		}
-		if i == len(lines)-1 {
-			return ""
+	if len(lines) == 0 {
+		return ""
+	}
+	// A Lua error puts the position in front of the message. The position stands
+	// alone only when nothing follows it, which happens when the message itself
+	// starts with a newline, or when the hook raised an empty one.
+	line := lines[0]
+	if prefix := positionPrefix.FindString(line); prefix != "" {
+		if rest := strings.TrimSpace(strings.TrimPrefix(line, prefix)); rest == "" {
+			if len(lines) < 2 {
+				return ""
+			}
+			return cutReason(lines[1])
 		}
 	}
-	return ""
+	return cutReason(line)
 }
+
+// positionPrefix is the path, line and colon a Lua error puts before the
+// message. A message can end with a colon of its own, so only the prefix is
+// dropped, never a line that merely ends with one.
+var positionPrefix = regexp.MustCompile(`^.*?:\d+: ?`)
 
 // cutReason keeps a long plugin message out of the finding.
 func cutReason(line string) string {
