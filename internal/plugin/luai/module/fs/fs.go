@@ -17,10 +17,13 @@
 package fs
 
 import (
+	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	lua "github.com/yuin/gopher-lua"
@@ -132,18 +135,113 @@ func (f *Operation) move(L *lua.LState) int {
 	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
 		destPath = filepath.Join(destPath, filepath.Base(srcPath))
 	}
-	// Like mv, a move across file systems copies and removes instead of
-	// failing with a cross-device rename error. The copy fallback
-	// refuses an existing destination where a rename replaces a file,
-	// so remove a destination file first to keep both paths replacing
-	// it, as mv does.
-	if srcInfo, err := os.Lstat(srcPath); err == nil && !srcInfo.IsDir() {
-		if destInfo, err := os.Lstat(destPath); err == nil && !destInfo.IsDir() && !os.SameFile(srcInfo, destInfo) {
-			raiseOnError(L, os.Remove(destPath))
-		}
-	}
-	raiseOnError(L, util.MovePath(srcPath, destPath))
+	raiseOnError(L, movePath(srcPath, destPath))
 	return returnTrue(L)
+}
+
+// movePath is util.MovePath with mv's destination rules: an existing
+// destination file is replaced, but only once the move is known to work.
+// The destination is never removed up front, so a move that fails (a
+// source that cannot be renamed or read, for example) leaves it as it
+// was, and a same-file-system move stays a single rename.
+func movePath(srcPath, destPath string) error {
+	srcInfo, srcErr := os.Lstat(srcPath)
+	destInfo, destErr := os.Lstat(destPath)
+	if srcErr != nil || destErr != nil || srcInfo.IsDir() || destInfo.IsDir() {
+		// No destination to replace, or a directory is involved:
+		// MovePath renames, copies across file systems, and reports
+		// a directory moved onto a file without touching the file.
+		return util.MovePath(srcPath, destPath)
+	}
+	if os.SameFile(srcInfo, destInfo) {
+		// Moving a file onto itself, or onto another hard link of
+		// itself, changes nothing.
+		return nil
+	}
+	if err := os.Rename(srcPath, destPath); err == nil {
+		return nil
+	} else if !isCrossDevice(err) {
+		return err
+	}
+	// Across file systems: copy next to the destination first, rename
+	// the copy over it, and only then remove the source, so a failed
+	// copy leaves the old destination file in place.
+	tmpPath, err := copyNextTo(srcPath, srcInfo, destPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Remove(srcPath)
+}
+
+func isCrossDevice(err error) bool {
+	if errors.Is(err, syscall.EXDEV) {
+		return true
+	}
+	// Windows reports a move to another drive without EXDEV.
+	msg := err.Error()
+	return strings.Contains(msg, "different disk drive") ||
+		strings.Contains(msg, "cannot move the file to a different disk")
+}
+
+// copyNextTo copies the non-directory srcPath to a temporary name in the
+// destination's directory and returns that name.
+func copyNextTo(srcPath string, srcInfo os.FileInfo, destPath string) (string, error) {
+	dir := filepath.Dir(destPath)
+	if srcInfo.Mode()&os.ModeSymlink != 0 {
+		target, err := os.Readlink(srcPath)
+		if err != nil {
+			return "", err
+		}
+		tmp, err := os.CreateTemp(dir, ".vfox-move-*")
+		if err != nil {
+			return "", err
+		}
+		tmpName := tmp.Name()
+		_ = tmp.Close()
+		if err := os.Remove(tmpName); err != nil {
+			return "", err
+		}
+		if err := os.Symlink(target, tmpName); err != nil {
+			return "", err
+		}
+		return tmpName, nil
+	}
+	if !srcInfo.Mode().IsRegular() {
+		return "", &os.PathError{Op: "move", Path: srcPath, Err: os.ErrInvalid}
+	}
+	input, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = input.Close() }()
+	tmp, err := os.CreateTemp(dir, ".vfox-move-*")
+	if err != nil {
+		return "", err
+	}
+	tmpName := tmp.Name()
+	fail := func(err error) (string, error) {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	if _, err := io.Copy(tmp, input); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Chmod(srcInfo.Mode().Perm()); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", err
+	}
+	return tmpName, nil
 }
 
 func (f *Operation) symlink(L *lua.LState) int {

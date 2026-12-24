@@ -227,6 +227,78 @@ func TestMoveAcrossFileSystems(t *testing.T) {
 	assertFileContent(t, filepath.Join(root, "again.txt"), "new")
 }
 
+func TestMoveReplacesExistingFile(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "source.txt"), "new", 0o600)
+	writeFile(t, filepath.Join(root, "dest.txt"), "old", 0o600)
+	runLua(t, root, `assert(require("fs").move("source.txt", "dest.txt") == true)`)
+	assertNotExist(t, filepath.Join(root, "source.txt"))
+	assertFileContent(t, filepath.Join(root, "dest.txt"), "new")
+}
+
+func TestMoveOntoItselfAndHardLinkKeepsFile(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "file.txt"), "keep", 0o600)
+	runLua(t, root, `assert(require("fs").move("file.txt", "file.txt") == true)`)
+	assertFileContent(t, filepath.Join(root, "file.txt"), "keep")
+	if err := os.Link(filepath.Join(root, "file.txt"), filepath.Join(root, "link.txt")); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	runLua(t, root, `assert(require("fs").move("file.txt", "link.txt") == true)`)
+	assertFileContent(t, filepath.Join(root, "file.txt"), "keep")
+	assertFileContent(t, filepath.Join(root, "link.txt"), "keep")
+}
+
+func TestMoveDirectoryOntoExistingFileKeepsFile(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "dir", "nested.txt"), "nested", 0o600)
+	writeFile(t, filepath.Join(root, "dest.txt"), "precious", 0o600)
+	runLua(t, root, `assert(pcall(require("fs").move, "dir", "dest.txt") == false)`)
+	assertFileContent(t, filepath.Join(root, "dest.txt"), "precious")
+	assertFileContent(t, filepath.Join(root, "dir", "nested.txt"), "nested")
+}
+
+func TestFailedMoveKeepsExistingDestination(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "locked", "source.txt"), "new", 0o600)
+	writeFile(t, filepath.Join(root, "dest.txt"), "precious", 0o600)
+	if err := os.Chmod(filepath.Join(root, "locked"), 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "locked"), 0o755) })
+	runLua(t, root, `assert(pcall(require("fs").move, "locked/source.txt", "dest.txt") == false)`)
+	assertFileContent(t, filepath.Join(root, "dest.txt"), "precious")
+	assertFileContent(t, filepath.Join(root, "locked", "source.txt"), "new")
+}
+
+func TestFailedCrossDeviceMoveKeepsExistingDestination(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	root := t.TempDir()
+	stage, err := os.MkdirTemp("/dev/shm", "vfox-fsmove-")
+	if err != nil {
+		t.Skipf("no /dev/shm: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	probe := filepath.Join(stage, "probe.txt")
+	writeFile(t, probe, "probe", 0o600)
+	if err := os.Rename(probe, filepath.Join(root, "probe.txt")); err == nil {
+		t.Skip("/dev/shm and the temp dir share a file system")
+	}
+	writeFile(t, filepath.Join(stage, "unreadable.txt"), "new", 0o000)
+	writeFile(t, filepath.Join(root, "dest.txt"), "precious", 0o600)
+	rel, err := filepath.Rel(root, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runLua(t, root, `assert(pcall(require("fs").move, "`+filepath.ToSlash(filepath.Join(rel, "unreadable.txt"))+`", "dest.txt") == false)`)
+	assertFileContent(t, filepath.Join(root, "dest.txt"), "precious")
+}
+
 func TestSymlinkFileAndDirectory(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "target.txt"), "file", 0o600)
