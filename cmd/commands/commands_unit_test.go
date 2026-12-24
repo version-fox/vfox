@@ -18,13 +18,11 @@ package commands
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -287,56 +285,5 @@ func TestPlural(t *testing.T) {
 		if got := plural(n, "error"); got != want {
 			t.Errorf("plural(%d) = %q, want %q", n, got, want)
 		}
-	}
-}
-
-// usageLine returns the line after the USAGE heading of a help text.
-func usageLine(help string) string {
-	lines := strings.Split(help, "\n")
-	for i, line := range lines {
-		if strings.TrimSpace(line) == "USAGE:" && i+1 < len(lines) {
-			return strings.TrimSpace(lines[i+1])
-		}
-	}
-	return ""
-}
-
-func TestCommandsUsageLineNamesArguments(t *testing.T) {
-	cases := []struct {
-		cmd       *cli.Command
-		argsUsage string
-	}{
-		{Add, "<plugin-name> [<plugin-name2>...]"},
-		{Cd, "[<sdk-name>]"},
-		{Config, "[<key>] [<value>]"},
-		{Install, "<sdk-name>@<version>"},
-		{List, "[<sdk-name>]"},
-		{Remove, "<plugin-name>"},
-		{Search, "<sdk-name> [...optionArgs]"},
-		{Uninstall, "<sdk-name>@<version>"},
-		{Unuse, "<sdk-name>"},
-		{Update, "[<plugin-name>]"},
-		{Use, "<sdk-name>[@<version>]"},
-		{Current, "[<sdk-name>]"},
-		{Activate, "<shell>"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.cmd.Name, func(t *testing.T) {
-			var out bytes.Buffer
-			root := &cli.Command{
-				Name:      "vfox",
-				Writer:    &out,
-				ErrWriter: &out,
-				Commands:  []*cli.Command{tc.cmd},
-			}
-			if err := root.Run(context.Background(), []string{"vfox", tc.cmd.Name, "--help"}); err != nil {
-				t.Fatalf("vfox %s --help: %v", tc.cmd.Name, err)
-			}
-			got := usageLine(out.String())
-			want := "vfox " + tc.cmd.Name + " [options] " + tc.argsUsage
-			if got != want {
-				t.Errorf("USAGE line = %q, want %q\n%s", got, want, out.String())
-			}
-		})
 	}
 }

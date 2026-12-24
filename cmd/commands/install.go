@@ -39,7 +39,7 @@ var Install = &cli.Command{
 	Name:      "install",
 	Aliases:   []string{"i"},
 	Usage:     "Install a version of the target SDK",
-	ArgsUsage: "<sdk-name>@<version>",
+	ArgsUsage: "<sdk-name>[@<version>]...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "all",

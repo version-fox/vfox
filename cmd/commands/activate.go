@@ -38,7 +38,7 @@ import (
 
 var Activate = &cli.Command{
 	Name:      "activate",
-	ArgsUsage: "<shell>",
+	ArgsUsage: "<shell> [<config-dir>]",
 	Hidden:    true,
 	Action:    activateCmd,
 	Category:  CategorySDK,
