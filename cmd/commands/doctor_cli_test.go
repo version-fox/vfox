@@ -355,20 +355,21 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 	if !strings.Contains(legacyPlugin, readVersion) {
 		t.Fatal("legacy fixture no longer reads the version as expected")
 	}
-	f.writePlugin(t, "legacy", strings.Replace(legacyPlugin, readVersion, readVersion+"\n"+validateVersion, 1))
+	picky := strings.Replace(legacyPlugin, readVersion, readVersion+"\n"+validateVersion, 1)
+	f.writePlugin(t, "legacy", picky)
 	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
 	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
 	f.run(t, "doctor", "--adopt", "legacy@1.0.0").mustSucceed(t, "adopt legacy test installation")
 	file := filepath.Join(f.work, ".legacy-version")
-	doctor := func() doctorJSON {
-		return parseDoctor(t, f.run(t, "doctor", "legacy", "--json").mustSucceed(t, "doctor legacy --json"))
+	doctor := func(spec string) doctorJSON {
+		return parseDoctor(t, f.run(t, "doctor", spec, "--json").mustSucceed(t, "doctor "+spec+" --json"))
 	}
 	const findingID = "sdk.legacy-parse-failed"
 	for _, value := range []string{"", "1.0.0\n"} {
 		if value != "" {
 			must(t, os.WriteFile(file, []byte(value), 0644))
 		}
-		if got := doctor(); len(got.Findings) != 0 {
+		if got := doctor("legacy"); len(got.Findings) != 0 {
 			t.Errorf("doctor for %q = %+v, want no findings", value, got)
 		}
 	}
@@ -379,7 +380,7 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 	if withoutFile != withInvalidFile {
 		t.Errorf("legacy parse failure changed env: before %q, after %q", withoutFile, withInvalidFile)
 	}
-	report := doctor()
+	report := doctor("legacy")
 	if !report.OK || len(report.Findings) != 1 {
 		t.Fatalf("doctor = %+v, want one non-fatal finding", report)
 	}
@@ -388,12 +389,59 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 		t.Errorf("finding = %+v, want active warning for legacy", finding)
 	}
 	mustContain(t, "doctor finding message", finding.Message, ".legacy-version")
-	mustNotContain(t, "normal diagnostics", finding.Message, "expected a numeric version")
+	// The reason belongs in the message, as `vfox current` says it (#1138).
+	mustContain(t, "doctor finding reason", finding.Message, "expected a numeric version")
 	text := f.run(t, "doctor", "legacy").mustSucceed(t, "plain doctor").stdout
-	mustContain(t, "plain doctor", text, "warn   sdk.legacy-parse-failed  legacy", ".legacy-version")
+	mustContain(t, "plain doctor", text, "sdk.legacy-parse-failed", "warn", ".legacy-version")
 	mustNotContain(t, "explicit installed version", f.run(t, "doctor", "legacy@1.0.0").mustSucceed(t, "doctor legacy@1.0.0").stdout, findingID)
+
+	// A file that exists but is not a regular file never reaches the plugin,
+	// and it is reported all the same.
+	must(t, os.Remove(file))
+	must(t, os.Mkdir(file, 0755))
+	notRegular := doctor("legacy")
+	if len(notRegular.Findings) != 1 || notRegular.Findings[0].ID != findingID {
+		t.Fatalf("doctor for a directory = %+v, want one legacy-parse finding", notRegular)
+	}
+	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not a regular file")
+	must(t, os.Remove(file))
+	// A link to a device would make the plugin's read hang, so it is refused too.
+	if err := os.Symlink(os.DevNull, file); err != nil {
+		t.Logf("cannot create a symlink: %v", err)
+	} else {
+		linked := doctor("legacy")
+		if len(linked.Findings) != 1 || linked.Findings[0].ID != findingID {
+			t.Fatalf("doctor for a link to %s = %+v, want one legacy-parse finding", os.DevNull, linked)
+		}
+		mustContain(t, "link to a device", linked.Findings[0].Message, "is not a regular file")
+		must(t, os.Remove(file))
+	}
+
+	// The callback hears about every SDK, so one SDK's failing file must not be
+	// reported for another.
+	other := strings.NewReplacer(`name="legacy"`, `name="other"`, `".legacy-version"`, `".other-version"`).Replace(legacyPlugin)
+	f.writePlugin(t, "other", strings.Replace(other, readVersion, readVersion+"\n"+validateVersion, 1))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\nother true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".other-version"), []byte("lts/*\n"), 0644))
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	for _, finding := range doctor("legacy").Findings {
+		if finding.SDK == "other" || strings.Contains(finding.Message, ".other-version") {
+			t.Errorf("doctor legacy = %+v, want nothing about another SDK's file", finding)
+		}
+	}
+	otherParseFindings := 0
+	for _, finding := range doctor("other").Findings {
+		if finding.ID == findingID {
+			otherParseFindings++
+			mustContain(t, "other sdk failure", finding.Message, ".other-version", "expected a numeric version")
+		}
+	}
+	if otherParseFindings != 1 {
+		t.Fatalf("doctor other = %+v, want its own legacy-parse finding", doctor("other").Findings)
+	}
+
 	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.legacy-parse-failed:legacy\n")
-	ignored := doctor()
+	ignored := doctor("legacy")
 	if len(ignored.Findings) != 1 || !ignored.Findings[0].Ignored {
 		t.Errorf("ignored doctor = %+v, want marked ignored finding", ignored)
 	}

@@ -79,14 +79,15 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		if version != "" || (name != "" && !strings.EqualFold(name, sdkName)) {
 			return
 		}
-		var failure *sdk.LegacyHookError
-		if errors.As(err, &failure) {
-			legacyFindings = append(legacyFindings, sdk.Finding{
-				ID: sdk.FindingLegacyParseFailed, Severity: sdk.SeverityWarn, SDK: sdkName,
-				Message: fmt.Sprintf("The plugin could not parse the project version file %q.", failure.Filename),
-				Hints:   []string{"Check the file's contents, or run vfox --debug doctor for the plugin error."},
-			})
+		var failure *sdk.LegacyFileError
+		if !errors.As(err, &failure) {
+			failure = &sdk.LegacyFileError{Filename: sdkName, Err: err}
 		}
+		legacyFindings = append(legacyFindings, sdk.Finding{
+			ID: sdk.FindingLegacyParseFailed, Severity: sdk.SeverityWarn, SDK: sdkName,
+			Message: fmt.Sprintf("The plugin could not parse the project version file %q: %s.", failure.Filename, failure.Reason()),
+			Hints:   []string{"Fix the file's contents, or run vfox --debug doctor to see the plugin error."},
+		})
 	})
 	findings, err := manager.Diagnose(name, version, inEffect, required)
 	if err != nil {
