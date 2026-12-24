@@ -406,7 +406,11 @@ func TestDoctorReportsLegacyHookFailure(t *testing.T) {
 	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not a regular file")
 	must(t, os.Remove(file))
 	// A link to a device would make the plugin's read hang, so it is refused too.
-	if err := os.Symlink(os.DevNull, file); err != nil {
+	// On Windows a link to NUL reads as an ordinary empty file, so this is not
+	// the same case there.
+	if runtime.GOOS == "windows" {
+		t.Logf("skipping the link to %s on Windows", os.DevNull)
+	} else if err := os.Symlink(os.DevNull, file); err != nil {
 		t.Logf("cannot create a symlink: %v", err)
 	} else {
 		linked := doctor("legacy")
