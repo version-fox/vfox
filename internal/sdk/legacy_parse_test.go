@@ -91,8 +91,12 @@ func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
 	}
 
 	version, err := sdk.ParseLegacyFile(projectDir)
-	if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+	var fileErr *LegacyFileError
+	if err == nil || !errors.As(err, &fileErr) || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
+	}
+	if fileErr.Filename != ".node-version" || fileErr.Reason() != "it is not a regular file" {
+		t.Errorf("failure = %+v, want the legacy filename and its reason", fileErr)
 	}
 }
 
@@ -122,15 +126,34 @@ function PLUGIN:ParseLegacyFile(ctx) error("unsupported version format") end
 	}
 	s := &impl{Name: "fixture", envContext: envContext, plugin: plug}
 	version, err := s.ParseLegacyFile(projectDir)
-	var hookErr *LegacyHookError
-	if version != "" || !errors.As(err, &hookErr) {
-		t.Fatalf("parse result = %q, %v; want no version and a LegacyHookError", version, err)
+	var fileErr *LegacyFileError
+	if version != "" || !errors.As(err, &fileErr) {
+		t.Fatalf("parse result = %q, %v; want no version and a LegacyFileError", version, err)
 	}
-	if hookErr.Filename != ".fixture-version" {
-		t.Errorf("legacy filename = %q, want .fixture-version", hookErr.Filename)
+	if fileErr.Filename != ".fixture-version" {
+		t.Errorf("legacy filename = %q, want .fixture-version", fileErr.Filename)
 	}
 	cause := errors.Unwrap(err)
-	if cause == nil || err.Error() != cause.Error() || !strings.Contains(cause.Error(), "unsupported version format") {
+	if cause == nil || !strings.Contains(cause.Error(), "unsupported version format") {
 		t.Errorf("hook error = %v, cause = %v; want the original parse failure", err, cause)
+	}
+	if !strings.Contains(fileErr.Error(), ".fixture-version") || !strings.Contains(fileErr.Error(), "unsupported version format") {
+		t.Errorf("error = %q, want the file and its cause", fileErr.Error())
+	}
+}
+
+// A plugin error can carry a stack traceback and control characters from the
+// file it read, which anyone can write.
+func TestLegacyFileErrorReasonIsTheFirstLineWithoutControlCharacters(t *testing.T) {
+	failure := &LegacyFileError{
+		Filename: ".fixture-version",
+		Path:     "/tmp/project/.fixture-version",
+		Err:      errors.New("main.lua:19: bad version \x1b[31mred\x1b[0m\nstack traceback:\n\tmain.lua:19"),
+	}
+	if got := failure.Reason(); got != "main.lua:19: bad version [31mred[0m" {
+		t.Errorf("reason = %q, want the first line without control characters", got)
+	}
+	if strings.ContainsAny(failure.Reason(), "\n\x1b") {
+		t.Errorf("reason = %q, want a single printable line", failure.Reason())
 	}
 }

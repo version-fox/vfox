@@ -17,10 +17,12 @@
 package sdk
 
 import (
+	"fmt"
 	"io"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/pterm/pterm"
 )
@@ -70,14 +72,31 @@ const (
 	FindingAliasDangling      = "alias.dangling"
 )
 
-// LegacyHookError identifies the file a plugin failed to parse.
-type LegacyHookError struct {
-	Filename string
+// LegacyFileError says why a legacy version file that exists gave no version.
+type LegacyFileError struct {
+	Filename string // as the plugin declares it, such as .nvmrc
+	Path     string // the file the plugin was asked to read
 	Err      error
 }
 
-func (e *LegacyHookError) Error() string { return e.Err.Error() }
-func (e *LegacyHookError) Unwrap() error { return e.Err }
+func (e *LegacyFileError) Error() string {
+	return fmt.Sprintf("legacy version file %s could not be read: %v", e.Path, e.Err)
+}
+
+func (e *LegacyFileError) Unwrap() error { return e.Err }
+
+// Reason is the first line of the cause, without the Lua stack traceback that
+// follows it. A plugin's error can quote the file, which anyone can write, so
+// control characters such as escape sequences are left out.
+func (e *LegacyFileError) Reason() string {
+	line, _, _ := strings.Cut(strings.TrimSpace(e.Err.Error()), "\n")
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, line))
+}
 
 // Finding is one thing a check found.
 type Finding struct {
