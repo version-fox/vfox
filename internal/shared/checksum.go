@@ -24,6 +24,8 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"hash"
+	"io"
 	"os"
 	"strings"
 
@@ -36,31 +38,32 @@ type Checksum struct {
 }
 
 func (c *Checksum) Verify(path string) bool {
-	fileData, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var hash []byte
+	var h hash.Hash
 	switch c.Type {
 	case "sha256":
-		hashValue := sha256.Sum256(fileData)
-		hash = hashValue[:]
+		h = sha256.New()
 	case "sha512":
-		hashValue := sha512.Sum512(fileData)
-		hash = hashValue[:]
+		h = sha512.New()
 	case "sha1":
-		hashValue := sha1.Sum(fileData)
-		hash = hashValue[:]
+		h = sha1.New()
 	case "md5":
-		hashValue := md5.Sum(fileData)
-		hash = hashValue[:]
+		h = md5.New()
 	case "none":
 		pterm.Printf("%s: Checksum is not provided, skip verify...\n", pterm.LightYellow("WARNING"))
 		return true
 	default:
 		return false
 	}
-	checksum := hex.EncodeToString(hash)
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	// Stream the file: an SDK archive can be larger than the free memory.
+	if _, err := io.Copy(h, file); err != nil {
+		return false
+	}
+	checksum := hex.EncodeToString(h.Sum(nil))
 	// Hex digits name the same bytes in either case, and a digest is often
 	// published in upper case (Get-FileHash on Windows prints it so).
 	return strings.EqualFold(checksum, c.Value)
