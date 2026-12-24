@@ -138,16 +138,10 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Show plugin info
-	s, err := manager.LookupSdk(args)
+	source, hooks, err := lookupPlugin(manager, args)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", args, err)
+		return err
 	}
-	source := s.Metadata()
-	// Looking for a hook can run plugin code (hooks/paths.lua), and what that
-	// prints must not get into the output.
-	restore := redirectStdoutToStderr()
-	hooks := s.Hooks()
-	restore()
 	data := describePlugin(source, hooks)
 
 	if cmd.IsSet("format") {
@@ -175,6 +169,21 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	source.PluginMetadata.ShowNotes()
 	return nil
+}
+
+// lookupPlugin loads a plugin and finds its optional hooks. Both run plugin
+// code, whose output goes to stderr to keep it out of --json and --format. The
+// redirect starts before the plugin is created because plugin.RedirectStdIO,
+// which io.write needs, only covers plugins created while it is in effect.
+func lookupPlugin(manager *internal.Manager, name string) (*sdk.Metadata, []string, error) {
+	restore := redirectStdoutToStderr()
+	defer restore()
+
+	s, err := manager.LookupSdk(name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s not supported, error: %w", name, err)
+	}
+	return s.Metadata(), s.Hooks(), nil
 }
 
 // describePlugin gathers what info shows about a plugin. Lists the plugin does

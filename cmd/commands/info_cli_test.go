@@ -164,29 +164,35 @@ func TestInfoOfAPluginThatDeclaresLittle(t *testing.T) {
 	}
 }
 
-// Looking for the Paths hook runs hooks/paths.lua; what it prints must not end
-// up in the JSON.
+// Loading a plugin and looking for its Paths hook run plugin code; what that
+// code prints or writes must not end up in the JSON. It runs in a process of its
+// own, where io.write goes to the stdout that is checked.
 func TestInfoKeepsPluginOutputOutOfJSON(t *testing.T) {
 	f := newCLIFixture(t, false)
 	dir := filepath.Join(f.shared, "plugin", "noisy")
 	must(t, os.MkdirAll(filepath.Join(dir, "hooks"), 0755))
 	for name, source := range map[string]string{
-		"metadata.lua":          `PLUGIN = {name="noisy", version="0.0.1"}`,
+		"metadata.lua":          "io.write('loading plugin\\n')\nPLUGIN = {name=\"noisy\", version=\"0.0.1\"}",
 		"hooks/available.lua":   `function PLUGIN:Available(ctx) return {} end`,
 		"hooks/pre_install.lua": `function PLUGIN:PreInstall(ctx) return {version=ctx.version} end`,
 		"hooks/env_keys.lua":    `function PLUGIN:EnvKeys(ctx) return {} end`,
-		"hooks/paths.lua":       "print('loading paths')\nfunction PLUGIN:Paths(ctx) return {} end",
+		"hooks/paths.lua":       "print('loading paths')\nio.write('written\\n')\nfunction PLUGIN:Paths(ctx) return {} end",
 	} {
 		must(t, os.WriteFile(filepath.Join(dir, name), []byte(source), 0644))
 	}
 
-	r := f.run(t, "info", "--json", "noisy").mustSucceed(t, "info --json noisy")
+	r := f.runProcess(t, "info", "--json", "noisy").mustSucceed(t, "info --json noisy")
 	var info pluginData
 	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil {
 		t.Fatalf("%q: %v", r.stdout, err)
 	}
 	if strings.Join(info.Hooks, " ") != "Paths" {
 		t.Errorf("hooks = %v, want Paths", info.Hooks)
+	}
+	for _, output := range []string{"loading plugin", "loading paths", "written"} {
+		if !strings.Contains(r.stderr, output) {
+			t.Errorf("stderr lacks %q: %q", output, r.stderr)
+		}
 	}
 }
 
