@@ -156,7 +156,7 @@ func TestDetectCandidatesSkipsAnAlias(t *testing.T) {
 		{Version: "cuda", Path: "/usr/lib/cuda"},
 		{Version: "11", Path: "/usr/lib/jvm/java-11"},
 	}
-	candidates, skipped := detectCandidates(s, found, map[string]string{"cuda": "3.12.7"})
+	candidates, skipped := detectCandidates(s, found, map[string]string{"cuda": "3.12.7"}, nil)
 
 	if want := []sdk.DetectedRuntime{found[1]}; !reflect.DeepEqual(candidates, want) {
 		t.Errorf("candidates = %+v, want %+v", candidates, want)
@@ -177,7 +177,7 @@ func TestDetectCandidates(t *testing.T) {
 		{Version: "11", Path: "/usr/lib/jvm/java-11", Note: "n"}, // new
 		{Version: "8", Path: "/usr/lib/jvm/java-8"},              // new
 	}
-	candidates, skipped := detectCandidates(s, found, nil)
+	candidates, skipped := detectCandidates(s, found, nil, nil)
 
 	if want := []sdk.DetectedRuntime{found[2], found[3]}; !reflect.DeepEqual(candidates, want) {
 		t.Errorf("candidates = %+v, want %+v", candidates, want)
