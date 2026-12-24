@@ -19,7 +19,10 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // A plugin author keeps the plugin in a checkout and links it into the plugin
@@ -44,4 +47,27 @@ func TestALinkedPluginDirectoryIsAPlugin(t *testing.T) {
 			mustContain(t, "doctor", f.run(t, "doctor").output(), "alpha@1.0.0")
 		})
 	}
+}
+
+func TestUpdateAllSkipsALinkedPluginDirectory(t *testing.T) {
+	f := newCLIFixture(t, false)
+	plugins := filepath.Join(f.shared, "plugin")
+	for _, name := range []string{"alpha", "beta"} {
+		source := strings.Replace(alphaPlugin, `name="alpha"`, `name="`+name+`"`, 1)
+		newer := filepath.Join(f.root, name+".lua")
+		must(t, os.WriteFile(newer, []byte(strings.Replace(source, "0.0.1", "0.0.2", 1)), 0644))
+		f.writePlugin(t, name, source+"\nPLUGIN.updateUrl = \""+filepath.ToSlash(newer)+"\"\n")
+	}
+	checkout := filepath.Join(f.root, "checkout")
+	link := filepath.Join(plugins, "alpha")
+	must(t, os.Rename(link, checkout))
+	linkDirectory(t, checkout, link)
+
+	out := f.run(t, "update", "--all").mustSucceed(t, "update --all").output()
+	mustContain(t, "update --all", out, "plugin, its directory is a link")
+	if !env.IsDirSymlink(link) {
+		t.Error("update --all replaced the link to the checkout")
+	}
+	mustContain(t, "checkout", readFile(t, filepath.Join(checkout, "main.lua")), "0.0.1")
+	mustContain(t, "beta", readFile(t, filepath.Join(plugins, "beta", "main.lua")), "0.0.2")
 }
