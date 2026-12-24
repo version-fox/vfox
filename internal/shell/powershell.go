@@ -47,8 +47,9 @@ $env:__VFOX_SHELL = 'pwsh';
 
 $OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
 
-if (-not $env:__VFOX_INITIALIZED) {
-	$env:__VFOX_INITIALIZED = '1';
+<# A PowerShell started from this one inherits the flag, but it needs its own hook. #>
+if ($env:__VFOX_INITIALIZED -ne $pid) {
+	$env:__VFOX_INITIALIZED = $pid;
 	$originalPrompt = $function:prompt;
 	function prompt {
 		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]

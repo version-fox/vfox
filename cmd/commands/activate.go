@@ -232,9 +232,8 @@ func renderActivateScript(name, selfPath string, args []string, exportEnvs env.V
 		// vfox was already activated, those vars leak through the captured
 		// environment into every integrated terminal, causing them to reuse
 		// the parent shell's session directory and cached state and breaking
-		// per-project version activation. __VFOX_INITIALIZED has the same
-		// problem for PowerShell: if it leaks through, integrated terminals
-		// skip prompt-hook registration entirely.
+		// per-project version activation. __VFOX_INITIALIZED is the PowerShell
+		// hook's own mark for the session it was set in.
 		exportOnly[env.HookFlag] = nil
 		exportOnly[env.PidFlag] = nil
 		exportOnly[env.InitializedFlag] = nil
