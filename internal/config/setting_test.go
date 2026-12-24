@@ -91,8 +91,16 @@ func TestEverySettingOfConfigCanBeSet(t *testing.T) {
 
 func TestSetTakesOnlyTheChoicesOfASetting(t *testing.T) {
 	path := writeConfigFile(t, "")
-	for key, choices := range settingChoices {
-		for _, choice := range choices {
+	// The values are written out here, not read from settingChoices, so that a
+	// change to that table has to change this test too.
+	for key, c := range map[string]struct {
+		accepted []string
+		refused  string
+	}{
+		"legacyVersionFile.strategy": {[]string{"specified", "latest_installed", "latest_available"}, "installed"},
+		"path.mode":                  {[]string{"legacy", "baseline", "aggressive"}, "agressive"},
+	} {
+		for _, choice := range c.accepted {
 			for _, text := range []string{choice, strings.ToUpper(choice)} {
 				setKey(t, path, key, text)
 				if got := readConfigFile(t, path); !strings.Contains(got, ": "+choice+"\n") {
@@ -101,7 +109,7 @@ func TestSetTakesOnlyTheChoicesOfASetting(t *testing.T) {
 			}
 		}
 
-		for _, text := range []string{"", "installed", "available", "agressive", choices[0] + " "} {
+		for _, text := range []string{c.refused, "", c.accepted[0] + " "} {
 			file, err := LoadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -110,7 +118,7 @@ func TestSetTakesOnlyTheChoicesOfASetting(t *testing.T) {
 				t.Errorf("Set(%s, %q) was accepted", key, text)
 				continue
 			}
-			if want := "is not one of " + strings.Join(choices, ", "); !strings.HasPrefix(err.Error(), key+": ") || !strings.Contains(err.Error(), want) {
+			if want := "is not one of " + strings.Join(c.accepted, ", "); !strings.HasPrefix(err.Error(), key+": ") || !strings.Contains(err.Error(), want) {
 				t.Errorf("Set(%s, %q) = %v, want it to name the choices", key, text, err)
 			}
 		}
