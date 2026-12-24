@@ -1934,7 +1934,7 @@ func (b *impl) useSystem(scope env.UseScope) error {
 	if err != nil {
 		return err
 	}
-	vfoxToml.SetTool(b.Name, string(SystemVersion))
+	b.setToolVersion(vfoxToml, SystemVersion, false)
 	// Save the config before touching the links, as unuse does.
 	if err := vfoxToml.Save(); err != nil {
 		return fmt.Errorf("failed to save tool versions, err:%w", err)
@@ -2073,15 +2073,9 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 	// Determine link flag based on scope and unlink parameter
 	if scope == env.Project && unlink {
 		logger.Debugf("Setting unlink flag for project scope\n")
-		attr := pathmeta.Attr{
-			UnLinkAttrFlag: BoolYes,
-		}
-		// Update version record
-		vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
-	} else {
-		// Update version record
-		vfoxToml.SetTool(b.Name, string(version))
 	}
+	// Update version record, keeping the attributes the entry already has.
+	b.setToolVersion(vfoxToml, version, scope == env.Project && unlink)
 	if err := vfoxToml.Save(); err != nil {
 		logger.Debugf("Failed to save tool versions: %v\n", err)
 		return false, errors.Join(fmt.Errorf("failed to save tool versions, err:%w", err), b.revertLinks(links, scope))
@@ -2111,6 +2105,29 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 		}
 	}
 	return inRegistry, nil
+}
+
+// setToolVersion records version for the SDK in vfoxToml, keeping the attributes
+// the entry already has. The unlink flag is vfox's own: it is set when unlink is
+// true and removed otherwise, while every other attribute belongs to the user. A
+// plain version entry stays plain unless unlink needs a table.
+func (b *impl) setToolVersion(vfoxToml *pathmeta.VfoxToml, version Version, unlink bool) {
+	attr := make(pathmeta.Attr)
+	if config, ok := vfoxToml.GetToolConfig(b.Name); ok {
+		for key, value := range config.Attr {
+			if key != UnLinkAttrFlag {
+				attr[key] = value
+			}
+		}
+	}
+	if unlink {
+		attr[UnLinkAttrFlag] = BoolYes
+	}
+	if len(attr) == 0 {
+		vfoxToml.SetTool(b.Name, string(version))
+		return
+	}
+	vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
 }
 
 // revertLinks undoes what apply did to the links of scope, which were links before.
