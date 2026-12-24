@@ -365,4 +365,14 @@ func TestExecEndsLikeTheCommand(t *testing.T) {
 
 	r := f.run(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec of a command that is not there")
 	mustContain(t, "exec of a command that is not there", r.stderr, "nosuchtool")
+
+	// A file that is found but is not a program never runs, so there is no exit
+	// status to pass on: this is an error of vfox.
+	bad := filepath.Join(f.root, "bad")
+	if runtime.GOOS == "windows" {
+		bad += ".exe"
+	}
+	must(t, os.WriteFile(bad, []byte("garbage"), 0755))
+	r = f.run(t, "exec", "alpha@1.0.0", "--", bad).mustFail(t, "exec of a file that is not a program")
+	mustContain(t, "exec of a file that is not a program", r.stderr, "fork/exec "+bad)
 }
