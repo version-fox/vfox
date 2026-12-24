@@ -38,6 +38,15 @@ func newScopeFixture(t *testing.T, project string) *cliFixture {
 	return f
 }
 
+// printedProjectConfig is the project's .vfox.toml as vfox prints it: with the
+// symlinks resolved, because macOS keeps its temporary directory behind one.
+func printedProjectConfig(t *testing.T, f *cliFixture) string {
+	t.Helper()
+	work, err := filepath.EvalSymlinks(f.work)
+	must(t, err)
+	return filepath.Join(work, ".vfox.toml")
+}
+
 // useOutput runs `vfox use <args>`, which must succeed, and returns what it
 // prints as one line without colors.
 func useOutput(t *testing.T, f *cliFixture, args ...string) string {
@@ -51,7 +60,7 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 		f := newScopeFixture(t, "1.0.0")
 		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@2.0.0"),
 			"Now using alpha@2.0.0.",
-			"alpha@2.0.0 is selected for this shell session, but "+filepath.Join(f.work, ".vfox.toml")+
+			"alpha@2.0.0 is selected for this shell session, but "+printedProjectConfig(t, f)+
 				" selects alpha@1.0.0 and the project scope comes first, so alpha@1.0.0 is the one that runs in this directory.",
 			"Fix: vfox use -p alpha@2.0.0")
 		mustNotContain(t, "doctor", f.run(t, "doctor").stdout, "scope.shadowed")
@@ -63,7 +72,7 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 		f := newScopeFixture(t, "1.0.0")
 		useOutput(t, f, "-s", "alpha@1.0.0")
 		mustContain(t, "use -g", useOutput(t, f, "-g", "alpha@2.0.0"),
-			"alpha@2.0.0 is selected globally, but "+filepath.Join(f.work, ".vfox.toml"), "the project scope comes first")
+			"alpha@2.0.0 is selected globally, but "+printedProjectConfig(t, f), "the project scope comes first")
 	})
 	t.Run("global under a session", func(t *testing.T) {
 		f := newScopeFixture(t, "")
