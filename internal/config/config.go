@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
@@ -440,26 +442,61 @@ func isCacheEmpty(c *Cache) bool {
 	return c == nil || c.AvailableHookDuration == 0
 }
 
-// loadConfigFile reads one config and, for an unusable storage.sdkPath, names
-// how to repair the file instead of repeating only the rejected value.
+// LoadError names the config file that could not be loaded. Kind is "shared"
+// or "user"; Path is that file. Wrapping keeps the underlying validation error
+// available to callers such as `vfox config`.
+type LoadError struct {
+	Kind string
+	Path string
+	Err  error
+}
+
+func (e *LoadError) Error() string {
+	if errors.Is(e.Err, ErrStoragePathNotAbsolute) {
+		if e.Kind == "user" {
+			return fmt.Sprintf("failed to load user config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file (`vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", e.Path, e.Err)
+		}
+		return fmt.Sprintf("failed to load %s config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file by hand", e.Kind, e.Path, e.Err)
+	}
+	return fmt.Sprintf("failed to load %s config from %s: %v", e.Kind, e.Path, e.Err)
+}
+
+// Unwrap exposes the validation error that kept the file from loading.
+func (e *LoadError) Unwrap() error {
+	return e.Err
+}
+
+// loadConfigFile reads one config and keeps the file it came from for repair.
 func loadConfigFile(kind, path string) (*Config, error) {
 	config, err := NewConfigWithPath(path)
 	if err == nil {
 		return config, nil
 	}
-	if errors.Is(err, ErrStoragePathNotAbsolute) {
-		if kind == "user" {
-			return nil, fmt.Errorf("failed to load user config from %s: %w; set storage.sdkPath to an absolute path or remove the key in that file (`vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", path, err)
-		}
-		return nil, fmt.Errorf("failed to load %s config from %s: %w; set storage.sdkPath to an absolute path or remove the key in that file by hand", kind, path, err)
-	}
-	return nil, fmt.Errorf("failed to load %s config from %s: %w", kind, path, err)
+	return nil, &LoadError{Kind: kind, Path: path, Err: err}
+}
+
+func samePathText(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
 }
 
 // sameConfigFile reports whether two config paths name the same file. Both
 // paths may be written differently, go through a link, or differ in case on
-// Windows.
+// Windows. Errors fall back to comparing normalized paths.
 func sameConfigFile(a, b string) bool {
+	if samePathText(a, b) {
+		return true
+	}
+	if absA, err := filepath.Abs(a); err == nil {
+		if absB, err := filepath.Abs(b); err == nil && samePathText(absA, absB) {
+			return true
+		}
+	}
+	if resolvedA, err := filepath.EvalSymlinks(a); err == nil {
+		if resolvedB, err := filepath.EvalSymlinks(b); err == nil && samePathText(resolvedA, resolvedB) {
+			return true
+		}
+	}
 	aInfo, err := os.Stat(a)
 	if err != nil {
 		return false

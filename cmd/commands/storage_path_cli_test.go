@@ -203,11 +203,21 @@ func TestConfigCannotRepairRelativeStorageSdkPathInSharedConfig(t *testing.T) {
 	sharedConfig := filepath.Join(f.shared, "config.yaml")
 	must(t, os.WriteFile(sharedConfig, []byte("storage:\n    sdkPath: sdks\n"), 0644))
 
-	res := f.run(t, "config", "--unset", "storage.sdkPath").mustFail(t, "config --unset storage.sdkPath with a shared relative path")
-	mustContain(t, "shared config error", res.output(), storagePathNotAbsolute, sharedConfig, "remove the key in that file by hand")
-	mustNotContain(t, "shared config error", res.output(), "vfox config")
-	if exists(filepath.Join(f.userHome, "config.yaml")) {
-		t.Fatal("vfox config wrote a user config while the shared config still prevented loading")
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"unset", []string{"config", "--unset", "storage.sdkPath"}},
+		{"set absolute", []string{"config", "storage.sdkPath", filepath.Join(f.root, "repaired-store")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := f.run(t, c.args...).mustFail(t, c.name+" with a shared relative path")
+			mustContain(t, "shared config error", res.output(), storagePathNotAbsolute, sharedConfig, "remove the key in that file by hand")
+			mustNotContain(t, "shared config error", res.output(), "vfox config")
+			if exists(filepath.Join(f.userHome, "config.yaml")) {
+				t.Fatal("vfox config wrote a user config while the shared config still prevented loading")
+			}
+		})
 	}
 }
 
@@ -217,10 +227,17 @@ func TestConfigDoesNotWriteUnrelatedKeyWhileStoragePathIsInvalid(t *testing.T) {
 	content := "storage:\n    sdkPath: sdks\nproxy:\n    enable: false\n"
 	f.writeUserConfig(t, content)
 
-	res := f.run(t, "config", "proxy.enable", "true").mustFail(t, "config proxy.enable true with relative sdkPath")
-	mustContain(t, "load error", res.output(), storagePathNotAbsolute, userConfig, "vfox config --unset storage.sdkPath")
-	if got := readFile(t, userConfig); got != content {
-		t.Fatalf("unrelated config change was written while storage.sdkPath stayed invalid:\n%s", got)
+	for _, args := range [][]string{
+		{"config", "proxy.enable", "true"},
+		{"config", "--unset", "proxy.enable"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			res := f.run(t, args...).mustFail(t, strings.Join(args, " ")+" with relative sdkPath")
+			mustContain(t, "load error", res.output(), storagePathNotAbsolute, userConfig, "vfox config --unset storage.sdkPath")
+			if got := readFile(t, userConfig); got != content {
+				t.Fatalf("unrelated config change was written while storage.sdkPath stayed invalid:\n%s", got)
+			}
+		})
 	}
 }
 

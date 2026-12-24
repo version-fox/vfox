@@ -18,16 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/config"
-	"github.com/version-fox/vfox/internal/env"
-	"github.com/version-fox/vfox/internal/pathmeta"
 )
 
 var Config = &cli.Command{
@@ -57,7 +53,10 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		if editing && errors.Is(err, config.ErrStoragePathNotAbsolute) && (unset || key == "storage.sdkPath") {
-			return repairUserConfig(key, args.Get(1), unset)
+			var loadErr *config.LoadError
+			if errors.As(err, &loadErr) && loadErr.Kind == "user" {
+				return repairUserConfig(loadErr.Path, key, args.Get(1), unset)
+			}
 		}
 		return err
 	}
@@ -112,22 +111,13 @@ func editConfigFile(path, key, value string, unset bool) error {
 }
 
 // repairUserConfig lets `vfox config` edit a file whose relative
-// storage.sdkPath keeps the merged config from loading. It checks the merged
-// config afterwards, because a shared config is not edited by `vfox config`.
-func repairUserConfig(key, value string, unset bool) error {
-	userHome, err := os.UserHomeDir()
-	if err != nil {
-		return fmt.Errorf("get user home dir error: %w", err)
-	}
-	userConfig := pathmeta.UserConfigPath(userHome)
-	sharedConfig := ""
-	if sharedRoot := env.GetVfoxHome(); sharedRoot != "" {
-		sharedConfig = filepath.Join(sharedRoot, "config.yaml")
-	}
-	if err := editConfigFile(userConfig, key, value, unset); err != nil {
+// storage.sdkPath keeps the merged config from loading. Path is the user
+// config that the loader reported; a shared config is never edited here.
+func repairUserConfig(path, key, value string, unset bool) error {
+	if err := editConfigFile(path, key, value, unset); err != nil {
 		return err
 	}
-	if _, err := config.LoadConfigWithFallback(sharedConfig, userConfig); err != nil {
+	if _, err := config.LoadConfigWithFallback("", path); err != nil {
 		return err
 	}
 	return nil

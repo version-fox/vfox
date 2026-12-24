@@ -118,24 +118,14 @@ func newTempPath(pid int) string {
 	return name
 }
 
-func userVfoxHome(userHome string) string {
+// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
+// If not provide sharedRoot, it will use userHome as sharedRoot.
+func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	vfoxUserHome := filepath.Join(userHome, oldVfoxDirPrefix)
 	// Compatibility check for old directory
 	if !util.FileExists(vfoxUserHome) {
 		vfoxUserHome = filepath.Join(userHome, vfoxDirPrefix)
 	}
-	return vfoxUserHome
-}
-
-// UserConfigPath returns the path of the user's config file for userHome.
-func UserConfigPath(userHome string) string {
-	return filepath.Join(userVfoxHome(userHome), configFilePrefix)
-}
-
-// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
-// If not provide sharedRoot, it will use userHome as sharedRoot.
-func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
-	vfoxUserHome := userVfoxHome(userHome)
 	// Use userHome as sharedRoot if not provided
 	if len(sharedRoot) == 0 {
 		sharedRoot = vfoxUserHome
