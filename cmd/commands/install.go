@@ -259,24 +259,26 @@ func installAll(autoConfirm bool) error {
 	printPlugin(plugins, sources, nil)
 	printSdk(sdks, nil)
 
+	if !autoConfirm && util.IsNonInteractiveTerminal() {
+		return cli.Exit("Use the -y flag to automatically confirm installation in non-interactive environments", 1)
+	}
+
 	var refusal error
-	if len(plugins) > 0 {
-		if autoConfirm || util.IsNonInteractiveTerminal() {
-			// A .vfox.toml arrives with the checkout: naming a plugin there is
-			// not the person asking for its code to be downloaded and run.
-			refusal = cli.Exit(refusePluginsMessage(plugins), 1)
-			for _, plugin := range plugins {
-				delete(sdks, plugin)
-			}
-			plugins = nil
-		} else {
-			result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
-				WithDefaultValue(false), "Do you want to add these plugins and run their code?")
-			if !result {
-				return nil
-			}
+	if len(plugins) > 0 && autoConfirm {
+		// A .vfox.toml arrives with the checkout: naming a plugin there is
+		// not the person asking for its code to be downloaded and run.
+		refusal = cli.Exit(refusePluginsMessage(plugins), 1)
+		for _, plugin := range plugins {
+			delete(sdks, plugin)
 		}
-	} else if !autoConfirm && !util.IsNonInteractiveTerminal() {
+		plugins = nil
+	} else if len(plugins) > 0 {
+		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
+			WithDefaultValue(false), "Do you want to add these plugins and run their code?")
+		if !result {
+			return nil
+		}
+	} else if !autoConfirm {
 		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
 			WithDefaultValue(true), "Do you want to install these SDKs?")
 		if !result {

@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // #717: one command that installs and switches, instead of install followed by use.
@@ -601,15 +603,31 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		assertNothingAdded(t, f)
 	})
 
-	t.Run("without a terminal", func(t *testing.T) {
+	t.Run("without a terminal or --yes", func(t *testing.T) {
 		f := newFixture(t, "demo = \"1.0.0\"\n")
 		res := f.run(t, "install", "--all").mustFail(t, "install --all without a terminal")
 		if res.code != 1 {
 			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 		}
 		mustContain(t, "preview", res.stdout, previewWants...)
-		mustContain(t, "refusal", res.stderr, "demo", "vfox add demo")
+		mustContain(t, "refusal", res.stderr, "Use the -y flag to automatically confirm installation in non-interactive environments")
+		mustNotContain(t, "refusal", res.stderr, "failed to install")
 		assertNothingAdded(t, f)
+	})
+
+	t.Run("redacts credentials in a download URL", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"name":"demo","version":"0.0.1","license":"Apache 2.0","minRuntimeVersion":"0.0.0","downloadUrl":%q}`,
+				"http://ci:secret-token@"+srv.Listener.Addr().String()+"/plugins/demo.lua")
+		}))
+		t.Cleanup(srv.Close)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ndemo = \"1.0.0\"\n"), 0644))
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes with credentials in a download URL")
+		mustContain(t, "preview", res.stdout, "ci:xxxxx@", "/plugins/demo.lua")
+		mustNotContain(t, "preview", res.stdout, "secret-token")
 	})
 
 	t.Run("installs SDKs of plugins that are already added", func(t *testing.T) {
@@ -619,10 +637,32 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 		}
 		mustContain(t, "refusal", res.stderr, "vfox add demo")
+		mustNotContain(t, "refusal", res.stderr, "demo@1.0.0", "failed to install")
 		if !exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")) {
 			t.Error("expected alpha@1.0.0, the SDK of an added plugin, to be installed")
 		}
 		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal Enter alone does not add a plugin", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "\n")
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal")
+		mustContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?", "[y/N]")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal y adds the plugin and installs its SDK", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "y\n")
+		out := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal with y").output()
+		mustContain(t, "install --all output", out, "demo@1.0.0")
+		if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+			t.Fatal("expected demo plugin and demo@1.0.0 after answering y")
+		}
+		if !exists(ranFile(f)) {
+			t.Fatal("expected demo plugin code to run after answering y")
+		}
 	})
 
 	t.Run("installs after vfox add with --yes", func(t *testing.T) {
@@ -635,13 +675,58 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		}
 	})
 
-	t.Run("installs after vfox add without --yes", func(t *testing.T) {
+	t.Run("without a terminal after vfox add refuses", func(t *testing.T) {
 		f := newFixture(t, "demo = \"1.0.0\"\n")
 		f.run(t, "add", "demo").mustSucceed(t, "vfox add demo")
-		out := f.run(t, "install", "--all").mustSucceed(t, "install --all after vfox add").output()
-		mustContain(t, "install --all output", out, "demo@1.0.0")
-		if !exists(sdkDir(f)) {
-			t.Fatal("expected demo@1.0.0 to be installed after vfox add demo")
+		res := f.run(t, "install", "--all").mustFail(t, "install --all without a terminal after vfox add")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 		}
+		mustContain(t, "refusal", res.stderr, "Use the -y flag to automatically confirm installation in non-interactive environments")
+		if exists(sdkDir(f)) {
+			t.Error("expected demo@1.0.0 not to be installed without a terminal or --yes")
+		}
+	})
+
+	t.Run("installs after vfox add in a terminal", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		f.run(t, "add", "demo").mustSucceed(t, "vfox add demo")
+		forceInteractiveTerminal(t, "\n")
+		out := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal after vfox add").output()
+		mustContain(t, "install --all output", out, "Do you want to install these SDKs?", "demo@1.0.0")
+		if !exists(sdkDir(f)) {
+			t.Fatal("expected demo@1.0.0 to be installed in a terminal after vfox add demo")
+		}
+	})
+}
+
+// forceInteractiveTerminal makes install --all take its terminal path: a fake
+// TTY, no CI variables, and the answer to its question read as a line from
+// stdin.
+func forceInteractiveTerminal(t *testing.T, answer string) {
+	t.Helper()
+	origIsTTY := util.IsTTY
+	util.IsTTY = func() bool { return true }
+	t.Cleanup(func() { util.IsTTY = origIsTTY })
+	origCanReadKeys := util.CanReadKeys
+	util.CanReadKeys = func() bool { return false }
+	t.Cleanup(func() { util.CanReadKeys = origCanReadKeys })
+	for _, key := range []string{
+		"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD",
+		"TEAMCITY_VERSION", "TRAVIS", "CIRCLECI", "APPVEYOR", "BITBUCKET_BUILD_NUMBER", "JENKINS_URL",
+		"DRONE", "HUDSON_URL", "GO_SERVER_URL", "CODEBUILD_BUILD_ID", "CI_PIPELINE_ID",
+	} {
+		t.Setenv(key, "")
+	}
+	reader, writer, err := os.Pipe()
+	must(t, err)
+	_, err = io.WriteString(writer, answer)
+	must(t, err)
+	origStdin := os.Stdin
+	os.Stdin = reader
+	t.Cleanup(func() {
+		os.Stdin = origStdin
+		_ = reader.Close()
+		_ = writer.Close()
 	})
 }

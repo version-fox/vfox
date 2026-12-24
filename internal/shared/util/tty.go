@@ -34,7 +34,9 @@ func defaultIsTTY() bool {
 // CanReadKeys reports whether single key presses can be read from stdin, as
 // arrow-key selection and y/n prompts need. On Windows the key reader needs a
 // console, so a stdin that is a pipe (Git Bash in mintty) gets line input instead.
-func CanReadKeys() bool {
+var CanReadKeys = defaultCanReadKeys
+
+func defaultCanReadKeys() bool {
 	return canReadKeysFrom(os.Stdin.Fd())
 }
 
