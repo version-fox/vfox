@@ -383,6 +383,8 @@ Write-Completion 'vfox info ''sdk with spaces'' --f'
 # Moving the wrapper takes it off PATH, so only the path on the line can start it.
 Rename-Item ./bin 'my tools'
 Write-Completion '& ''./my tools/vfox'' use --g'
+# Put it back for the next shell: Windows runs both in the same directory.
+Rename-Item './my tools' 'bin'
 `
 	if err := os.WriteFile(filepath.Join(dir, "driver.ps1"), []byte(driver), 0o644); err != nil {
 		t.Fatal(err)
