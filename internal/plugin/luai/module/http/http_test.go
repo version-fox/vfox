@@ -166,6 +166,25 @@ func TestGzipEncodedResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadFileKeepsAcceptEncodingOfThePlugin(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Accept-Encoding")
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "sdk.tar.gz"))
+	eval(fmt.Sprintf(`
+	local http = require("http")
+	local err = http.download_file({ url = %q, headers = { ["Accept-Encoding"] = "br" } }, %q)
+	assert(err == nil, tostring(err))
+	`, srv.URL+"/sdk.tar.gz", target), t)
+	if got != "br" {
+		t.Fatalf("Accept-Encoding = %q, want the %q the plugin set", got, "br")
+	}
+}
+
 func TestDownloadFileRejectsUnexpectedStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

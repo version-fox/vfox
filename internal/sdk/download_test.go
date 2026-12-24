@@ -140,6 +140,27 @@ func TestSdk_Download_KeepsArchiveLabelledAsGzipEncoded(t *testing.T) {
 	}
 }
 
+// An Accept-Encoding among the PreInstall headers reaches the server unchanged.
+func TestSdk_Download_KeepsAcceptEncodingOfThePlugin(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Accept-Encoding")
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/sdk.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err := newDownloadTestSDK(t).Download(u, map[string]string{"Accept-Encoding": "br"}); err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	if got != "br" {
+		t.Fatalf("Accept-Encoding = %q, want the %q the plugin set", got, "br")
+	}
+}
+
 func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	const body = "the archive bytes"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

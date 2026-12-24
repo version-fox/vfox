@@ -221,11 +221,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		}
 	}
 	m.ensureUserAgent(L, req)
-	// Save the bytes the server has: left to itself the transport asks for
-	// gzip and decodes an archive labelled "Content-Encoding: gzip".
-	if req.Header.Get("Accept-Encoding") == "" {
-		req.Header.Set("Accept-Encoding", "identity")
-	}
+	util.KeepContentEncoding(req)
 	resp, err := m.downloadClient.Do(req)
 	if err != nil {
 		L.Push(lua.LString(util.RedactError(err).Error()))
