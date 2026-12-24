@@ -755,7 +755,6 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err := os.RemoveAll(newDirPath); err != nil {
 		return "", fmt.Errorf("remove interrupted installation: %w", err)
 	}
-	installedPackage := make(map[string]*plugin.InstalledPackageItem)
 
 	// The main runtime is where mainRuntimePath looks for it, so it is named after the
 	// installation, which for a copy is not the version the plugin resolved to.
@@ -764,12 +763,13 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
-	installedPackage[mainSdk.Name] = &plugin.InstalledPackageItem{
+	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
 		Path:    path,
 		Note:    mainSdk.Note,
 	}
+	var additionItems []*plugin.InstalledPackageItem
 	if len(installInfo.Addition) > 0 {
 		pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
 		for _, oSdk := range installInfo.Addition {
@@ -777,14 +777,15 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err != nil {
 				return "", err
 			}
-			installedPackage[oSdk.Name] = &plugin.InstalledPackageItem{
-				Name:    oSdk.Name,
+			additionItems = append(additionItems, &plugin.InstalledPackageItem{
+				Name:    additionRuntimePrefix + oSdk.Name,
 				Version: oSdk.Version,
 				Path:    path,
 				Note:    oSdk.Note,
-			}
+			})
 		}
 	}
+	installedPackage := hookSdkInfo(mainItem, additionItems)
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,

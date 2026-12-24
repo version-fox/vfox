@@ -18,9 +18,12 @@ package sdk
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -240,13 +243,16 @@ func TestSdkInfoOfKeepsTheKeysOfOtherRuntimes(t *testing.T) {
 	}
 }
 
-// Every hook that is given ctx.sdkInfo finds an addition under the name
-// PreInstall gave it (#1039).
-func TestHooksFindAnAdditionUnderItsName(t *testing.T) {
+// Every hook that is given ctx.sdkInfo finds the same keys in it, an addition
+// under the name PreInstall gave it included (#1039).
+func TestHooksSeeTheSameSdkInfo(t *testing.T) {
 	seen := map[string]string{}
 	record := func(hook string, info map[string]*plugin.InstalledPackageItem) {
 		if item := info["extra"]; item != nil && item.Name == "extra" {
 			seen[hook] = item.Path
+		}
+		if keys := strings.Join(slices.Sorted(maps.Keys(info)), " "); keys != "add-extra extra test-sdk" {
+			t.Errorf("%s was given the keys %q", hook, keys)
 		}
 	}
 	p := &testPlugin{
@@ -266,7 +272,7 @@ func TestHooksFindAnAdditionUnderItsName(t *testing.T) {
 		},
 		fingerprint: func(ctx *plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
 			record("Fingerprint", ctx.SdkInfo)
-			return &plugin.FingerprintHookResult{Facts: map[string]string{"a": "b"}}, nil
+			return &plugin.FingerprintHookResult{Facts: map[string]string{"packages": strconv.Itoa(len(ctx.SdkInfo))}}, nil
 		},
 		paths: func(ctx *plugin.PathsHookCtx) (*plugin.PathsHookResult, error) {
 			record("Paths", ctx.SdkInfo)
@@ -297,7 +303,10 @@ func TestHooksFindAnAdditionUnderItsName(t *testing.T) {
 	if _, err := s.ReportedPath("1.0.0", "include"); err != nil {
 		t.Fatal(err)
 	}
-	s.Diagnose(DiagnoseOptions{Version: "1.0.0"})
+	// The plugin reports the size of the table, so a later call with other keys is drift.
+	if findings := s.Diagnose(DiagnoseOptions{Version: "1.0.0"}); len(findings) > 0 {
+		t.Errorf("findings right after the install = %+v, want none", findings)
+	}
 	if err := s.Uninstall("1.0.0"); err != nil {
 		t.Fatal(err)
 	}

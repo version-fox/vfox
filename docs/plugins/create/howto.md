@@ -186,7 +186,8 @@ end
 
 `ctx.sdkInfo` lists the main runtime under the plugin's name and each `addition` under the `name` that `PreInstall`
 returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that run after the installation, such as
-`EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. That key still works there.
+`EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
+that goes through the whole table meets an addition twice.
 
 ## Optional hook functions
 
