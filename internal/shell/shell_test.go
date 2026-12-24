@@ -207,20 +207,27 @@ func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, tt := range []struct {
-			name, before, want string
+			name, only, program, want string
 		}{
-			{"no trap", "", "cleanup\n"},
-			{"trap", `trap 'echo "it'\''s $?"' EXIT; `, "it's 3\ncleanup\n"},
-			{"trap that ends in a comment", `trap 'echo user # done' EXIT; `, "user\ncleanup\n"},
+			// Loading the startup file again must not run anything twice.
+			{"no trap", "", `eval "$1"; eval "$1"`, "cleanup\n"},
+			{"trap", "", `trap 'echo "it'\''s $?"' EXIT; eval "$1"; eval "$1"`, "it's 3\ncleanup\n"},
+			{"trap that ends in a comment", "", `trap 'echo user # done' EXIT; eval "$1"; eval "$1"`, "user\ncleanup\n"},
+			// Without __VFOX_PID, Zsh runs the whole script again.
+			{"activated from scratch again", "", `eval "$1"; unset __VFOX_PID; eval "$1"`, "cleanup\n"},
+			// A subshell must not run the trap of its parent.
+			{"subshell", "bash", `trap 'echo user' EXIT; ( eval "$1"; echo sub ); echo parent`, "sub\ncleanup\nparent\nuser\n"},
+			{"command substitution", "bash", `trap 'echo user' EXIT; echo "$(eval "$1"; echo sub)"; echo parent`, "sub\ncleanup\nparent\nuser\n"},
 		} {
+			if tt.only != "" && tt.only != shell.name {
+				continue
+			}
 			t.Run(shell.name+"/"+tt.name, func(t *testing.T) {
 				binary, err := exec.LookPath(shell.name)
 				if err != nil {
 					t.Skipf("%s is not installed", shell.name)
 				}
-				// Loading the startup file again must not run anything twice.
-				program := tt.before + `eval "$1"; eval "$1"; exit 3`
-				command := exec.Command(binary, "-f", "-c", program, shell.name, script.String())
+				command := exec.Command(binary, "-f", "-c", tt.program+"; exit 3", shell.name, script.String())
 				command.Env = append(os.Environ(), "__VFOX_PID=", "__VFOX_SHELL=")
 				out, err := command.CombinedOutput()
 				if code := command.ProcessState.ExitCode(); code != 3 {

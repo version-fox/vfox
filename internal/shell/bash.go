@@ -58,9 +58,14 @@ _vfox_cleanup() {
 # Bash keeps one EXIT trap: one that was set before runs first, then the cleanup.
 _vfox_exit_trap="$(trap -p EXIT)";
 if [[ "$_vfox_exit_trap" != *_vfox_cleanup* ]]; then
-  # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT
-  eval "_vfox_exit_trap=($_vfox_exit_trap)";
-  trap -- "${_vfox_exit_trap[2]:-}"$'\n''_vfox_cleanup' EXIT;
+  if [[ "${BASH_SUBSHELL:-0}" != 0 ]]; then
+    # In a subshell, trap -p prints the trap of the parent, which only the parent runs.
+    trap -- '_vfox_cleanup' EXIT;
+  else
+    # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT
+    eval "_vfox_exit_trap=($_vfox_exit_trap)";
+    trap -- "${_vfox_exit_trap[2]:-}"$'\n''_vfox_cleanup' EXIT;
+  fi
 fi
 unset _vfox_exit_trap
 `
