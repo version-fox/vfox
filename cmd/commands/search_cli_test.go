@@ -212,6 +212,12 @@ function PLUGIN:EnvKeys(ctx) return {} end
 			reason: "no versions today",
 		},
 		{
+			name:   "Available returns nil",
+			plugin: pluginTable + `function PLUGIN:Available(ctx) return nil end`,
+			prefix: "plugin [Available] method error:",
+			reason: "no available version provided",
+		},
+		{
 			name:   "the plugin cannot be loaded",
 			plugin: pluginTable + `error("this plugin cannot be loaded")`,
 			prefix: "bad not supported, error:",
