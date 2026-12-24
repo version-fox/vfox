@@ -495,3 +495,16 @@ func TestPrintSdkDeterministicOrder(t *testing.T) {
 		}
 	}
 }
+
+// A version that is not a string in the table form stops the commands that read
+// the file, instead of being taken for a version called "unknown".
+func TestTableVersionThatIsNotAStringIsReported(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = 21, vendor = \"demo\" }\n"), 0644))
+
+	for _, args := range [][]string{{"install", "--all", "--yes"}, {"env", "-s", "bash"}} {
+		out := f.run(t, args...).mustFail(t, args[0]).output()
+		mustContain(t, args[0], out, "failed to unmarshal tool alpha: version must be a string, not int64")
+		mustNotContain(t, args[0], out, "unknown")
+	}
+}
