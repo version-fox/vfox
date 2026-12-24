@@ -763,7 +763,7 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 
 	// Without a source the name picks the plugin in the registry; an empty one
 	// would ask the registry for "/.json".
-	if strings.TrimSpace(pluginName) == "" && url == "" {
+	if pluginName == "" && url == "" {
 		return "", fmt.Errorf("invalid arguments: a plugin name or --source is required")
 	}
 

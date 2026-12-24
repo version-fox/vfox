@@ -292,7 +292,8 @@ func TestAddWithoutAPluginNameOrSourceFailsBeforeAskingTheRegistry(t *testing.T)
 	}))
 	t.Cleanup(srv.Close)
 
-	for _, args := range [][]string{{"add"}, {"add", "--alias", "foo"}, {"add", ""}} {
+	// The command line passes a blank name on as empty, so " " and "\t" take the same path as "".
+	for _, args := range [][]string{{"add"}, {"add", "--alias", "foo"}, {"add", ""}, {"add", " "}, {"add", "\t"}} {
 		f := newCLIFixture(t, false)
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		res := f.runProcess(t, args...).mustFail(t, strings.Join(args, " "))
