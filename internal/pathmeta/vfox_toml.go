@@ -348,35 +348,45 @@ func (v *VfoxToml) SaveToPath(path string) error {
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write
 // that fails (a full disk, for example) leaves the old file as it was instead
-// of truncating it first (#1009), as config.yaml already does (#854). A
-// symlink at path is kept: the file it points to is the one replaced, so a
-// .vfox.toml that lives in a dotfiles repository stays a link. The mode of
-// the old file is kept, and a read-only file stays unchanged.
+// of truncating it first (#1009), as config.yaml already does (#854). A file
+// that does not exist yet is created the same way, so a failed first save
+// leaves no empty or partial file behind. A symlink at path is kept: the
+// file it points to is the one replaced or created, so a .vfox.toml that
+// lives in a dotfiles repository stays a link. The mode of the old file is
+// kept, a read-only file stays unchanged, and a file with several hard
+// links is refused, as config.yaml is, because the rename would leave the
+// old content under the other names. A directory that does not allow
+// creating the temporary file also refuses the save, leaving the file
+// unchanged, rather than falling back to the truncating write.
 func writeFileAtomic(path string, data []byte) error {
-	target, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		// There is no file to lose: create it, following a dangling symlink
-		// to its target as before.
-		return os.WriteFile(path, data, 0644)
-	}
+	target, info, err := resolveSaveTarget(path)
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(target)
-	if err != nil {
-		return err
+	mode := os.FileMode(0644)
+	if info != nil {
+		mode = info.Mode().Perm()
+		// The rename needs write access to the directory only. Keep the
+		// check that writing the file in place made, so that a
+		// read-only file stays unchanged.
+		probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_ = probe.Close() // Opened only to check access; nothing was written.
+		links, err := linkCount(target, info)
+		if err != nil {
+			return err
+		}
+		if links > 1 {
+			return fmt.Errorf("the file has %d links, and replacing it would leave the old content under the other names: remove the other links, then save again", links)
+		}
 	}
-	// The rename needs write access to the directory only. Keep the check
-	// that writing the file in place made, so that a read-only file stays
-	// unchanged.
-	probe, err := os.OpenFile(target, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	_ = probe.Close() // Opened only to check access; nothing was written.
-
 	dir := filepath.Dir(target)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("the file is unchanged, because %s does not allow creating the temporary file that the save writes first: %w", dir, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -396,7 +406,7 @@ func writeFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+	if err := os.Chmod(tmpName, mode); err != nil {
 		cleanup()
 		return err
 	}
@@ -405,6 +415,35 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return nil
+}
+
+// resolveSaveTarget follows symlinks at path, including a dangling symlink
+// whose target does not exist yet, and returns the file the save replaces
+// or creates. The returned info is nil when that file does not exist yet.
+func resolveSaveTarget(path string) (string, os.FileInfo, error) {
+	target := path
+	for range 40 {
+		info, err := os.Lstat(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			return target, nil, nil
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return target, info, nil
+		}
+		link, err := os.Readlink(target)
+		if err != nil {
+			return "", nil, err
+		}
+		if filepath.IsAbs(link) {
+			target = link
+		} else {
+			target = filepath.Join(filepath.Dir(target), link)
+		}
+	}
+	return "", nil, fmt.Errorf("too many levels of symbolic links: %s", path)
 }
 
 // LoadVfoxToml loads vfox.toml from the specified path

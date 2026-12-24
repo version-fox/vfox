@@ -94,3 +94,114 @@ func TestSaveTomlWithAFileSizeLimitOfZero(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+// A first save that cannot write must not leave an empty .vfox.toml behind:
+// the new file goes through the temporary file and rename too (#1009).
+func TestSaveToPathCreatesNoFileWhenTheWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(executable, "-test.run=^TestSaveTomlWithAFileSizeLimitOfZero$")
+	child.Env = append(os.Environ(), "VFOX_TEST_SAVE_TOML_WITHOUT_FILE_SPACE="+path)
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("the child process failed: %v\n%s", err, out)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("the directory holds %v, want it empty", entries)
+	}
+}
+
+func TestSaveToPathRefusesHardLinkedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	const content = "[tools]\njava = \"21\"\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other.toml")
+	if err := os.Link(path, other); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err == nil {
+		t.Fatal("Save succeeded on a hard-linked file")
+	}
+	for _, name := range []string{path, other} {
+		got, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != content {
+			t.Errorf("%s was changed: %q", name, got)
+		}
+	}
+}
+
+func TestSaveToPathRefusesReadOnlyDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	const content = "[tools]\njava = \"21\"\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err == nil {
+		t.Fatal("Save succeeded in a read-only directory")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+}
+
+func TestSaveToPathRefusesReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	const content = "[tools]\njava = \"21\"\n"
+	if err := os.WriteFile(path, []byte(content), 0444); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err == nil {
+		t.Fatal("Save succeeded on a read-only file")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+}

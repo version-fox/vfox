@@ -1151,7 +1151,7 @@ func TestLoadVfoxToml_IgnoresPathKey(t *testing.T) {
 func TestSaveToPathKeepsSymlinkAndMode(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "dotfiles.toml")
-	if err := os.WriteFile(target, []byte("[tools]\njava = \"21\"\n"), 0600); err != nil {
+	if err := os.WriteFile(target, []byte("[tools]\njava = \"21\"\n"), 0640); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, ".vfox.toml")
@@ -1180,10 +1180,43 @@ func TestSaveToPathKeepsSymlinkAndMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Windows has no POSIX permission bits to preserve.
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
-		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0640 {
+		t.Errorf("mode = %v, want 0640", info.Mode().Perm())
 	}
 	saved, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := saved.GetToolVersion("java"); !ok || v != "22" {
+		t.Errorf("saved java = %q, %v; want \"22\", true", v, ok)
+	}
+}
+
+// A .vfox.toml symlink whose target does not exist yet stays a link: the
+// target is created, through the same temporary-file save.
+func TestSaveToPathCreatesDanglingSymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles.toml")
+	path := filepath.Join(dir, ".vfox.toml")
+	if err := os.Symlink("dotfiles.toml", path); err != nil {
+		t.Skipf("symlinks are not available here: %v", err)
+	}
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	link, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s is no longer a symlink", path)
+	}
+	saved, err := LoadVfoxToml(target)
 	if err != nil {
 		t.Fatal(err)
 	}
