@@ -141,6 +141,7 @@ func TestConfigUnsetRepairsRelativeStorageSdkPath(t *testing.T) {
 
 	bad := f.run(t, "list", "alpha").mustFail(t, "list with relative sdkPath")
 	mustContain(t, "load error", bad.output(), storagePathNotAbsolute, userConfig, "vfox config --unset storage.sdkPath")
+	mustNotContain(t, "load error", bad.output(), "failed to load shared config")
 
 	f.run(t, "config", "--unset", "storage.sdkPath").mustSucceed(t, "config --unset storage.sdkPath")
 	user := readFile(t, userConfig)
@@ -203,7 +204,8 @@ func TestConfigCannotRepairRelativeStorageSdkPathInSharedConfig(t *testing.T) {
 	must(t, os.WriteFile(sharedConfig, []byte("storage:\n    sdkPath: sdks\n"), 0644))
 
 	res := f.run(t, "config", "--unset", "storage.sdkPath").mustFail(t, "config --unset storage.sdkPath with a shared relative path")
-	mustContain(t, "shared config error", res.output(), storagePathNotAbsolute, sharedConfig, "vfox config --unset storage.sdkPath")
+	mustContain(t, "shared config error", res.output(), storagePathNotAbsolute, sharedConfig, "remove the key in that file by hand")
+	mustNotContain(t, "shared config error", res.output(), "vfox config")
 	if exists(filepath.Join(f.userHome, "config.yaml")) {
 		t.Fatal("vfox config wrote a user config while the shared config still prevented loading")
 	}

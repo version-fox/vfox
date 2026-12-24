@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
@@ -448,7 +450,10 @@ func loadConfigFile(kind, path string) (*Config, error) {
 		return config, nil
 	}
 	if errors.Is(err, ErrStoragePathNotAbsolute) {
-		return nil, fmt.Errorf("failed to load %s config from %s: %w; set storage.sdkPath to an absolute path or remove the key in that file (for the user config, run `vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", kind, path, err)
+		if kind == "user" {
+			return nil, fmt.Errorf("failed to load user config from %s: %w; set storage.sdkPath to an absolute path or remove the key in that file (`vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", path, err)
+		}
+		return nil, fmt.Errorf("failed to load %s config from %s: %w; set storage.sdkPath to an absolute path or remove the key in that file by hand", kind, path, err)
 	}
 	return nil, fmt.Errorf("failed to load %s config from %s: %w", kind, path, err)
 }
@@ -462,7 +467,13 @@ func LoadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
 	var err error
 
 	// Load shared config (optional)
-	if sharedPath != "" && util.FileExists(sharedPath) {
+	// When it is the user's own file, load it once, as the user config.
+	samePath := false
+	if sharedPath != "" {
+		shared, user := filepath.Clean(sharedPath), filepath.Clean(userPath)
+		samePath = shared == user || (runtime.GOOS == "windows" && strings.EqualFold(shared, user))
+	}
+	if sharedPath != "" && !samePath && util.FileExists(sharedPath) {
 		sharedConfig, err = loadConfigFile("shared", sharedPath)
 		if err != nil {
 			return nil, err

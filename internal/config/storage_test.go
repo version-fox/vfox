@@ -114,8 +114,15 @@ func TestConfigLoadNamesFileForNonAbsoluteSdkPath(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), badPath) || !strings.Contains(err.Error(), storagePathNotAbsolute) {
 				t.Fatalf("LoadConfigWithFallback = %v, want the config path %q and %q", err, badPath, storagePathNotAbsolute)
 			}
-			if !strings.Contains(err.Error(), "set storage.sdkPath to an absolute path or remove the key") || !strings.Contains(err.Error(), "vfox config --unset storage.sdkPath") {
+			if !strings.Contains(err.Error(), "set storage.sdkPath to an absolute path or remove the key") {
 				t.Fatalf("LoadConfigWithFallback = %v, want guidance for repairing the config", err)
+			}
+			if isShared {
+				if !strings.Contains(err.Error(), "remove the key in that file by hand") || strings.Contains(err.Error(), "vfox config") {
+					t.Fatalf("LoadConfigWithFallback = %v, want hand-editing guidance and no vfox config command for a shared config", err)
+				}
+			} else if !strings.Contains(err.Error(), "vfox config --unset storage.sdkPath") {
+				t.Fatalf("LoadConfigWithFallback = %v, want the vfox config repair commands for the user config", err)
 			}
 			entries, err := os.ReadDir(cwd)
 			if err != nil {

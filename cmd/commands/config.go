@@ -120,11 +120,13 @@ func repairUserConfig(key, value string, unset bool) error {
 		return fmt.Errorf("get user home dir error: %w", err)
 	}
 	userConfig := pathmeta.UserConfigPath(userHome)
-	sharedRoot := env.GetVfoxHome()
-	if sharedRoot == "" {
-		sharedRoot = filepath.Dir(userConfig)
+	sharedConfig := ""
+	if sharedRoot := env.GetVfoxHome(); sharedRoot != "" {
+		candidate := filepath.Join(sharedRoot, "config.yaml")
+		if filepath.Clean(candidate) != filepath.Clean(userConfig) {
+			sharedConfig = candidate
+		}
 	}
-	sharedConfig := filepath.Join(sharedRoot, "config.yaml")
 	if err := editConfigFile(userConfig, key, value, unset); err != nil {
 		return err
 	}
