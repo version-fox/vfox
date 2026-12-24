@@ -24,6 +24,7 @@ import (
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t *testing.T) {
@@ -166,7 +167,7 @@ func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 			}
 			dir := t.TempDir()
 			record := filepath.Join(dir, "args")
-			self := filepath.Join(dir, "not on PATH $HOME\"`\\'{{", "vfox")
+			self := filepath.Join(dir, "not on PATH $HOME\"`\\'{{ bs\\$x bsq\\\"d", "vfox")
 			if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -174,10 +175,7 @@ func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 			if err := os.WriteFile(self, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			hook, err := renderActivateScript(name, self, nil, env.Vars{}, false)
-			if err != nil {
-				t.Fatalf("renderActivateScript() failed: %v", err)
-			}
+			hook := activateWithExecutable(t, name, self)
 			cmd := exec.Command(shellPath, "-c", hook+"\n"+prompt)
 			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -191,6 +189,33 @@ func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Outside Windows a backslash is part of a name, so it must reach the hook as it is.
+func TestActivateKeepsBackslashInExecutablePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows separates directories with a backslash")
+	}
+	const self = `/opt/back\slash/vfox`
+	for name, call := range map[string]string{"pwsh": "& '", "nushell": "^'"} {
+		t.Run(name, func(t *testing.T) {
+			got := activateWithExecutable(t, name, self)
+			if want := call + self + "' env -s " + name; !strings.Contains(got, want) {
+				t.Fatalf("activate does not run %s:\n%s", want, got)
+			}
+		})
+	}
+}
+
+// activateWithExecutable returns what `vfox activate` prints when vfox is self.
+func activateWithExecutable(t *testing.T, shellName, self string) string {
+	t.Helper()
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	original := pathmeta.Executable
+	pathmeta.Executable = func() (string, error) { return self, nil }
+	t.Cleanup(func() { pathmeta.Executable = original })
+	out, _ := runInProcessCaptured(t, f, logger.InfoLevel, "activate", shellName)
+	return out
 }
 
 // The script that activate prints for Nushell is read as a template once more,
