@@ -120,7 +120,7 @@ end
 
 This hook function is called when the `vfox search` command is executed. It is used to return the current available
 version
-list. If there is no version, return an empty array.
+list. Return an empty array if there are no versions, or raise an error if the version list could not be read.
 
 ```lua
 function PLUGIN:Available(ctx)
@@ -143,8 +143,8 @@ end
 
 ::: warning Cache
 
-`vfox` will cache the results of the `Available` hook to reduce the number of network requests. The default cache time is
-`12h`. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
+`vfox` caches non-empty results from the `Available` hook to reduce network requests. The default cache time is `12h`.
+After an empty result, the next search runs the hook again. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
 
 A search with plugin arguments, such as `vfox search <sdk-name> --no-cache`, is not cached, so the hook runs every time. If
 your plugin refreshes its list on such a flag, also delete `.available.cache` in the plugin directory, so that the next

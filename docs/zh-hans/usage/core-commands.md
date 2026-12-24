@@ -23,7 +23,7 @@ vfox search -- clang --help   # clang 是 SDK 名称，--help 传给插件
 
 ::: warning 缓存
 
-`vfox`会缓存`search`的结果, 默认缓存时间为`12h`。带插件参数的 `search` 不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
+`vfox`会缓存`search`的非空结果，默认缓存时间为`12h`。空结果不缓存，下一次 `search` 会再次调用插件。带插件参数的 `search` 也不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
 
 如果你想禁用，可以通过`vfox config`命令进行配置。
 

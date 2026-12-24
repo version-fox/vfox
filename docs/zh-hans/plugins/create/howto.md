@@ -112,7 +112,7 @@ end
 
 ### Available
 
-返回当前可用版本列表。如没有则返回空数组。
+返回当前可用版本列表。如果没有可用版本，请返回空数组；如果无法读取版本列表，请抛出错误。
 
 **位置**: `hooks/available.lua`
 
@@ -137,7 +137,7 @@ end
 
 ::: warning 缓存
 
-`vfox`会缓存`Available`返回的结果, 默认缓存时间为`12h`。请查看[配置#缓存](../../guides/configuration.md#%E7%BC%93%E5%AD%98)。
+`vfox` 只缓存 `Available` 返回的非空结果，默认缓存时间为 `12h`。如果结果为空，下次搜索会再次调用该钩子。请查看[配置#缓存](../../guides/configuration.md#%E7%BC%93%E5%AD%98)。
 
 带插件参数的搜索（例如 `vfox search <sdk-name> --no-cache`）不使用缓存，每次都会调用该钩子。如果插件通过这类参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的搜索也能得到新结果。
 
