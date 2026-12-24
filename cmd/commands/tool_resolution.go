@@ -38,6 +38,10 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 // loadToolChainForSDK limits legacy file discovery to the requested SDK.
 // An empty name selects all SDKs, as for the shell environment.
 func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	return loadToolChainWithLegacyErrors(manager, name, nil, scopes...)
+}
+
+func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onError func(sdkName string, err error), scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
@@ -51,12 +55,12 @@ func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.U
 	// Give a chance to legacy file to set tool versions if not already set in vfox.toml
 	// This allows backward compatibility with older projects using legacy files
 	// New projects should use vfox.toml directly
-	_ = manager.ParseLegacyFileForSDK(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
+	_ = manager.ParseLegacyFileForSDKWithErrors(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)
 		}
-	})
+	}, onError)
 	return chain, nil
 }
 
@@ -112,8 +116,8 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 // versionRequired tells `vfox doctor` which version of an SDK the version files
 // ask for first, and in which scope: what `vfox current` reports (see
 // currentVersionOf). It returns nil when the version files cannot be read.
-func versionRequired(manager *internal.Manager) internal.VersionRequired {
-	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+func versionRequired(manager *internal.Manager, onLegacyError func(sdkName string, err error)) internal.VersionRequired {
+	chain, err := loadToolChainWithLegacyErrors(manager, "", onLegacyError, env.Global, env.Session, env.Project)
 	if err != nil {
 		logger.Debugf("Cannot tell which versions are required: %v\n", err)
 		return nil
