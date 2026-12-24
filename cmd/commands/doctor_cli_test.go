@@ -801,7 +801,7 @@ func TestDoctorRefusesAVersionThatIsNotInstalled(t *testing.T) {
 	f.run(t, "doctor", "alpha@1.1.0").mustSucceed(t, "doctor of an installed version")
 
 	for _, spec := range []string{"alpha@9.9.9", "alpha@1.1"} {
-		for _, args := range [][]string{{"doctor", spec}, {"doctor", "--json", spec}} {
+		for _, args := range [][]string{{"doctor", spec}, {"doctor", "--json", spec}, {"doctor", "--ignore", "sdk.not-installed", spec}} {
 			what := strings.Join(args, " ")
 			r := f.run(t, args...).mustFail(t, what)
 			mustContain(t, what, r.stderr, spec+" is not installed")
