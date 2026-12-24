@@ -92,6 +92,12 @@ type envJSON struct {
 }
 
 func infoCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.IsSet("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
+		// to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err

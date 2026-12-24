@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -92,6 +93,25 @@ func TestPluginOutputStaysOutOfShellCode(t *testing.T) {
 		}
 		mustContain(t, "env --json stderr", result.stderr, hookNoise...)
 	})
+
+	for _, args := range [][]string{
+		{"current", "--json"},
+		{"current", "--json", "noisy"},
+		{"info", "--json", "noisy"},
+		{"info", "--json", "noisy@1.0.0"},
+		{"doctor", "--json"},
+	} {
+		name := strings.Join(args, " ")
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			// doctor may report findings with exit code 1
+			result := f.run(t, args...)
+			if !json.Valid([]byte(result.stdout)) {
+				t.Errorf("%s stdout is not JSON:\n%s", name, result.stdout)
+			}
+			mustContain(t, name+" stderr", result.stderr, "noise: loading, don't panic")
+		})
+	}
 
 	t.Run("activate", func(t *testing.T) {
 		f := newFixture(t)

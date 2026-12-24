@@ -91,6 +91,12 @@ func (c currentVersion) notInstalled() string {
 }
 
 func currentCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
+		// to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
