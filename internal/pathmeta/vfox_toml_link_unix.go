@@ -56,11 +56,11 @@ func keepOwnership(name string, info fs.FileInfo) error {
 	return nil
 }
 
-// isMountPoint reports whether the file is mounted on its own name, as a
+// checkMountPoint reports whether the file is mounted on its own name, as a
 // single-file bind mount in a container is: it then lives on a different
 // device than the directory holding the name, and no other file can be
 // renamed over it.
-func isMountPoint(target string, info fs.FileInfo) (bool, error) {
+func checkMountPoint(target string, info fs.FileInfo) (bool, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return false, nil

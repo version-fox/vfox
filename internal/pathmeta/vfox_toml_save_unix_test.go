@@ -307,7 +307,7 @@ func TestIsMountPoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mount, err := isMountPoint(path, info)
+	mount, err := checkMountPoint(path, info)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestIsMountPoint(t *testing.T) {
 	if err != nil {
 		t.Skipf("no %s here", mounted)
 	}
-	mount, err = isMountPoint(mounted, info)
+	mount, err = checkMountPoint(mounted, info)
 	if err != nil {
 		t.Fatal(err)
 	}

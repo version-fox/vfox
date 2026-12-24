@@ -19,6 +19,7 @@
 package pathmeta
 
 import (
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1222,5 +1223,44 @@ func TestSaveToPathCreatesDanglingSymlinkTarget(t *testing.T) {
 	}
 	if v, ok := saved.GetToolVersion("java"); !ok || v != "22" {
 		t.Errorf("saved java = %q, %v; want \"22\", true", v, ok)
+	}
+}
+
+// A file mounted on its own name cannot have another file renamed over
+// it, so the save is refused and the file keeps what it had. Mounting a
+// file needs privileges the test does not have, so the device check is
+// replaced by one that reports a mount.
+func TestSaveToPathRefusesMountPoint(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".vfox.toml")
+	const content = "[tools]\njava = \"21\"\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	isMountPoint = func(string, fs.FileInfo) (bool, error) { return true, nil }
+	t.Cleanup(func() { isMountPoint = checkMountPoint })
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.SetTool("java", "22")
+	err = config.Save()
+	if err == nil || !strings.Contains(err.Error(), "mount point") {
+		t.Fatalf("Save error = %v, want a mount point refusal", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != content {
+		t.Errorf("the file was changed: %q", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("the refused save left %d entries, want only the file", len(entries))
 	}
 }

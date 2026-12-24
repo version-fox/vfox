@@ -45,8 +45,8 @@ func keepOwnership(_ string, _ fs.FileInfo) error {
 	return nil
 }
 
-// isMountPoint is always false on Windows: a file there is not mounted on
+// checkMountPoint is always false on Windows: a file there is not mounted on
 // its own name the way a bind mount is.
-func isMountPoint(_ string, _ fs.FileInfo) (bool, error) {
+func checkMountPoint(_ string, _ fs.FileInfo) (bool, error) {
 	return false, nil
 }

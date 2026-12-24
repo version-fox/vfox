@@ -347,6 +347,11 @@ func (v *VfoxToml) SaveToPath(path string) error {
 	return nil
 }
 
+// isMountPoint reports whether the file is mounted on its own name. It is
+// a variable so that a test can report a mount without the privileges
+// mounting one needs, as config.yaml does for its rename and chown.
+var isMountPoint = checkMountPoint
+
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write
 // that fails (a full disk, for example) leaves the old file as it was instead
