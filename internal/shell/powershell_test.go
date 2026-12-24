@@ -277,7 +277,8 @@ func TestPowerShellEscapeEvaluatesToTheValueInPowerShell(t *testing.T) {
 // TestPwshPromptKeepsStatusOfLastCommand draws the prompt that the hook wraps
 // after commands that end in different ways, in each PowerShell on this machine.
 // A prompt theme reads $? and $LASTEXITCODE first, so the vfox that the hook
-// runs before it must not change them.
+// runs before it must not change them. The hook is loaded in both documented
+// ways: "$(...)" joins its lines with spaces, Out-String keeps them.
 func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 	shells := powerShells(t)
 
@@ -297,10 +298,22 @@ func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// PowerShell reads the hook line by line, as it does the output of vfox.
+	hookFile := filepath.Join(t.TempDir(), "hook.txt")
+	if err := os.WriteFile(hookFile, []byte(strings.ReplaceAll(activate, "{{.EnvContent}}", "")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	readHook := "Get-Content -Encoding UTF8 -LiteralPath " + PowerShellEscape(hookFile)
+	forms := map[string]string{
+		"quoted":     "Invoke-Expression \"$(" + readHook + ")\"",
+		"Out-String": readHook + " | Out-String | Invoke-Expression",
+	}
 	script := strings.Join([]string{
+		"$ErrorActionPreference = 'Stop';",
 		"$env:__VFOX_INITIALIZED = $null;",
 		"function prompt { $ok = $?; $code = $global:LASTEXITCODE; \"ok=$ok code=$code\" }",
-		strings.ReplaceAll(activate, "{{.EnvContent}}", ""),
+		"%ACTIVATE%",
+		"$ErrorActionPreference = 'Continue';",
 		"$env:HOOK_RUNS = 0; $Error.Clear();",
 		strings.ReplaceAll(exit, "%CODE%", "3"),
 		"prompt",
@@ -318,19 +331,21 @@ func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 	}, "\n")
 
 	for _, shell := range shells {
-		t.Run(filepath.Base(shell), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(script))
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, stderr.String())
-			}
-			if got := strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")); got != want {
-				t.Errorf("the prompt under the hook in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr.String())
-			}
-		})
+		for form, load := range forms {
+			t.Run(filepath.Base(shell)+"/"+form, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(strings.Replace(script, "%ACTIVATE%", load, 1)))
+				var stderr bytes.Buffer
+				cmd.Stderr = &stderr
+				out, err := cmd.Output()
+				if err != nil {
+					t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, stderr.String())
+				}
+				if got := strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")); got != want {
+					t.Errorf("the prompt under the hook in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr.String())
+				}
+			})
+		}
 	}
 }
