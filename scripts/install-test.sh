@@ -176,6 +176,15 @@ printf '%s  %s\n' "$OTHER_DIGEST" "other.tar.gz" "$DIGEST" "$TAR_FILE" >"$RELEAS
 expect_installed curl-sha256sum "$BIN_DIR/curl" "$SHA256SUM"
 expect_installed wget-shasum "$BIN_DIR/wget" "$TMP_ROOT/shasum"
 
+printf '%s *%s\n' "$DIGEST" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
+expect_installed binary-mode "$BIN_DIR/curl" "$SHA256SUM"
+
+printf '%s  %s\n' "$(echo "$DIGEST" | tr '[:lower:]' '[:upper:]')" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
+expect_installed upper-case-digest "$BIN_DIR/curl" "$SHA256SUM"
+
+printf '%s  %s\r\n' "$OTHER_DIGEST" "other.tar.gz" "$DIGEST" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
+expect_installed crlf "$BIN_DIR/curl" "$SHA256SUM"
+
 printf '%s  %s\n' "$OTHER_DIGEST" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
 expect_refused tampered-archive "$BIN_DIR/curl" "$SHA256SUM"
 expect_log "$TAR_FILE does not match"

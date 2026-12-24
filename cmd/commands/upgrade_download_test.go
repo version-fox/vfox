@@ -292,23 +292,32 @@ func TestInstallReleaseVerifiesTheArchive(t *testing.T) {
 		name      string
 		checksums string // empty: the release has no checksums.txt
 		wantErr   []string
+		archive   []byte // nil: the valid archive
 	}{
-		{"match", otherDigest + "  other.tar.gz\n" + digest + "  " + name + "\n", nil},
-		{"mismatch", otherDigest + "  " + name + "\n", []string{name, otherDigest, digest}},
-		{"no line for the archive", digest + "  " + name + ".sig\n", []string{"no checksum for " + name, "/checksums.txt"}},
-		{"no digest for the archive", name + "\n", []string{"no checksum for " + name, "/checksums.txt"}},
-		{"no checksums.txt", "", []string{"unexpected HTTP status 404 Not Found", "/checksums.txt"}},
+		{"match", otherDigest + "  other.tar.gz\n" + digest + "  " + name + "\n", nil, nil},
+		{"binary mode", digest + " *" + name + "\n", nil, nil},
+		{"upper case digest", strings.ToUpper(digest) + "  " + name + "\n", nil, nil},
+		{"CRLF line endings", otherDigest + "  other.tar.gz\r\n" + digest + "  " + name + "\r\n", nil, nil},
+		{"mismatch", otherDigest + "  " + name + "\n", []string{name, otherDigest, digest}, nil},
+		{"mismatch stops before unpacking", digest + "  " + name + "\n", []string{"Failed to verify file", digest}, []byte("not an archive")},
+		{"no line for the archive", digest + "  " + name + ".sig\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
+		{"no digest for the archive", name + "\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
+		{"no checksums.txt", "", []string{"unexpected HTTP status 404 Not Found", "/checksums.txt"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.wantErr == nil && runtime.GOOS == "windows" {
 				t.Skip("a finished upgrade starts PowerShell to delete the old executable")
 			}
+			served := archive
+			if tt.archive != nil {
+				served = tt.archive
+			}
 			releasePath := "/version-fox/vfox/releases/download/" + tag + "/"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.URL.Path == releasePath+name:
-					_, _ = w.Write(archive)
+					_, _ = w.Write(served)
 				case r.URL.Path == releasePath+"checksums.txt" && tt.checksums != "":
 					_, _ = io.WriteString(w, tt.checksums)
 				default:

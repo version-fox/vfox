@@ -175,8 +175,10 @@ main() {
   fi
   EXPECTED_SHA256=""
   while read -r SHA256 NAME; do
-    if [ "$NAME" = "$TAR_FILE" ]; then
-      EXPECTED_SHA256="$SHA256"
+    # Accept CRLF line endings, the "*" of sha256sum -b and an upper case digest
+    NAME="${NAME%$'\r'}"
+    if [ "${NAME#\*}" = "$TAR_FILE" ]; then
+      EXPECTED_SHA256=$(echo "$SHA256" | tr '[:upper:]' '[:lower:]')
       break
     fi
   done <<<"$CHECKSUMS"

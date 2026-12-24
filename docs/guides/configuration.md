@@ -116,7 +116,7 @@ Plugins can read the same two bases from `RUNTIME.githubBaseUrl` and `RUNTIME.gi
 If sudo uses root’s home, set root’s mirror with `sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`.
 
 ::: warning
-`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the same release and stops if they differ or if the mirror does not serve `checksums.txt`. That file comes from the same mirror and its signature is not verified, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
+`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the same release and stops if they differ, if the mirror does not serve `checksums.txt`, or if that file has no line for the archive. That file comes from the same mirror and its signature is not verified, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
 :::
 
 ## Cache Settings

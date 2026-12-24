@@ -146,6 +146,7 @@ func downloadFile(c *http.Client, filepath string, url string) error {
 }
 
 // fetchChecksum returns the SHA-256 that the checksums.txt at url lists for fileName.
+// A "*" before the name marks binary mode, as sha256sum -b writes it.
 func fetchChecksum(c *http.Client, url string, fileName string) (string, error) {
 	resp, err := c.Get(url)
 	if err != nil {
@@ -159,7 +160,7 @@ func fetchChecksum(c *http.Client, url string, fileName string) (string, error) 
 
 	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxReleaseResponseBytes))
 	for scanner.Scan() {
-		if fields := strings.Fields(scanner.Text()); len(fields) == 2 && fields[1] == fileName {
+		if fields := strings.Fields(scanner.Text()); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == fileName {
 			return fields[0], nil
 		}
 	}
@@ -187,7 +188,7 @@ func verifyArchive(c *http.Client, archivePath string, archiveURL string) error 
 	if _, err := io.Copy(hash, archive); err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
+	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, want) {
 		return fmt.Errorf("SHA-256 of %s is %s, but checksums.txt lists %s", fileName, got, want)
 	}
 	return nil
