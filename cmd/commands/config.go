@@ -56,7 +56,7 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		if editing && errors.Is(err, config.ErrStoragePathNotAbsolute) {
+		if editing && errors.Is(err, config.ErrStoragePathNotAbsolute) && (unset || key == "storage.sdkPath") {
 			return repairUserConfig(key, args.Get(1), unset)
 		}
 		return err
@@ -122,10 +122,7 @@ func repairUserConfig(key, value string, unset bool) error {
 	userConfig := pathmeta.UserConfigPath(userHome)
 	sharedConfig := ""
 	if sharedRoot := env.GetVfoxHome(); sharedRoot != "" {
-		candidate := filepath.Join(sharedRoot, "config.yaml")
-		if filepath.Clean(candidate) != filepath.Clean(userConfig) {
-			sharedConfig = candidate
-		}
+		sharedConfig = filepath.Join(sharedRoot, "config.yaml")
 	}
 	if err := editConfigFile(userConfig, key, value, unset); err != nil {
 		return err

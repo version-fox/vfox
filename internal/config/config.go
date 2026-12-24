@@ -21,8 +21,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strings"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
@@ -458,6 +456,21 @@ func loadConfigFile(kind, path string) (*Config, error) {
 	return nil, fmt.Errorf("failed to load %s config from %s: %w", kind, path, err)
 }
 
+// sameConfigFile reports whether two config paths name the same file. Both
+// paths may be written differently, go through a link, or differ in case on
+// Windows.
+func sameConfigFile(a, b string) bool {
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(aInfo, bInfo)
+}
+
 // LoadConfigWithFallback loads config from multiple paths with priority
 // Priority: sharedPath (higher) > userPath (lower)
 // If sharedPath doesn't exist or is empty, userConfig is used
@@ -468,12 +481,7 @@ func LoadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
 
 	// Load shared config (optional)
 	// When it is the user's own file, load it once, as the user config.
-	samePath := false
-	if sharedPath != "" {
-		shared, user := filepath.Clean(sharedPath), filepath.Clean(userPath)
-		samePath = shared == user || (runtime.GOOS == "windows" && strings.EqualFold(shared, user))
-	}
-	if sharedPath != "" && !samePath && util.FileExists(sharedPath) {
+	if sharedPath != "" && !sameConfigFile(sharedPath, userPath) && util.FileExists(sharedPath) {
 		sharedConfig, err = loadConfigFile("shared", sharedPath)
 		if err != nil {
 			return nil, err

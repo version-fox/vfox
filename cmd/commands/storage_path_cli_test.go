@@ -211,6 +211,19 @@ func TestConfigCannotRepairRelativeStorageSdkPathInSharedConfig(t *testing.T) {
 	}
 }
 
+func TestConfigDoesNotWriteUnrelatedKeyWhileStoragePathIsInvalid(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, true)
+	userConfig := filepath.Join(f.userHome, "config.yaml")
+	content := "storage:\n    sdkPath: sdks\nproxy:\n    enable: false\n"
+	f.writeUserConfig(t, content)
+
+	res := f.run(t, "config", "proxy.enable", "true").mustFail(t, "config proxy.enable true with relative sdkPath")
+	mustContain(t, "load error", res.output(), storagePathNotAbsolute, userConfig, "vfox config --unset storage.sdkPath")
+	if got := readFile(t, userConfig); got != content {
+		t.Fatalf("unrelated config change was written while storage.sdkPath stayed invalid:\n%s", got)
+	}
+}
+
 func TestAbsoluteStorageSdkPathRemainsFoundAcrossDirectories(t *testing.T) {
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	store := filepath.Join(f.root, "sdk-store")
