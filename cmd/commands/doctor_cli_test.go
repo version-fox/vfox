@@ -196,6 +196,35 @@ func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
 	f.run(t, "doctor", "--ignore", "plugin.load-failed:alpha").mustSucceed(t, "doctor with the plugin ignored")
 }
 
+// An older vfox kept the spelling a plugin was added under; the SDK is lower case.
+func TestDoctorReportsAPluginThatDoesNotLoadInLowerCase(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "Beta", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "Beta")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  beta", "delete "+dir)
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:beta").mustSucceed(t, "doctor ignoring the plugin")
+}
+
+func TestDoctorLeavesOutDirectoriesThatAreNoPlugin(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "plain", plainPlugin)
+	for _, name := range []string{".git", "my.dir", "node_modules", "empty"} {
+		must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", name), 0755))
+	}
+	r := f.run(t, "doctor").mustSucceed(t, "doctor with stray directories")
+	mustContain(t, "doctor", r.stdout, "No problems found.")
+
+	// With installed versions, the directory is a plugin that lost its files.
+	f.installOnDisk(t, "empty", "1.0.0", "emptytool")
+	r = f.run(t, "doctor").mustFail(t, "doctor with an empty plugin directory of an installed SDK")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  empty")
+	if strings.Contains(r.stdout, ".git") || strings.Contains(r.stdout, "node_modules") {
+		t.Errorf("doctor reports a stray directory:\n%s", r.stdout)
+	}
+}
+
 func TestDoctorReportsAPluginThatNeedsANewerVfox(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "future", strings.Replace(plainPlugin, `name="plain"`, `name="future"`, 1)+"PLUGIN.minRuntimeVersion = \"99.0.0\"\n")

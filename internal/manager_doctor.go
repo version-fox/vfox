@@ -61,7 +61,9 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		sdks = append(sdks, s)
 	} else {
 		all, err := m.loadAllSdk(false, func(name, path string, err error) {
-			findings = append(findings, pluginLoadFinding(name, path, err))
+			if m.isAddedPlugin(name, path) {
+				findings = append(findings, pluginLoadFinding(name, path, err))
+			}
 		})
 		if err != nil {
 			return nil, err
@@ -196,6 +198,30 @@ func pluginFindings(meta *sdk.Metadata) []sdk.Finding {
 	}}
 }
 
+// isAddedPlugin tells a plugin that does not load from a directory that only
+// happens to be in the plugin directory, such as .git: a plugin has a file to
+// load, or its SDK has installed versions.
+func (m *Manager) isAddedPlugin(name, path string) bool {
+	return util.FileExists(filepath.Join(path, "main.lua")) ||
+		util.FileExists(filepath.Join(path, "metadata.lua")) ||
+		hasInstalledVersions(filepath.Join(m.RuntimeEnvContext.PathMeta.Shared.Installs, name))
+}
+
+// hasInstalledVersions reports whether dir, the install directory of an SDK,
+// has a version directory.
+func hasInstalledVersions(dir string) bool {
+	children, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, child := range children {
+		if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
+			return true
+		}
+	}
+	return false
+}
+
 // pluginLoadFinding reports a plugin that is added but does not load, so that
 // the commands that go through all SDKs leave its SDK out. There is no fix to
 // run: update and remove load the plugin first, and fail as well.
@@ -226,21 +252,14 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
-		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))
-		if err != nil {
-			continue
-		}
-		for _, child := range children {
-			if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
-				findings = append(findings, sdk.Finding{
-					ID:       sdk.FindingPluginMissing,
-					Severity: sdk.SeverityWarn,
-					SDK:      strings.ToLower(entry.Name()),
-					Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
-					Fix:      []string{"vfox add " + entry.Name()},
-				})
-				break
-			}
+		if hasInstalledVersions(filepath.Join(installs, entry.Name())) {
+			findings = append(findings, sdk.Finding{
+				ID:       sdk.FindingPluginMissing,
+				Severity: sdk.SeverityWarn,
+				SDK:      strings.ToLower(entry.Name()),
+				Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
+				Fix:      []string{"vfox add " + entry.Name()},
+			})
 		}
 	}
 	return findings
