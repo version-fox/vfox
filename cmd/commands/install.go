@@ -237,6 +237,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 						errorStore.AddAndShow(name, fmt.Errorf("installed, but switching failed: %w", err))
 						continue
 					}
+					warnScopeShadowed(manager, sdkSource, env.Session)
 				}
 			}
 		}

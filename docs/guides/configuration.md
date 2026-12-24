@@ -165,6 +165,8 @@ vfox config gitignore.enable false
 After `vfox use`, `vfox` checks the version it just selected and prints what deserves attention, for example that the
 `node` you get is not the one you selected because another `node` sits earlier in `PATH`. These are the fast checks of
 [`vfox doctor`](../usage/core-commands.md#doctor); they never make `vfox use` fail.
+One more check, `scope.shadowed`, is made only after `vfox use`: it says so when a closer scope, such as the
+`.vfox.toml` of the project, selects another version.
 
 ```yaml
 diagnostics:

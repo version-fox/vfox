@@ -157,7 +157,7 @@ vfox config gitignore.enable false
 
 ## 诊断设置
 
-执行 `vfox use` 之后，`vfox` 会检查刚选中的版本，并把值得注意的情况打印出来，例如你拿到的 `node` 并不是刚选中的那个，因为 `PATH` 里更靠前的位置还有另一个 `node`。这些就是 [`vfox doctor`](../usage/core-commands.md#doctor) 的快速检查，它们不会让 `vfox use` 失败。
+执行 `vfox use` 之后，`vfox` 会检查刚选中的版本，并把值得注意的情况打印出来，例如你拿到的 `node` 并不是刚选中的那个，因为 `PATH` 里更靠前的位置还有另一个 `node`。这些就是 [`vfox doctor`](../usage/core-commands.md#doctor) 的快速检查，它们不会让 `vfox use` 失败。另有一项检查 `scope.shadowed` 只在 `vfox use` 之后进行：当更近的作用域（例如项目的 `.vfox.toml`）选择了另一个版本时，它会提示你。
 
 ```yaml
 diagnostics:

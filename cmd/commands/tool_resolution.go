@@ -207,25 +207,32 @@ func installedVersionInEffect(manager *internal.Manager, s sdk.Sdk) (sdk.Version
 }
 
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {
-	toolConfigs := chain.GetToolConfigsByPriority(sdkName)
-	if len(toolConfigs) == 0 {
+	toolConfig, ok := effectiveToolConfig(chain, sdkObj, sdkName)
+	if !ok {
 		return nil, env.Global, "", false
 	}
+	version := sdk.Version(toolConfig.Config.Version)
+	if version == sdk.SystemVersion {
+		// The SDK is left to PATH: no lower scope applies.
+		logger.Debugf("SDK %s is system in %s scope, leaving it to PATH", sdkName, toolConfig.Scope.String())
+		return nil, env.Global, "", false
+	}
+	return toolConfig.Config, toolConfig.Scope, version, true
+}
 
-	for _, toolConfig := range toolConfigs {
+// effectiveToolConfig returns the configuration that decides what the shell runs
+// for an SDK: the first one, highest priority first, that selects system or an
+// installed version.
+func effectiveToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (env.ScopedToolConfig, bool) {
+	for _, toolConfig := range chain.GetToolConfigsByPriority(sdkName) {
 		version := sdk.Version(toolConfig.Config.Version)
-		if version == sdk.SystemVersion {
-			// The SDK is left to PATH: no lower scope applies.
-			logger.Debugf("SDK %s is system in %s scope, leaving it to PATH", sdkName, toolConfig.Scope.String())
-			return nil, env.Global, "", false
-		}
-		if sdkObj.CheckRuntimeExist(version) {
-			return toolConfig.Config, toolConfig.Scope, version, true
+		if version == sdk.SystemVersion || sdkObj.CheckRuntimeExist(version) {
+			return toolConfig, true
 		}
 		logger.Debugf("SDK %s@%s from %s scope not installed, trying lower-priority config",
 			sdkName, version, toolConfig.Scope.String())
 	}
 
 	logger.Debugf("No installed configured version found for SDK %s", sdkName)
-	return nil, env.Global, "", false
+	return env.ScopedToolConfig{}, false
 }
