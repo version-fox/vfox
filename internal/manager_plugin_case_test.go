@@ -285,9 +285,9 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 	var failures []string
 	report := func(name, version string) { versions[name] = version }
 	observe := func(name string, err error) {
-		var hookErr *sdk.LegacyHookError
-		if !errors.As(err, &hookErr) || hookErr.Filename != ".samplerc" {
-			t.Errorf("parse failure = %v, want a hook error for .samplerc", err)
+		var fileErr *sdk.LegacyFileError
+		if !errors.As(err, &fileErr) || fileErr.Filename != ".samplerc" {
+			t.Errorf("parse failure = %v, want a legacy file error for .samplerc", err)
 		}
 		failures = append(failures, name)
 	}
