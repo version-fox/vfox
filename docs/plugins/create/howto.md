@@ -116,6 +116,13 @@ function PLUGIN:PreInstall(ctx)
 end
 ```
 
+A checksum value may be the digest alone, in upper or lower case, the text of a
+`.sha256` file (or its `sha512`, `sha1` or `md5` counterpart), or one line of
+`sha256sum` output. Blanks around it are ignored, and the file name after the
+digest is not compared. Listings of several files and tagged forms such as
+`sha256:<digest>` are not parsed, so a plugin that fetches one has to extract the
+line or digest itself.
+
 ### Available
 
 This hook function is called when the `vfox search` command is executed. It is used to return the current available

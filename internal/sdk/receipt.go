@@ -152,8 +152,8 @@ func sanitizeSourceURL(raw string) string {
 
 func receiptSource(item *plugin.PreInstallPackageItem) ReceiptSource {
 	source := ReceiptSource{Name: item.Name, Version: item.Version, URL: sanitizeSourceURL(item.Path)}
-	if checksum := item.Checksum(); checksum != nil && checksum.Value != "" {
-		source.Checksum = checksum.Type + ":" + checksum.Value
+	if checksum := item.Checksum(); checksum != nil && checksum.Digest() != "" {
+		source.Checksum = checksum.Type + ":" + checksum.Digest()
 	}
 	return source
 }
