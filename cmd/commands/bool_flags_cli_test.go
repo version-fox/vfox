@@ -18,6 +18,7 @@ package commands
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,6 +51,14 @@ func TestAFlagSetToFalseCountsAsNotGiven(t *testing.T) {
 
 	if out := f.run(t, "info", "--json=false", "--format", "{{.Name}}", "alpha").mustSucceed(t, "info --json=false").stdout; out != "alpha" {
 		t.Errorf("info --json=false --format = %q", out)
+	}
+	// An SDK, a version of it, and a version of an SDK that is not added.
+	for _, spec := range []string{"alpha", "alpha@1.0.0", "nosuchsdk@1.0.0"} {
+		text := f.run(t, "info", spec).mustSucceed(t, "info "+spec).stdout
+		if out := f.run(t, "info", "--json=false", spec).mustSucceed(t, "info --json=false "+spec).stdout; out != text || strings.Contains(out, "{") {
+			t.Errorf("info --json=false %s = %q, want the text %q", spec, out, text)
+		}
+		mustContain(t, "info --json "+spec, f.run(t, "info", "--json", spec).mustSucceed(t, "info --json "+spec).stdout, `"name"`)
 	}
 	script := f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash").stdout
 	for _, flag := range []string{"--json=false", "--cleanup=false"} {
