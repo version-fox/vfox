@@ -71,8 +71,7 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 			// In aliases.<sdk>.<alias>, only the alias can contain dots.
 			limit = 3
 		}
-		configGet(conf, strings.SplitN(key, ".", limit))
-		return nil
+		return configGet(conf, key, strings.SplitN(key, ".", limit))
 	}
 
 	// What is listed and read above is the merged config. What is written is
@@ -113,8 +112,8 @@ func configList(prefix string, v reflect.Value) {
 	}
 }
 
-func configGet(v reflect.Value, keys []string) {
-	for _, key := range keys {
+func configGet(v reflect.Value, key string, keys []string) error {
+	for _, name := range keys {
 		if v.Kind() == reflect.Pointer {
 			v = v.Elem()
 		}
@@ -122,24 +121,24 @@ func configGet(v reflect.Value, keys []string) {
 		case v.Kind() == reflect.Struct:
 			found := false
 			for i := 0; i < v.NumField(); i++ {
-				if v.Type().Field(i).Tag.Get("yaml") == key {
+				if v.Type().Field(i).Tag.Get("yaml") == name {
 					v = v.Field(i)
 					found = true
 					break
 				}
 			}
 			if !found {
-				return
+				return fmt.Errorf("unknown config key: %s", key)
 			}
 		case v.Kind() == reflect.Map && v.Type().Key().Kind() == reflect.String:
 			// The aliases are a table: aliases.<sdk>.<alias>.
-			v = v.MapIndex(reflect.ValueOf(key).Convert(v.Type().Key()))
+			v = v.MapIndex(reflect.ValueOf(name).Convert(v.Type().Key()))
 			if !v.IsValid() {
-				return
+				return fmt.Errorf("unknown config key: %s", key)
 			}
 		default:
 			// A setting has no keys below it.
-			return
+			return fmt.Errorf("unknown config key: %s", key)
 		}
 	}
 	if (v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct) || v.Kind() == reflect.Struct {
@@ -147,4 +146,5 @@ func configGet(v reflect.Value, keys []string) {
 	} else {
 		fmt.Printf("%v\n", v.Interface())
 	}
+	return nil
 }

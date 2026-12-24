@@ -207,9 +207,21 @@ func TestConfigReadsBelowATableOrASetting(t *testing.T) {
 		t.Errorf("aliases.nodejs.2.0.0 = %q, want 1.0.0", got)
 	}
 	mustContain(t, "aliases.nodejs", f.run(t, "config", "aliases.nodejs").mustSucceed(t, "get aliases.nodejs").stdout, "lts:20.0.0")
-	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
-		if got := f.run(t, "config", key).mustSucceed(t, "get "+key).stdout; strings.TrimSpace(got) != "" {
-			t.Errorf("%s = %q, want nothing", key, got)
+}
+
+// A misspelled or unknown key is an error when read, like it is when written,
+// so a script cannot mistake it for an empty setting.
+func TestConfigRefusesUnknownKeysOnRead(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "proxy:\n  enable: true\naliases:\n  nodejs:\n    lts: 20.0.0\n")
+	for _, key := range []string{"proxy.enabel", "nosuch", "proxy.url.extra", "aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
+		r := f.run(t, "config", key).mustFail(t, "get "+key)
+		mustContain(t, "the error", r.output(), "unknown config key: "+key)
+		if strings.TrimSpace(r.stdout) != "" {
+			t.Errorf("%s printed %q on stdout", key, r.stdout)
 		}
+	}
+	if got := f.run(t, "config", "proxy.enable").mustSucceed(t, "get proxy.enable").stdout; strings.TrimSpace(got) != "true" {
+		t.Errorf("proxy.enable = %q, want true", got)
 	}
 }
