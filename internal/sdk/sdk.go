@@ -756,7 +756,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 
 	// The main runtime is where mainRuntimePath looks for it, so it is named after the
 	// installation, which for a copy is not the version the plugin resolved to.
-	path, err := b.preInstallSdk(mainSdk, b.mainRuntimePath(key))
+	// Progress and download errors name the SDK as installed by the user,
+	// but the plugin and its receipt still identify it by PLUGIN.name.
+	mainDownload := *mainSdk
+	mainDownload.Name = strings.ToLower(b.Name)
+	path, err := b.preInstallSdk(&mainDownload, b.mainRuntimePath(key))
 
 	if err != nil {
 		return "", err
@@ -1125,7 +1129,7 @@ func additionDirName(info *plugin.PreInstallPackageItem) string {
 }
 
 func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string) (string, error) {
-	pterm.Printf("Preinstalling %s...\n", info.Name+"@"+info.Version)
+	pterm.Printf("Preinstalling %s...\n", info.Label())
 
 	path := sdkDestPath
 	if !util.FileExists(path) {
