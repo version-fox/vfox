@@ -120,6 +120,15 @@ type Sdk interface {
 	Close()
 }
 
+// Removable is the part of an Sdk that calls no plugin hook, so it is there for
+// a plugin that does not load too.
+type Removable interface {
+	Unuse(scopes ...env.UseScope) error
+	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
+	Metadata() *Metadata
+	Close()
+}
+
 // impl represents a software development kit managed by the SDK manager.
 type impl struct {
 	// TODO: check this name what is it
@@ -127,6 +136,11 @@ type impl struct {
 	envContext  *env.RuntimeEnvContext // Environment context
 	plugin      *plugin.Wrapper        // Plugin wrapper
 	InstallPath string                 // Installation path of the SDK
+}
+
+// loaded reports whether the plugin loaded, see NewUnloadedSdk.
+func (b *impl) loaded() bool {
+	return b.plugin.Plugin != nil
 }
 
 func (b *impl) Metadata() *Metadata {
@@ -2422,7 +2436,9 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 }
 
 func (b *impl) Close() {
-	b.plugin.Close()
+	if b.loaded() {
+		b.plugin.Close()
+	}
 }
 
 // createSymlinksForScope creates symlinks in the appropriate SDK directory for the scope
@@ -3060,6 +3076,8 @@ type pendingUnuseScope struct {
 	// alias (see staleLinks).
 	staleLinks       []string
 	staleRegistryEnv *env.Envs
+	// registryUnknown is set if only the plugin could tell the registry entries.
+	registryUnknown bool
 }
 
 // PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
@@ -3085,6 +3103,23 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
 			if Version(toolCfg.Version) == SystemVersion {
 				// The system version has no links and no registry entries.
+				pending = append(pending, entry)
+				continue
+			}
+			if !b.loaded() {
+				// PLUGIN.name, which names the runtime directory and the links,
+				// is unknown, and so are the registry entries. The links are
+				// those that lead into the directory of the SDK.
+				links, err := b.linksOfScope(scope)
+				if err != nil {
+					logger.Debugf("Failed to read the %s links: %v\n", scope, err)
+				}
+				for name, target := range links {
+					if isInside(b.InstallPath, target) {
+						entry.staleLinks = append(entry.staleLinks, filepath.Join(b.envContext.GetLinkDirPathByScope(scope), name))
+					}
+				}
+				entry.registryUnknown = registryEnabled && scope == env.Global
 				pending = append(pending, entry)
 				continue
 			}
@@ -3148,6 +3183,9 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				if err := removeAll(entry.staleLinks); err != nil {
 					logger.Debugf("Failed to remove old symlinks: %v\n", err)
 				}
+				if entry.registryUnknown {
+					pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
+				}
 				if entry.staleRegistryEnv != nil {
 					if err := env.RemoveEnvsFromRegistry(entry.staleRegistryEnv); err != nil {
 						logger.Debugf("Failed to remove old registry envs: %v\n", err)
@@ -3184,6 +3222,30 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 		return nil, fmt.Errorf("failed to create plugin: %w", err)
 	}
 
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin:      plugin,
+	}, nil
+}
+
+// NewUnloadedSdk creates the SDK of a plugin that does not load. All that is
+// known of the plugin is the name of its directory.
+func NewUnloadedSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) Removable {
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
+	return &impl{
+		Name:        sdkName,
+		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		envContext:  runtimeEnvContext,
+		plugin: &plugin.Wrapper{
+			Metadata:      &plugin.Metadata{Name: sdkName},
+			InstalledPath: pluginPath,
+		},
+	}
+}
+
+func sdkInstallPath(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) string {
 	// SDK install path fixed to shared root (single location)
 	installPath := filepath.Join(
 		runtimeEnvContext.PathMeta.Shared.Installs,
@@ -3197,13 +3259,7 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 			installPath = newVar
 		}
 	}
-
-	return &impl{
-		Name:        sdkName,
-		InstallPath: installPath,
-		envContext:  runtimeEnvContext,
-		plugin:      plugin,
-	}, nil
+	return installPath
 }
 
 // ensureVfoxInGitignore adds .vfox/ to .gitignore if needed

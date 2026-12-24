@@ -83,3 +83,24 @@ func TestUseAndUnuseKeepTheRestOfTheProjectConfigAsWritten(t *testing.T) {
 		t.Errorf(".vfox.toml after unuse -p alpha = %q, want %q", got, written)
 	}
 }
+
+// Unsetting a version calls no hook, so a plugin that no longer loads does not
+// keep its version selected. The other SDKs of the scope keep their links.
+func TestUnuseOfAPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	f.run(t, "use", "-g", "plain@1.0.0").mustSucceed(t, "use -g plain@1.0.0")
+	f.writePlugin(t, "alpha", "PLUGIN = {")
+
+	f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha")
+
+	mustNotContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), "alpha")
+	if _, err := os.Lstat(filepath.Join(f.userHome, "sdks", "alpha")); !os.IsNotExist(err) {
+		t.Errorf("the global link of alpha is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.userHome, "sdks", "plain")); err != nil {
+		t.Errorf("unuse -g alpha removed the global link of plain: %v", err)
+	}
+}

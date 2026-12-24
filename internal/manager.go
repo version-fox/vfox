@@ -198,6 +198,27 @@ func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInterac
 	}
 }
 
+// LookupRemovable is LookupSdk for what works without the plugin's hooks: a
+// plugin that is installed but does not load is found too.
+func (m *Manager) LookupRemovable(name string) (sdk.Removable, error) {
+	source, _, err := m.lookupRemovable(name)
+	return source, err
+}
+
+// lookupRemovable also returns why the plugin does not load, nil if it does.
+func (m *Manager) lookupRemovable(name string) (source sdk.Removable, loadErr, err error) {
+	source, err = m.LookupSdk(name)
+	if err == nil {
+		return source, nil, nil
+	}
+	if !plugin.IsValidName(name) || errors.As(err, &NotFoundError{}) {
+		return nil, nil, err
+	}
+	logger.Debugf("Plugin %s does not load: %v\n", name, err)
+	pluginPath := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, name)
+	return sdk.NewUnloadedSdk(m.RuntimeEnvContext, pluginPath), err, nil
+}
+
 func (m *Manager) LoadAllSdk() ([]sdk.Sdk, error) {
 	return m.loadAllSdk(false)
 }
@@ -282,7 +303,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 	logger.Debugf("Removing plugin: %s\n", pluginName)
 
 	// TODO: check write permission
-	source, err := m.LookupSdk(pluginName)
+	source, loadErr, err := m.lookupRemovable(pluginName)
 	if err != nil {
 		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
 		return err
@@ -340,7 +361,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 	// clear legacy filenames
-	if len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
+	if loadErr != nil || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)
 		lfr, err := m.loadLegacyFileRecord()
 		if err != nil {
@@ -364,7 +385,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 func (m *Manager) Update(pluginName string) error {
 	logger.Debugf("Updating plugin: %s\n", pluginName)
 
-	source, err := m.LookupSdk(pluginName)
+	source, loadErr, err := m.lookupRemovable(pluginName)
 	if err != nil {
 		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
 		return fmt.Errorf("%s plugin not installed", pluginName)
@@ -379,6 +400,9 @@ func (m *Manager) Update(pluginName string) error {
 		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
 		registryManifest, err := m.fetchPluginManifest(address)
 		if errors.Is(err, ErrManifestNotFound) {
+			if loadErr != nil {
+				return fmt.Errorf("%s plugin does not load and is not in the registry, remove it and add it again: %w", pluginName, loadErr)
+			}
 			if pluginMetadata.ManifestUrl == "" {
 				return fmt.Errorf("%s plugin not support update", pluginName)
 			}
@@ -390,7 +414,8 @@ func (m *Manager) Update(pluginName string) error {
 		if err != nil {
 			return err
 		}
-		if util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
+		// The version of a plugin that does not load is unknown.
+		if loadErr == nil && util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
 			pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
 			return nil
 		}
@@ -407,7 +432,7 @@ func (m *Manager) Update(pluginName string) error {
 		_ = os.RemoveAll(tempPlugin.InstalledPath)
 		tempPlugin.Close()
 	}()
-	if util.CompareVersion(tempPlugin.Version, pluginMetadata.Version) <= 0 {
+	if loadErr == nil && util.CompareVersion(tempPlugin.Version, pluginMetadata.Version) <= 0 {
 		pterm.Printf("%s is already the latest version\n", pterm.Blue(pluginName))
 		return nil
 	}
