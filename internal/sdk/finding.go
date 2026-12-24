@@ -17,6 +17,7 @@
 package sdk
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -85,17 +86,55 @@ func (e *LegacyFileError) Error() string {
 
 func (e *LegacyFileError) Unwrap() error { return e.Err }
 
-// Reason is the first line of the cause, without the Lua stack traceback that
-// follows it. A plugin's error can quote the file, which anyone can write, so
-// control characters such as escape sequences are left out.
+// ErrNotRegularFile is the cause of a LegacyFileError when the path is not an
+// ordinary file, so the plugin was never asked to read it.
+var ErrNotRegularFile = errors.New("it is not a regular file")
+
+// maxReasonLength bounds what a plugin error can add to a message. A plugin can
+// return a line as long as the file it read, which anyone can write.
+const maxReasonLength = 200
+
+// Reason is the first line of the cause that says something: not the Lua
+// position on its own, and not the traceback that follows it. A plugin's error
+// can quote the file, which anyone can write, so control characters such as
+// escape sequences are left out and the line is cut at maxReasonLength.
 func (e *LegacyFileError) Reason() string {
-	line, _, _ := strings.Cut(strings.TrimSpace(e.Err.Error()), "\n")
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
+	text := e.Err.Error()
+	if i := strings.Index(text, "\nstack traceback:"); i >= 0 {
+		text = text[:i]
+	}
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, line))
+		if line != "" {
+			lines = append(lines, line)
 		}
-		return r
-	}, line))
+	}
+	// The position of a plugin error stands alone on its line when the message
+	// itself starts with a newline, or when the hook raised an empty one.
+	for i, line := range lines {
+		if !strings.HasSuffix(line, ":") {
+			return cutReason(line)
+		}
+		if i == len(lines)-1 {
+			return ""
+		}
+	}
+	return ""
+}
+
+// cutReason keeps a long plugin message out of the finding.
+func cutReason(line string) string {
+	runes := []rune(line)
+	if len(runes) <= maxReasonLength {
+		return line
+	}
+	return string(runes[:maxReasonLength]) + "..."
 }
 
 // Finding is one thing a check found.
