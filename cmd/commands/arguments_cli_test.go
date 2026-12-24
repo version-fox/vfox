@@ -25,18 +25,22 @@ import (
 
 func TestCommandsRejectSurplusArguments(t *testing.T) {
 	for _, tc := range []struct {
-		args []string
-		want string
+		args    []string
+		want    string
+		wantNot []string
 	}{
-		{[]string{"use", "-g", "alpha@1.0.0", "plain@1.0.0"}, "usage: vfox use"},
-		{[]string{"use", "alpha", "beta"}, "If beta is a version, use alpha@beta"},
-		{[]string{"use", "-g", "alpha", "2.0.0"}, "alpha@2.0.0"},
-		{[]string{"current", "alpha", "plain"}, "usage: vfox current"},
-		{[]string{"list", "alpha", "plain"}, "usage: vfox list"},
-		{[]string{"info", "alpha", "plain"}, "usage: vfox info"},
-		{[]string{"doctor", "alpha", "plain", "nosuchsdk"}, "usage: vfox doctor"},
-		{[]string{"doctor", "--adopt", "alpha", "plain"}, "usage: vfox doctor"},
-		{[]string{"install", "-y", "--all", "plain@2.0.0"}, "usage: vfox install --all"},
+		{[]string{"use", "-g", "alpha@1.0.0", "plain@1.0.0"}, "usage: vfox use", nil},
+		{[]string{"use", "alpha", "beta"}, "If beta is a version, use alpha@beta", nil},
+		{[]string{"use", "-g", "alpha", "2.0.0"}, "alpha@2.0.0", nil},
+		// The first argument carries the SDK, so the second is not mistaken
+		// for a version and no "If ... is a version" hint is printed.
+		{[]string{"use", "alpha@1.0.0", "2.0.0"}, "usage: vfox use", []string{"If "}},
+		{[]string{"current", "alpha", "plain"}, "usage: vfox current", nil},
+		{[]string{"list", "alpha", "plain"}, "usage: vfox list", nil},
+		{[]string{"info", "alpha", "plain"}, "usage: vfox info", nil},
+		{[]string{"doctor", "alpha", "plain", "nosuchsdk"}, "usage: vfox doctor", nil},
+		{[]string{"doctor", "--adopt", "alpha", "plain"}, "usage: vfox doctor", nil},
+		{[]string{"install", "-y", "--all", "plain@2.0.0"}, "usage: vfox install --all", nil},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			f := newCLIFixture(t, false)
@@ -46,6 +50,9 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 
 			r := f.run(t, tc.args...).mustFail(t, tc.args[0])
 			mustContain(t, "stderr", r.stderr, tc.want)
+			if len(tc.wantNot) > 0 {
+				mustNotContain(t, "stderr", r.stderr, tc.wantNot...)
+			}
 			if r.stdout != "" {
 				t.Errorf("unexpected stdout: %q", r.stdout)
 			}
@@ -113,6 +120,42 @@ func TestCommandsProcessEveryArgument(t *testing.T) {
 				}
 			case "unuse":
 				mustNotContain(t, "global config", readFile(t, global), "alpha", "plain")
+			}
+		})
+	}
+}
+
+// TestCommandsSingleArgumentReportsOriginalError pins that a single failing
+// argument is reported as the command's own error, not as the list of failures
+// that forEachArg prints for several arguments. Without the single-argument
+// branch the same failure would grow a "Could not <cmd> <arg>: ..." line and a
+// "failed to <cmd>: ..." line, so the exact stderr below would change.
+func TestCommandsSingleArgumentReportsOriginalError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"uninstall", []string{"uninstall", "alpha@9"}, "alpha@9 is not installed"},
+		{"unuse", []string{"unuse", "-g", "missing"}, "missing not supported, error: missing not installed"},
+		{"remove", []string{"remove", "-y", "missing"}, "missing not installed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+			r := f.run(t, tc.args...).mustFail(t, strings.Join(tc.args, " "))
+			// pterm colors the label in the uninstall error; compare the message
+			// without the terminal color, which does not change what is reported.
+			got := colorSequence.ReplaceAllString(r.stderr, "")
+			if got != tc.want+"\n" {
+				t.Errorf("stderr = %q, want exactly the single original error %q\nstdout: %q", r.stderr, tc.want+"\n", r.stdout)
+			}
+			if strings.Contains(r.stderr, "Could not ") {
+				t.Errorf("stderr has the multi-argument %q prefix: %q", "Could not ", r.stderr)
+			}
+			if strings.Contains(r.stderr, "failed to ") {
+				t.Errorf("stderr has the multi-argument summary %q: %q", "failed to ", r.stderr)
 			}
 		})
 	}
