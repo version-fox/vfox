@@ -395,6 +395,42 @@ func TestAVersionWithReadOnlyDirectoriesCanBeDeleted(t *testing.T) {
 	}
 }
 
+// A failed install removes what it wrote, read-only directories included:
+// the deferred cleanup of an install whose PostInstall fails.
+func TestAFailedInstallWithReadOnlyDirectoriesIsCleanedUp(t *testing.T) {
+	boom := errors.New("post install failed")
+	var dep string
+	s := newTestSDK(t, &testPlugin{postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+		dep = filepath.Join(ctx.SdkInfo["test-sdk"].Path, "mod", "dep@v1.0.0")
+		if err := os.MkdirAll(dep, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dep, "dep.go"), nil, 0o444); err != nil {
+			return err
+		}
+		for _, dir := range []string{dep, filepath.Dir(dep)} {
+			if err := os.Chmod(dir, 0o555); err != nil {
+				return err
+			}
+		}
+		return boom
+	}})
+
+	err := s.Install("1.0.0")
+	if !errors.Is(err, boom) {
+		t.Fatalf("Install: %v, want the PostInstall error", err)
+	}
+	if strings.Contains(err.Error(), "clean incomplete installation") {
+		t.Errorf("the cleanup failed: %v", err)
+	}
+	if dep == "" || exists(dep) {
+		t.Errorf("the read-only directory %q is still there", dep)
+	}
+	if exists(s.mainRuntimePath("1.0.0")) {
+		t.Errorf("%s is still there", s.mainRuntimePath("1.0.0"))
+	}
+}
+
 // Uninstall unsets the version in the global scope only when the global
 // config asks for it; a version only the project asks for leaves it alone.
 func TestUninstallFollowsTheGlobalVersion(t *testing.T) {
