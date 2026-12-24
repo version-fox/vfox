@@ -78,11 +78,11 @@ func TestUseProjectKeepsTheAttributesOfAnEntry(t *testing.T) {
 	expect("use -p test-sdk@1.0.0 (same version)", written)
 
 	use("1.1.0", false)
-	withoutUnlink := "# pinned by the team\n[tools]\ntest-sdk = {version = \"1.1.0\", flag = true, vendor = \"acme\"} # vendor: see the build guide\nother = { version = \"2.0\", vendor = \"zeta\" }\n"
+	withoutUnlink := "# pinned by the team\n[tools]\ntest-sdk = { version = \"1.1.0\", vendor = \"acme\", flag = true } # vendor: see the build guide\nother = { version = \"2.0\", vendor = \"zeta\" }\n"
 	expect("use -p test-sdk@1.1.0", withoutUnlink)
 
 	use("1.1.0", true)
-	expect("use -p --unlink test-sdk@1.1.0", "# pinned by the team\n[tools]\ntest-sdk = {version = \"1.1.0\", flag = true, unlink = true, vendor = \"acme\"} # vendor: see the build guide\nother = { version = \"2.0\", vendor = \"zeta\" }\n")
+	expect("use -p --unlink test-sdk@1.1.0", "# pinned by the team\n[tools]\ntest-sdk = { version = \"1.1.0\", vendor = \"acme\", flag = true, unlink = true } # vendor: see the build guide\nother = { version = \"2.0\", vendor = \"zeta\" }\n")
 
 	use("1.1.0", false)
 	expect("use -p test-sdk@1.1.0 without --unlink", withoutUnlink)
@@ -155,7 +155,7 @@ func TestUseSystemKeepsTheAttributesOfAnEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := string(data), "[tools]\ntest-sdk = {version = \"system\", vendor = \"acme\"}\n"; got != want {
+	if got, want := string(data), "[tools]\ntest-sdk = { version = \"system\", vendor = \"acme\" }\n"; got != want {
 		t.Errorf(".vfox.toml after use -p test-sdk@system = %q, want %q", got, want)
 	}
 }
