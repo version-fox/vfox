@@ -2371,17 +2371,47 @@ func (e *LegacyFileError) Unwrap() error {
 	return e.Err
 }
 
-// Reason is the first line of the cause, without the Lua stack traceback that
-// follows it. An error of a plugin can quote the file, which anyone can write,
-// so control characters such as escape sequences are left out.
+// maxReasonLength is how many characters of a plugin's message Reason keeps.
+const maxReasonLength = 200
+
+// luaPosition splits a line into the position that Lua puts before a message, such
+// as "/plugins/node/main.lua:16:", and the message. The length of the position is
+// limited because a message can look like one.
+var luaPosition = regexp.MustCompile(`^(.{1,300}?\.lua:\d+:)(.*)$`)
+
+// Reason is the cause on one short line: the position in the plugin, if Lua gave
+// one, and the first line of the message that is not empty. The Lua stack
+// traceback is left out. An error of a plugin can quote the file, which anyone
+// can write, so control characters such as escape sequences are left out too.
 func (e *LegacyFileError) Reason() string {
-	line, _, _ := strings.Cut(strings.TrimSpace(e.Err.Error()), "\n")
-	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
+	position, message := "", ""
+	for line := range strings.SplitSeq(e.Err.Error(), "\n") {
+		line = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, line))
+		if line == "stack traceback:" {
+			break
 		}
-		return r
-	}, line))
+		if position == "" {
+			if match := luaPosition.FindStringSubmatch(line); match != nil {
+				position, line = match[1]+" ", strings.TrimSpace(match[2])
+			}
+		}
+		if line != "" {
+			message = line
+			break
+		}
+	}
+	if message == "" {
+		message = "the plugin gave no reason"
+	}
+	if runes := []rune(message); len(runes) > maxReasonLength {
+		message = string(runes[:maxReasonLength]) + "..."
+	}
+	return position + message
 }
 
 // ParseLegacyFile tries to parse legacy version files to get the Runtime version.

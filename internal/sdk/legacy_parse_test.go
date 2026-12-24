@@ -152,3 +152,61 @@ func TestSdkParseLegacyFile_SaysWhyThePluginFailed(t *testing.T) {
 		t.Errorf("Reason() = %q, want the first line without control characters", reason)
 	}
 }
+
+// These are errors of real plugins, so the position and the traceback are Lua's.
+func TestLegacyFileErrorReasonIsOneShortLine(t *testing.T) {
+	tests := []struct {
+		name, raise, want string // want follows the position
+	}{
+		{"message after empty lines", `error("\n\nsecond")`, "second"},
+		{"message after a line of control characters", `error("\27\n \nsecond\nthird")`, "second"},
+		{"empty message", `error("")`, "the plugin gave no reason"},
+		{"only empty lines", `error("\n\n")`, "the plugin gave no reason"},
+		{"longest message kept whole", `error(string.rep("x", 200))`, strings.Repeat("x", 200)},
+		{"long message", `error(string.rep("x", 100000))`, strings.Repeat("x", 200) + "..."},
+		{"long message of wide characters", `error(string.rep("版", 201))`, strings.Repeat("版", 200) + "..."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			envContext := &env.RuntimeEnvContext{UserConfig: config.DefaultConfig, RuntimeVersion: "test"}
+			pluginDir := filepath.Join(t.TempDir(), "quoting")
+			if err := os.MkdirAll(pluginDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			source := strings.Replace(quotingPlugin, `error("no version in " .. content)`, tt.raise, 1)
+			if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(source), 0644); err != nil {
+				t.Fatal(err)
+			}
+			plug, err := plugin.CreatePlugin(pluginDir, envContext)
+			if err != nil {
+				t.Fatalf("create plugin: %v", err)
+			}
+			defer plug.Close()
+			projectDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(projectDir, ".quoting-version"), []byte("x"), 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			sdk := &impl{Name: "quoting", envContext: envContext, plugin: plug}
+			_, err = sdk.ParseLegacyFile(projectDir)
+			var failure *LegacyFileError
+			if !errors.As(err, &failure) {
+				t.Fatalf("got error %v, want a LegacyFileError", err)
+			}
+			reason := failure.Reason()
+			if !strings.HasSuffix(reason, "main.lua:9: "+tt.want) || strings.ContainsAny(reason, "\x1b\n") {
+				t.Errorf("Reason() = %q, want it to end with the position and %q", reason, tt.want)
+			}
+		})
+	}
+
+	plain := &LegacyFileError{Err: errors.New("it is not a regular file")}
+	if got := plain.Reason(); got != "it is not a regular file" {
+		t.Errorf("Reason() = %q for an error without a position", got)
+	}
+	// A message cannot pass for a position to get around the limit.
+	posing := &LegacyFileError{Err: errors.New(strings.Repeat("x", 100000) + ".lua:1: y")}
+	if got := posing.Reason(); got != strings.Repeat("x", 200)+"..." {
+		t.Errorf("Reason() has %d bytes for a long message that ends like a position", len(got))
+	}
+}
