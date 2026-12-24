@@ -485,6 +485,8 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 `command`: 要执行的命令
 
+在 Unix 上，不带路径的命令名按 PATH 顺序查找，跳过目录以及当前用户没有执行权限的文件，选定 SDK 中的文件也遵循这一规则。例如，SDK 的 `bin` 目录中不可执行的 `node` 不会阻止使用 PATH 中后续可执行的 `node`。`./node` 等显式路径会直接检查，不会回退到 PATH 查找。
+
 `args`: 传递给命令的参数
 
 **说明**

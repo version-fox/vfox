@@ -17,13 +17,78 @@
 package commands
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+func TestUnixLookPathSkipsUnusableCandidates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	for _, kind := range []string{"no execute bits", "other users only", "directory", "inaccessible parent", "symlink to non-executable"} {
+		t.Run(kind, func(t *testing.T) {
+			first, second := t.TempDir(), t.TempDir()
+			candidate := filepath.Join(first, "alphatool")
+			switch kind {
+			case "inaccessible parent":
+				must(t, os.WriteFile(candidate, nil, 0755))
+				must(t, os.Chmod(first, 0600))
+				t.Cleanup(func() { must(t, os.Chmod(first, 0755)) })
+				if _, err := exec.LookPath(candidate); err == nil {
+					t.Skip("current user can traverse the inaccessible parent fixture")
+				}
+			case "directory":
+				must(t, os.Mkdir(candidate, 0755))
+			case "symlink to non-executable":
+				target := filepath.Join(first, "target")
+				must(t, os.WriteFile(target, nil, 0644))
+				must(t, os.Symlink(target, candidate))
+			default:
+				must(t, os.WriteFile(candidate, nil, 0644))
+				if kind == "other users only" {
+					must(t, os.Chmod(candidate, 0011))
+					if _, err := exec.LookPath(candidate); err == nil {
+						t.Skip("current user can execute the other-users-only fixture")
+					}
+				}
+			}
+			want := filepath.Join(second, "alphatool")
+			must(t, os.WriteFile(want, []byte("#!/bin/sh\nexit 0\n"), 0755))
+			t.Setenv("PATH", t.TempDir())
+			got, err := lookPathInEnvWithExt("alphatool", pathList(first, second), "")
+			if err != nil || got != want {
+				t.Fatalf("lookup = (%q, %v), want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestUnixLookPathPermissionErrorsAndFallback(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	first, fallback := t.TempDir(), t.TempDir()
+	denied := filepath.Join(first, "alphatool")
+	must(t, os.WriteFile(denied, nil, 0644))
+	t.Setenv("PATH", fallback)
+	if got, err := lookPathInEnvWithExt("alphatool", first, ""); got != "" || !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("no executable = (%q, %v), want ErrNotFound", got, err)
+	}
+	if got, err := lookPathInEnvWithExt(denied, first, ""); got != "" || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("explicit non-executable = (%q, %v), want permission error", got, err)
+	}
+	want := filepath.Join(fallback, "alphatool")
+	must(t, os.WriteFile(want, []byte("#!/bin/sh\nexit 0\n"), 0755))
+	if got, err := lookPathInEnvWithExt("alphatool", first, ""); err != nil || got != want {
+		t.Fatalf("process PATH fallback = (%q, %v), want %q", got, err, want)
+	}
+}
 
 // The extensions a bare command name may stand for follow PATHEXT, in its
 // order, with a dot added where PATHEXT leaves it out, and only the ones
