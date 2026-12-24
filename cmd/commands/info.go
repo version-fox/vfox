@@ -26,6 +26,7 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -65,6 +66,23 @@ type versionData struct {
 	Origin string
 	// Target is where a linked version points to.
 	Target string
+}
+
+// pluginData describes an added plugin: the fields of --json and the ones a
+// --format template for <sdk> can use.
+type pluginData struct {
+	Name              string              `json:"name"`
+	Version           string              `json:"version"`
+	Homepage          string              `json:"homepage"`
+	InstallPath       string              `json:"installPath"`
+	Description       string              `json:"description"`
+	License           string              `json:"license"`
+	MinRuntimeVersion string              `json:"minRuntimeVersion"`
+	LegacyFilenames   []string            `json:"legacyFilenames"`
+	Notes             []string            `json:"notes"`
+	ShadowHints       []plugin.ShadowHint `json:"shadowHints"`
+	// Hooks lists the optional hooks the plugin implements.
+	Hooks []string `json:"hooks"`
 }
 
 type runtimeJSON struct {
@@ -125,48 +143,57 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("%s not supported, error: %w", args, err)
 	}
 	source := s.Metadata()
+	// Looking for a hook can run plugin code (hooks/paths.lua), and what that
+	// prints must not get into the output.
+	restore := redirectStdoutToStderr()
+	hooks := s.Hooks()
+	restore()
+	data := describePlugin(source, hooks)
 
-	// If format flag is set, prepare data for template
 	if cmd.IsSet("format") {
-		data := struct {
-			Name        string
-			Version     string
-			Homepage    string
-			InstallPath string
-			Description string
-		}{
-			Name:        source.PluginMetadata.Name,
-			Version:     source.PluginMetadata.Version,
-			Homepage:    source.PluginMetadata.Homepage,
-			InstallPath: source.SdkInstalledPath,
-			Description: source.PluginMetadata.Description,
-		}
 		return executeTemplate(cmd, data)
 	}
 	if cmd.Bool("json") {
-		return writeJSON(cmd, struct {
-			Name        string `json:"name"`
-			Version     string `json:"version"`
-			Homepage    string `json:"homepage"`
-			InstallPath string `json:"installPath"`
-			Description string `json:"description"`
-		}{
-			Name:        source.PluginMetadata.Name,
-			Version:     source.PluginMetadata.Version,
-			Homepage:    source.PluginMetadata.Homepage,
-			InstallPath: source.SdkInstalledPath,
-			Description: source.PluginMetadata.Description,
-		})
+		return writeJSON(cmd, data)
 	}
 
 	pterm.Println("Plugin Info:")
-	pterm.Println("Name    ", "->", pterm.LightBlue(source.PluginMetadata.Name))
-	pterm.Println("Version ", "->", pterm.LightBlue(source.PluginMetadata.Version))
-	pterm.Println("Homepage", "->", pterm.LightBlue(source.PluginMetadata.Homepage))
+	pterm.Println("Name    ", "->", pterm.LightBlue(data.Name))
+	pterm.Println("Version ", "->", pterm.LightBlue(data.Version))
+	pterm.Println("Homepage", "->", pterm.LightBlue(data.Homepage))
 	pterm.Println("Desc    ", "->")
-	pterm.Println(pterm.LightBlue(source.PluginMetadata.Description))
+	pterm.Println(pterm.LightBlue(data.Description))
+	for _, line := range []struct{ label, value string }{
+		{"License ", data.License},
+		{"Min vfox", data.MinRuntimeVersion},
+		{"Legacy  ", strings.Join(data.LegacyFilenames, " ")},
+		{"Hooks   ", strings.Join(data.Hooks, " ")},
+	} {
+		if line.value != "" {
+			pterm.Println(line.label, "->", pterm.LightBlue(line.value))
+		}
+	}
 	source.PluginMetadata.ShowNotes()
 	return nil
+}
+
+// describePlugin gathers what info shows about a plugin. Lists the plugin does
+// not declare are empty rather than nil, so that JSON has [] for them.
+func describePlugin(source *sdk.Metadata, hooks []string) pluginData {
+	meta := source.PluginMetadata
+	return pluginData{
+		Name:              meta.Name,
+		Version:           meta.Version,
+		Homepage:          meta.Homepage,
+		InstallPath:       source.SdkInstalledPath,
+		Description:       meta.Description,
+		License:           meta.License,
+		MinRuntimeVersion: meta.MinRuntimeVersion,
+		LegacyFilenames:   append([]string{}, meta.LegacyFilenames...),
+		Notes:             append([]string{}, meta.Notes...),
+		ShadowHints:       append([]plugin.ShadowHint{}, meta.ShadowHints...),
+		Hooks:             hooks,
+	}
 }
 
 // infoVersion shows where an installed version lives and what it is.

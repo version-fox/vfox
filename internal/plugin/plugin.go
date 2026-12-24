@@ -93,6 +93,10 @@ var (
 		"Detect":          {Name: "Detect", Required: false, Filename: "detect"},
 		"Paths":           {Name: "Paths", Required: false, Filename: "paths", MayBeField: true},
 	}
+
+	// OptionalHooks names the hooks of HookFuncMap that a plugin may leave out,
+	// in the order they are listed to users.
+	OptionalHooks = []string{"PostInstall", "PreUse", "ParseLegacyFile", "PreUninstall", "Fingerprint", "Detect", "Paths"}
 )
 
 // ShowNotes prints the notes of the plugin.
