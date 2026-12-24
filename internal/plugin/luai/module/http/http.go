@@ -221,6 +221,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		}
 	}
 	m.ensureUserAgent(L, req)
+	util.KeepContentEncoding(req)
 	resp, err := m.downloadClient.Do(req)
 	if err != nil {
 		L.Push(lua.LString(util.RedactError(err).Error()))

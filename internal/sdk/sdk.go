@@ -2912,6 +2912,7 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	if req.Header.Get("User-Agent") == "" && b.plugin != nil && b.plugin.Metadata != nil {
 		req.Header.Set("User-Agent", util.UserAgent(b.envContext.RuntimeVersion, b.plugin.Name, b.plugin.Version))
 	}
+	util.KeepContentEncoding(req)
 	client, err := b.envContext.HttpClient()
 	if err != nil {
 		return "", err

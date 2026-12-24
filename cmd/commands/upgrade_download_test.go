@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"bytes"
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -62,6 +64,36 @@ func TestDownloadFileSavesSuccessfulResponse(t *testing.T) {
 	}
 	if string(got) != body {
 		t.Fatalf("downloaded content = %q, want %q", got, body)
+	}
+}
+
+// The release archive is a .tar.gz, which a server can label with
+// "Content-Encoding: gzip". It has to stay compressed to be extracted.
+func TestDownloadFileKeepsArchiveLabelledAsGzipEncoded(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if _, err := zw.Write([]byte("the tar inside")); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	path := filepath.Join(t.TempDir(), "vfox_latest.tar.gz")
+	if err := downloadFile(srv.Client(), path, srv.URL+"/vfox.tar.gz"); err != nil {
+		t.Fatalf("downloadFile() error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(got, archive.Bytes()) {
+		t.Fatalf("saved %d bytes %q, want the %d bytes the server sent", len(got), got, archive.Len())
 	}
 }
 
