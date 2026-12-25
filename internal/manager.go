@@ -176,7 +176,7 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 				return nil, err
 			}
 			logger.Debugf("Adding plugin: %s (downloadUrl=%s)\n", manifest.Name, util.RedactSourceURL(manifest.DownloadUrl))
-			if _, err = m.Add(manifest.Name, manifest.DownloadUrl, ""); err != nil {
+			if _, err = m.add(manifest.Name, "", "", manifest); err != nil {
 				return nil, err
 			}
 			return m.LookupSdk(manifest.Name)
@@ -763,6 +763,12 @@ func (m *Manager) matchPluginsDirMode(path string) {
 //	vfox add --source /path/to/plugin.zip
 //	vfox add --source /path/to/plugin.zip --alias node [nodejs]
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
+	return m.add(pluginName, url, alias, nil)
+}
+
+// add is Add for callers that may have fetched the registry manifest already.
+// A nil manifest is fetched when url is empty.
+func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
 
 	// For compatibility with older versions of plugin names <category>/<plugin-name>
@@ -804,15 +810,16 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 		}
 		dirChecked = true
 	}
-	var manifest *RegistryPluginManifest
 	// official plugin
 	if len(url) == 0 {
-		fmt.Printf("Fetching %s manifest... \n", pterm.Green(pluginName))
-		logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
-		var err error
-		manifest, err = m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
-		if err != nil {
-			return "", err
+		if manifest == nil {
+			fmt.Printf("Fetching %s manifest... \n", pterm.Green(pluginName))
+			logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
+			var err error
+			manifest, err = m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
+			if err != nil {
+				return "", err
+			}
 		}
 		pluginPath = manifest.DownloadUrl
 		logger.Debugf("Official plugin download URL: %s\n", util.RedactSourceURL(pluginPath))

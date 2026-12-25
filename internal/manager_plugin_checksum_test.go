@@ -121,31 +121,44 @@ func TestAddChecksManifestSha256(t *testing.T) {
 		// The error is the mismatch and not a failure to unpack.
 		"not a zip": {sha256: sha256Hex(recorded), served: []byte("not a zip"), mismatch: true},
 	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			f := checksumFixture(t, c.sha256, c.served)
+	adds := map[string]func(f *managerFixture) error{
+		"Add": func(f *managerFixture) error {
 			_, err := f.Add("demo", "", "")
-			if !c.mismatch {
+			return err
+		},
+		// "vfox install" adds a missing plugin this way.
+		"LookupSdkWithInstall": func(f *managerFixture) error {
+			_, err := f.LookupSdkWithInstall("demo", true)
+			return err
+		},
+	}
+	for method, add := range adds {
+		for name, c := range cases {
+			t.Run(method+"/"+name, func(t *testing.T) {
+				f := checksumFixture(t, c.sha256, c.served)
+				err := add(f)
+				if !c.mismatch {
+					if err != nil {
+						t.Fatalf("%s() error = %v", method, err)
+					}
+					if got := pluginDirs(t, f); len(got) != 1 || got[0] != "demo" {
+						t.Fatalf("plugin home holds %v, want demo", got)
+					}
+					return
+				}
+				assertChecksumMismatch(t, err, c.sha256, c.served)
+				if got := pluginDirs(t, f); len(got) != 0 {
+					t.Fatalf("plugin home holds %v, want it empty", got)
+				}
+				left, err := filepath.Glob(filepath.Join(f.meta.User.Temp, "vfox-*"))
 				if err != nil {
-					t.Fatalf("Add() error = %v", err)
+					t.Fatal(err)
 				}
-				if got := pluginDirs(t, f); len(got) != 1 || got[0] != "demo" {
-					t.Fatalf("plugin home holds %v, want demo", got)
+				if len(left) != 0 {
+					t.Fatalf("%s() left %v behind", method, left)
 				}
-				return
-			}
-			assertChecksumMismatch(t, err, c.sha256, c.served)
-			if got := pluginDirs(t, f); len(got) != 0 {
-				t.Fatalf("plugin home holds %v, want it empty", got)
-			}
-			left, err := filepath.Glob(filepath.Join(f.meta.User.Temp, "vfox-*"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(left) != 0 {
-				t.Fatalf("Add() left %v behind", left)
-			}
-		})
+			})
+		}
 	}
 }
 
