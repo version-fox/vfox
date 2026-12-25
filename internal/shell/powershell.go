@@ -33,7 +33,8 @@ var Pwsh Shell = pwsh{}
 
 // hook is a template. {{.EnvContent}} is the export of the environment, and
 // {{.SelfPath}} stands for the vfox executable: Activate puts that in as a
-// PowerShell expression, see PowerShellEscape.
+// PowerShell expression, see PowerShellEscape. Comments in it are <# #>: a
+// profile that runs Invoke-Expression "$(vfox activate pwsh)" joins the lines.
 const hook = `
 {{.EnvContent}}
 
@@ -54,9 +55,17 @@ if ($env:__VFOX_INITIALIZED -ne $pid) {
 	function prompt {
 		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
 		param()
+		<# The original prompt may show the status of the last command, which the commands below overwrite. #>
+		$previousSuccess = $?;
+		$previousExitCode = $global:LASTEXITCODE;
 		$export = & {{.SelfPath}} env -s pwsh;
 		if ($export) {
 			Invoke-Expression -Command $export;
+		}
+		$global:LASTEXITCODE = $previousExitCode;
+		<# $? cannot be assigned: a failure that is not reported sets it to False. #>
+		if (-not $previousSuccess) {
+			Write-Error 'status' -ErrorAction Ignore;
 		}
 		&$originalPrompt;	
 	}
