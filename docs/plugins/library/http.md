@@ -3,7 +3,7 @@
 `vfox` provides a simple HTTP library, currently supporting only GET and HEAD requests and download file. In the Lua script, you can
 use `require("http")` to access it. For example:
 
-GET and HEAD requests default to a 30-second total timeout, including reading the response body. File downloads default to a separate 30-minute total timeout. The connection and response-header timeouts use `plugin.http.timeout` for both types of request, including when a proxy is configured. Timeouts are returned through the existing Lua error return value.
+GET and HEAD requests default to a 30-second total timeout, including reading the response body. File downloads default to a separate 30-minute total timeout. The connection and response-header timeouts use `plugin.http.timeout` for both types of request, including when a proxy is configured. The TLS handshake has its own limit of 10 seconds, which a larger `plugin.http.timeout` does not extend: a slower handshake fails with `net/http: TLS handshake timeout`. Timeouts are returned through the existing Lua error return value.
 
 Override these settings in `config.yaml`:
 
@@ -35,7 +35,7 @@ local resp, err = http.get({
     }
 })
 --- return parameters
-assert(err == nil)
+assert(err == nil, err)
 assert(resp.status_code == 200)
 assert(resp.headers['Content-Type'] == 'application/json')
 assert(resp.body == 'xxxxx')
@@ -47,7 +47,7 @@ resp, err = http.head({
       ['Host'] = "localhost"
     }
 })
-assert(err == nil)
+assert(err == nil, err)
 assert(resp.status_code == 200)
 assert(resp.content_length ~= 0)
 
@@ -56,6 +56,8 @@ err = http.download_file({
     url = "https://version-fox.github.io/vfox-plugins/index.json",
     headers = {}
 }, "/usr/local/file")
-assert(err == nil, [[must be nil]] )
+assert(err == nil, err)
 
 ```
+
+`http.get` and `http.head` return `nil, err` when the request itself fails, for example on a DNS, connection, TLS or timeout error. A 404 or 503 is still a response, with `err == nil`, so check `resp.status_code` before you use `resp.body`. `http.download_file` returns an error string for any status other than 200 (`file not found` for 404) and creates no file.
