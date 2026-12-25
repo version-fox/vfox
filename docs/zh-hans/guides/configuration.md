@@ -222,7 +222,7 @@ vfox config path.mode legacy
 `key`：配置项，以`.`分割。
 `value`：不传为查看配置项的值。
 
-`vfox config <key> <value>` 只修改你自己的 `config.yaml`，并且只改你指定的那一项：文件里的其他配置项和注释保持原样，你没有设置过的配置段也不会被写进去，所以它们会继续沿用默认值和共享配置。列表和表（`path.preserve`、`diagnostics.ignore`、`aliases`）不能用这种方式设置：请直接编辑文件，别名请使用 [`vfox alias`](../usage/core-commands.md#alias)。
+`vfox config <key> <value>` 只修改你自己的 `config.yaml`，并且只改你指定的那一项：文件里的其他配置项和注释保持原样，你没有设置过的配置段也不会被写进去，所以它们会继续沿用默认值和共享配置。列表和表（`path.preserve`、`diagnostics.ignore`、`aliases`）不能用这种方式设置：请直接编辑文件，别名请使用 [`vfox alias`](../usage/core-commands.md#alias)。`legacyVersionFile.strategy` 和 `path.mode` 只接受本页列出的值，其他值会报错。
 
 **选项**
 

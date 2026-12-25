@@ -249,6 +249,7 @@ vfox config path.mode legacy
 comments of the file stay as they are, and a section you have not set is not added to it, so it keeps following the
 defaults and the shared configuration. Lists and tables (`path.preserve`, `diagnostics.ignore`, `aliases`) cannot be set
 this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) for aliases.
+`legacyVersionFile.strategy` and `path.mode` accept only the values listed on this page; any other value is an error.
 
 **Options**
 
