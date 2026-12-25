@@ -91,6 +91,8 @@ type PreInstallHookCtx struct {
 	// name. Copies made with `vfox install --as` are left out, and for a reinstall
 	// or --as it is empty, so that the version is resolved as it was typed.
 	InstalledSdks map[string]*InstalledPackageItem `json:"installedSdks"`
+	// InstallPathFor predicts the main runtime path for a resolved version.
+	InstallPathFor func(version string) (string, error) `json:"-"`
 }
 
 type PreInstallHookResult struct {

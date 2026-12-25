@@ -196,9 +196,24 @@ func (l *LuaPlugin) endCallTrace() {
 
 func (l *LuaPlugin) PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, error) {
 	L := l.vm.Instance
-	ctxTable, err := codec.Marshal(L, ctx)
+	installed, err := codec.Marshal(L, ctx.InstalledSdks)
 	if err != nil {
 		return nil, err
+	}
+	ctxTable := L.NewTable()
+	ctxTable.RawSetString("version", lua.LString(ctx.Version))
+	ctxTable.RawSetString("installedSdks", installed)
+	if pathFor := ctx.InstallPathFor; pathFor != nil {
+		ctxTable.RawSetString("installPathFor", L.NewFunction(func(L *lua.LState) int {
+			path, err := pathFor(L.CheckString(1))
+			if err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			L.Push(lua.LString(path))
+			return 1
+		}))
 	}
 	table, err := l.CallFunction("PreInstall", ctxTable)
 	if err != nil {

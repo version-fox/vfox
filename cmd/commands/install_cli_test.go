@@ -31,6 +31,50 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+func TestPreInstallPathMatchesPostInstall(t *testing.T) {
+	const plugin = alphaPlugin + `
+local predicted
+function PLUGIN:PreInstall(ctx)
+  local version = "1.2.3"
+  predicted = assert(ctx.installPathFor(version))
+  if ctx.version == "copy-request" then
+    assert(ctx.installPathFor("2.0") == predicted)
+  else
+    for _, name in ipairs({"", ".", "..", "a/b", "a\\b", "a\000b"}) do
+      local path, err = ctx.installPathFor(name)
+      assert(path == nil and type(err) == "string" and err ~= "")
+    end
+    assert(ctx.installPathFor("2.0") ~= predicted)
+  end
+  return {version=version}
+end
+function PLUGIN:PostInstall(ctx)
+  assert(predicted == ctx.sdkInfo.alpha.path, predicted .. " ~= " .. ctx.sdkInfo.alpha.path)
+end
+`
+	for _, setup := range []string{"default", "VFOX_HOME", "storage.sdkPath", "alias", "copy"} {
+		t.Run(setup, func(t *testing.T) {
+			f := newCLIFixture(t, setup == "VFOX_HOME")
+			if setup == "default" {
+				f.env["VFOX_HOME"] = "-"
+			}
+			if setup == "storage.sdkPath" {
+				f.run(t, "config", "storage.sdkPath", filepath.Join(f.root, "my sdks")).mustSucceed(t, "set storage.sdkPath")
+			}
+			name := "alpha"
+			if setup == "alias" {
+				name = "beta"
+			}
+			f.writePlugin(t, name, plugin)
+			if setup == "copy" {
+				f.run(t, "install", "--as", "copy", "alpha@copy-request").mustSucceed(t, "install copy")
+			} else {
+				f.run(t, "install", name+"@1").mustSucceed(t, "install")
+			}
+		})
+	}
+}
+
 // #717: one command that installs and switches, instead of install followed by use.
 func TestInstallCommandUseFlag(t *testing.T) {
 	f := newCLIFixture(t, false)
