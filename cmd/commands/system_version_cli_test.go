@@ -195,6 +195,17 @@ func TestExecAndInstallRefuseATypedSystemVersion(t *testing.T) {
 	mustRefuse("install", "install", "-y", "alpha")
 }
 
+// The refusal comes before the lookup that adds a missing plugin.
+func TestInstallRefusesATypedSystemVersionBeforeAddingThePlugin(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+
+	r := f.run(t, "install", "-y", "nosuchsdk@system").mustFail(t, "install -y nosuchsdk@system")
+	mustContain(t, "install -y nosuchsdk@system", r.output(), `cannot install nosuchsdk@system: "system" is reserved`)
+	if strings.Contains(r.output(), "not added yet") {
+		t.Errorf("install -y nosuchsdk@system went on to add the plugin:\n%s", r.output())
+	}
+}
+
 // include-path without a version follows what exec selected; system leaves no
 // version in effect.
 func TestIncludePathUnderExecWithSystemHasNoVersionInEffect(t *testing.T) {
