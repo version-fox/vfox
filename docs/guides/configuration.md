@@ -4,7 +4,9 @@
 file.
 
 ::: tip
-If you use `vfox` for the first time, an empty `config.yaml` file will be created automatically.
+If you use `vfox` for the first time, a `config.yaml` file will be created automatically. It holds the defaults of the
+`cache`, `plugin`, `registry` and `storage` sections only, so that the other sections keep following the defaults and
+the [shared configuration](./multi-user-sharing.md).
 :::
 
 ## Legacy Version File <Badge type="tip" text=">= 0.4.0" vertical="middle" />
@@ -254,8 +256,10 @@ this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) 
   error.
 
 ::: tip Shared configuration
-Your `config.yaml` is the only file `vfox config` changes. A `path` or `diagnostics` section that your file declares
-replaces the section of the [shared configuration](./multi-user-sharing.md) as a whole: after
+Your `config.yaml` is the only file `vfox config` changes. A `path`, `diagnostics`, `proxy`, `gitignore` or
+`legacyVersionFile` section that your file declares replaces the section of the
+[shared configuration](./multi-user-sharing.md) as a whole: after
 `vfox config path.mode baseline`, the `path.preserve` of the shared configuration no longer applies to you.
-`vfox config --unset path` removes the section from your file, and the shared one applies again.
+`vfox config --unset path` removes the section from your file, and the shared one applies again. The same goes for
+`vfox config --unset proxy` and the shared proxy.
 :::
