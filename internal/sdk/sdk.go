@@ -42,6 +42,7 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
+	"github.com/version-fox/vfox/internal/shared"
 	"github.com/version-fox/vfox/internal/shared/cache"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -794,6 +795,8 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
+	// The receipt is written from mainSdk: a checksum that was ignored stays out of it.
+	mainSdk.CheckSumItem = mainDownload.CheckSumItem
 	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
@@ -1064,7 +1067,35 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	}
 }
 
+// verifyChecksum fails unless the file at path has the digest of checksum.
+func verifyChecksum(checksum *shared.Checksum, path string) error {
+	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
+	actual, ok := checksum.Verify(path)
+	if ok {
+		return nil
+	}
+	if actual == "" {
+		actual = "the file could not be read"
+	}
+	fmt.Printf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
+		checksum.Type, checksum.Value, actual, path)
+	return errors.New("checksum error")
+}
+
 func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath string) error {
+	// A source that is not there is reported by the move below.
+	if source, err := os.Stat(info.Path); err == nil {
+		if source.IsDir() {
+			// No digest describes a directory, so the receipt must not record one.
+			info.CheckSumItem = nil
+		}
+		// Checked before the move, so that a file that does not match stays where it is.
+		for _, checksum := range info.Checksums() {
+			if err := verifyChecksum(checksum, info.Path); err != nil {
+				return err
+			}
+		}
+	}
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
 	if err := util.MoveFiles(info.Path, targetPath); err != nil {
 		var pathErr *fs.PathError
@@ -1103,12 +1134,15 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	} else if downloaded.Size() == 0 {
 		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(info.Path))
 	}
-	checksum := info.Checksum()
-	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
-	verify := checksum.Verify(filePath)
-	if !verify {
-		fmt.Printf("Checksum error, file: %s\n", filePath)
-		return errors.New("checksum error")
+	checksums := info.Checksums()
+	if len(checksums) == 0 {
+		// Verifying it warns that nothing is checked.
+		checksums = append(checksums, shared.NoneChecksum)
+	}
+	for _, checksum := range checksums {
+		if err := verifyChecksum(checksum, filePath); err != nil {
+			return err
+		}
 	}
 	decompressor := util.NewDecompressor(filePath)
 	if decompressor == nil {

@@ -45,6 +45,14 @@ func (p *PreInstallPackageItem) Checksum() *shared.Checksum {
 	return p.CheckSumItem.Checksum()
 }
 
+// Checksums returns every checksum given for this package.
+func (p *PreInstallPackageItem) Checksums() []*shared.Checksum {
+	if p.CheckSumItem == nil {
+		return nil
+	}
+	return p.CheckSumItem.Checksums()
+}
+
 type CheckSumItem struct {
 	Sha256 string `json:"sha256"`
 	Sha512 string `json:"sha512"`
@@ -52,26 +60,30 @@ type CheckSumItem struct {
 	Md5    string `json:"md5"`
 }
 
+// Checksum returns the first checksum that is given, in the order of Checksums, or
+// NoneChecksum if there is none.
 func (c *CheckSumItem) Checksum() *shared.Checksum {
-	checksum := &shared.Checksum{}
-
-	if c.Sha256 != "" {
-		checksum.Value = c.Sha256
-		checksum.Type = "sha256"
-	} else if c.Md5 != "" {
-		checksum.Value = c.Md5
-		checksum.Type = "md5"
-	} else if c.Sha1 != "" {
-		checksum.Value = c.Sha1
-		checksum.Type = "sha1"
-	} else if c.Sha512 != "" {
-		checksum.Value = c.Sha512
-		checksum.Type = "sha512"
-	} else {
-		return shared.NoneChecksum
+	if checksums := c.Checksums(); len(checksums) > 0 {
+		return checksums[0]
 	}
+	return shared.NoneChecksum
+}
 
-	return checksum
+// Checksums returns every checksum that is given. The receipt records the first
+// one, so the order is part of what it stores.
+func (c *CheckSumItem) Checksums() []*shared.Checksum {
+	var checksums []*shared.Checksum
+	for _, checksum := range []shared.Checksum{
+		{Type: "sha256", Value: c.Sha256},
+		{Type: "md5", Value: c.Md5},
+		{Type: "sha1", Value: c.Sha1},
+		{Type: "sha512", Value: c.Sha512},
+	} {
+		if checksum.Value != "" {
+			checksums = append(checksums, &checksum)
+		}
+	}
+	return checksums
 }
 
 type AvailableHookCtx struct {
