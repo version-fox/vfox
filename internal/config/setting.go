@@ -32,6 +32,12 @@ var (
 	cacheDurationType = reflect.TypeOf(cache.Duration(0))
 )
 
+// settingChoices lists the settings that take one of a fixed set of values.
+var settingChoices = map[string][]string{
+	"legacyVersionFile.strategy": {SpecifiedStrategy, LatestInstalledStrategy, LatestAvailableStrategy},
+	"path.mode":                  {PathModeLegacy, PathModeBaseline, PathModeAggressive},
+}
+
 // Set gives the setting that key names the value typed on the command line, and
 // changes nothing else in the file. A key is the names of the sections down to
 // the setting, joined with dots: plugin.http.timeout. Nothing is written until
@@ -47,6 +53,16 @@ func (f *File) Set(key, value string) error {
 		return fmt.Errorf("%s is a section, not a setting", key)
 	case reflect.Map, reflect.Slice:
 		return fmt.Errorf("%s holds a list or a table, which cannot be set from the command line: edit %s", key, f.path)
+	}
+	if key == "storage.sdkPath" {
+		if err := (&Storage{SdkPath: value}).validatePath(); err != nil {
+			return err
+		}
+	}
+	if choices, ok := settingChoices[key]; ok {
+		if value, err = parseChoice(choices, value); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
 	}
 	typed, err := parseSetting(t, value)
 	if err != nil {
@@ -99,6 +115,17 @@ func deref(t reflect.Type) reflect.Type {
 		t = t.Elem()
 	}
 	return t
+}
+
+// parseChoice returns the choice that text names in any case, spelled the way
+// it is written to the file.
+func parseChoice(choices []string, text string) (string, error) {
+	for _, choice := range choices {
+		if strings.EqualFold(choice, text) {
+			return choice, nil
+		}
+	}
+	return "", fmt.Errorf("%q is not one of %s", text, strings.Join(choices, ", "))
 }
 
 // parseSetting turns the text typed for a setting of type t into the value that

@@ -3,7 +3,9 @@
 ```shell
 vfox - vfox is a tool for runtime version management.
 vfox available      List all available plugins
-vfox add [--alias <sdk-name> --source <url/path> ] <plugin-name>  Add a plugin or plugins from official repository or custom source; `--alias` and `--source` are not supported when adding multiple plugins; any plugin failure returns a non-zero exit status.
+vfox add <plugin-name> [<plugin-name>...]  从插件仓库安装一个或多个插件；任何一个安装失败都会返回非零退出码。
+vfox add --alias <alias> <plugin-name>  以别名安装仓库中的一个插件。
+vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  从 .lua 文件或 .zip 压缩包安装插件。
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  显示插件信息或 SDK 路径，支持格式化选项

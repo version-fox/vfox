@@ -58,9 +58,18 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		if err != nil {
 			return nil, fmt.Errorf("%s not supported, error: %w", name, err)
 		}
+		// HasVersion also counts what the checks report on: an interrupted
+		// installation, a dangling link, a directory without a runtime.
+		if version != "" && !s.HasVersion(version) {
+			return nil, fmt.Errorf("%s@%s is not installed", name, version)
+		}
 		sdks = append(sdks, s)
 	} else {
-		all, err := m.LoadAllSdk()
+		all, err := m.loadAllSdk(false, func(name, path string, err error) {
+			if m.isAddedPlugin(name, path) {
+				findings = append(findings, pluginLoadFinding(name, path, err))
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -194,6 +203,58 @@ func pluginFindings(meta *sdk.Metadata) []sdk.Finding {
 	}}
 }
 
+// isAddedPlugin tells a plugin that does not load from a directory that only
+// happens to be in the plugin directory, such as .git: a plugin has a file to
+// load, or its SDK has installed versions. An older vfox kept the spelling it
+// was given for the install directory too, so that is matched in any case.
+func (m *Manager) isAddedPlugin(name, path string) bool {
+	if util.FileExists(filepath.Join(path, "main.lua")) || util.FileExists(filepath.Join(path, "metadata.lua")) {
+		return true
+	}
+	installs := m.RuntimeEnvContext.PathMeta.Shared.Installs
+	entries, err := os.ReadDir(installs)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), name) && hasInstalledVersions(filepath.Join(installs, entry.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInstalledVersions reports whether dir, the install directory of an SDK,
+// has a version directory.
+func hasInstalledVersions(dir string) bool {
+	children, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, child := range children {
+		if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
+			return true
+		}
+	}
+	return false
+}
+
+// pluginLoadFinding reports a plugin that is added but does not load, so that
+// the commands that go through all SDKs leave its SDK out. There is no fix to
+// run: update and remove load the plugin first, and fail as well.
+func pluginLoadFinding(name, path string, err error) sdk.Finding {
+	return sdk.Finding{
+		ID:       sdk.FindingPluginLoadFailed,
+		Severity: sdk.SeverityError,
+		SDK:      name,
+		Message:  fmt.Sprintf("The %s plugin does not load, so vfox leaves %s out: %s", name, name, strings.TrimSpace(err.Error())),
+		Detail:   map[string]string{"path": path},
+		Hints: []string{
+			fmt.Sprintf("Correct the plugin, or delete %s and add the plugin again. The installed versions are kept.", path),
+		},
+	}
+}
+
 // orphanedInstallFindings reports SDK directories that have installed versions
 // but no plugin to manage them.
 func (m *Manager) orphanedInstallFindings() []sdk.Finding {
@@ -208,21 +269,14 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
-		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))
-		if err != nil {
-			continue
-		}
-		for _, child := range children {
-			if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
-				findings = append(findings, sdk.Finding{
-					ID:       sdk.FindingPluginMissing,
-					Severity: sdk.SeverityWarn,
-					SDK:      strings.ToLower(entry.Name()),
-					Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
-					Fix:      []string{"vfox add " + entry.Name()},
-				})
-				break
-			}
+		if hasInstalledVersions(filepath.Join(installs, entry.Name())) {
+			findings = append(findings, sdk.Finding{
+				ID:       sdk.FindingPluginMissing,
+				Severity: sdk.SeverityWarn,
+				SDK:      strings.ToLower(entry.Name()),
+				Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
+				Fix:      []string{"vfox add " + entry.Name()},
+			})
 		}
 	}
 	return findings

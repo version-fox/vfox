@@ -28,13 +28,20 @@ import (
 var IsTTY = defaultIsTTY
 
 func defaultIsTTY() bool {
-	return term.IsTerminal(int(os.Stdout.Fd())) || isCygwinTerminal(os.Stdout.Fd())
+	return IsTerminal(os.Stdout)
+}
+
+// IsTerminal reports whether f is a terminal, or the pty of Git Bash in mintty.
+func IsTerminal(f *os.File) bool {
+	return term.IsTerminal(int(f.Fd())) || isCygwinTerminal(f.Fd())
 }
 
 // CanReadKeys reports whether single key presses can be read from stdin, as
 // arrow-key selection and y/n prompts need. On Windows the key reader needs a
 // console, so a stdin that is a pipe (Git Bash in mintty) gets line input instead.
-func CanReadKeys() bool {
+var CanReadKeys = defaultCanReadKeys
+
+func defaultCanReadKeys() bool {
 	return canReadKeysFrom(os.Stdin.Fd())
 }
 

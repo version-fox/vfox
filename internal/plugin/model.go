@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/shared"
 )
 
@@ -208,4 +209,17 @@ type RuntimeInfo struct {
 	ArchType      string `json:"archType"`
 	Version       string `json:"version"`
 	PluginDirPath string `json:"pluginDirPath"`
+	// GitHubBaseURL and GitHubAPIBaseURL follow github.baseUrl, so a plugin
+	// that builds its own GitHub requests can use the user's mirror.
+	GitHubBaseURL    string `json:"githubBaseUrl"`
+	GitHubAPIBaseURL string `json:"githubApiBaseUrl"`
+}
+
+// newRuntimeInfo returns the RUNTIME of a plugin. A nil github gives the
+// defaults, https://github.com and https://api.github.com.
+func newRuntimeInfo(osType, archType, version, pluginDirPath string, github *config.GitHub) RuntimeInfo {
+	return RuntimeInfo{
+		OsType: osType, ArchType: archType, Version: version, PluginDirPath: pluginDirPath,
+		GitHubBaseURL: github.WebBase(), GitHubAPIBaseURL: github.APIBase(),
+	}
 }

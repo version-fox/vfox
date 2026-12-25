@@ -1511,10 +1511,10 @@ func TestValidAdditionLinkName(t *testing.T) {
 	}
 }
 
-// With a relative storage.sdkPath the runtime paths are relative to the
-// process working directory. A correctly made (absolute) addition link must
-// be recognised as intact and not be remade at every prompt (#958).
-func TestEnvCacheRelativeSdkPathKeepsCorrectAdditionLink(t *testing.T) {
+// A relative storage.sdkPath used to be resolved against the process working
+// directory. It is now refused while loading the config, so env fails before
+// changing links or creating directories in the working directory.
+func TestEnvRejectsRelativeSdkPathConfig(t *testing.T) {
 	f := newEnvCommandFixture(t)
 	target := filepath.Join(f.home, "cache", "alpha", "v-1.0.0", "alpha-extra-1.0.0")
 	if err := os.MkdirAll(filepath.Join(target, "bin"), 0755); err != nil {
@@ -1538,15 +1538,29 @@ func TestEnvCacheRelativeSdkPathKeepsCorrectAdditionLink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	f.converge(t)
-	if got, err := env.ReadDirSymlink(link); err != nil || got != target {
-		t.Fatalf("correct addition link was remade: text = %q, want %q (err %v)", got, target, err)
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
-	calls := f.calls(t)
-	f.runOutput(t)
-	f.runOutput(t)
-	if got := f.calls(t); !reflect.DeepEqual(got, calls) {
-		t.Fatalf("env with a correct addition link under a relative sdkPath rebuilt the output: EnvKeys calls %q, then %q", calls, got)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestEnvCommandProcess$")
+	cmd.Dir = f.work
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("env with a relative storage.sdkPath succeeded:\n%s", out)
+	}
+	if !strings.Contains(string(out), "storage.sdkPath must be an absolute path") {
+		t.Fatalf("env error lacks the storage path refusal:\n%s", out)
+	}
+	if got, err := env.ReadDirSymlink(link); err != nil || got != target {
+		t.Fatalf("refused env changed the addition link: text = %q, want %q (err %v)", got, target, err)
+	}
+	for _, stray := range []string{"sdks", "~"} {
+		if exists(filepath.Join(f.work, stray)) {
+			t.Fatalf("refused env created a stray %q directory", stray)
+		}
 	}
 }
 

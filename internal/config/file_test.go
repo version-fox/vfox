@@ -18,6 +18,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -155,7 +156,7 @@ func TestSetOnFilesWithLittleContent(t *testing.T) {
 		"a section that is null":      "path: ~\n",
 		"an empty section":            "path: {}\n",
 		"a document start":            "---\n",
-		"an unrelated section only":   "storage:\n    sdkPath: /tmp\n",
+		"an unrelated section only":   fmt.Sprintf("storage:\n    sdkPath: %q\n", filepath.Join(t.TempDir(), "sdks")),
 		"a section in the flow style": "path: {preserve: [/a]}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -186,10 +187,9 @@ func TestSetWritesTheValueAsTheTypeOfTheSetting(t *testing.T) {
 		"proxy.enable":                "TRUE", // ParseBool takes more than lower case
 		"plugin.http.timeout":         "90s",
 		"plugin.http.downloadTimeout": "1h",
-		"cache.availableHookDuration": "2H",  // read in lower case, as it always was
-		"legacyVersionFile.strategy":  "yes", // text that is no string to YAML 1.1
-		"storage.sdkPath":             "21",  // nor is this
-		"registry.address":            "true",
+		"cache.availableHookDuration": "2H", // read in lower case, as it always was
+		"legacyVersionFile.strategy":  "latest_installed",
+		"registry.address":            "true", // text that is no string to YAML
 		"proxy.url":                   "http://localhost:7890",
 		"diagnostics.onUse":           "0",
 		"legacyVersionFile.enable":    "f",
@@ -212,8 +212,7 @@ func TestSetWritesTheValueAsTheTypeOfTheSetting(t *testing.T) {
 		{"plugin.http.timeout", request, 90 * time.Second},
 		{"plugin.http.downloadTimeout", download, time.Hour},
 		{"cache.availableHookDuration", loaded.Cache.AvailableHookDuration, cache.Duration(2 * time.Hour)},
-		{"legacyVersionFile.strategy", loaded.LegacyVersionFile.Strategy, "yes"},
-		{"storage.sdkPath", loaded.Storage.SdkPath, "21"},
+		{"legacyVersionFile.strategy", loaded.LegacyVersionFile.Strategy, "latest_installed"},
 		{"registry.address", loaded.Registry.Address, "true"},
 		{"proxy.url", loaded.Proxy.Url, "http://localhost:7890"},
 		{"diagnostics.onUse", loaded.Diagnostics.OnUse, false},

@@ -337,6 +337,81 @@ printf '%s\n' "${COMPREPLY[@]}"`
 	}
 }
 
+// TestPowerShellCompletionPassesWordsAsTyped is the PowerShell counterpart of
+// the Bash test above: a subexpression on the line must not run when Tab is
+// pressed. It also completes a quoted argument, and a program given as a quoted
+// path with a space, which is not on PATH. The quotes must reach neither.
+func TestPowerShellCompletionPassesWordsAsTyped(t *testing.T) {
+	var shells []string
+	for _, name := range []string{"powershell", "pwsh"} {
+		if path, err := exec.LookPath(name); err == nil {
+			shells = append(shells, path)
+		}
+	}
+	if len(shells) == 0 {
+		t.Skip("neither powershell nor pwsh is installed")
+	}
+	content, err := os.ReadFile(filepath.Join("..", "completions", "powershell_autocomplete.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	// Without SHELL=bash, vfox may print name:description, as it does under zsh.
+	t.Setenv("SHELL", "/bin/bash")
+	if runtime.GOOS == "windows" {
+		// PowerShell on Windows cannot run the POSIX shell wrapper.
+		if err := os.Remove(filepath.Join(dir, "bin", "vfox")); err != nil {
+			t.Fatal(err)
+		}
+		wrapper := "@echo off\r\n\"%VFOX_COMPLETION_TEST_EXECUTABLE%\" \"-test.run=^TestShellCompletionProcess$\" -- %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "bin", "vfox.cmd"), []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The script registers its completer under its own file name.
+	if err := os.WriteFile(filepath.Join(dir, "vfox.ps1"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := `$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'vfox.ps1')
+function Write-Completion($line) {
+    $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+    Write-Output (($result.CompletionMatches | ForEach-Object { $_.CompletionText }) -join ',')
+}
+Write-Completion 'vfox use $(New-Item -ItemType File ./evaluated.txt) --g'
+Write-Completion 'vfox info ''sdk with spaces'' --f'
+# Moving the wrapper takes it off PATH, so only the path on the line can start it.
+Rename-Item ./bin 'my tools'
+Write-Completion '& ''./my tools/vfox'' use --g'
+# Put it back for the next shell: Windows runs both in the same directory.
+Rename-Item './my tools' 'bin'
+`
+	if err := os.WriteFile(filepath.Join(dir, "driver.ps1"), []byte(driver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			command := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "driver.ps1")
+			command.Dir = dir
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("PowerShell completion: %v\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "evaluated.txt")); !os.IsNotExist(err) {
+				t.Errorf("PowerShell completion evaluated a word on the command line (stat: %v)", err)
+			}
+			got := strings.Split(strings.ReplaceAll(strings.TrimSpace(string(output)), "\r\n", "\n"), "\n")
+			want := []string{"--global", "--format", "--global"}
+			if !slices.Equal(got, want) {
+				t.Errorf("PowerShell completion = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestBashCompletionExpandsCommandName checks that a vfox started as ~/... or
 // $NAME/... still completes: the command name is expanded as the shell would,
 // without evaluating the line.

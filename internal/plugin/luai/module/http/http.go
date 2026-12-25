@@ -18,7 +18,6 @@ package http
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -28,7 +27,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/schollz/progressbar/v3"
 	lua "github.com/yuin/gopher-lua"
 
 	"github.com/version-fox/vfox/internal/config"
@@ -221,6 +219,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		}
 	}
 	m.ensureUserAgent(L, req)
+	util.KeepContentEncoding(req)
 	resp, err := m.downloadClient.Do(req)
 	if err != nil {
 		L.Push(lua.LString(util.RedactError(err).Error()))
@@ -248,24 +247,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		desc = name
 	}
 
-	bar := progressbar.NewOptions64(
-		resp.ContentLength,
-		progressbar.OptionSetWriter(m.output),
-		progressbar.OptionEnableColorCodes(true),
-		progressbar.OptionShowBytes(true),
-		progressbar.OptionFullWidth(),
-		progressbar.OptionOnCompletion(func() {
-			_, _ = fmt.Fprintln(m.output)
-		}),
-		progressbar.OptionSetDescription(desc),
-		progressbar.OptionSetTheme(progressbar.Theme{
-			Saucer:        "[green]=[reset]",
-			SaucerHead:    "[green]>[reset]",
-			SaucerPadding: " ",
-			BarStart:      "[",
-			BarEnd:        "]",
-		}),
-	)
+	bar := util.NewDownloadBar(m.output, resp.ContentLength, desc)
 	// The bar only draws on the terminal.
 	defer func() { _ = bar.Close() }()
 	_, err = io.Copy(io.MultiWriter(out, bar), resp.Body)

@@ -556,3 +556,94 @@ func TestInstallKeepsTheDirectoryOfAnUnversionedAddition(t *testing.T) {
 		t.Error("the unversioned addition has no add-tools directory")
 	}
 }
+
+// returnsAddition makes PreInstall return an additional runtime named native, of
+// the given version, beside the version resolves312 resolves to.
+func returnsAddition(p *testPlugin, version string) {
+	p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		result, err := resolves312(ctx)
+		if err == nil {
+			result.Addition = []*plugin.PreInstallPackageItem{{Name: "native", Version: version}}
+		}
+		return result, err
+	}
+}
+
+// An additional runtime is kept in a directory named after its own version, which
+// is not the name of the installation for a copy, nor for a plugin that adds a
+// runtime of another version or of none.
+func TestAdditionsAreFoundWhateverTheirVersion(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		addition string
+		as       Version
+		dir      string
+		version  Version
+	}{
+		{"same version", "3.12.7", "", "add-native-3.12.7", "3.12.7"},
+		{"copy", "3.12.7", "3.12-db", "add-native-3.12.7", "3.12.7"},
+		{"version of its own", "5.0-rc1", "", "add-native-5.0-rc1", "5.0-rc1"},
+		{"version that ends like the installation's", "13.12.7", "", "add-native-13.12.7", "13.12.7"},
+		{"copy named like the end of the addition's version", "5.0-db", "db", "add-native-5.0-db", "5.0-db"},
+		{"no version", "", "", "add-native", ""},
+		{"copy, no version", "", "3.12-db", "add-native", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, p := newCopyTestSDK(t)
+			returnsAddition(p, tt.addition)
+			version := Version("3.12.7")
+			if tt.as != "" {
+				version = tt.as
+				if _, err := s.InstallAs("3.12", tt.as); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				mustInstall(t, s, "3.12")
+			}
+
+			pkg, err := s.GetRuntimePackage(version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pkg.Additions) != 1 {
+				t.Fatalf("additions = %+v, want the one PreInstall returned", pkg.Additions)
+			}
+			want := Runtime{Name: "add-native", Version: tt.version, Path: filepath.Join(s.packagePath(version), tt.dir)}
+			if got := *pkg.Additions[0]; got != want {
+				t.Errorf("addition = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// Without a receipt that names it, a directory is an additional runtime only if
+// it has the version of the installation, as before receipts existed.
+func TestAdditionsWithoutAReceipt(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		spoil func(path string) error
+	}{
+		{"missing", os.Remove},
+		{"unreadable", func(path string) error { return os.WriteFile(path, []byte("{"), 0644) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, p := newCopyTestSDK(t)
+			returnsAddition(p, "5.0")
+			mustInstall(t, s, "3.12")
+			if err := os.Mkdir(filepath.Join(s.packagePath("3.12.7"), "add-old-3.12.7"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.spoil(receiptPath(s.packagePath("3.12.7"))); err != nil {
+				t.Fatal(err)
+			}
+
+			pkg, err := s.GetRuntimePackage("3.12.7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pkg.Additions) != 1 || pkg.Additions[0].Name != "add-old" || pkg.Additions[0].Version != "3.12.7" {
+				t.Errorf("additions = %+v, want only the one with the version of the installation", pkg.Additions)
+			}
+		})
+	}
+}

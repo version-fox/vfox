@@ -184,6 +184,8 @@ Users can choose from the following three options based on their needs:
 
 ::: tip 💡 Configuration Merge Rules
 Non-default values in user configuration will override shared configuration, and unset items will inherit from shared configuration. This ensures company-wide management while giving users sufficient customization flexibility.
+
+A `~/.vfox/config.yaml` that an earlier vfox created on its first run already lists `proxy`, `gitignore` and `legacyVersionFile` with their defaults, which override the shared configuration. Remove those sections from it to inherit the shared ones.
 :::
 
 ## Architecture Overview

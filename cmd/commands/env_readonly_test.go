@@ -57,10 +57,8 @@ func TestReadOnlyAndBlockedVfoxHomeReadPaths(t *testing.T) {
 		}
 
 		debugOut, debugErr := runInProcessCaptured(t, f, logger.DebugLevel, "env", "-s", "bash")
-		if debugErr != "" {
-			t.Fatalf("env -s bash wrote unexpected stderr at debug level: %q", debugErr)
-		}
-		mustNotContain(t, "debug output for missing VFOX_HOME", debugOut, "create shared directory")
+		mustNotContain(t, "debug output for missing VFOX_HOME", debugErr, "create shared directory")
+		mustNotContain(t, "env stdout at debug level", debugOut, "Loading legacy file record")
 		if _, err := os.Stat(typoRoot); !os.IsNotExist(err) {
 			t.Fatalf("expected debug env read path not to create %q, stat err = %v", typoRoot, err)
 		}
@@ -110,27 +108,24 @@ func TestReadOnlyAndBlockedVfoxHomeReadPaths(t *testing.T) {
 		mustNotContain(t, "activate stdout", blockedAct.stdout, "create temp dir failed:")
 
 		debugEnvOut, debugEnvErr := runInProcessCaptured(t, fBlocked, logger.DebugLevel, "env", "-s", "bash")
-		if debugEnvErr != "" {
-			t.Fatalf("env debug run wrote unexpected stderr: %q", debugEnvErr)
+		mustContain(t, "env debug output", debugEnvErr, "create temp dir failed:")
+		mustNotContain(t, "env debug stdout", debugEnvOut, "create temp dir failed:")
+		if debugEnvOut != blockedEnv.stdout {
+			t.Fatalf("env debug stdout differs from non-debug stdout:\ngot:\n%s\nwant:\n%s", debugEnvOut, blockedEnv.stdout)
 		}
-		mustContain(t, "env debug output", debugEnvOut, "create temp dir failed:")
 
 		debugActOut, debugActErr := runInProcessCaptured(t, fBlocked, logger.DebugLevel, "activate", "bash")
-		if debugActErr != "" {
-			t.Fatalf("activate debug run wrote unexpected stderr: %q", debugActErr)
-		}
-		mustContain(t, "activate debug output", debugActOut, "create temp dir failed:")
+		mustContain(t, "activate debug output", debugActErr, "create temp dir failed:")
+		mustNotContain(t, "activate debug stdout", debugActOut, "create temp dir failed:")
 
 		// Activated shell case: __VFOX_CURTMPPATH points inside the blocked tmp dir.
 		fActivatedBlocked := newCLIFixtureWithoutRegistryGuard(t, false)
 		must(t, os.WriteFile(filepath.Join(fActivatedBlocked.userHome, "tmp"), []byte("file"), 0644))
 		fActivatedBlocked.env["__VFOX_CURTMPPATH"] = filepath.Join(fActivatedBlocked.userHome, "tmp", "activated-session")
 		actDebugEnvOut, actDebugEnvErr := runInProcessCaptured(t, fActivatedBlocked, logger.DebugLevel, "env", "-s", "bash")
-		if actDebugEnvErr != "" {
-			t.Fatalf("activated env debug run wrote unexpected stderr: %q", actDebugEnvErr)
-		}
-		if count := strings.Count(actDebugEnvOut, "create temp dir failed:"); count != 1 {
-			t.Fatalf("expected create temp dir failed once in activated debug env, got %d:\n%s", count, actDebugEnvOut)
+		mustNotContain(t, "activated env debug stdout", actDebugEnvOut, "create temp dir failed:")
+		if count := strings.Count(actDebugEnvErr, "create temp dir failed:"); count != 1 {
+			t.Fatalf("expected create temp dir failed once in activated debug env stderr, got %d:\n%s", count, actDebugEnvErr)
 		}
 	})
 
@@ -164,10 +159,11 @@ func TestReadOnlyAndBlockedVfoxHomeReadPaths(t *testing.T) {
 		mustNotContain(t, "activate stdout", normalOut, "get executable path failed:")
 
 		debugOut, debugErr := runInProcessCaptured(t, f, logger.DebugLevel, "activate", "bash")
-		if debugErr != "" {
-			t.Fatalf("activate bash debug run wrote unexpected stderr: %q", debugErr)
+		mustContain(t, "activate debug output", debugErr, "get executable path failed:")
+		mustNotContain(t, "activate debug stdout", debugOut, "get executable path failed:")
+		if debugOut != normalOut {
+			t.Fatalf("activate bash debug stdout differs from non-debug stdout:\ngot:\n%s\nwant:\n%s", debugOut, normalOut)
 		}
-		mustContain(t, "activate debug output", debugOut, "get executable path failed:")
 	})
 
 	t.Run("read-only VFOX_HOME without cache or plugin keeps env and activate identical", func(t *testing.T) {
@@ -300,10 +296,11 @@ func TestReadOnlyAndBlockedVfoxHomeReadPaths(t *testing.T) {
 		mustNotContain(t, "env stdout", normalOut, "get current working directory failed:")
 
 		debugOut, debugErr := runInProcessCaptured(t, f, logger.DebugLevel, "env", "-s", "bash")
-		if debugErr != "" {
-			t.Fatalf("env -s bash debug run wrote unexpected stderr on getwd failure: %q", debugErr)
+		mustContain(t, "env debug output", debugErr, "get current working directory failed: getwd: no such file or directory\n")
+		mustNotContain(t, "env debug stdout", debugOut, "get current working directory failed:")
+		if debugOut != baseline.stdout {
+			t.Fatalf("env -s bash debug stdout differs from baseline stdout:\ngot:\n%s\nwant:\n%s", debugOut, baseline.stdout)
 		}
-		mustContain(t, "env debug output", debugOut, "get current working directory failed: getwd: no such file or directory\n")
 	})
 
 	t.Run("read-only VFOX_HOME honors storage.sdkPath override", func(t *testing.T) {

@@ -17,6 +17,7 @@
 package internal
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -252,5 +253,56 @@ func TestRemoveKeepsTheLegacyFilesOfAPluginInAnotherCase(t *testing.T) {
 	}
 	if !slices.Equal(parsed, []string{"sample@1.0.0"}) {
 		t.Fatalf("ParseLegacyFile reported %v, want [sample@1.0.0]", parsed)
+	}
+}
+
+func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
+	stubRegistryForManagerTests(t)
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+	f.RuntimeEnvContext.UserConfig.LegacyVersionFile = &config.LegacyVersionFile{Enable: true}
+	brokenPlugin := strings.Replace(legacyPlugin, `return {version=content:gsub("%s+", "")}`, `error("unsupported version format")`, 1)
+	if brokenPlugin == legacyPlugin {
+		t.Fatal("legacy fixture no longer reads the version as expected")
+	}
+	for name, source := range map[string]string{"Good": legacyPlugin, "Bad": brokenPlugin} {
+		dir := filepath.Join(f.meta.Shared.Plugins, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte(source), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.meta.User.Home, ".legacy_filenames"), []byte("Good true\nBad true\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, ".samplerc"), []byte("2.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]string{}
+	var failures []string
+	report := func(name, version string) { versions[name] = version }
+	observe := func(name string, err error) {
+		var fileErr *sdk.LegacyFileError
+		if !errors.As(err, &fileErr) || fileErr.Filename != ".samplerc" {
+			t.Errorf("parse failure = %v, want a legacy file error for .samplerc", err)
+		}
+		failures = append(failures, name)
+	}
+	if err := f.ParseLegacyFileForSDKWithErrors(project, "", report, observe); err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 1 || versions["good"] != "2.0.0" || !slices.Equal(failures, []string{"bad"}) {
+		t.Errorf("versions = %v, failures = %v; want good@2.0.0 and bad failure", versions, failures)
+	}
+	clear(versions)
+	failures = nil
+	if err := f.ParseLegacyFileForSDKWithErrors(project, "GOOD", report, observe); err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 1 || versions["good"] != "2.0.0" || len(failures) != 0 {
+		t.Errorf("filtered versions = %v, failures = %v; want only good@2.0.0", versions, failures)
 	}
 }

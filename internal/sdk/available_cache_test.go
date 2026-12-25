@@ -469,6 +469,77 @@ function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end
 	}
 }
 
+func TestAvailableCacheDoesNotStoreEmptyList(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "p")
+	writePlugin(t, pluginDir, `
+PLUGIN = {name = "p", version = "0.0.1"}
+local calls = 0
+function PLUGIN:Available(ctx)
+  calls = calls + 1
+  if calls == 1 then return {} end
+  return {{version = tostring(calls)}}
+end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end
+`)
+	sdk := openAvailableSDK(t, pluginDir, cache.Duration(time.Hour))
+	result, err := sdk.Available(nil)
+	if err != nil || len(result) != 0 {
+		t.Fatalf("first Available = %v, %v; want empty success", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(pluginDir, ".available.cache")); !os.IsNotExist(err) {
+		t.Errorf("stat after the empty result = %v; want no cache file", err)
+	}
+	if got := mustAvailableVersion(t, sdk); got != "2" {
+		t.Fatalf("second Available = %s, want fresh result 2", got)
+	}
+	if got := mustAvailableVersion(t, sdk); got != "2" {
+		t.Fatalf("third Available = %s, want cached result 2", got)
+	}
+}
+
+func TestAvailableCacheIgnoresOldEmptyList(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list []*AvailableRuntimePackage
+	}{
+		{name: "empty", list: []*AvailableRuntimePackage{}},
+		{name: "nil"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pluginDir := filepath.Join(t.TempDir(), "p")
+			writePlugin(t, pluginDir, `
+PLUGIN = {name = "p", version = "0.0.1"}
+local calls = 0
+function PLUGIN:Available(ctx)
+  calls = calls + 1
+  return {{version = tostring(calls)}}
+end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end
+`)
+			path := filepath.Join(pluginDir, ".available.cache")
+			fc := cache.EmptyFileCache(path)
+			key := availableArgsKey(nil) + availableEnvSuffix(httpProxyEnvNames)
+			value, err := cache.NewValue(tc.list)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fc.Set(key, value, cache.ExpireTime(cache.Duration(time.Hour)))
+			if err := fc.Close(); err != nil {
+				t.Fatal(err)
+			}
+			sdk := openAvailableSDK(t, pluginDir, cache.Duration(time.Hour))
+			if got := mustAvailableVersion(t, sdk); got != "1" {
+				t.Fatalf("Available = %s, want fresh result 1", got)
+			}
+			if got := mustAvailableVersion(t, sdk); got != "1" {
+				t.Fatalf("Available again = %s, want cached result 1", got)
+			}
+		})
+	}
+}
+
 func TestAvailableCacheReplacesTruncatedFile(t *testing.T) {
 	root := t.TempDir()
 	pluginDir := filepath.Join(root, "p")

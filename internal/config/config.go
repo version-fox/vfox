@@ -17,9 +17,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
@@ -89,7 +92,10 @@ func cloneAliases(aliases map[string]map[string]string) map[string]map[string]st
 // that vfox creates must not declare these with their defaults: the first run
 // would otherwise pin them for good and a shared VFOX_HOME could no longer
 // decide them. A new section of this kind belongs in this list.
-var setOnDemand = map[string]bool{"diagnostics": true, "path": true, "aliases": true, "github": true}
+var setOnDemand = map[string]bool{
+	"diagnostics": true, "path": true, "aliases": true, "github": true,
+	"proxy": true, "gitignore": true, "legacyVersionFile": true,
+}
 
 // newFileContent is what a config file vfox creates holds: the defaults of every
 // section but the ones in setOnDemand.
@@ -169,6 +175,9 @@ func decodeConfig(content []byte) (*Config, error) {
 	if err := config.Plugin.HTTP.Validate(); err != nil {
 		return nil, err
 	}
+	if err := config.Storage.validatePath(); err != nil {
+		return nil, err
+	}
 	return config, nil
 }
 
@@ -182,6 +191,9 @@ func NewConfig(path string) (*Config, error) {
 // values as if the user had chosen them. Use File for that.
 func (c *Config) SaveConfig(path string) error {
 	if err := c.Plugin.HTTP.Validate(); err != nil {
+		return err
+	}
+	if err := c.Storage.validatePath(); err != nil {
 		return err
 	}
 	p := filepath.Join(path, filename)
@@ -280,11 +292,11 @@ func ensureDefaults(c *Config) *Config {
 	return c
 }
 
-// mergeProxy merges proxy configs with user taking precedence
-// If user config is not nil, it means user explicitly set proxy settings
-// (even if just to disable it), so use user config
+// mergeProxy merges proxy configs, with the same rules as mergeDiagnostics: a
+// section the user's file declares wins, even if it only disables the proxy,
+// and a file without the section (EmptyProxy) follows the shared one.
 func mergeProxy(shared, user *Proxy) *Proxy {
-	if user != nil {
+	if user != nil && user != EmptyProxy {
 		return user
 	}
 	if shared != nil {
@@ -315,9 +327,10 @@ func mergeRegistry(shared, user *Registry) *Registry {
 	return EmptyRegistry
 }
 
-// mergeLegacyVersionFile merges legacy version file configs with user taking precedence
+// mergeLegacyVersionFile merges legacy version file configs, with the same rules
+// as mergeDiagnostics.
 func mergeLegacyVersionFile(shared, user *LegacyVersionFile) *LegacyVersionFile {
-	if user != nil && !isLegacyVersionFileEmpty(user) {
+	if user != nil && user != EmptyLegacyVersionFile {
 		return user
 	}
 	if shared != nil {
@@ -346,11 +359,12 @@ func mergeCache(shared, user *Cache) *Cache {
 	return user
 }
 
-// mergeGitignore merges gitignore configs with user taking precedence.
-// If user config is non-nil, it is used as-is (so users can explicitly
-// disable the auto-update by setting enable: false).
+// mergeGitignore merges gitignore configs, with the same rules as
+// mergeDiagnostics: a section the user's file declares wins (so users can
+// disable the auto-update by setting enable: false), and a file without the
+// section (EmptyGitignore) follows the shared one.
 func mergeGitignore(shared, user *Gitignore) *Gitignore {
-	if user != nil {
+	if user != nil && user != EmptyGitignore {
 		return user
 	}
 	if shared != nil {
@@ -425,12 +439,74 @@ func isRegistryEmpty(r *Registry) bool {
 	return r == nil || r.Address == ""
 }
 
-func isLegacyVersionFileEmpty(l *LegacyVersionFile) bool {
-	return l == nil
-}
-
 func isCacheEmpty(c *Cache) bool {
 	return c == nil || c.AvailableHookDuration == 0
+}
+
+// LoadError names the config file that could not be loaded. Kind is "shared"
+// or "user"; Path is that file. Wrapping keeps the underlying validation error
+// available to callers such as `vfox config`.
+type LoadError struct {
+	Kind string
+	Path string
+	Err  error
+}
+
+func (e *LoadError) Error() string {
+	if errors.Is(e.Err, ErrStoragePathNotAbsolute) {
+		if e.Kind == "user" {
+			return fmt.Sprintf("failed to load user config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file (`vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", e.Path, e.Err)
+		}
+		return fmt.Sprintf("failed to load %s config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file by hand", e.Kind, e.Path, e.Err)
+	}
+	return fmt.Sprintf("failed to load %s config from %s: %v", e.Kind, e.Path, e.Err)
+}
+
+// Unwrap exposes the validation error that kept the file from loading.
+func (e *LoadError) Unwrap() error {
+	return e.Err
+}
+
+// loadConfigFile reads one config and keeps the file it came from for repair.
+func loadConfigFile(kind, path string) (*Config, error) {
+	config, err := NewConfigWithPath(path)
+	if err == nil {
+		return config, nil
+	}
+	return nil, &LoadError{Kind: kind, Path: path, Err: err}
+}
+
+func samePathText(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
+}
+
+// sameConfigFile reports whether two config paths name the same file. Both
+// paths may be written differently, go through a link, or differ in case on
+// Windows. Errors fall back to comparing normalized paths.
+func sameConfigFile(a, b string) bool {
+	if samePathText(a, b) {
+		return true
+	}
+	if absA, err := filepath.Abs(a); err == nil {
+		if absB, err := filepath.Abs(b); err == nil && samePathText(absA, absB) {
+			return true
+		}
+	}
+	if resolvedA, err := filepath.EvalSymlinks(a); err == nil {
+		if resolvedB, err := filepath.EvalSymlinks(b); err == nil && samePathText(resolvedA, resolvedB) {
+			return true
+		}
+	}
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(aInfo, bInfo)
 }
 
 // LoadConfigWithFallback loads config from multiple paths with priority
@@ -438,21 +514,22 @@ func isCacheEmpty(c *Cache) bool {
 // If sharedPath doesn't exist or is empty, userConfig is used
 // If both exist, they are merged with userConfig taking precedence for non-empty fields
 func LoadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
-	var sharedConfig, userConfig *Config
+	var sharedConfig *Config
 	var err error
 
 	// Load shared config (optional)
-	if sharedPath != "" && util.FileExists(sharedPath) {
-		sharedConfig, err = NewConfigWithPath(sharedPath)
+	// When it is the user's own file, load it once, as the user config.
+	if sharedPath != "" && !sameConfigFile(sharedPath, userPath) && util.FileExists(sharedPath) {
+		sharedConfig, err = loadConfigFile("shared", sharedPath)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load shared config from %s: %w", sharedPath, err)
+			return nil, err
 		}
 	}
 
 	// Load user config (required - created if missing)
-	userConfig, err = NewConfigWithPath(userPath)
+	userConfig, err := loadConfigFile("user", userPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load user config from %s: %w", userPath, err)
+		return nil, err
 	}
 
 	// Merge configs (user overrides shared)

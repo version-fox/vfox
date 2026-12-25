@@ -338,3 +338,41 @@ func TestExecFindsABareCommandNameInTheInstalledSDK(t *testing.T) {
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec with a command that is not there")
 }
+
+// A script that runs a command through exec sees what it would see without
+// vfox: the command's own output and the exit status a shell would give.
+func TestExecEndsLikeTheCommand(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	type ending struct {
+		script string
+		code   int
+	}
+	shell, option := "/bin/sh", "-c"
+	endings := []ending{{"exit 0", 0}, {"exit 1", 1}, {"exit 42", 42}}
+	if runtime.GOOS == "windows" {
+		shell, option = os.Getenv("ComSpec"), "/c"
+	} else {
+		endings = append(endings, ending{"kill -TERM $$", 143}, ending{"kill -KILL $$", 137})
+	}
+	for _, e := range endings {
+		r := f.run(t, "exec", "alpha@1.0.0", "--", shell, option, e.script)
+		if r.code != e.code || r.output() != "" {
+			t.Errorf("exec of %q exited with %d and printed %q, want %d and nothing", e.script, r.code, r.output(), e.code)
+		}
+	}
+
+	r := f.run(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec of a command that is not there")
+	mustContain(t, "exec of a command that is not there", r.stderr, "nosuchtool")
+
+	// A file that is found but is not a program never runs, so there is no exit
+	// status to pass on: this is an error of vfox.
+	bad := filepath.Join(f.root, "bad")
+	if runtime.GOOS == "windows" {
+		bad += ".exe"
+	}
+	must(t, os.WriteFile(bad, []byte("garbage"), 0755))
+	r = f.run(t, "exec", "alpha@1.0.0", "--", bad).mustFail(t, "exec of a file that is not a program")
+	mustContain(t, "exec of a file that is not a program", r.stderr, "fork/exec "+bad)
+}

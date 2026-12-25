@@ -23,7 +23,7 @@ vfox search -- clang --help   # clang 是 SDK 名称，--help 传给插件
 
 ::: warning 缓存
 
-`vfox`会缓存`search`的结果, 默认缓存时间为`12h`。带插件参数的 `search` 不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
+`vfox`会缓存`search`的非空结果，默认缓存时间为`12h`。空结果不缓存，下一次 `search` 会再次调用插件。带插件参数的 `search` 也不使用缓存，每次都会调用插件。如果插件通过 `--no-cache` 等参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的 `search` 也能得到新结果。
 
 如果你想禁用，可以通过`vfox config`命令进行配置。
 
@@ -40,7 +40,7 @@ vfox config cache.availableHookDuration 0
 :::
 
 ::: tip 自动安装
-如果本地没有安装 SDK，`search`命令会从远端仓库检索插件并安装到本地。
+如果本地没有安装 SDK，`search` 命令会询问是否从远端仓库检索插件并安装到本地；在非交互式终端中不会询问，而是提示先运行 `vfox add <plugin-name>`。
 :::
 
 ## Install
@@ -61,8 +61,8 @@ vfox i <sdk-name>@<version>
 
 **选项**
 
-- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本
-- `-y, --yes`: 直接安装，跳过确认提示
+- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。
+- `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
 - `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。
 - `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
@@ -97,6 +97,8 @@ vfox install nodejs@20 golang ...
 vfox install --yes nodejs@20
 vfox install --yes --all
 ```
+
+配合 `--all` 使用时，`--yes` 仍会拒绝添加尚未添加的插件；请先对它们运行 `vfox add <name>`。
 
 :::
 
@@ -210,6 +212,8 @@ $ vfox list java
 -> 17.0.9-tem [alias: j17] <— current
 ```
 
+`<— current` 标注的是 [`vfox current`](#current) 报告的版本，旧版本文件（例如 `.nvmrc`）同样有效。要求的版本没有安装时，不会标注任何版本。
+
 ## Link
 
 把本机上已经存在的 SDK 当作 `vfox` 的一个版本来用，比如系统包管理器装的 JDK、IDE 下载的 JDK，或者 CI runner 工具缓存里自带的 JDK。
@@ -305,23 +309,26 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 | 检查项                    | 级别  | 含义                                                                                                              |
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |
-| `path.shadowed`           | warn  | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
-| `path.not-activated`      | error | 当前 shell 没有设置 `vfox activate`                                                                               |
-| `path.unusable`           | error | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
-| `sdk.drift`               | warn  | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `path.shadowed`           | warn（位于 `path.preserve` 中，或属于已激活的 virtualenv 或 conda 目录时为 info） | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
+| `path.not-activated`      | error（Windows 上为 warn） | 当前 shell 没有设置 `vfox activate`                                                                               |
+| `path.unusable`           | error（无法确定 `vfox` 可执行文件的路径时为 warn） | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
+| `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
-| `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
+| `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
+| `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
 | `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
 | `sdk.plugin-missing`      | warn  | 有已安装的版本，但没有添加对应的插件                                                                              |
 | `plugin.incompatible`     | warn  | 插件需要更新版本的 `vfox`                                                                                         |
+| `plugin.load-failed`      | error | 已添加插件，但插件无法加载，`vfox` 因此略过这个 SDK                                                               |
 | `alias.dangling`          | warn  | 别名指向一个没有安装的版本                                                                                        |
 
 `path.shadowed` 检查的是你的 shell 正在使用的版本，也就是 `vfox env` 放进 `PATH` 的那个：项目、会话和全局设置所要求的版本里，第一个已安装的。指定版本（例如 `vfox doctor java@17`）则改为检查那个版本。如果那个命令其实就是 SDK 自己提供的同一个文件（例如指向 [`vfox link`](#link) 登记的安装的符号链接），就不算遮蔽。
 
-发现未被忽略的错误时退出码为 `1`。
+发现未被忽略的错误，或指定的版本没有安装时，退出码为 `1`。
 
 执行 `vfox use` 之后，`vfox` 会自动对刚选中的版本运行快速检查并打印警告。如何关闭它，或只静音个别结果，见 [诊断设置](../guides/configuration.md#诊断设置)。
 
@@ -421,6 +428,8 @@ vfox cd [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK 名称, 不传默认为 `VFOX_HOME`。
+
+指定 SDK 名称时，shell 会在 [`vfox current`](#current) 报告的版本的目录下启动。如果旧版本文件（例如 `.nvmrc`）要求的版本没有安装，`vfox cd` 会打开 `vfox env` 所回退到的已安装版本，并在 stderr 上说明。如果文件中写的是 `system`（它没有对应的目录），则会打开会话或全局设置所选的版本，并给出同样的说明。
 
 **选项**
 

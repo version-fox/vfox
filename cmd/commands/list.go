@@ -30,11 +30,12 @@ import (
 )
 
 var List = &cli.Command{
-	Name:     "list",
-	Aliases:  []string{"ls"},
-	Usage:    "List all versions of the target SDK",
-	Action:   listCmd,
-	Category: CategorySDK,
+	Name:      "list",
+	Aliases:   []string{"ls"},
+	Usage:     "List all versions of the target SDK",
+	ArgsUsage: "[<sdk-name>]",
+	Action:    listCmd,
+	Category:  CategorySDK,
 }
 
 func listCmd(ctx context.Context, cmd *cli.Command) error {
@@ -59,7 +60,7 @@ func listCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}
-	curVersion := source.Current()
+	current := currentVersionForSDK(manager, sdkName, source)
 	list := source.InstalledList()
 	if len(list) == 0 {
 		return fmt.Errorf("no available version")
@@ -67,7 +68,7 @@ func listCmd(ctx context.Context, cmd *cli.Command) error {
 	aliases := aliasesByVersion(manager.AliasesFor(sdkName))
 	for _, version := range list {
 		label := versionLabel(source, version, aliases)
-		if version == curVersion {
+		if current.Installed && string(version) == *current.Required {
 			pterm.Println("->", label, pterm.LightGreen("<— current"))
 		} else {
 			pterm.Println("->", label)

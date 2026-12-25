@@ -3,7 +3,9 @@
 ```shell
 vfox - vfox is a tool for runtime version management.
 vfox available List all available plugins
-vfox add [--alias <sdk-name> --source <url/path> ] <plugin-name>  Add a plugin or plugins from official repository or custom source; `--alias` and `--source` are not supported when adding multiple plugins, and `add` exits non-zero when any plugin fails.
+vfox add <plugin-name> [<plugin-name>...]  Add one or more registry plugins; exits non-zero if any plugin fails.
+vfox add --alias <alias> <plugin-name>  Add one registry plugin under an alias.
+vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  Add a plugin from a .lua file or .zip archive.
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  Show plugin info or SDK path with optional formatting
