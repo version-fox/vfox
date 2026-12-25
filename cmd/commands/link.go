@@ -113,7 +113,7 @@ func linkDetected(cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w (add its plugin first: vfox add %s)", name, err, name)
 	}
-	found, err := source.Detect()
+	found, unusable, err := source.Detect()
 	if errors.Is(err, sdk.ErrDetectNotSupported) {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -122,6 +122,7 @@ func linkDetected(cmd *cli.Command) error {
 	}
 
 	candidates, skipped := detectCandidates(source, found, manager.AliasesFor(name), vfoxDirectories(manager.RuntimeEnvContext.PathMeta))
+	skipped = append(unusable, skipped...)
 	for _, line := range skipped {
 		pterm.Println(pterm.LightYellow("Skipping " + line))
 	}
@@ -229,6 +230,10 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 			skipped = append(skipped, fmt.Sprintf("%s: a version of that name is already installed", candidate.Version))
 			continue
 		}
+		if s.HasVersion(candidate.Version) {
+			skipped = append(skipped, fmt.Sprintf("%s: a version of that name exists but cannot be used; uninstall it first", candidate.Version))
+			continue
+		}
 		if target, isAlias := aliases[string(candidate.Version)]; isAlias {
 			skipped = append(skipped, fmt.Sprintf("%s: an alias of that name already points to %s", candidate.Version, target))
 			continue
@@ -239,6 +244,10 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 		}
 		if dir, ok := managedBy(candidate.Path, managed); ok {
 			skipped = append(skipped, fmt.Sprintf("%s: %s is inside vfox's own %s", candidate.Version, candidate.Path, dir.name))
+			continue
+		}
+		if err := s.CheckLinkTarget(candidate.Version, candidate.Path); err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
 			continue
 		}
 		candidates = append(candidates, candidate)

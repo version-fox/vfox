@@ -132,6 +132,10 @@ type fakeSdk struct {
 
 func (f fakeSdk) CheckRuntimeExist(v sdk.Version) bool { _, ok := f.installed[v]; return ok }
 
+func (f fakeSdk) HasVersion(v sdk.Version) bool { _, ok := f.installed[v]; return ok }
+
+func (f fakeSdk) CheckLinkTarget(_ sdk.Version, _ string) error { return nil }
+
 func (f fakeSdk) InstalledList() []sdk.Version {
 	var versions []sdk.Version
 	for v := range f.installed {
