@@ -55,6 +55,10 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		// The baseline belongs to the shell that recorded it, not to its children.
 		_ = os.Unsetenv(env.OrigPathFlag)
 	}
+	// The shell evaluates everything on stdout, so it gets the script only, which
+	// goes to cmd.Writer: what plugins print as they load and run goes to stderr.
+	restore := redirectStdoutToStderr()
+	defer restore()
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
