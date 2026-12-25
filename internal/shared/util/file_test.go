@@ -312,10 +312,10 @@ func TestMoveFilesKeepsCopyWhenSourceRemovalFails(t *testing.T) {
 	mustWrite(t, filepath.Join(srcDir, "share", "notes"), "notes", 0644)
 	targetDir := t.TempDir()
 
-	prevRemove := removeTreeFn
+	prevRemove := RemoveTree
 	prevWarn := warnCleanupFn
 	var warned []string
-	removeTreeFn = func(path string) error {
+	RemoveTree = func(path string) error {
 		if filepath.Base(path) == "share" {
 			return os.ErrPermission
 		}
@@ -325,7 +325,7 @@ func TestMoveFilesKeepsCopyWhenSourceRemovalFails(t *testing.T) {
 		warned = append(warned, filepath.Base(path))
 	}
 	t.Cleanup(func() {
-		removeTreeFn = prevRemove
+		RemoveTree = prevRemove
 		warnCleanupFn = prevWarn
 	})
 

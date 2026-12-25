@@ -36,9 +36,10 @@ import (
 )
 
 var Use = &cli.Command{
-	Name:    "use",
-	Aliases: []string{"u"},
-	Usage:   "Use a version of the target SDK",
+	Name:      "use",
+	Aliases:   []string{"u"},
+	Usage:     "Use a version of the target SDK",
+	ArgsUsage: "<sdk-name>[@<version>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -53,7 +54,7 @@ var Use = &cli.Command{
 		&cli.BoolFlag{
 			Name:    "session",
 			Aliases: []string{"s"},
-			Usage:   "Used with the current shell session (default)",
+			Usage:   "Used with the current shell session",
 		},
 		&cli.BoolFlag{
 			Name:  "unlink",
@@ -103,10 +104,17 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Determine if should unlink (only valid for project scope)
-	unlink := cmd.IsSet("unlink")
+	unlink := cmd.Bool("unlink")
 
 	// Execute use operation
-	return sdkSource.UseWithConfig(resolvedVersion, scope, unlink)
+	if err := sdkSource.UseWithConfig(resolvedVersion, scope, unlink); err != nil {
+		return err
+	}
+	// Without the hook, Windows applies the version globally whatever was asked for.
+	if scope == env.Project && env.IsHookEnv() {
+		recordProject(manager)
+	}
+	return nil
 }
 
 // parseSdkArg parses the SDK argument in format "name@version". The version is
@@ -123,10 +131,10 @@ func parseSdkArg(sdkArg string) (name string, version sdk.Version) {
 
 // determineScopeFromFlags determines the scope based on command flags
 func determineScopeFromFlags(cmd *cli.Command) env.UseScope {
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		return env.Global
 	}
-	if cmd.IsSet("project") {
+	if cmd.Bool("project") {
 		return env.Project
 	}
 	// Default to session if no scope specified
@@ -155,7 +163,10 @@ func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Ve
 	}
 
 	// Try to resolve version first
-	resolvedVersion := manager.ResolveVersion(name, version)
+	resolvedVersion, err := manager.ResolveVersion(name, version)
+	if err != nil {
+		return "", err
+	}
 	if resolvedVersion != "" {
 		return resolvedVersion, nil
 	}

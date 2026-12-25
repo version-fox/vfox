@@ -26,8 +26,9 @@ import (
 )
 
 var Unuse = &cli.Command{
-	Name:  "unuse",
-	Usage: "Unset a version of the target SDK",
+	Name:      "unuse",
+	Usage:     "Unset a version of the target SDK",
+	ArgsUsage: "<sdk-name>",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -56,9 +57,9 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	scope := env.Session
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		scope = env.Global
-	} else if cmd.IsSet("project") {
+	} else if cmd.Bool("project") {
 		scope = env.Project
 	}
 
@@ -68,7 +69,7 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 
-	source, err := manager.LookupSdk(sdkName)
+	source, err := manager.LookupRemovable(sdkName)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
 	}

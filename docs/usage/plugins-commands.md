@@ -21,7 +21,9 @@ Add a plugin from the official repository or a custom source.
 **Usage**
 
 ```shell
-vfox add [options] <plugin-name> [<plugin-name2>...]
+vfox add <plugin-name> [<plugin-name>...]
+vfox add --alias <alias> <plugin-name>
+vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
 ```
 
 `plugin-name`: Plugin name, such as `nodejs`. You can install multiple plugins at once, separated by spaces.
@@ -30,8 +32,8 @@ Plugin names are lower case: a name with capital letters, whether given as `plug
 
 **Options**
 
-- `-a, --alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name. The main runtime is linked as `sdks/<alias>`, and each additional runtime the plugin installs as `sdks/<alias>.<addition>`. This also applies to a plain rename: after `vfox add --alias node nodejs`, the link is `sdks/node`, not `sdks/nodejs`.
-- `-s, --source`: Install the plugin from the specified path (can be a remote file or a local file).
+- `--alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name. The main runtime is linked as `sdks/<alias>`, and each additional runtime the plugin installs as `sdks/<alias>.<addition>`. This also applies to a plain rename: after `vfox add --alias node nodejs`, the link is `sdks/node`, not `sdks/nodejs`.
+- `-s, --source`: Install a plugin from a `.lua` file or `.zip` archive. Pass a local file path (not a `file://` URL) or an HTTP or HTTPS URL. The extension must be lowercase. A directory cannot be installed directly; run its tests with `vfox plugin test <dir>`.
 
 ::: warning
 `--alias` and `--source` are not supported when adding multiple plugins. Passing multiple plugin names exits non-zero if any plugin fails to add.
@@ -71,9 +73,11 @@ vfox info [options] <plugin-name>
 **Options**
 
 - `-f, --format`: Format the output using the given Go template. Available fields:
-  - For plugin info: `Name`, `Version`, `Homepage`, `InstallPath`, `Description`
+  - For plugin info: `Name`, `Version`, `Homepage`, `InstallPath`, `Description`, `License`, `MinRuntimeVersion`, `LegacyFilenames`, `Notes`, `ShadowHints`, `Hooks`
   - For version info: `Name`, `Version`, `Path`, `Home`, `Origin`, `Target`
-- `--json`: Output as JSON. For a version it adds the environment the plugin sets up and the receipt `vfox` keeps.
+- `--json`: Output as JSON. For a plugin it has `name`, `version`, `homepage`, `installPath`, `description`, `license`, `minRuntimeVersion`, `legacyFilenames`, `notes`, `shadowHints` (`match`, `message`, `url`) and `hooks`. For a version it adds the environment the plugin sets up and the receipt `vfox` keeps.
+
+For a plugin, `Hooks` lists the optional [hooks](../plugins/create/howto.md) it implements: `PostInstall`, `PreUse`, `ParseLegacyFile`, `PreUninstall`, `Fingerprint`, `Detect` and `Paths`. The text output shows `License`, `Min vfox`, `Legacy` and `Hooks` when they have a value.
 
 For a version, `Home` is the main runtime directory of the SDK, the one to point `JAVA_HOME` and the like at. `Path` is the directory that holds it (the version directory) and is kept as it always was. `Origin` is `installed` or `linked` (see [`vfox link`](./core-commands.md#link)), and `Target` is the directory a linked version points to.
 

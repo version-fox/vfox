@@ -24,6 +24,7 @@ import (
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t *testing.T) {
@@ -154,11 +155,11 @@ func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 	}
 }
 
-func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
+func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake vfox is a shell script")
 	}
-	for _, name := range []string{"bash", "zsh"} {
+	for name, prompt := range map[string]string{"bash": "_vfox_hook", "zsh": "_vfox_hook", "fish": "emit fish_prompt"} {
 		t.Run(name, func(t *testing.T) {
 			shellPath, err := exec.LookPath(name)
 			if err != nil {
@@ -166,7 +167,7 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			}
 			dir := t.TempDir()
 			record := filepath.Join(dir, "args")
-			self := filepath.Join(dir, "not on PATH", "vfox")
+			self := filepath.Join(dir, "not on PATH $HOME\"`\\'{{ bs\\$x bsq\\\"d", "vfox")
 			if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -174,21 +175,47 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			if err := os.WriteFile(self, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			hook, err := renderActivateScript(name, self, nil, env.Vars{}, false)
-			if err != nil {
-				t.Fatalf("renderActivateScript() failed: %v", err)
-			}
-			cmd := exec.Command(shellPath, "-c", hook)
+			hook := activateWithExecutable(t, name, self)
+			cmd := exec.Command(shellPath, "-c", hook+"\n"+prompt)
 			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s failed: %v\n%s", name, err, out)
 			}
 			got, _ := os.ReadFile(record)
-			if !strings.Contains(string(got), "env --cleanup") {
-				t.Fatalf("the EXIT trap did not run %s env --cleanup; it ran: %q", self, got)
+			for _, want := range []string{"env -s " + name, "env --cleanup"} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("the hook did not run %s %s; it ran: %q", self, want, got)
+				}
 			}
 		})
 	}
+}
+
+// Outside Windows a backslash is part of a name, so it must reach the hook as it is.
+func TestActivateKeepsBackslashInExecutablePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows separates directories with a backslash")
+	}
+	const self = `/opt/back\slash/vfox`
+	for name, call := range map[string]string{"pwsh": "& '", "nushell": "^'"} {
+		t.Run(name, func(t *testing.T) {
+			got := activateWithExecutable(t, name, self)
+			if want := call + self + "' env -s " + name; !strings.Contains(got, want) {
+				t.Fatalf("activate does not run %s:\n%s", want, got)
+			}
+		})
+	}
+}
+
+// activateWithExecutable returns what `vfox activate` prints when vfox is self.
+func activateWithExecutable(t *testing.T, shellName, self string) string {
+	t.Helper()
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	original := pathmeta.Executable
+	pathmeta.Executable = func() (string, error) { return self, nil }
+	t.Cleanup(func() { pathmeta.Executable = original })
+	out, _ := runInProcessCaptured(t, f, logger.InfoLevel, "activate", shellName)
+	return out
 }
 
 // The script that activate prints for Nushell is read as a template once more,

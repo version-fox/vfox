@@ -225,6 +225,33 @@ rust = { version = "1.75.0", nightly = false }
 	}
 }
 
+// A table without a version names no version: its version is blank, as an
+// empty version string is, and the attributes it has are still read.
+func TestLoadVfoxToml_TableWithoutVersionIsBlank(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".vfox.toml")
+	if err := os.WriteFile(path, []byte("[tools]\nalpha = { vendor = \"acme\" }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := LoadVfoxToml(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, ok := config.GetToolConfig("alpha")
+	if !ok {
+		t.Fatal("alpha not found")
+	}
+	if alpha.Version != "" {
+		t.Errorf("alpha version = %q, want blank (no version configured)", alpha.Version)
+	}
+	if alpha.Attr["vendor"] != "acme" {
+		t.Errorf("alpha vendor = %q, want acme", alpha.Attr["vendor"])
+	}
+	if version, ok := config.GetToolVersion("alpha"); !ok || version != "" {
+		t.Errorf("GetToolVersion(alpha) = %q, %v; want \"\", true", version, ok)
+	}
+}
+
 func TestVfoxToml_Save(t *testing.T) {
 	// Create a config
 	config := NewVfoxToml()
@@ -580,6 +607,36 @@ func TestVfoxToml_StringAttrRoundTrip(t *testing.T) {
 	}
 }
 
+// A version that TOML reads as something other than a string is refused, as it is
+// in the simple format: 1.10 cannot be recovered from the float it is parsed to.
+func TestLoadVfoxToml_TableVersionMustBeAString(t *testing.T) {
+	tests := map[string]struct{ version, wantType string }{
+		"integer": {"21", "int64"},
+		"float":   {"1.10", "float64"},
+		"boolean": {"true", "bool"},
+		"date":    {"2026-12-22", "time.Time"},
+		"array":   {`["21"]`, "[]interface {}"},
+		"table":   {`{ major = "21" }`, "map[string]interface {}"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			content := "[tools]\nalpha = { version = " + tt.version + ", vendor = \"demo\" }\n"
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := LoadVfoxToml(path)
+			if err == nil {
+				t.Fatalf("LoadVfoxToml() accepted version = %s", tt.version)
+			}
+			want := "failed to unmarshal tool alpha: version must be a string, not " + tt.wantType
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("LoadVfoxToml() error = %q, want it to contain %q", err, want)
+			}
+		})
+	}
+}
+
 func TestVfoxToml_QuotedAttrKeyRoundTrip(t *testing.T) {
 	for _, key := range []string{"vendor.id", "vendor name"} {
 		t.Run(key, func(t *testing.T) {
@@ -924,10 +981,10 @@ func TestVfoxToml_SaveKeepsTheFileAsWritten(t *testing.T) {
 			change:  func(v *VfoxToml) { v.SetTool("nodejs", "22.0.0") },
 			want:    "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\nnodejs = \"22.0.0\"\n",
 		},
-		"a changed inline table": {
+		"a changed inline table keeps its spacing": {
 			content: "[tools]\njava = { version = \"21\", vendor = \"openjdk\" } # JDK\n",
 			change:  func(v *VfoxToml) { v.SetToolWithAttr("java", "22", Attr{"vendor": "openjdk"}) },
-			want:    "[tools]\njava = {version = \"22\", vendor = \"openjdk\"} # JDK\n",
+			want:    "[tools]\njava = { version = \"22\", vendor = \"openjdk\" } # JDK\n",
 		},
 		"a new tool goes after the last tool of [tools]": {
 			content: "[tools]\nnodejs = \"20.0.0\"\n\n# not a tool\n[other]\nkey = \"value\"\n",
@@ -1140,6 +1197,96 @@ func TestLoadVfoxToml_IgnoresPathKey(t *testing.T) {
 			}
 			if v, ok := saved.GetToolVersion("java"); !ok || v != "21" {
 				t.Fatalf("saved config java = %q, %v; want \"21\", true", v, ok)
+			}
+		})
+	}
+}
+
+// Changing a tool keeps the TOML type and the spelling of the attributes that
+// do not change: they are read into Attr as text printed from their decoded
+// values, so writing the whole table again would turn an array, a date or a
+// nested table into a quoted string, drop the trailing zero of 1.50 and turn
+// the strings "true" and "5" into a boolean and an integer.
+func TestVfoxToml_SaveKeepsTheWrittenAttributes(t *testing.T) {
+	attrs := func(t *testing.T, v *VfoxToml) Attr {
+		t.Helper()
+		config, ok := v.GetToolConfig("alpha")
+		if !ok {
+			t.Fatal("alpha not found")
+		}
+		return maps.Clone(config.Attr)
+	}
+	for name, tt := range map[string]struct {
+		content string
+		change  func(*testing.T, *VfoxToml)
+		want    string
+	}{
+		"the version of a typed inline table changes and the other values stay as written": {
+			content: "[tools]\nalpha = { version = \"1.0.0\", tags = [\"a\", \"b\"], ratio = 1.50, when = 2026-01-02, nested = { k = \"v\" }, quoted = \"true\", num = \"5\" }\n",
+			change: func(t *testing.T, v *VfoxToml) {
+				attr := attrs(t, v)
+				attr["unlink"] = "true"
+				v.SetToolWithAttr("alpha", "1.1.0", attr)
+			},
+			want: "[tools]\nalpha = { version = \"1.1.0\", tags = [\"a\", \"b\"], ratio = 1.50, when = 2026-01-02, nested = { k = \"v\" }, quoted = \"true\", num = \"5\", unlink = true }\n",
+		},
+		"a version that is not first is changed where it is": {
+			content: "[tools]\nalpha = { vendor = \"acme\", version = \"1.0.0\", tags = [1, 2] }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.1.0", attrs(t, v)) },
+			want:    "[tools]\nalpha = { vendor = \"acme\", version = \"1.1.0\", tags = [1, 2] }\n",
+		},
+		"quoted keys stay quoted": {
+			content: "[tools]\nalpha = { \"version\" = \"1.0.0\", \"vendor\" = \"acme\", 'note' = \"x\" }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.1.0", attrs(t, v)) },
+			want:    "[tools]\nalpha = { \"version\" = \"1.1.0\", \"vendor\" = \"acme\", 'note' = \"x\" }\n",
+		},
+		"a table without a version gets one": {
+			content: "[tools]\nalpha = { vendor = \"acme\", tags = [\"a\", \"b\"] }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.0.0", attrs(t, v)) },
+			want:    "[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\", tags = [\"a\", \"b\"] }\n",
+		},
+		"a string may hold commas and braces, and tables nest": {
+			content: "[tools]\nalpha = { version = \"1.0.0\", note = \"a, b } {\", arr = [\"x, y\", 'z'], table = { a = 1, b = [true, \"q\"] } }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.1.0", attrs(t, v)) },
+			want:    "[tools]\nalpha = { version = \"1.1.0\", note = \"a, b } {\", arr = [\"x, y\", 'z'], table = { a = 1, b = [true, \"q\"] } }\n",
+		},
+		"unlink at the front and a new version are changed together": {
+			content: "[tools]\nalpha = { unlink = true, version = \"1.0.0\", vendor = \"acme\" }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.1.0", Attr{"vendor": "acme"}) },
+			want:    "[tools]\nalpha = { version = \"1.1.0\", vendor = \"acme\" }\n",
+		},
+		"unlink in the middle is removed with its comma": {
+			content: "[tools]\nalpha = { vendor = \"acme\", unlink = true, version = \"1.0.0\" }\n",
+			change:  func(t *testing.T, v *VfoxToml) { v.SetToolWithAttr("alpha", "1.1.0", Attr{"vendor": "acme"}) },
+			want:    "[tools]\nalpha = { vendor = \"acme\", version = \"1.1.0\" }\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), ".vfox.toml")
+			if err := os.WriteFile(path, []byte(tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			config, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.change(t, config)
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != tt.want {
+				t.Errorf("saved %q, want %q", data, tt.want)
+			}
+			reloaded, err := LoadVfoxToml(path)
+			if err != nil {
+				t.Fatalf("the saved file does not load: %v", err)
+			}
+			if !maps.EqualFunc(reloaded.Tools, config.Tools, sameToolConfig) {
+				t.Errorf("the saved file holds %v, want %v", reloaded.Tools, config.Tools)
 			}
 		})
 	}

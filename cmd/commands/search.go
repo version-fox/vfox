@@ -34,8 +34,9 @@ import (
 )
 
 var Search = &cli.Command{
-	Name:  "search",
-	Usage: "Search a version of the target SDK",
+	Name:      "search",
+	Usage:     "Search a version of the target SDK",
+	ArgsUsage: "<sdk-name> [...optionArgs]",
 	// The arguments after the SDK name belong to the plugin's Available hook,
 	// also the ones that start with a dash: vfox search clang --no-cache.
 	// searchArgs reads vfox's own options.
@@ -50,13 +51,13 @@ func RunSearch(sdkName string, availableArgs []string) error {
 		return err
 	}
 	defer manager.Close()
-	source, err := manager.LookupSdkWithInstall(sdkName, false)
+	source, err := manager.LookupSdkForSearch(sdkName)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+		return err
 	}
 	result, err := source.Available(availableArgs)
 	if err != nil {
-		return fmt.Errorf("plugin [Available] method error: %w", err)
+		return err
 	}
 	if len(result) == 0 {
 		return fmt.Errorf("no available version")

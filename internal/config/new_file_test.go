@@ -26,8 +26,9 @@ import (
 // A section the user's file declares replaces the shared one, so the file vfox
 // creates on its first run must not declare the sections that are only the
 // user's when they set them. Otherwise the first run would write the defaults
-// of `path` and `diagnostics` into the file, and from the second run on they
-// would override what a shared VFOX_HOME says.
+// of `path`, `diagnostics`, `proxy`, `gitignore` and `legacyVersionFile` into
+// the file, and from the second run on they would override what a shared
+// VFOX_HOME says.
 func TestANewConfigFileLeavesOutTheSectionsThatAreSetOnDemand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	created, err := NewConfigWithPath(path)
@@ -38,7 +39,7 @@ func TestANewConfigFileLeavesOutTheSectionsThatAreSetOnDemand(t *testing.T) {
 		t.Errorf("the first run works with the defaults: %+v %+v", created.Path, created.Diagnostics)
 	}
 
-	want := []string{"cache", "gitignore", "legacyVersionFile", "plugin", "proxy", "registry", "storage"}
+	want := []string{"cache", "plugin", "registry", "storage"}
 	if got := topLevelKeys(t, path); !reflect.DeepEqual(got, want) {
 		t.Errorf("sections of the new file = %v, want %v", got, want)
 	}
@@ -90,5 +91,60 @@ func TestSharedSettingsApplyOverANewUserConfigFile(t *testing.T) {
 	}
 	if mode := c.Path.EffectiveMode(); mode != PathModeAggressive {
 		t.Errorf("path.mode = %q, want the user's own setting to win", mode)
+	}
+}
+
+// The proxy, gitignore and legacyVersionFile of a shared VFOX_HOME reach a user
+// whose file vfox created, on every run, and a section the user declares in
+// their own file still wins, even when it only switches something off.
+func TestSharedProxyGitignoreAndLegacyVersionFileApplyOverANewUserConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	shared := filepath.Join(dir, "shared.yaml")
+	// Settings that differ from the defaults, so that losing them shows.
+	sharedContent := "proxy:\n  enable: true\n  url: http://proxy.company.example:8080\n" +
+		"gitignore:\n  enable: false\n" +
+		"legacyVersionFile:\n  enable: false\n  strategy: latest_installed\n"
+	if err := os.WriteFile(shared, []byte(sharedContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	user := filepath.Join(dir, "config.yaml") // does not exist yet
+
+	for run := 1; run <= 3; run++ {
+		c, err := LoadConfigWithFallback(shared, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.Proxy.Enable || c.Proxy.Url != "http://proxy.company.example:8080" {
+			t.Errorf("run %d: proxy = %+v, want the shared proxy", run, c.Proxy)
+		}
+		if c.Gitignore.Enable {
+			t.Errorf("run %d: gitignore.enable is on, but the shared config switched it off", run)
+		}
+		if c.LegacyVersionFile.Enable || c.LegacyVersionFile.Strategy != LatestInstalledStrategy {
+			t.Errorf("run %d: legacyVersionFile = %+v, want the shared one", run, c.LegacyVersionFile)
+		}
+	}
+
+	// What the user sets in their own file still wins.
+	userContent := "proxy:\n  enable: false\n" +
+		"gitignore:\n  enable: true\n" +
+		"legacyVersionFile:\n  strategy: latest_available\n"
+	if err := os.WriteFile(user, []byte(userContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfigWithFallback(shared, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Proxy.Enable || c.Proxy.Url != "" {
+		t.Errorf("proxy = %+v, want the user's own disabled proxy", c.Proxy)
+	}
+	if !c.Gitignore.Enable {
+		t.Errorf("gitignore.enable is off, want the user's own setting to win")
+	}
+	// The user's section replaces the shared one as a whole; the key the user
+	// did not write keeps its default.
+	if !c.LegacyVersionFile.Enable || c.LegacyVersionFile.Strategy != LatestAvailableStrategy {
+		t.Errorf("legacyVersionFile = %+v, want the user's own section", c.LegacyVersionFile)
 	}
 }

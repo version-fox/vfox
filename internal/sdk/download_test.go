@@ -18,6 +18,7 @@ package sdk
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +107,61 @@ func TestSdk_Download_NotFoundKeepsMessage(t *testing.T) {
 	}
 }
 
+// A server can label a .tar.gz with "Content-Encoding: gzip". The saved file is
+// still the one the URL names, which is what a published checksum covers.
+func TestSdk_Download_KeepsArchiveLabelledAsGzipEncoded(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if _, err := zw.Write([]byte("the tar inside")); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/sdk.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	path, err := newDownloadTestSDK(t).Download(u, nil)
+	if err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(got, archive.Bytes()) {
+		t.Fatalf("saved %d bytes %q, want the %d bytes the server sent", len(got), got, archive.Len())
+	}
+}
+
+// An Accept-Encoding among the PreInstall headers reaches the server unchanged.
+func TestSdk_Download_KeepsAcceptEncodingOfThePlugin(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Accept-Encoding")
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/sdk.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err := newDownloadTestSDK(t).Download(u, map[string]string{"Accept-Encoding": "br"}); err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	if got != "br" {
+		t.Fatalf("Accept-Encoding = %q, want the %q the plugin set", got, "br")
+	}
+}
+
 func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	const body = "the archive bytes"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +188,45 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	}
 	if string(got) != body {
 		t.Fatalf("downloaded content = %q, want %q", got, body)
+	}
+}
+
+// The bar goes to stderr: nothing of it when that is a file, unless
+// VFOX_PROGRESS asks for the percentage.
+func TestSdk_Download_ProgressGoesToStderr(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+
+	for _, progress := range []string{"", "1"} {
+		t.Setenv("VFOX_PROGRESS", progress)
+		log, err := os.Create(filepath.Join(t.TempDir(), "err.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stderr = log
+		_, err = newDownloadTestSDK(t).Download(u, nil)
+		os.Stderr = stderr
+		if closeErr := log.Close(); err != nil || closeErr != nil {
+			t.Fatalf("Download() error = %v, close error = %v", err, closeErr)
+		}
+		got, err := os.ReadFile(log.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress == "" && strings.ContainsAny(string(got), "\r\x1b") {
+			t.Errorf("stderr is a file and holds %q, want no bar", got)
+		}
+		if progress != "" && !strings.Contains(string(got), "100%") {
+			t.Errorf("VFOX_PROGRESS=%s: stderr holds %q, want the percentage", progress, got)
+		}
 	}
 }
 
@@ -297,6 +393,100 @@ func TestSdk_moveRemoteFile_LeavesNoDownloadBehind(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("moveRemoteFile() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
+// A server that answers 200 with an empty body must not produce an
+// installed 0-byte file reported as a success (#1051).
+func TestSdk_moveRemoteFile_RejectsEmptyDownload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL + "/content?token=abc123")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	u.User = url.UserPassword("user", "s3cret")
+
+	sdk := newDownloadTestSDK(t)
+	target := t.TempDir()
+	err = sdk.moveRemoteFile(&plugin.PreInstallPackageItem{Path: u.String()}, target)
+	if err == nil {
+		t.Fatal("moveRemoteFile() error = nil, want an error for the empty download")
+	}
+	if !strings.Contains(err.Error(), "downloaded file is empty") {
+		t.Fatalf("moveRemoteFile() error = %q, want it to say the downloaded file is empty", err)
+	}
+	if msg := err.Error(); strings.Contains(msg, "s3cret") || strings.Contains(msg, "abc123") {
+		t.Fatalf("moveRemoteFile() error = %q, want the password and the query token redacted", msg)
+	}
+	if msg := err.Error(); !strings.Contains(msg, "user:xxxxx@") || !strings.Contains(msg, "token=xxxxx") {
+		t.Fatalf("moveRemoteFile() error = %q, want the redacted userinfo and query", msg)
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatalf("read target directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("moveRemoteFile() left %v in the target directory, want nothing", entries)
+	}
+	entries, err = os.ReadDir(sdk.InstallPath)
+	if err != nil {
+		t.Fatalf("read SDK directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("moveRemoteFile() left %v in the SDK directory, want nothing", entries)
+	}
+}
+
+// An empty download must fail the whole install and leave no version
+// directory behind, and installing again once the server serves a body
+// must succeed (#1051).
+func TestSdk_Install_EmptyDownloadLeavesNothingInstalled(t *testing.T) {
+	var serveBody atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if serveBody.Load() {
+			_, _ = w.Write([]byte("the archive bytes"))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	p := (&testPlugin{
+		preInstall: func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{
+				Name:    "test-sdk",
+				Version: ctx.Version,
+				Path:    srv.URL + "/content",
+			}}, nil
+		},
+	}).withCommand(t, "tool")
+	sdk := newTestSDK(t, p)
+	sdk.envContext.UserConfig.Proxy = config.EmptyProxy
+
+	err := sdk.Install("1.0.0")
+	if err == nil {
+		t.Fatal("Install() error = nil, want an error for the empty download")
+	}
+	if !strings.Contains(err.Error(), "downloaded file is empty") {
+		t.Fatalf("Install() error = %q, want it to say the downloaded file is empty", err)
+	}
+	if sdk.CheckRuntimeExist("1.0.0") {
+		t.Fatal("CheckRuntimeExist() = true after the empty download, want false")
+	}
+	if exists(sdk.packagePath("1.0.0")) {
+		t.Fatalf("Install() left %s behind after the empty download", sdk.packagePath("1.0.0"))
+	}
+
+	serveBody.Store(true)
+	if err := sdk.Install("1.0.0"); err != nil {
+		t.Fatalf("Install() after the server serves a body: %v", err)
+	}
+	if !sdk.CheckRuntimeExist("1.0.0") {
+		t.Fatal("CheckRuntimeExist() = false after a successful install, want true")
 	}
 }
 

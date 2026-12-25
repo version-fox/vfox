@@ -28,8 +28,9 @@ import (
 )
 
 var Add = &cli.Command{
-	Name:  "add",
-	Usage: "Add a plugin or plugins",
+	Name:      "add",
+	Usage:     "Add a plugin or plugins",
+	ArgsUsage: "<plugin-name> [<plugin-name2>...]",
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:    "source",

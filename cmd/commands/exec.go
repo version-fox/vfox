@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -324,8 +325,8 @@ func execUsageError() error {
 
 // redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
 // stderr until the returned function restores the caller's stdout. exec restores
-// it before running the target command; include-path and lib-path write their
-// path to the stdout they kept.
+// it before running the target command; include-path, lib-path, env, activate and
+// the commands with --json write their result to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
@@ -741,7 +742,22 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stderr = os.Stderr
 
 	// Start process and wait
-	return execCmd.Run()
+	return commandExit(execCmd.Run())
+}
+
+// commandExit makes vfox end the way the command did. How the command failed is
+// not an error of vfox, so nothing is printed for it. A command that a signal
+// killed has no exit code: it becomes 128+N, as a shell reports it.
+func commandExit(err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	code := exitErr.ExitCode()
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		code = 128 + int(status.Signal())
+	}
+	return cli.Exit("", code)
 }
 
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {

@@ -97,6 +97,7 @@ func newCmd() *cmd {
 		commands.Unuse,
 		commands.List,
 		commands.Uninstall,
+		commands.Prune,
 		commands.Link,
 		commands.Alias,
 		commands.Doctor,

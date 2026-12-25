@@ -3,7 +3,7 @@
 `vfox` 允许你修改一些配置, 所有配置信息都存放在`$HOME/.vfox/config.yaml`文件中。
 
 ::: tip 注意
-如果你是首次运行`vfox`, 则会自动创建一个空的 config.yaml 文件。
+如果你是首次运行`vfox`, 则会自动创建一个 config.yaml 文件。它只包含 `cache`、`plugin`、`registry` 和 `storage` 配置段的默认值，其他配置段会继续沿用默认值和[共享配置](./multi-user-sharing.md)。
 :::
 
 ## 兼容版本文件
@@ -68,6 +68,8 @@ storage:
 
 `storage.sdkPath` 表示 SDK 的根目录。例如当 `sdkPath` 为 `/tmp` 时，Node.js 会安装到 `/tmp/nodejs/`。
 
+`storage.sdkPath` 必须是绝对路径，无论通过 `vfox config storage.sdkPath` 设置，还是从 `config.yaml` 读取。相对路径会被拒绝并报错 `storage.sdkPath must be an absolute path`，开头的 `~` 也不会展开；请写出主目录的完整路径。留空则继续使用默认安装根目录。如果你自己的 `config.yaml` 中已经有相对路径，可以用 `vfox config --unset storage.sdkPath` 或 `vfox config storage.sdkPath /absolute/path` 修复；即使配置因此无法加载，这两个修改命令仍可使用。共享配置中的相对路径需要直接修改共享配置文件。
+
 `vfox migrate <path>` 会把当前的安装根目录搬过去，并设置 `storage.sdkPath`。`vfox config storage.sdkPath` 只修改这项配置。
 
 ::: warning 兼容性说明
@@ -105,15 +107,17 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 只有 `https://github.com`、`http://github.com`，以及以 `/https://github.com` 或 `/http://github.com` 结尾的路径代理地址会将发布 API 重写为 `api.github.com`；仅替换域名的镜像（如 `https://kkgithub.com`）会原样用于发布 API，因此必须在自身域名下提供 GitHub API。
 
+插件可以从 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 读取这两个地址（未设置 `github.baseUrl` 时分别为 `https://github.com` 和 `https://api.github.com`），因此自行构造 GitHub 请求的插件也可以使用镜像。vfox 不会改写插件自己发出的请求的 URL。
+
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
-`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件以及下载插件的地址。下载的归档文件不会验证校验和或签名，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
+`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件以及下载插件的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox` 自身的归档文件不会验证校验和或签名，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
 :::
 
 ## 缓存
 
-`vfox` 默认会缓存`search`命令的结果, 以减少网络请求次数。默认缓存时间为`12h`。带插件参数的`search`不使用缓存。
+`vfox` 默认缓存 `search` 命令的非空结果，以减少网络请求次数。默认缓存时间为 `12h`。空结果不缓存，带插件参数的 `search` 不使用缓存。
 
 ::: warning 特殊值
 
@@ -130,7 +134,7 @@ cache:
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
 :::
 
-不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
+不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键；`RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 也不计入：修改 `github.baseUrl` 之后，之前缓存的结果会一直使用到过期或缓存文件被删除为止。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
 
 ## Gitignore 设置 <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
@@ -220,7 +224,7 @@ vfox config path.mode legacy
 `key`：配置项，以`.`分割。
 `value`：不传为查看配置项的值。
 
-`vfox config <key> <value>` 只修改你自己的 `config.yaml`，并且只改你指定的那一项：文件里的其他配置项和注释保持原样，你没有设置过的配置段也不会被写进去，所以它们会继续沿用默认值和共享配置。列表和表（`path.preserve`、`diagnostics.ignore`、`aliases`）不能用这种方式设置：请直接编辑文件，别名请使用 [`vfox alias`](../usage/core-commands.md#alias)。
+`vfox config <key> <value>` 只修改你自己的 `config.yaml`，并且只改你指定的那一项：文件里的其他配置项和注释保持原样，你没有设置过的配置段也不会被写进去，所以它们会继续沿用默认值和共享配置。列表和表（`path.preserve`、`diagnostics.ignore`、`aliases`）不能用这种方式设置：请直接编辑文件，别名请使用 [`vfox alias`](../usage/core-commands.md#alias)。`legacyVersionFile.strategy` 和 `path.mode` 只接受本页列出的值，其他值会报错。
 
 **选项**
 
@@ -228,5 +232,5 @@ vfox config path.mode legacy
 - `-un, --unset`：删除一个配置。这一项会从你的 `config.yaml` 中移除；如果它是所在配置段的最后一项，这个配置段也会一起移除。也可以整段移除（`vfox config --unset path`）。文件里本来就没有的配置项不会报错。
 
 ::: tip 共享配置
-`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path` 或 `diagnostics` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。
+`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path`、`diagnostics`、`proxy`、`gitignore` 或 `legacyVersionFile` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。`vfox config --unset proxy` 对共享的代理配置也是如此。
 :::

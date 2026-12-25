@@ -4,7 +4,9 @@
 file.
 
 ::: tip
-If you use `vfox` for the first time, an empty `config.yaml` file will be created automatically.
+If you use `vfox` for the first time, a `config.yaml` file will be created automatically. It holds the defaults of the
+`cache`, `plugin`, `registry` and `storage` sections only, so that the other sections keep following the defaults and
+the [shared configuration](./multi-user-sharing.md).
 :::
 
 ## Legacy Version File <Badge type="tip" text=">= 0.4.0" vertical="middle" />
@@ -71,6 +73,8 @@ storage:
 
 `storage.sdkPath` is the root directory used to store SDKs. For example, if `sdkPath` is `/tmp`, Node.js will be installed under `/tmp/nodejs/`.
 
+`storage.sdkPath` must be an absolute path, both when set with `vfox config storage.sdkPath` and when read from `config.yaml`. A relative value is rejected with `storage.sdkPath must be an absolute path`, and a leading `~` is not expanded; write the home directory out in full. An empty value leaves the default install root in use. If your own `config.yaml` already has a relative value, repair it with `vfox config --unset storage.sdkPath` or `vfox config storage.sdkPath /absolute/path`; those edits still work even while the configuration fails to load. A relative value in a shared configuration must be fixed in that file.
+
 `vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
 
 ::: warning Compatibility Note
@@ -107,16 +111,18 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 Only `https://github.com` and `http://github.com`, and path-proxy bases ending in `/https://github.com` or `/http://github.com`, get the release API rewritten to `api.github.com`; a host-only mirror (such as `https://kkgithub.com`) is used as-is for the release API, so it must serve the GitHub API under its own host.
 
+Plugins can read the same two bases from `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` (`https://github.com` and `https://api.github.com` when `github.baseUrl` is unset), so a plugin that builds its own GitHub requests can follow the mirror. vfox does not rewrite the URLs of a plugin's own requests.
+
 If sudo uses root’s home, set root’s mirror with `sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`.
 
 ::: warning
-`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The archive is not verified against a checksum or signature, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
+`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. The archive of `vfox` itself is not verified against a checksum or signature, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
 :::
 
 ## Cache Settings
 
-`vfox` will cache the results of the `search` command (`available` hook) by default to reduce the number of network requests. The default
-cache time is `12h`. A search with plugin arguments is not cached.
+`vfox` caches non-empty results of the `search` command (`Available` hook) by default to reduce network requests. The
+default cache time is `12h`. Empty results and searches with plugin arguments are not cached.
 
 ::: warning Special Value
 
@@ -133,7 +139,7 @@ cache:
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
 :::
 
-A search without plugin arguments is reused only for the same relevant environment. That is every variable the plugin reads with `os.getenv`, including a read while the plugin file is loading and a read through a saved reference such as `local getenv = os.getenv`. It also includes `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and the lowercase names, because the built-in HTTP client follows them when vfox has no proxy of its own configured. An unset variable is not treated as an empty one. The cache file keeps only a digest of each value, never the value itself, so a token or proxy password in the environment is not written to disk, and the file is readable by you alone. A shell command or anything else that does not go through `os.getenv` is not part of the key. Expired entries are dropped, and only the eight newest environment variants of each argument list are kept. A cache file that cannot be read is replaced on the next successful search; the search itself still returns the hook's list.
+A search without plugin arguments is reused only for the same relevant environment. That is every variable the plugin reads with `os.getenv`, including a read while the plugin file is loading and a read through a saved reference such as `local getenv = os.getenv`. It also includes `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and the lowercase names, because the built-in HTTP client follows them when vfox has no proxy of its own configured. An unset variable is not treated as an empty one. The cache file keeps only a digest of each value, never the value itself, so a token or proxy password in the environment is not written to disk, and the file is readable by you alone. A shell command or anything else that does not go through `os.getenv` is not part of the key, and neither are `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl`: after `github.baseUrl` changes, a result cached before is used until it expires or the cache file is deleted. Expired entries are dropped, and only the eight newest environment variants of each argument list are kept. A cache file that cannot be read is replaced on the next successful search; the search itself still returns the hook's list.
 
 ## Gitignore Settings <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
@@ -245,6 +251,7 @@ vfox config path.mode legacy
 comments of the file stay as they are, and a section you have not set is not added to it, so it keeps following the
 defaults and the shared configuration. Lists and tables (`path.preserve`, `diagnostics.ignore`, `aliases`) cannot be set
 this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) for aliases.
+`legacyVersionFile.strategy` and `path.mode` accept only the values listed on this page; any other value is an error.
 
 **Options**
 
@@ -254,8 +261,10 @@ this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) 
   error.
 
 ::: tip Shared configuration
-Your `config.yaml` is the only file `vfox config` changes. A `path` or `diagnostics` section that your file declares
-replaces the section of the [shared configuration](./multi-user-sharing.md) as a whole: after
+Your `config.yaml` is the only file `vfox config` changes. A `path`, `diagnostics`, `proxy`, `gitignore` or
+`legacyVersionFile` section that your file declares replaces the section of the
+[shared configuration](./multi-user-sharing.md) as a whole: after
 `vfox config path.mode baseline`, the `path.preserve` of the shared configuration no longer applies to you.
-`vfox config --unset path` removes the section from your file, and the shared one applies again.
+`vfox config --unset path` removes the section from your file, and the shared one applies again. The same goes for
+`vfox config --unset proxy` and the shared proxy.
 :::
