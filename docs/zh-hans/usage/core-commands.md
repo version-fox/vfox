@@ -306,12 +306,13 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 | 检查项                    | 级别  | 含义                                                                                                              |
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |
-| `path.shadowed`           | warn  | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
-| `path.not-activated`      | error | 当前 shell 没有设置 `vfox activate`                                                                               |
-| `path.unusable`           | error | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
-| `sdk.drift`               | warn  | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `path.shadowed`           | warn（位于 `path.preserve` 中，或属于已激活的 virtualenv 或 conda 目录时为 info） | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
+| `path.not-activated`      | error（Windows 上为 warn） | 当前 shell 没有设置 `vfox activate`                                                                               |
+| `path.unusable`           | error（无法确定 `vfox` 可执行文件的路径时为 warn） | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
+| `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
+| `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
-| `sdk.payload-empty`       | error | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
+| `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |

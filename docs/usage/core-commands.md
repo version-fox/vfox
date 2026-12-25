@@ -306,12 +306,13 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 | Finding                   | Level   | Meaning                                                                                                                  |
 | :------------------------ | :------ | :----------------------------------------------------------------------------------------------------------------------- |
-| `path.shadowed`           | warn    | A command of the SDK is not the one that runs, because another executable sits earlier in `PATH` (a pnpm-installed `node`, a system JDK …) |
-| `path.not-activated`      | error   | `vfox activate` is not set up in this shell                                                                              |
-| `path.unusable`           | error   | A directory `vfox` needs (`~/.vfox/tmp`, `~/.vfox/sdks`, or the working directory) cannot be used or created             |
-| `sdk.drift`               | warn    | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
+| `path.shadowed`           | warn (info if in `path.preserve` or an active virtualenv or conda directory) | A command of the SDK is not the one that runs, because another executable sits earlier in `PATH` (a pnpm-installed `node`, a system JDK …) |
+| `path.not-activated`      | error (warn on Windows) | `vfox activate` is not set up in this shell                                                                              |
+| `path.unusable`           | error (warn if the path of the `vfox` executable cannot be determined) | A directory `vfox` needs (`~/.vfox/tmp`, `~/.vfox/sdks`, or the working directory) cannot be used or created             |
+| `sdk.drift`               | warn (info for a linked version) | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
+| `sdk.fingerprint-failed`  | warn    | The plugin's `Fingerprint` hook failed, so the version could not be compared with the facts recorded when it was installed (see `sdk.drift`) |
 | `sdk.link-dangling`       | error   | The directory a linked version points to is gone                                                                         |
-| `sdk.payload-empty`       | error   | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
+| `sdk.payload-empty`       | error (warn if the directory exists but holds no command) | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
 | `sdk.legacy-parse-failed` | warn    | The plugin could not parse a legacy project version file, such as `.nvmrc`, or the file is not a regular file. The message names the file and the first line of the error; `vfox --debug doctor` shows the full plugin error. |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
