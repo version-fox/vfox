@@ -220,16 +220,18 @@ func (m *Manager) lookupRemovable(name string) (source sdk.Removable, loadErr, e
 }
 
 func (m *Manager) LoadAllSdk() ([]sdk.Sdk, error) {
-	return m.loadAllSdk(false)
+	return m.loadAllSdk(false, nil)
 }
 
 // LoadAllSdkForCurrent reuses plugins opened during legacy file discovery.
 // Keep the fresh instances used by other callers, such as doctor.
 func (m *Manager) LoadAllSdkForCurrent() ([]sdk.Sdk, error) {
-	return m.loadAllSdk(true)
+	return m.loadAllSdk(true, nil)
 }
 
-func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
+// loadAllSdk leaves out an SDK whose plugin does not load, and hands it to
+// onLoadError unless that is nil.
+func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string, err error)) ([]sdk.Sdk, error) {
 	dir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
 	logger.Debugf("Loading all SDKs from: %s\n", dir)
 
@@ -273,6 +275,9 @@ func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
 				logger.Debugf("SDK %s loaded successfully\n", sdkName)
 			} else {
 				logger.Debugf("Failed to load SDK %s: %v\n", sdkName, err)
+				if onLoadError != nil {
+					onLoadError(normalizedName, path, err)
+				}
 			}
 		} else if strings.HasSuffix(sdkName, ".lua") {
 			// Compatible with old format

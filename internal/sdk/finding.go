@@ -71,6 +71,7 @@ const (
 	FindingNotInstalled       = "sdk.not-installed"
 	FindingPluginMissing      = "sdk.plugin-missing"
 	FindingPluginIncompatible = "plugin.incompatible"
+	FindingPluginLoadFailed   = "plugin.load-failed"
 	FindingAliasDangling      = "alias.dangling"
 )
 

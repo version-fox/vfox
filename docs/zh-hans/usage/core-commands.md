@@ -317,6 +317,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
 | `sdk.plugin-missing`      | warn  | 有已安装的版本，但没有添加对应的插件                                                                              |
 | `plugin.incompatible`     | warn  | 插件需要更新版本的 `vfox`                                                                                         |
+| `plugin.load-failed`      | error | 已添加插件，但插件无法加载，`vfox` 因此略过这个 SDK                                                               |
 | `alias.dangling`          | warn  | 别名指向一个没有安装的版本                                                                                        |
 
 `path.shadowed` 检查的是你的 shell 正在使用的版本，也就是 `vfox env` 放进 `PATH` 的那个：项目、会话和全局设置所要求的版本里，第一个已安装的。指定版本（例如 `vfox doctor java@17`）则改为检查那个版本。如果那个命令其实就是 SDK 自己提供的同一个文件（例如指向 [`vfox link`](#link) 登记的安装的符号链接），就不算遮蔽。

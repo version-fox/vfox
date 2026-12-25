@@ -317,6 +317,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.no-receipt`          | info    | Installed before receipts existed, so changes to it cannot be detected (`vfox doctor --adopt`)                            |
 | `sdk.plugin-missing`      | warn    | Versions are installed but the plugin is not added                                                                       |
 | `plugin.incompatible`     | warn    | The plugin needs a newer `vfox`                                                                                          |
+| `plugin.load-failed`      | error   | The plugin is added but does not load, so `vfox` leaves the SDK out                                                      |
 | `alias.dangling`          | warn    | An alias names a version that is not installed                                                                           |
 
 `path.shadowed` is checked for the version your shell uses, which is the one `vfox env` puts on `PATH`: the first installed version among those your project, session and global settings ask for. Name a version, as in `vfox doctor java@17`, to check that one instead. A command that is the very file the SDK provides, such as a symlink to a [linked](#link) installation, is not a shadow.
