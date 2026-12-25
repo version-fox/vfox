@@ -48,6 +48,11 @@ func (f *File) Set(key, value string) error {
 	case reflect.Map, reflect.Slice:
 		return fmt.Errorf("%s holds a list or a table, which cannot be set from the command line: edit %s", key, f.path)
 	}
+	if key == "storage.sdkPath" {
+		if err := (&Storage{SdkPath: value}).validatePath(); err != nil {
+			return err
+		}
+	}
 	typed, err := parseSetting(t, value)
 	if err != nil {
 		return fmt.Errorf("%s: %w", key, err)

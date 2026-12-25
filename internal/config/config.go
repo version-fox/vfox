@@ -17,9 +17,12 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
@@ -172,6 +175,9 @@ func decodeConfig(content []byte) (*Config, error) {
 	if err := config.Plugin.HTTP.Validate(); err != nil {
 		return nil, err
 	}
+	if err := config.Storage.validatePath(); err != nil {
+		return nil, err
+	}
 	return config, nil
 }
 
@@ -185,6 +191,9 @@ func NewConfig(path string) (*Config, error) {
 // values as if the user had chosen them. Use File for that.
 func (c *Config) SaveConfig(path string) error {
 	if err := c.Plugin.HTTP.Validate(); err != nil {
+		return err
+	}
+	if err := c.Storage.validatePath(); err != nil {
 		return err
 	}
 	p := filepath.Join(path, filename)
@@ -434,26 +443,93 @@ func isCacheEmpty(c *Cache) bool {
 	return c == nil || c.AvailableHookDuration == 0
 }
 
+// LoadError names the config file that could not be loaded. Kind is "shared"
+// or "user"; Path is that file. Wrapping keeps the underlying validation error
+// available to callers such as `vfox config`.
+type LoadError struct {
+	Kind string
+	Path string
+	Err  error
+}
+
+func (e *LoadError) Error() string {
+	if errors.Is(e.Err, ErrStoragePathNotAbsolute) {
+		if e.Kind == "user" {
+			return fmt.Sprintf("failed to load user config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file (`vfox config storage.sdkPath <absolute path>` or `vfox config --unset storage.sdkPath`)", e.Path, e.Err)
+		}
+		return fmt.Sprintf("failed to load %s config from %s: %v; set storage.sdkPath to an absolute path or remove the key in that file by hand", e.Kind, e.Path, e.Err)
+	}
+	return fmt.Sprintf("failed to load %s config from %s: %v", e.Kind, e.Path, e.Err)
+}
+
+// Unwrap exposes the validation error that kept the file from loading.
+func (e *LoadError) Unwrap() error {
+	return e.Err
+}
+
+// loadConfigFile reads one config and keeps the file it came from for repair.
+func loadConfigFile(kind, path string) (*Config, error) {
+	config, err := NewConfigWithPath(path)
+	if err == nil {
+		return config, nil
+	}
+	return nil, &LoadError{Kind: kind, Path: path, Err: err}
+}
+
+func samePathText(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || (runtime.GOOS == "windows" && strings.EqualFold(a, b))
+}
+
+// sameConfigFile reports whether two config paths name the same file. Both
+// paths may be written differently, go through a link, or differ in case on
+// Windows. Errors fall back to comparing normalized paths.
+func sameConfigFile(a, b string) bool {
+	if samePathText(a, b) {
+		return true
+	}
+	if absA, err := filepath.Abs(a); err == nil {
+		if absB, err := filepath.Abs(b); err == nil && samePathText(absA, absB) {
+			return true
+		}
+	}
+	if resolvedA, err := filepath.EvalSymlinks(a); err == nil {
+		if resolvedB, err := filepath.EvalSymlinks(b); err == nil && samePathText(resolvedA, resolvedB) {
+			return true
+		}
+	}
+	aInfo, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bInfo, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(aInfo, bInfo)
+}
+
 // LoadConfigWithFallback loads config from multiple paths with priority
 // Priority: sharedPath (higher) > userPath (lower)
 // If sharedPath doesn't exist or is empty, userConfig is used
 // If both exist, they are merged with userConfig taking precedence for non-empty fields
 func LoadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
-	var sharedConfig, userConfig *Config
+	var sharedConfig *Config
 	var err error
 
 	// Load shared config (optional)
-	if sharedPath != "" && util.FileExists(sharedPath) {
-		sharedConfig, err = NewConfigWithPath(sharedPath)
+	// When it is the user's own file, load it once, as the user config.
+	if sharedPath != "" && !sameConfigFile(sharedPath, userPath) && util.FileExists(sharedPath) {
+		sharedConfig, err = loadConfigFile("shared", sharedPath)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load shared config from %s: %w", sharedPath, err)
+			return nil, err
 		}
 	}
 
 	// Load user config (required - created if missing)
-	userConfig, err = NewConfigWithPath(userPath)
+	userConfig, err := loadConfigFile("user", userPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load user config from %s: %w", userPath, err)
+		return nil, err
 	}
 
 	// Merge configs (user overrides shared)

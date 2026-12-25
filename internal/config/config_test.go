@@ -36,7 +36,7 @@ func TestNewConfig(t *testing.T) {
 	if !c.Proxy.Enable == false {
 		t.Fatal("proxy enable is invalid")
 	}
-	if c.Storage.SdkPath != "/tmp" {
+	if c.Storage.SdkPath != "" {
 		t.Fatal("storage sdk path is invalid")
 	}
 	if !c.LegacyVersionFile.Enable {

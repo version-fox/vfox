@@ -16,14 +16,14 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 
-	"github.com/version-fox/vfox/internal/config"
-
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/config"
 )
 
 var Config = &cli.Command{
@@ -45,8 +45,19 @@ var Config = &cli.Command{
 }
 
 func configCmd(ctx context.Context, cmd *cli.Command) error {
+	args := cmd.Args()
+	key := args.First()
+	unset := cmd.Bool("unset")
+	editing := !cmd.Bool("list") && args.Len() > 0 && (unset || args.Len() > 1)
+
 	manager, err := internal.NewSdkManager()
 	if err != nil {
+		if editing && errors.Is(err, config.ErrStoragePathNotAbsolute) && (unset || key == "storage.sdkPath") {
+			var loadErr *config.LoadError
+			if errors.As(err, &loadErr) && loadErr.Kind == "user" {
+				return repairUserConfig(loadErr.Path, key, args.Get(1), unset)
+			}
+		}
 		return err
 	}
 	defer manager.Close()
@@ -58,13 +69,10 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
-	args := cmd.Args()
 	if args.Len() == 0 {
 		return cli.ShowSubcommandHelp(cmd)
 	}
 
-	key := args.First()
-	unset := cmd.Bool("unset")
 	if !unset && args.Len() == 1 {
 		limit := -1
 		if strings.HasPrefix(key, "aliases.") {
@@ -78,7 +86,12 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 	// the user's own file, and in it only the key that is set or unset: the
 	// merged config holds the defaults and the shared values too, and writing
 	// them would turn them into the user's own.
-	file, err := config.LoadFile(runtimeEnvContext.PathMeta.User.Config)
+	return editConfigFile(runtimeEnvContext.PathMeta.User.Config, key, args.Get(1), unset)
+}
+
+// editConfigFile changes one key in the user's own config file.
+func editConfigFile(path, key, value string, unset bool) error {
+	file, err := config.LoadFile(path)
 	if err != nil {
 		return err
 	}
@@ -90,10 +103,23 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 		if !removed {
 			return nil // the file does not have the key, so there is nothing to remove
 		}
-	} else if err := file.Set(key, args.Get(1)); err != nil {
+	} else if err := file.Set(key, value); err != nil {
 		return err
 	}
 	return file.Save()
+}
+
+// repairUserConfig lets `vfox config` edit a file whose relative
+// storage.sdkPath keeps the merged config from loading. Path is the user
+// config that the loader reported; a shared config is never edited here.
+func repairUserConfig(path, key, value string, unset bool) error {
+	if err := editConfigFile(path, key, value, unset); err != nil {
+		return err
+	}
+	if _, err := config.NewConfigWithPath(path); err != nil {
+		return &config.LoadError{Kind: "user", Path: path, Err: err}
+	}
+	return nil
 }
 
 func configList(prefix string, v reflect.Value) {

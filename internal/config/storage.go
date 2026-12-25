@@ -19,6 +19,8 @@ package config
 import (
 	"fmt"
 	"os"
+
+	"github.com/version-fox/vfox/internal/shared/storagepath"
 )
 
 type Storage struct {
@@ -29,9 +31,16 @@ var EmptyStorage = &Storage{
 	SdkPath: "",
 }
 
+// ErrStoragePathNotAbsolute reports a storage.sdkPath that would be resolved
+// against each command's working directory instead of naming a fixed root.
+var ErrStoragePathNotAbsolute = storagepath.ErrNotAbsolute
+
 func (s *Storage) Validate() error {
-	if s.SdkPath == "" {
+	if s == nil || s.SdkPath == "" {
 		return nil
+	}
+	if err := s.validatePath(); err != nil {
+		return err
 	}
 	stat, err := os.Stat(s.SdkPath)
 	if err != nil {
@@ -51,4 +60,14 @@ func (s *Storage) Validate() error {
 	// Best effort: the file only probes that the directory is writable.
 	_ = os.Remove(name)
 	return closeErr
+}
+
+// validatePath checks that a non-empty storage.sdkPath can name one stable
+// directory regardless of the process working directory, without touching the
+// filesystem. An empty path leaves the default install root in effect.
+func (s *Storage) validatePath() error {
+	if s == nil || s.SdkPath == "" {
+		return nil
+	}
+	return storagepath.Validate(s.SdkPath)
 }

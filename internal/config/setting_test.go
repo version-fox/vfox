@@ -64,6 +64,9 @@ func TestEverySettingOfConfigCanBeSet(t *testing.T) {
 				}
 			default:
 				value, ok := sample(fieldType)
+				if key == "storage.sdkPath" {
+					value, ok = filepath.Join(t.TempDir(), "sdks"), true
+				}
 				if !ok {
 					t.Errorf("%s has the type %s, which `vfox config` cannot set: teach parseSetting about it", key, fieldType)
 					continue

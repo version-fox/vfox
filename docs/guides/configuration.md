@@ -73,6 +73,8 @@ storage:
 
 `storage.sdkPath` is the root directory used to store SDKs. For example, if `sdkPath` is `/tmp`, Node.js will be installed under `/tmp/nodejs/`.
 
+`storage.sdkPath` must be an absolute path, both when set with `vfox config storage.sdkPath` and when read from `config.yaml`. A relative value is rejected with `storage.sdkPath must be an absolute path`, and a leading `~` is not expanded; write the home directory out in full. An empty value leaves the default install root in use. If your own `config.yaml` already has a relative value, repair it with `vfox config --unset storage.sdkPath` or `vfox config storage.sdkPath /absolute/path`; those edits still work even while the configuration fails to load. A relative value in a shared configuration must be fixed in that file.
+
 `vfox migrate <path>` moves the current install root and sets `storage.sdkPath`. `vfox config storage.sdkPath` only changes the setting.
 
 ::: warning Compatibility Note

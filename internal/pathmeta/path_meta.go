@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/version-fox/vfox/internal/shared/logger"
+	"github.com/version-fox/vfox/internal/shared/storagepath"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -246,6 +247,9 @@ func getExecutablePath() (string, error) {
 func (p *PathMeta) ApplyStoragePath(storagePath string) error {
 	if storagePath == "" {
 		return nil
+	}
+	if err := storagepath.Validate(storagePath); err != nil {
+		return err
 	}
 
 	// Update the Installs path to use the configured storage path
