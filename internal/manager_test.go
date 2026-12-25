@@ -438,7 +438,7 @@ func TestInstallPluginToTempRedactsUnsupportedExtension(t *testing.T) {
 		UserConfig: &config.Config{Proxy: config.EmptyProxy},
 	}}
 
-	_, err := m.installPluginToTemp("http://user:s3cret@example.com/plugin.txt?token=abc123")
+	_, err := m.installPluginToTemp("http://user:s3cret@example.com/plugin.txt?token=abc123", nil)
 	if err == nil {
 		t.Fatal("installPluginToTemp() error = nil, want an unsupported type error")
 	}
