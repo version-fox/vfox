@@ -210,6 +210,33 @@ func TestPluginExampleCLI(t *testing.T) {
 	}
 }
 
+// A hook that lists a directory with fs.list can be tested against fixture
+// directories, where io.popen is turned off.
+func TestPluginTestListsFixturesWithFS(t *testing.T) {
+	root := t.TempDir()
+	writeCLIPluginFile(t, root, "plugin/main.lua", cliTestPlugin+`
+local fs=require("fs")
+function PLUGIN:Available(ctx)
+  local versions={}
+  for _,path in ipairs(assert(fs.list(ctx.args[1]))) do
+    if fs.stat(path).is_dir then versions[#versions+1]={version=path:match("[^/\\]+$")} end
+  end
+  return versions
+end`)
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/sdk-b/.keep", "")
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/sdk-a/.keep", "")
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/notes.txt", "")
+	writeCLIPluginFile(t, root, "plugin/tests/available_test.lua", `
+local plugin=require("vfox.test").load()
+local versions=plugin:Available({args={RUNTIME.pluginDirPath.."/tests/fixtures"}})
+assert(#versions==2 and versions[1].version=="sdk-a" and versions[2].version=="sdk-b")
+`)
+	_, stderr, code := runPluginCLI(t, root, "plugin", "test", "plugin")
+	if code != 0 {
+		t.Fatalf("plugin test: %d, %q", code, stderr)
+	}
+}
+
 func TestPluginNetworkCLI(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

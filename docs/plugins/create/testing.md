@@ -43,6 +43,29 @@ The runner discovers `tests/**/*_test.lua` in path order. Each file has fresh Lu
 
 `--file` is relative to the plugin directory, or may be an absolute file path. Commands retain the current working directory. For fixtures that must work from any directory, read `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"` with ordinary `io.open`, and close the file after reading it. See the sample's complete fixture and error-response tests.
 
+Code that lists a directory can be tested against fixture directories too, since `io.popen` is off in tests. With [`fs.list` and `fs.stat`](../library/fs.md#inspect-paths), the hook reads the directory without a shell, and the test passes it the fixtures:
+
+```lua
+-- hooks/available.lua
+local fs = require("fs")
+function PLUGIN:Available(ctx)
+    local versions = {}
+    for _, path in ipairs(fs.list(ctx.args[1]) or {}) do
+        if fs.stat(path).is_dir then
+            versions[#versions + 1] = { version = path:match("[^/\\]+$") }
+        end
+    end
+    return versions
+end
+```
+
+```lua
+-- tests/available_test.lua, with the directories tests/fixtures/sdk-a and tests/fixtures/sdk-b
+local plugin = require("vfox.test").load()
+local versions = plugin:Available({ args = { RUNTIME.pluginDirPath .. "/tests/fixtures" } })
+assert(#versions == 2 and versions[1].version == "sdk-a")
+```
+
 ## Configure the test VM
 
 `test.load({ ... })` accepts:

@@ -66,6 +66,18 @@ func ListExecutables(dirs []string) []Executable {
 	return found
 }
 
+// IsCommand reports whether the file at path is a command by the rule
+// ListExecutables applies: on Unix a regular file with an execute bit, on
+// Windows a file whose extension is in PATHEXT or is .ps1. info describes path
+// with links followed (os.Stat). A directory is never a command.
+func IsCommand(path string, info os.FileInfo) bool {
+	if info.IsDir() {
+		return false
+	}
+	_, ok := commandName(filepath.Base(path), info, pathExts())
+	return ok
+}
+
 // commandName returns the name a shell uses to run the file.
 func commandName(file string, info os.FileInfo, exts []string) (string, bool) {
 	if runtime.GOOS == "windows" {
