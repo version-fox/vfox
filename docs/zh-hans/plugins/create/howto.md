@@ -119,7 +119,7 @@ function PLUGIN:PreInstall(ctx)
         version = "xxx",
         --- 文件地址, 可以是远程地址（http:// 或 https://）或者本地文件路径 [可选]
         url = "xxx",
-        --- 下载链接的请求头 [可选]
+        --- 下载链接的请求头；Host（不区分大小写）会覆盖请求的 Host，无效值会报错 [可选]
         headers = {
             ["xxx"] = "xxx",
         },

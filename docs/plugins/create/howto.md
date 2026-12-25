@@ -128,7 +128,7 @@ function PLUGIN:PreInstall(ctx)
         version = "xxx",
         --- remote URL (http:// or https://) or local file path [optional]
         url = "xxx",
-        --- request headers for remote URL [optional]
+        --- request headers for remote URL; Host (case-insensitive) overrides the request host and invalid values fail [optional]
         headers = {
             ["xxx"] = "xxx",
         },

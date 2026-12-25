@@ -488,3 +488,41 @@ func TestHostHeaderOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestHostHeaderOverrideRejectsInvalidValues(t *testing.T) {
+	for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1"} {
+		for _, method := range []string{"get", "head", "download_file"} {
+			t.Run(method+"/"+fmt.Sprintf("%q", host), func(t *testing.T) {
+				called := false
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					called = true
+					w.WriteHeader(http.StatusOK)
+				}))
+				defer server.Close()
+
+				m := newModule(config.EmptyProxy, nil)
+				ls := lua.NewState()
+				defer ls.Close()
+				ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+				ls.SetGlobal("url", lua.LString(server.URL))
+				ls.SetGlobal("badHost", lua.LString(host))
+				destination := filepath.Join(t.TempDir(), "download")
+				ls.SetGlobal("destination", lua.LString(destination))
+
+				script := fmt.Sprintf(`local resp, err = http.%s({url = url, headers = {Host = badHost}}); assert(resp == nil); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err))`, method)
+				if method == "download_file" {
+					script = `local err = http.download_file({url = url, headers = {Host = badHost}}, destination); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err))`
+				}
+				if err := ls.DoString(script); err != nil {
+					t.Fatal(err)
+				}
+				if called {
+					t.Fatalf("request with invalid Host %q reached server", host)
+				}
+				if method == "download_file" && util.FileExists(destination) {
+					t.Fatalf("download with invalid Host %q created target file", host)
+				}
+			})
+		}
+	}
+}

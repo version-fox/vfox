@@ -66,6 +66,33 @@ func requestContext(L *lua.LState) context.Context {
 	return context.WithValue(ctx, requestStateKey{}, L)
 }
 
+func setRequestHeaders(req *http.Request, headersTable lua.LValue) error {
+	if headersTable == lua.LNil {
+		return nil
+	}
+	table, ok := headersTable.(*lua.LTable)
+	if !ok {
+		return nil
+	}
+	var hostErr error
+	table.ForEach(func(key lua.LValue, value lua.LValue) {
+		if hostErr != nil {
+			return
+		}
+		k, v := key.String(), value.String()
+		if strings.EqualFold(k, "Host") {
+			if err := util.ValidateHostHeader(v); err != nil {
+				hostErr = err
+				return
+			}
+			req.Host = v
+			return
+		}
+		req.Header.Add(k, v)
+	})
+	return hostErr
+}
+
 // Get performs a http get request
 // @param url string
 // @param headers table
@@ -82,22 +109,6 @@ func requestContext(L *lua.LState) context.Context {
 //	    status_code = 200,
 //	    headers = table
 //	}
-func setRequestHeaders(req *http.Request, headersTable lua.LValue) {
-	if headersTable == lua.LNil {
-		return
-	}
-	if table, ok := headersTable.(*lua.LTable); ok {
-		table.ForEach(func(key lua.LValue, value lua.LValue) {
-			k, v := key.String(), value.String()
-			if strings.EqualFold(k, "Host") {
-				req.Host = v
-				return
-			}
-			req.Header.Add(k, v)
-		})
-	}
-}
-
 func (m *Module) Get(L *lua.LState) int {
 	param := L.CheckTable(1)
 	urlStr := param.RawGetString("url")
@@ -114,7 +125,11 @@ func (m *Module) Get(L *lua.LState) int {
 		return 2
 	}
 
-	setRequestHeaders(req, param.RawGetString("headers"))
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LNil)
+		L.Push(lua.LString(err.Error()))
+		return 2
+	}
 	m.ensureUserAgent(L, req)
 
 	resp, err := m.client.Do(req)
@@ -160,7 +175,11 @@ func (m *Module) Head(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 2
 	}
-	setRequestHeaders(req, param.RawGetString("headers"))
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LNil)
+		L.Push(lua.LString(err.Error()))
+		return 2
+	}
 	m.ensureUserAgent(L, req)
 
 	resp, err := m.client.Do(req)
@@ -213,7 +232,10 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 1
 	}
-	setRequestHeaders(req, param.RawGetString("headers"))
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LString(err.Error()))
+		return 1
+	}
 	m.ensureUserAgent(L, req)
 	util.KeepContentEncoding(req)
 	resp, err := m.downloadClient.Do(req)

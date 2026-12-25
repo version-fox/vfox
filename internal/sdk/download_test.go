@@ -780,3 +780,29 @@ func TestSdk_Download_HostHeaderOverride(t *testing.T) {
 		})
 	}
 }
+
+func TestSdk_Download_HostHeaderOverrideRejectsInvalidValues(t *testing.T) {
+	for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1"} {
+		t.Run(fmt.Sprintf("%q", host), func(t *testing.T) {
+			called := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				_, _ = w.Write([]byte("ok"))
+			}))
+			defer srv.Close()
+
+			sdk := newDownloadTestSDK(t)
+			u, err := url.Parse(srv.URL + "/archive.tar.gz")
+			if err != nil {
+				t.Fatalf("parse url: %v", err)
+			}
+			_, err = sdk.Download(u, map[string]string{"Host": host})
+			if err == nil || !strings.Contains(err.Error(), "invalid Host header") {
+				t.Fatalf("Download() error = %v, want invalid Host header error", err)
+			}
+			if called {
+				t.Fatalf("request with invalid Host %q reached server", host)
+			}
+		})
+	}
+}

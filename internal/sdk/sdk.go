@@ -3143,6 +3143,9 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	}
 	for key, value := range headers {
 		if strings.EqualFold(key, "Host") {
+			if err := util.ValidateHostHeader(value); err != nil {
+				return "", err
+			}
 			req.Host = value
 			continue
 		}
