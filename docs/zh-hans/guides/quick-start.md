@@ -364,7 +364,7 @@ $ node -v
 v20.9.0
 ```
 
-在 `.vfox.toml` 中，工具也可以写成表格：`java = { version = "21", vendor = "openjdk" }`。`version` 是版本，与普通写法相同；没有 `version` 的表格得到版本 `unknown`。其余的键是属性。vfox 自己目前只读取其中一个，即 `unlink`，由 `vfox use -p --unlink` 写入。
+在 `.vfox.toml` 中，工具也可以写成表格：`java = { version = "21", vendor = "openjdk" }`。`version` 是版本，与普通写法相同；没有 `version` 的表格不会选定任何版本。其余的键是属性。vfox 自己目前只读取其中一个，即 `unlink`，由 `vfox use -p --unlink` 写入。
 
 ::: warning 💡 强烈推荐
 将 `.vfox.toml` 提交到代码仓库，将 `.vfox` 目录添加到 `.gitignore`。这样团队成员可以共享版本配置。
