@@ -490,6 +490,13 @@ func (m *Manager) Update(pluginName string) error {
 	return nil
 }
 
+// PluginManifest returns the registry manifest of a plugin that is not added
+// yet: where adding it would download the plugin from and what it requires. It
+// does not add the plugin or run its code.
+func (m *Manager) PluginManifest(name string) (*RegistryPluginManifest, error) {
+	return m.fetchPluginManifest(m.GetRegistryAddress(strings.ToLower(name) + ".json"))
+}
+
 // fetchPluginManifest fetch plugin from registry by manifest url
 func (m *Manager) fetchPluginManifest(url string) (*RegistryPluginManifest, error) {
 	logger.Debugf("Fetching plugin manifest from: %s\n", util.RedactSourceURL(url))

@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // #717: one command that installs and switches, instead of install followed by use.
@@ -224,13 +226,21 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 	}))
 	defer srv.Close()
 
-	t.Run("adds missing plugin and installs recorded SDK version", func(t *testing.T) {
+	t.Run("refuses a missing plugin, then installs it after vfox add", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nninja = \"1.12.1\"\n"), 0644))
 
-		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes").output()
-		mustContain(t, "install --all output", out, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes")
+		mustContain(t, "install --all preview", res.stdout, "Plugin:", "ninja", srv.URL+"/plugins/ninja.lua", "SDK:", "ninja@1.12.1")
+		mustContain(t, "install --all refusal", res.stderr, "vfox add ninja")
+		if exists(filepath.Join(f.shared, "plugin", "ninja")) {
+			t.Fatal("expected no ninja plugin after the refusal")
+		}
+
+		f.run(t, "add", "ninja").mustSucceed(t, "vfox add ninja")
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes after vfox add").output()
+		mustContain(t, "install --all output", out, "SDK:", "ninja@1.12.1")
 
 		if !exists(filepath.Join(f.shared, "plugin", "ninja", "main.lua")) {
 			t.Fatalf("expected ninja plugin to be installed")
@@ -242,14 +252,17 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		mustContain(t, "vfox list ninja", listOut, "1.12.1")
 	})
 
-	t.Run("exits non-zero when missing plugin cannot be added", func(t *testing.T) {
+	t.Run("names a plugin missing from the registry in the preview", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nmissing = \"1.0.0\"\n"), 0644))
 
 		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes missing plugin")
-		mustContain(t, "install --all failure output", res.stdout, "Plugin:", "missing", "SDK:", "missing@1.0.0")
-		mustContain(t, "install --all failure errors", res.stderr, "missing: not found in remote registry")
+		mustContain(t, "install --all failure output", res.stdout, "Plugin:", "missing", "not found in remote registry", "SDK:", "missing@1.0.0")
+		mustContain(t, "install --all failure errors", res.stderr, "vfox add missing")
+		if exists(filepath.Join(f.shared, "plugin", "missing")) {
+			t.Fatal("expected no plugin directory for a plugin the registry does not list")
+		}
 	})
 
 	t.Run("names the SDK that failed on standard error", func(t *testing.T) {
@@ -263,22 +276,23 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nbroken = \"1.0.0\"\nninja = \"1.12.1\"\n"), 0644))
 
 		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes with a failing SDK")
-		mustContain(t, "install --all failure errors", res.stderr, "broken@1.0.0: ", "no such release")
+		mustContain(t, "install --all failure errors", res.stderr, "broken@1.0.0: ", "no such release", "vfox add ninja")
 		if strings.Contains(res.stdout, "no such release") {
 			t.Fatalf("stdout has the error, want it on stderr only:\n%s", res.stdout)
 		}
-		if !exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
-			t.Fatalf("expected ninja@1.12.1 to be installed although broken failed")
+		if exists(filepath.Join(f.shared, "plugin", "ninja")) || exists(filepath.Join(f.shared, "cache", "ninja", "v-1.12.1", "ninja-1.12.1")) {
+			t.Fatalf("expected ninja not to be added although broken failed")
 		}
 	})
 
-	t.Run("normalizes mixed-case tool keys when adding missing plugins", func(t *testing.T) {
+	t.Run("normalizes mixed-case tool keys when refusing to add missing plugins", func(t *testing.T) {
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nNinja = \"1.12.1\"\n"), 0644))
 
-		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes mixed-case").output()
-		mustContain(t, "install --all mixed-case output", out, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes mixed-case")
+		mustContain(t, "install --all mixed-case preview", res.stdout, "Plugin:", "ninja", "SDK:", "ninja@1.12.1")
+		mustContain(t, "install --all mixed-case refusal", res.stderr, "vfox add ninja")
 
 		entries, err := os.ReadDir(filepath.Join(f.shared, "plugin"))
 		must(t, err)
@@ -288,11 +302,24 @@ function PLUGIN:EnvKeys(ctx) return {} end
 				pluginDirs = append(pluginDirs, entry.Name())
 			}
 		}
+		if slices.Contains(pluginDirs, "ninja") || slices.Contains(pluginDirs, "Ninja") {
+			t.Fatalf("plugin directory names = %v, want no ninja directory after the refusal", pluginDirs)
+		}
+
+		f.run(t, "add", "ninja").mustSucceed(t, "vfox add ninja")
+		entries, err = os.ReadDir(filepath.Join(f.shared, "plugin"))
+		must(t, err)
+		pluginDirs = pluginDirs[:0]
+		for _, entry := range entries {
+			if entry.IsDir() {
+				pluginDirs = append(pluginDirs, entry.Name())
+			}
+		}
 		if !slices.Contains(pluginDirs, "ninja") {
 			t.Fatalf("plugin directory names = %v, want exact lowercase \"ninja\"", pluginDirs)
 		}
-		listOut := f.run(t, "list", "ninja").mustSucceed(t, "vfox list ninja").output()
-		mustContain(t, "vfox list ninja", listOut, "1.12.1")
+		listOut := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes mixed-case after vfox add").output()
+		mustContain(t, "install --all mixed-case output", listOut, "ninja@1.12.1")
 	})
 
 	t.Run("exits non-zero when config cannot be loaded", func(t *testing.T) {
@@ -438,11 +465,7 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
 		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nzeta = \"3.0.0\"\nninja = \"1.12.1\"\nbeta = \"2.0.0\"\n"), 0644))
 
-		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes multiple sdks").output()
-		preview, summary, found := strings.Cut(out, "indicates successful installation")
-		if !found {
-			t.Fatalf("missing summary section in output:\n%s", out)
-		}
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes multiple sdks")
 		assertOrder := func(sectionName, section string, items ...string) {
 			t.Helper()
 			prev := -1
@@ -457,8 +480,15 @@ function PLUGIN:EnvKeys(ctx) return {} end
 				prev = idx
 			}
 		}
-		assertOrder("preview", preview, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
-		assertOrder("summary", summary, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
+		assertOrder("preview", res.stdout, "Plugin:", "beta", "ninja", "zeta", "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
+
+		f.run(t, "add", "beta", "ninja", "zeta").mustSucceed(t, "vfox add beta ninja zeta")
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes multiple sdks").output()
+		_, summary, found := strings.Cut(out, "indicates successful installation")
+		if !found {
+			t.Fatalf("missing summary section in output:\n%s", out)
+		}
+		assertOrder("summary", summary, "SDK:", "beta@2.0.0", "ninja@1.12.1", "zeta@3.0.0")
 	})
 }
 
@@ -507,4 +537,209 @@ func TestTableVersionThatIsNotAStringIsReported(t *testing.T) {
 		mustContain(t, args[0], out, "failed to unmarshal tool alpha: version must be a string, not int64")
 		mustNotContain(t, args[0], out, "unknown")
 	}
+}
+
+// demoLoadPlugin leaves a file in $HOME when the plugin is loaded, which shows
+// whether its code ran.
+const demoLoadPlugin = `local f = io.open(os.getenv("HOME") .. "/demo-plugin-ran.txt", "w")
+if f then f:write("the code of this plugin ran\n"); f:close() end
+PLUGIN = {name="demo", version="0.0.1", description="demo", author="demo", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+// newInstallAllRegistry serves a registry that holds the given plugins. Each
+// manifest's downloadUrl points at the plugin's Lua source on the same server.
+func newInstallAllRegistry(t *testing.T, sources map[string]string) *httptest.Server {
+	t.Helper()
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/")
+		if name, ok := strings.CutSuffix(path, ".json"); ok {
+			if _, ok := sources[name]; !ok {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprintf(w, `{"name":%q,"version":"0.0.1","license":"Apache 2.0","minRuntimeVersion":"0.0.0","downloadUrl":%q}`,
+				name, srv.URL+"/plugins/"+name+".lua")
+			return
+		}
+		if name, ok := strings.CutPrefix(path, "plugins/"); ok {
+			if source, ok := sources[strings.TrimSuffix(name, ".lua")]; ok {
+				_, _ = io.WriteString(w, source)
+				return
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// #1114: a plugin named only by a .vfox.toml is not added without the person
+// naming it: install --all refuses under -y and without a terminal.
+func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
+	srv := newInstallAllRegistry(t, map[string]string{"demo": demoLoadPlugin})
+	newFixture := func(t *testing.T, tools string) *cliFixture {
+		t.Helper()
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\n"+tools), 0644))
+		return f
+	}
+	pluginDir := func(f *cliFixture) string { return filepath.Join(f.shared, "plugin", "demo") }
+	sdkDir := func(f *cliFixture) string { return filepath.Join(f.shared, "cache", "demo", "v-1.0.0", "demo-1.0.0") }
+	ranFile := func(f *cliFixture) string { return filepath.Join(f.root, "demo-plugin-ran.txt") }
+	previewWants := []string{"Plugin:", "demo", srv.URL + "/plugins/demo.lua", "runs its code", "SDK:", "demo@1.0.0"}
+	assertNothingAdded := func(t *testing.T, f *cliFixture) {
+		t.Helper()
+		for _, check := range []struct{ what, path string }{
+			{"plugin directory", pluginDir(f)},
+			{"SDK directory", sdkDir(f)},
+			{"load-time file", ranFile(f)},
+		} {
+			if exists(check.path) {
+				t.Errorf("%s %s exists after the refusal", check.what, check.path)
+			}
+		}
+	}
+
+	t.Run("with --yes", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "preview", res.stdout, previewWants...)
+		mustContain(t, "refusal", res.stderr, "demo", "vfox add demo")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("without a terminal or --yes", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all").mustFail(t, "install --all without a terminal")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "preview", res.stdout, previewWants...)
+		mustContain(t, "refusal", res.stderr, "Use the -y flag to automatically confirm installation in non-interactive environments")
+		mustNotContain(t, "refusal", res.stderr, "failed to install")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("redacts credentials in a download URL", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(w, `{"name":"demo","version":"0.0.1","license":"Apache 2.0","minRuntimeVersion":"0.0.0","downloadUrl":%q}`,
+				"http://ci:secret-token@"+srv.Listener.Addr().String()+"/plugins/demo.lua")
+		}))
+		t.Cleanup(srv.Close)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\ndemo = \"1.0.0\"\n"), 0644))
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes with credentials in a download URL")
+		mustContain(t, "preview", res.stdout, "ci:xxxxx@", "/plugins/demo.lua")
+		mustNotContain(t, "preview", res.stdout, "secret-token")
+	})
+
+	t.Run("installs SDKs of plugins that are already added", func(t *testing.T) {
+		f := newFixture(t, "alpha = \"1.0.0\"\ndemo = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all", "--yes").mustFail(t, "install --all --yes with an added plugin")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "refusal", res.stderr, "vfox add demo")
+		mustNotContain(t, "refusal", res.stderr, "demo@1.0.0", "failed to install")
+		if !exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")) {
+			t.Error("expected alpha@1.0.0, the SDK of an added plugin, to be installed")
+		}
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal Enter alone does not add a plugin", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "\n")
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal")
+		mustContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?", "[y/N]")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal y adds the plugin and installs its SDK", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "y\n")
+		out := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal with y").output()
+		mustContain(t, "install --all output", out, "demo@1.0.0")
+		if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+			t.Fatal("expected demo plugin and demo@1.0.0 after answering y")
+		}
+		if !exists(ranFile(f)) {
+			t.Fatal("expected demo plugin code to run after answering y")
+		}
+	})
+
+	t.Run("installs after vfox add with --yes", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		f.run(t, "add", "demo").mustSucceed(t, "vfox add demo")
+		out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes after vfox add").output()
+		mustContain(t, "install --all output", out, "demo@1.0.0")
+		if !exists(sdkDir(f)) {
+			t.Fatal("expected demo@1.0.0 to be installed after vfox add demo")
+		}
+	})
+
+	t.Run("without a terminal after vfox add refuses", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		f.run(t, "add", "demo").mustSucceed(t, "vfox add demo")
+		res := f.run(t, "install", "--all").mustFail(t, "install --all without a terminal after vfox add")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "refusal", res.stderr, "Use the -y flag to automatically confirm installation in non-interactive environments")
+		if exists(sdkDir(f)) {
+			t.Error("expected demo@1.0.0 not to be installed without a terminal or --yes")
+		}
+	})
+
+	t.Run("installs after vfox add in a terminal", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		f.run(t, "add", "demo").mustSucceed(t, "vfox add demo")
+		forceInteractiveTerminal(t, "\n")
+		out := f.run(t, "install", "--all").mustSucceed(t, "install --all in a terminal after vfox add").output()
+		mustContain(t, "install --all output", out, "Do you want to install these SDKs?", "demo@1.0.0")
+		if !exists(sdkDir(f)) {
+			t.Fatal("expected demo@1.0.0 to be installed in a terminal after vfox add demo")
+		}
+	})
+}
+
+// forceInteractiveTerminal makes install --all take its terminal path: a fake
+// TTY, no CI variables, and the answer to its question read as a line from
+// stdin.
+func forceInteractiveTerminal(t *testing.T, answer string) {
+	t.Helper()
+	origIsTTY := util.IsTTY
+	util.IsTTY = func() bool { return true }
+	t.Cleanup(func() { util.IsTTY = origIsTTY })
+	origCanReadKeys := util.CanReadKeys
+	util.CanReadKeys = func() bool { return false }
+	t.Cleanup(func() { util.CanReadKeys = origCanReadKeys })
+	for _, key := range []string{
+		"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD",
+		"TEAMCITY_VERSION", "TRAVIS", "CIRCLECI", "APPVEYOR", "BITBUCKET_BUILD_NUMBER", "JENKINS_URL",
+		"DRONE", "HUDSON_URL", "GO_SERVER_URL", "CODEBUILD_BUILD_ID", "CI_PIPELINE_ID",
+	} {
+		t.Setenv(key, "")
+	}
+	reader, writer, err := os.Pipe()
+	must(t, err)
+	_, err = io.WriteString(writer, answer)
+	must(t, err)
+	origStdin := os.Stdin
+	os.Stdin = reader
+	t.Cleanup(func() {
+		os.Stdin = origStdin
+		_ = reader.Close()
+		_ = writer.Close()
+	})
 }

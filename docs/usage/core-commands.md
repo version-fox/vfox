@@ -60,8 +60,8 @@ vfox i <sdk-name>@<version>
 
 **Options**
 
-- `-a, --all`: Install all SDK versions recorded in .vfox.toml
-- `-y, --yes`: Quick installation, skip interactive prompts​
+- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added.
+- `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first.
 - `-u, --use`: Use the installed version in the current shell session, as `vfox use` would, so it needs an activated shell (`vfox activate`) the same way. Cannot be combined with `--all`, takes a version (no picker) and one version per SDK.
 - `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as.
 - `--as <name>`: Install the version as a second copy under this name, so that the same version can be installed more than once. The name cannot be only digits and dots, such as `3.12` or `3.12.7`, since that reads as a version number, and it cannot be an [alias](#alias) of the SDK. Cannot be combined with `--all` or `--reinstall`, and takes one version. The note on named copies below explains it.
@@ -96,6 +96,8 @@ Quick installation, skip interactive prompts​​
 vfox install --yes nodejs@20
 vfox install --yes --all
 ```
+
+With `--all`, `--yes` still refuses to add plugins that are not added yet; run `vfox add <name>` for them first.
 
 :::
 
