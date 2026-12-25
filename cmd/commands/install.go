@@ -251,6 +251,7 @@ func installAll(autoConfirm bool) error {
 	if err != nil {
 		return err
 	}
+	recordProject(manager)
 	if len(plugins) == 0 && len(sdks) == 0 {
 		fmt.Println("All plugins and SDKs are already installed")
 		return nil

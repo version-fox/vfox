@@ -33,9 +33,10 @@ import (
 )
 
 type UserPaths struct {
-	Home   string // ~/.vfox
-	Temp   string // ~/.vfox/tmp (session temporary)
-	Config string // ~/.vfox/config.yaml (user override config)
+	Home     string // ~/.vfox
+	Temp     string // ~/.vfox/tmp (session temporary)
+	Config   string // ~/.vfox/config.yaml (user override config)
+	Projects string // ~/.vfox/projects (the projects whose versions `vfox prune` keeps)
 }
 
 type SharedPaths struct {
@@ -78,6 +79,7 @@ const (
 	tmpDirPrefix        = "tmp"    // User-level temp
 	installedDirPrefix  = "cache"  // Shared installed directory
 	configFilePrefix    = "config.yaml"
+	projectsFilePrefix  = "projects"
 	symlinkSdkDirPrefix = "sdks"
 
 	ReadWriteAuth = 0755 // can write and read
@@ -134,9 +136,10 @@ func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	exePath, exeErr := getExecutablePath()
 	meta := &PathMeta{
 		User: UserPaths{
-			Home:   vfoxUserHome,
-			Temp:   filepath.Join(vfoxUserHome, tmpDirPrefix),
-			Config: filepath.Join(vfoxUserHome, configFilePrefix),
+			Home:     vfoxUserHome,
+			Temp:     filepath.Join(vfoxUserHome, tmpDirPrefix),
+			Config:   filepath.Join(vfoxUserHome, configFilePrefix),
+			Projects: filepath.Join(vfoxUserHome, projectsFilePrefix),
 		},
 		Shared: SharedPaths{
 			Root:     sharedRoot,

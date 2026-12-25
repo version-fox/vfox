@@ -107,7 +107,14 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	unlink := cmd.Bool("unlink")
 
 	// Execute use operation
-	return sdkSource.UseWithConfig(resolvedVersion, scope, unlink)
+	if err := sdkSource.UseWithConfig(resolvedVersion, scope, unlink); err != nil {
+		return err
+	}
+	// Without the hook, Windows applies the version globally whatever was asked for.
+	if scope == env.Project && env.IsHookEnv() {
+		recordProject(manager)
+	}
+	return nil
 }
 
 // parseSdkArg parses the SDK argument in format "name@version". The version is
