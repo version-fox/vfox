@@ -101,7 +101,7 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 	if args == "" {
 		return cli.Exit("invalid arguments", 1)
 	}
-	if cmd.IsSet("json") && cmd.IsSet("format") {
+	if cmd.Bool("json") && cmd.IsSet("format") {
 		return cli.Exit("use either --format or --json", 1)
 	}
 
@@ -143,7 +143,7 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 		return executeTemplate(cmd, data)
 	}
-	if cmd.IsSet("json") {
+	if cmd.Bool("json") {
 		return writeJSON(cmd, struct {
 			Name        string `json:"name"`
 			Version     string `json:"version"`
@@ -173,7 +173,7 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, version sdk.Version) error {
 	sdkSource, err := manager.LookupSdk(name)
 	if err != nil {
-		if cmd.IsSet("json") {
+		if cmd.Bool("json") {
 			return writeJSON(cmd, versionJSON{Name: name, Version: string(version)})
 		}
 		if cmd.IsSet("format") {
@@ -188,7 +188,7 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 	version = manager.ResolveVersionName(name, sdkSource, version)
 	installation, err := sdkSource.Installation(version)
 
-	if cmd.IsSet("json") {
+	if cmd.Bool("json") {
 		return writeJSON(cmd, describeVersion(sdkSource, name, version, installation, err))
 	}
 
