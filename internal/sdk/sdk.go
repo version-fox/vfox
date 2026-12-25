@@ -109,6 +109,8 @@ type Sdk interface {
 	ParseLegacyFile(path string) (Version, error) // Parse legacy version file to get the runtime version
 	Current() Version
 	Metadata() *Metadata // Get the metadata of the SDK
+	// Hooks returns the optional hooks the plugin implements, in the order of plugin.OptionalHooks.
+	Hooks() []string
 
 	// CreateSymlinksForScope creates symlinks for a specific version in the given scope
 	CreateSymlinksForScope(version Version, scope env.UseScope) error
@@ -152,6 +154,18 @@ func (b *impl) Metadata() *Metadata {
 		SdkInstalledPath:    b.InstallPath,
 		PluginInstalledPath: b.plugin.InstalledPath,
 	}
+}
+
+// Hooks returns the optional hooks the plugin implements. The result is empty,
+// not nil, when it has none.
+func (b *impl) Hooks() []string {
+	hooks := []string{}
+	for _, name := range plugin.OptionalHooks {
+		if b.plugin.HasFunction(name) {
+			hooks = append(hooks, name)
+		}
+	}
+	return hooks
 }
 
 func (b *impl) invokeAvailable(args []string) ([]*AvailableRuntimePackage, error) {
