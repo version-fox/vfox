@@ -158,7 +158,7 @@ func (b *impl) invokeAvailable(args []string) ([]*AvailableRuntimePackage, error
 	}
 	available, err := b.plugin.Available(ctx)
 	if b.plugin.IsNoResultProvided(err) {
-		return nil, fmt.Errorf("no available version provided")
+		return nil, fmt.Errorf("plugin [Available] method error: no available version provided")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("plugin [Available] method error: %w", err)
