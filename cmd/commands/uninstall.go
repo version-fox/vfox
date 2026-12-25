@@ -30,11 +30,12 @@ import (
 )
 
 var Uninstall = &cli.Command{
-	Name:     "uninstall",
-	Aliases:  []string{"un"},
-	Usage:    "Uninstall a version of the target SDK",
-	Action:   uninstallCmd,
-	Category: CategorySDK,
+	Name:      "uninstall",
+	Aliases:   []string{"un"},
+	Usage:     "Uninstall a version of the target SDK",
+	ArgsUsage: "<sdk-name>@<version>",
+	Action:    uninstallCmd,
+	Category:  CategorySDK,
 }
 
 func uninstallCmd(ctx context.Context, cmd *cli.Command) error {

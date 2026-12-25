@@ -36,9 +36,10 @@ import (
 )
 
 var Use = &cli.Command{
-	Name:    "use",
-	Aliases: []string{"u"},
-	Usage:   "Use a version of the target SDK",
+	Name:      "use",
+	Aliases:   []string{"u"},
+	Usage:     "Use a version of the target SDK",
+	ArgsUsage: "<sdk-name>[@<version>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -53,7 +54,7 @@ var Use = &cli.Command{
 		&cli.BoolFlag{
 			Name:    "session",
 			Aliases: []string{"s"},
-			Usage:   "Used with the current shell session (default)",
+			Usage:   "Used with the current shell session",
 		},
 		&cli.BoolFlag{
 			Name:  "unlink",

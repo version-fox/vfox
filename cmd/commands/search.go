@@ -34,8 +34,9 @@ import (
 )
 
 var Search = &cli.Command{
-	Name:  "search",
-	Usage: "Search a version of the target SDK",
+	Name:      "search",
+	Usage:     "Search a version of the target SDK",
+	ArgsUsage: "<sdk-name> [...optionArgs]",
 	// The arguments after the SDK name belong to the plugin's Available hook,
 	// also the ones that start with a dash: vfox search clang --no-cache.
 	// searchArgs reads vfox's own options.

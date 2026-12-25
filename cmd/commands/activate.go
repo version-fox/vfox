@@ -38,10 +38,11 @@ import (
 )
 
 var Activate = &cli.Command{
-	Name:     "activate",
-	Hidden:   true,
-	Action:   activateCmd,
-	Category: CategorySDK,
+	Name:      "activate",
+	ArgsUsage: "<shell> [<config-dir>]",
+	Hidden:    true,
+	Action:    activateCmd,
+	Category:  CategorySDK,
 }
 
 func activateCmd(ctx context.Context, cmd *cli.Command) error {

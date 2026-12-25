@@ -26,8 +26,9 @@ import (
 )
 
 var Unuse = &cli.Command{
-	Name:  "unuse",
-	Usage: "Unset a version of the target SDK",
+	Name:      "unuse",
+	Usage:     "Unset a version of the target SDK",
+	ArgsUsage: "<sdk-name>",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",

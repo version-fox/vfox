@@ -25,8 +25,9 @@ import (
 )
 
 var Cd = &cli.Command{
-	Name:  "cd",
-	Usage: "Launch a shell in the VFOX_HOME or SDK directory",
+	Name:      "cd",
+	Usage:     "Launch a shell in the VFOX_HOME or SDK directory",
+	ArgsUsage: "[<sdk-name>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "plugin",
