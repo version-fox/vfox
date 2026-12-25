@@ -107,6 +107,8 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 只有 `https://github.com`、`http://github.com`，以及以 `/https://github.com` 或 `/http://github.com` 结尾的路径代理地址会将发布 API 重写为 `api.github.com`；仅替换域名的镜像（如 `https://kkgithub.com`）会原样用于发布 API，因此必须在自身域名下提供 GitHub API。
 
+插件可以从 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 读取这两个地址（未设置 `github.baseUrl` 时分别为 `https://github.com` 和 `https://api.github.com`），因此自行构造 GitHub 请求的插件也可以使用镜像。vfox 不会改写插件自己发出的请求的 URL。
+
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
@@ -132,7 +134,7 @@ cache:
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
 :::
 
-不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
+不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键；`RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 也不计入：修改 `github.baseUrl` 之后，之前缓存的结果会一直使用到过期或缓存文件被删除为止。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
 
 ## Gitignore 设置 <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 

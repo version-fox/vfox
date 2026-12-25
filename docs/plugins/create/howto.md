@@ -54,6 +54,16 @@ Every hook can read the current vfox runtime information from the global `RUNTIM
 `RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
 values specific to each hook.
 
+`RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` are the GitHub web and API bases that the user's
+[`github.baseUrl`](../../guides/configuration.md#plugin-registry-address) selects, `https://github.com` and
+`https://api.github.com` when it is unset (also in `vfox plugin test` and `vfox plugin run`, which read no user
+configuration). A plugin that builds its own GitHub URLs can use them to follow the user's mirror. vfox 1.1.1 and
+earlier do not set them, so keep a default:
+
+```lua
+local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
+```
+
 ## Required hook functions
 
 ### PreInstall

@@ -53,6 +53,15 @@
 `RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
 各钩子特有的值。
 
+`RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 是用户的
+[`github.baseUrl`](../../guides/configuration.md#插件注册表地址) 所选的 GitHub 网页地址和 API 地址，未设置时分别为
+`https://github.com` 和 `https://api.github.com`（`vfox plugin test` 和 `vfox plugin run` 不读取用户配置，也是这两个值）。
+自行构造 GitHub URL 的插件可以用它们来使用用户的镜像。vfox 1.1.1 及更早版本没有这两个字段，因此请保留默认值：
+
+```lua
+local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
+```
+
 ## 必须实现的钩子函数
 
 ### PreInstall

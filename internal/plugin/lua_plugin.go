@@ -25,6 +25,7 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin/luai"
 	"github.com/version-fox/vfox/internal/plugin/luai/codec"
@@ -396,10 +397,12 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 	if writer := currentExecStdioWriter(); writer != nil {
 		redirectLuaIO(vm.Instance, writer, false)
 	}
-	p, metadata, err := loadLuaPlugin(vm, pluginDirPath, RuntimeInfo{
-		OsType: string(util.GetOSType()), ArchType: string(util.GetArchType()),
-		Version: envCtx.RuntimeVersion, PluginDirPath: pluginDirPath,
-	})
+	var github *config.GitHub
+	if envCtx.UserConfig != nil {
+		github = envCtx.UserConfig.GitHub
+	}
+	p, metadata, err := loadLuaPlugin(vm, pluginDirPath, newRuntimeInfo(
+		string(util.GetOSType()), string(util.GetArchType()), envCtx.RuntimeVersion, pluginDirPath, github))
 	if err != nil {
 		vm.Close()
 	}
