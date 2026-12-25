@@ -899,6 +899,24 @@ func TestDoctorDoesNotPrintAnUnsafeVersionAsIs(t *testing.T) {
 	}
 }
 
+// A health check of one version must not pass because the version is not there.
+func TestDoctorRefusesAVersionThatIsNotInstalled(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.1.0", "alphatool")
+	f.run(t, "doctor", "alpha@1.1.0").mustSucceed(t, "doctor of an installed version")
+
+	for _, spec := range []string{"alpha@9.9.9", "alpha@1.1"} {
+		for _, args := range [][]string{{"doctor", spec}, {"doctor", "--json", spec}, {"doctor", "--ignore", "sdk.not-installed", spec}} {
+			what := strings.Join(args, " ")
+			r := f.run(t, args...).mustFail(t, what)
+			mustContain(t, what, r.stderr, spec+" is not installed")
+			if r.stdout != "" {
+				t.Errorf("%s printed a report: %q", what, r.stdout)
+			}
+		}
+	}
+}
+
 func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
 	f := newCLIFixture(t, false)
 	notes := filepath.Join(f.root, "Documents", "notes.txt")
