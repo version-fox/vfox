@@ -517,7 +517,8 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
 	resolved := sdk.Version(version)
-	if resolved == sdk.SystemVersion {
+	// A legacy file such as .nvmrc keeps its own message below.
+	if resolved == sdk.SystemVersion && !versionFromLegacyFile(manager, sdkSpec.Name, version) {
 		return resolved, nil
 	}
 	source, _ := manager.LookupSdk(sdkSpec.Name)
