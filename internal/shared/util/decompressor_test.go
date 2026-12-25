@@ -20,6 +20,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
@@ -55,6 +56,11 @@ func TestNewDecompressor(t *testing.T) {
 	xzTarDecompressor := NewDecompressor("test.tar.xz")
 	if _, ok := xzTarDecompressor.(*XZTarDecompressor); !ok {
 		t.Errorf("Expected XZTarDecompressor, got %T", xzTarDecompressor)
+	}
+
+	sevenZipDecompressor := NewDecompressor("test.7z")
+	if _, ok := sevenZipDecompressor.(*SevenZipDecompressor); !ok {
+		t.Errorf("Expected SevenZipDecompressor, got %T", sevenZipDecompressor)
 	}
 
 	unknownDecompressor := NewDecompressor("test.unknown")
@@ -2314,5 +2320,95 @@ func TestDestLinksWalkADestinationGivenAsALink(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(real, "a.txt")); err != nil {
 		t.Errorf("the archive's own file did not land: %v", err)
+	}
+}
+
+// Tiny LZMA2 archives generated with 7-Zip, stored as base64 so the tests do
+// not depend on a 7z writer or a binary fixture in the tree.
+const (
+	validSevenZip  = "N3q8ryccAASkc7jiDwAAAAAAAABaAAAAAAAAALna8PgBAApIZWxsbywgN3ohCgABBAYAAQkPAAcLAQABISEBAAwLAAgKARBGUJkAAAUBGQwAAAAAAAAAAAAAAAARFQBoAGUAbABsAG8ALgB0AHgAdAAAABQKAQB4LM7fl5LdARUGAQAggKSBAAA="
+	rootedSevenZip = "N3q8ryccAAS3V1HweAAAAAAAAAAgAAAAAAAAAC3scv4BABBIZWxsbyBmcm9tIHJvb3QhCgAAAIEzB64Pz0tvjAfIQ39Bsfr95GF52yKpWURdtjwMcnnYMS7G/Pt0DJ3DMme8E69tyf6SHcBX/MmE0Smbntc5oo9x02F97y0WrR1FaMUa+6wX1WMl59BWD6FF+cumgtEAAAAXBhUBCWMABwsBAAEjAwEBBV0AEAAADH4KAT5dgMgAAA=="
+	// Damaged archives from https://github.com/version-fox/vfox/issues/1019.
+	// On bodgit/sevenzip v1.5.1 the first panics in readCoder and the second
+	// asks for a 103 GB buffer; v1.6.2 and later return an error.
+	brokenPanicSevenZip = "N3q8ryccAAQMd/NDoQAAAAAAAAAiAAAAAAAAACXEUJ4BAA0jIS9iaW4vc2gKbGliCgAAAIEzB64PzxYxDAfIQ39Bsfr931/lO9ZICPvBaeTI1BgyxmngAFIZj0JpAwKw2YZoElOIlqAIRgIWd7JUxfGpEwPaeun3BX7pG05Fd8UCwyjHqkmICfwfMc42sR30a9AsPT3NmFFL/eDfVvoVLvC87oJZ+6HjKEyQK611Ai1OWIcyzTDLv3M43KtaTAAAABcGEgEJgI8ABwsBAAEjA////10AEAAADID6CgFSuRukAAA="
+	brokenOOMSevenZip   = "N3q8ryccAAS+kZk+vQAAAAAAAAAiAAAAAAAAAPMuqLYBABsvdG1wcmVhbApyZWFsLi4vb3V0c2lkZS4uLy4uAAAAgTMHrg/QDrA8nz9HQQuzhjUvF/0mG4dVtnRnt+wWp+HRdF/zqd8+sJnq10SNqViqadLCHsnsdCDC27BddA6XpC8T6nlbgf2cuvksqTZZOwbUzYu7rZXDvZJ9bK7pMX/XBQI1teUgtrBaYY0kJrSMLwlADUg9XjZ3lEyAC9w0PmznXqzU7wDPQCloYjN1HdfqJuy2k5leSGVgAAAXBiABCYCdAAcLAQDzLqi2AQAbL3RtcHJlYWwKcmVhbC4uL291dHNpZGUuLi8uLgAAAIEzB64P0A6wPAEjAwEBBV0AEAAADID2CgHGECC4AAA="
+)
+
+func writeSevenZip(t *testing.T, archivePath, encoded string) {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archivePath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSevenZipDecompressor(t *testing.T) {
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "test.7z")
+	dest := filepath.Join(tempDir, "dest")
+	body := "Hello, 7z!\n"
+
+	writeSevenZip(t, archivePath, validSevenZip)
+
+	decompressor := NewDecompressor(archivePath)
+	if err := decompressor.Decompress(dest); err != nil {
+		t.Fatalf("Failed to decompress: %v", err)
+	}
+
+	decompressedFile, err := os.ReadFile(filepath.Join(dest, "hello.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decompressedFile) != body {
+		t.Errorf("Expected %q, got %q", body, string(decompressedFile))
+	}
+}
+
+func TestSevenZipDecompressorStripsCommonRootFolder(t *testing.T) {
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "test.7z")
+	dest := filepath.Join(tempDir, "dest")
+	body := "Hello from root!\n"
+
+	writeSevenZip(t, archivePath, rootedSevenZip)
+
+	decompressor := NewDecompressor(archivePath)
+	if err := decompressor.Decompress(dest); err != nil {
+		t.Fatalf("Failed to decompress: %v", err)
+	}
+
+	decompressedFile, err := os.ReadFile(filepath.Join(dest, "hello.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(decompressedFile) != body {
+		t.Errorf("Expected %q, got %q", body, string(decompressedFile))
+	}
+}
+
+func TestSevenZipDecompressorDamagedArchiveReturnsError(t *testing.T) {
+	tests := []struct {
+		name    string
+		encoded string
+	}{
+		{name: "broken-panic.7z", encoded: brokenPanicSevenZip},
+		{name: "broken-oom.7z", encoded: brokenOOMSevenZip},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, tc.name)
+			dest := filepath.Join(tempDir, "dest")
+			writeSevenZip(t, archivePath, tc.encoded)
+
+			err := NewDecompressor(archivePath).Decompress(dest)
+			if err == nil {
+				t.Fatal("expected a damaged 7z archive to return an error")
+			}
+		})
 	}
 }
