@@ -49,6 +49,10 @@ vfox use java@17-system
 
 `vfox` 按目录管理版本，没办法阻止 SDK 自己在原地更新。不过它能发现：当插件报告某个已安装的版本和安装时不一样了，`vfox use` 和 `vfox doctor` 会给出警告。用 `vfox install --reinstall <sdk>@<version>` 把它恢复原样；想换到更新的版本，请用 `vfox` 安装那个版本，而不是在原地更新。
 
+## 如何关闭颜色和进度条？
+
+把 `NO_COLOR` 设为任意非空值，输出就不带颜色代码，例如 `NO_COLOR=1 vfox install nodejs@24.0.0`。下载进度条只在 stderr 是终端时才会显示，所以不会写进日志文件或管道。需要从管道读取百分比的程序，可以把 `VFOX_PROGRESS` 设为任意非空值来保留进度条。
+
 ## GitBash下如何用`use`和`search`命令选择版本?
 
 相关ISSUE: [GitBash下无法进行选择](https://github.com/version-fox/vfox/issues/98)

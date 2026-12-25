@@ -115,7 +115,12 @@ func generateUrls(currVersion string, tagName string, github *config.GitHub) (st
 }
 
 func downloadFile(c *http.Client, filepath string, url string) error {
-	resp, err := c.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return util.RedactError(err)
+	}
+	util.KeepContentEncoding(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return util.RedactError(err)
 	}

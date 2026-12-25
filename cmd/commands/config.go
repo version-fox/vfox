@@ -16,19 +16,20 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 
-	"github.com/version-fox/vfox/internal/config"
-
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/config"
 )
 
 var Config = &cli.Command{
-	Name:  "config",
-	Usage: "Setup, view config",
+	Name:      "config",
+	Usage:     "Setup, view config",
+	ArgsUsage: "[<key>] [<value>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "list",
@@ -45,8 +46,19 @@ var Config = &cli.Command{
 }
 
 func configCmd(ctx context.Context, cmd *cli.Command) error {
+	args := cmd.Args()
+	key := args.First()
+	unset := cmd.Bool("unset")
+	editing := !cmd.Bool("list") && args.Len() > 0 && (unset || args.Len() > 1)
+
 	manager, err := internal.NewSdkManager()
 	if err != nil {
+		if editing && errors.Is(err, config.ErrStoragePathNotAbsolute) && (unset || key == "storage.sdkPath") {
+			var loadErr *config.LoadError
+			if errors.As(err, &loadErr) && loadErr.Kind == "user" {
+				return repairUserConfig(loadErr.Path, key, args.Get(1), unset)
+			}
+		}
 		return err
 	}
 	defer manager.Close()
@@ -58,28 +70,29 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
-	args := cmd.Args()
 	if args.Len() == 0 {
 		return cli.ShowSubcommandHelp(cmd)
 	}
 
-	key := args.First()
-	unset := cmd.Bool("unset")
 	if !unset && args.Len() == 1 {
 		limit := -1
 		if strings.HasPrefix(key, "aliases.") {
 			// In aliases.<sdk>.<alias>, only the alias can contain dots.
 			limit = 3
 		}
-		configGet(conf, strings.SplitN(key, ".", limit))
-		return nil
+		return configGet(conf, key, strings.SplitN(key, ".", limit))
 	}
 
 	// What is listed and read above is the merged config. What is written is
 	// the user's own file, and in it only the key that is set or unset: the
 	// merged config holds the defaults and the shared values too, and writing
 	// them would turn them into the user's own.
-	file, err := config.LoadFile(runtimeEnvContext.PathMeta.User.Config)
+	return editConfigFile(runtimeEnvContext.PathMeta.User.Config, key, args.Get(1), unset)
+}
+
+// editConfigFile changes one key in the user's own config file.
+func editConfigFile(path, key, value string, unset bool) error {
+	file, err := config.LoadFile(path)
 	if err != nil {
 		return err
 	}
@@ -91,10 +104,23 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 		if !removed {
 			return nil // the file does not have the key, so there is nothing to remove
 		}
-	} else if err := file.Set(key, args.Get(1)); err != nil {
+	} else if err := file.Set(key, value); err != nil {
 		return err
 	}
 	return file.Save()
+}
+
+// repairUserConfig lets `vfox config` edit a file whose relative
+// storage.sdkPath keeps the merged config from loading. Path is the user
+// config that the loader reported; a shared config is never edited here.
+func repairUserConfig(path, key, value string, unset bool) error {
+	if err := editConfigFile(path, key, value, unset); err != nil {
+		return err
+	}
+	if _, err := config.NewConfigWithPath(path); err != nil {
+		return &config.LoadError{Kind: "user", Path: path, Err: err}
+	}
+	return nil
 }
 
 func configList(prefix string, v reflect.Value) {
@@ -113,8 +139,8 @@ func configList(prefix string, v reflect.Value) {
 	}
 }
 
-func configGet(v reflect.Value, keys []string) {
-	for _, key := range keys {
+func configGet(v reflect.Value, key string, keys []string) error {
+	for _, name := range keys {
 		if v.Kind() == reflect.Pointer {
 			v = v.Elem()
 		}
@@ -122,24 +148,24 @@ func configGet(v reflect.Value, keys []string) {
 		case v.Kind() == reflect.Struct:
 			found := false
 			for i := 0; i < v.NumField(); i++ {
-				if v.Type().Field(i).Tag.Get("yaml") == key {
+				if v.Type().Field(i).Tag.Get("yaml") == name {
 					v = v.Field(i)
 					found = true
 					break
 				}
 			}
 			if !found {
-				return
+				return fmt.Errorf("unknown config key: %s", key)
 			}
 		case v.Kind() == reflect.Map && v.Type().Key().Kind() == reflect.String:
 			// The aliases are a table: aliases.<sdk>.<alias>.
-			v = v.MapIndex(reflect.ValueOf(key).Convert(v.Type().Key()))
+			v = v.MapIndex(reflect.ValueOf(name).Convert(v.Type().Key()))
 			if !v.IsValid() {
-				return
+				return fmt.Errorf("unknown config key: %s", key)
 			}
 		default:
 			// A setting has no keys below it.
-			return
+			return fmt.Errorf("unknown config key: %s", key)
 		}
 	}
 	if (v.Kind() == reflect.Pointer && v.Elem().Kind() == reflect.Struct) || v.Kind() == reflect.Struct {
@@ -147,4 +173,5 @@ func configGet(v reflect.Value, keys []string) {
 	} else {
 		fmt.Printf("%v\n", v.Interface())
 	}
+	return nil
 }

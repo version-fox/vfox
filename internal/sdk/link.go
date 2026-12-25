@@ -93,18 +93,8 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 	if !ValidVersionName(string(version)) {
 		return fmt.Errorf("%q is not a usable version name: use letters, digits, '.', '_', '+' and '-', and not \"latest\" or \"system\"", version)
 	}
-	abs, err := filepath.Abs(target)
+	abs, err := b.resolveLinkTarget(version, target)
 	if err != nil {
-		return fmt.Errorf("resolve %s: %w", target, err)
-	}
-	info, err := os.Stat(abs)
-	if err != nil {
-		return fmt.Errorf("cannot link %s: %w", label, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("cannot link %s: %s is not a directory", label, abs)
-	}
-	if err := b.validateLinkTarget(version, abs); err != nil {
 		return err
 	}
 
@@ -188,6 +178,31 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 	return nil
 }
 
+// CheckLinkTarget returns the error Link would return for target, without linking
+// anything, so that callers can filter candidates before they list them.
+func (b *impl) CheckLinkTarget(version Version, target string) error {
+	_, err := b.resolveLinkTarget(version, target)
+	return err
+}
+
+// resolveLinkTarget returns the absolute path of target, which must be a
+// directory that looks like one of the plugin's SDKs.
+func (b *impl) resolveLinkTarget(version Version, target string) (string, error) {
+	label := b.Label(version)
+	abs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", target, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("cannot link %s: %w", label, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("cannot link %s: %s is not a directory", label, abs)
+	}
+	return abs, b.validateLinkTarget(version, abs)
+}
+
 // validateLinkTarget asks the plugin whether the directory looks like one of its
 // SDKs: the directories its EnvKeys puts on PATH must hold commands.
 func (b *impl) validateLinkTarget(version Version, target string) error {
@@ -216,23 +231,32 @@ type DetectedRuntime struct {
 // ErrDetectNotSupported is returned by Detect for a plugin without a Detect hook.
 var ErrDetectNotSupported = errors.New("the plugin cannot detect SDKs installed elsewhere")
 
-// Detect asks the plugin for SDKs on this machine that could be linked.
-func (b *impl) Detect() ([]DetectedRuntime, error) {
+// Detect asks the plugin for SDKs on this machine that could be linked. It also returns one
+// line for each result that no version can be made from.
+func (b *impl) Detect() ([]DetectedRuntime, []string, error) {
 	if b.plugin == nil || !b.plugin.HasFunction("Detect") {
-		return nil, ErrDetectNotSupported
+		return nil, nil, ErrDetectNotSupported
 	}
 	items, err := b.plugin.Detect(&plugin.DetectHookCtx{})
 	if b.plugin.IsNoResultProvided(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [Detect] method error: %w", err)
+		return nil, nil, fmt.Errorf("plugin [Detect] method error: %w", err)
 	}
 	var found []DetectedRuntime
+	var skipped []string
 	seen := make(map[string]struct{})
 	for _, item := range items {
-		if item == nil || item.Path == "" || !ValidVersionName(item.Version) {
-			logger.Debugf("Ignoring unusable detected SDK: %+v\n", item)
+		if item == nil {
+			continue
+		}
+		if !ValidVersionName(item.Version) {
+			skipped = append(skipped, fmt.Sprintf("%q: not a usable version name", item.Version))
+			continue
+		}
+		if item.Path == "" {
+			skipped = append(skipped, fmt.Sprintf("%s: the plugin gave no path", item.Version))
 			continue
 		}
 		if _, dup := seen[item.Version]; dup {
@@ -241,5 +265,5 @@ func (b *impl) Detect() ([]DetectedRuntime, error) {
 		seen[item.Version] = struct{}{}
 		found = append(found, DetectedRuntime{Version: Version(item.Version), Path: item.Path, Note: item.Note})
 	}
-	return found, nil
+	return found, skipped, nil
 }

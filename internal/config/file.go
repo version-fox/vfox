@@ -134,6 +134,9 @@ func (f *File) Save() error {
 		return err
 	}
 	if _, err := decodeConfig(content); err != nil {
+		if errors.Is(err, ErrStoragePathNotAbsolute) {
+			return fmt.Errorf("%s would not load after this change, so it is left as it is: %w; set storage.sdkPath to an absolute path or remove the key with `vfox config --unset storage.sdkPath`", f.path, err)
+		}
 		return fmt.Errorf("%s would not load after this change, so it is left as it is: %w", f.path, err)
 	}
 	var out []byte

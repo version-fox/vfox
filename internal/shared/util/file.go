@@ -31,11 +31,15 @@ import (
 
 var (
 	renamePath    = os.Rename
-	removeTreeFn  = removeTree
 	warnCleanupFn = func(path string, err error) {
 		fmt.Fprintf(os.Stderr, "warning: failed to remove source %s after copy: %v\n", path, err)
 	}
 )
+
+// RemoveTree is os.RemoveAll that also removes the contents of read-only
+// directories, which a payload may have, for example a Go module cache. Tests
+// replace it with one that fails.
+var RemoveTree = removeTree
 
 func FileExists(filename string) bool {
 	_, err := os.Stat(filename)
@@ -181,7 +185,7 @@ func copyThenRemove(srcs, dsts []string) error {
 		}
 	}
 	for _, src := range srcs {
-		if err := removeTreeFn(src); err != nil {
+		if err := RemoveTree(src); err != nil {
 			warnCleanupFn(src, err)
 		}
 	}
@@ -210,8 +214,6 @@ func removeCopies(paths []string) {
 	}
 }
 
-// removeTree is os.RemoveAll that also removes the contents of read-only
-// directories, which a copied payload may have.
 func removeTree(path string) error {
 	err := os.RemoveAll(path)
 	if err == nil {

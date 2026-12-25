@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -53,6 +54,13 @@ func sortedEnvKeys(envs env.Vars) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// withSelfPath puts the path of vfox, already quoted for the shell, into hook.
+// The hook is a text/template, which would read "{{" in a path as the start of
+// an action, so the path goes in as a string constant that the template prints.
+func withSelfPath(hook, quoted string) string {
+	return strings.ReplaceAll(hook, "{{.SelfPath}}", "{{"+strconv.Quote(quoted)+"}}")
 }
 
 func NewShell(name string) Shell {

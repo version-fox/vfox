@@ -21,7 +21,9 @@ vfox available
 **用法**
 
 ```shell
-vfox add [options] <plugin-name> [<plugin-name2>...]
+vfox add <plugin-name> [<plugin-name>...]
+vfox add --alias <alias> <plugin-name>
+vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
 ```
 
 `plugin-name`: 插件名称， 如`nodejs`。可以同时安装多个插件, 用空格分隔。
@@ -30,8 +32,8 @@ vfox add [options] <plugin-name> [<plugin-name2>...]
 
 **选项**
 
-- `-a, --alias`: 设置插件别名。以别名添加的插件是一个独立的 SDK：它的链接和 `PATH` 条目以别名命名，因此可以与以其他名称添加的同一插件同时使用。主运行时链接为 `sdks/<别名>`，插件安装的每个附加运行时链接为 `sdks/<别名>.<附加运行时名称>`。单纯改名也是如此：执行 `vfox add --alias node nodejs` 后，链接是 `sdks/node`，而不是 `sdks/nodejs`。
-- `-s, --source`: 安装指定路径下的插件（可以是远程文件也可以是本地文件）
+- `--alias`: 设置插件别名。以别名添加的插件是一个独立的 SDK：它的链接和 `PATH` 条目以别名命名，因此可以与以其他名称添加的同一插件同时使用。主运行时链接为 `sdks/<别名>`，插件安装的每个附加运行时链接为 `sdks/<别名>.<附加运行时名称>`。单纯改名也是如此：执行 `vfox add --alias node nodejs` 后，链接是 `sdks/node`，而不是 `sdks/nodejs`。
+- `-s, --source`: 从 `.lua` 文件或 `.zip` 压缩包安装插件。请传入本地文件路径（不是 `file://` URL），或使用 HTTP 或 HTTPS URL。扩展名必须是小写。不能直接安装插件目录；要运行其中的测试，请使用 `vfox plugin test <目录>`。
 
 ::: warning 注意
 `--alias` 和 `--source` 不支持在安装多个插件时使用。同时添加多个插件时，若有任意插件添加失败，命令会返回非零退出码。
@@ -71,9 +73,11 @@ vfox info [options] <plugin-name>
 **选项**
 
 - `-f, --format`: 使用给定的 Go 模板格式化输出。可用字段：
-  - 插件信息：`Name`、`Version`、`Homepage`、`InstallPath`、`Description`
+  - 插件信息：`Name`、`Version`、`Homepage`、`InstallPath`、`Description`、`License`、`MinRuntimeVersion`、`LegacyFilenames`、`Notes`、`ShadowHints`、`Hooks`
   - 版本信息：`Name`、`Version`、`Path`、`Home`、`Origin`、`Target`
-- `--json`: 以 JSON 输出。对某个版本，还会包含插件设置的环境变量和 `vfox` 保存的回执。
+- `--json`: 以 JSON 输出。对插件，包含 `name`、`version`、`homepage`、`installPath`、`description`、`license`、`minRuntimeVersion`、`legacyFilenames`、`notes`、`shadowHints`（`match`、`message`、`url`）和 `hooks`。对某个版本，还会包含插件设置的环境变量和 `vfox` 保存的回执。
+
+对插件而言，`Hooks` 列出它实现的可选[钩子](../plugins/create/howto.md)：`PostInstall`、`PreUse`、`ParseLegacyFile`、`PreUninstall`、`Fingerprint`、`Detect` 和 `Paths`。文本输出仅在有值时显示 `License`、`Min vfox`、`Legacy` 和 `Hooks`。
 
 对某个版本而言，`Home` 是 SDK 的主运行时目录，也就是应该让 `JAVA_HOME` 之类指向的目录；`Path` 是包含它的那一层（版本目录），保持原有含义不变。`Origin` 是 `installed` 或 `linked`（见 [`vfox link`](./core-commands.md#link)），`Target` 是链接版本所指向的目录。
 

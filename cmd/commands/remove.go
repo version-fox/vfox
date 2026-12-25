@@ -27,8 +27,9 @@ import (
 )
 
 var Remove = &cli.Command{
-	Name:  "remove",
-	Usage: "Remove a plugin",
+	Name:      "remove",
+	Usage:     "Remove a plugin",
+	ArgsUsage: "<plugin-name>",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "yes",

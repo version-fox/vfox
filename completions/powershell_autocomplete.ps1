@@ -14,19 +14,31 @@
  limitations under the License.
 #>
 
-# A native completer gets the word, the command line and the cursor, in that order,
-# so $wordToComplete below holds the whole command line, which runs again with the
-# completion flag. $commandName and $cursorPosition only keep the positions.
+# A native completer gets the word to complete, the syntax tree of the command and
+# the cursor position, in that order. The words of the command are passed to vfox
+# as arguments and are never evaluated, because Tab is pressed before the user
+# presses Enter. A constant string is passed by its value, so that its quotes do
+# not become part of the argument; anything else, such as $(...) or a variable,
+# is passed as the text that was typed. $wordToComplete and $cursorPosition only
+# keep the positions.
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', '')]
-[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '')]
 param()
 
 $fn = $($MyInvocation.MyCommand.Name)
 $name = $fn -replace "(.*)\.ps1$", '$1'
 Register-ArgumentCompleter -Native -CommandName $name -ScriptBlock {
-    param($commandName, $wordToComplete, $cursorPosition)
-    $other = "$wordToComplete --generate-shell-completion"
-    Invoke-Expression $other | ForEach-Object {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $words = @($commandAst.CommandElements | ForEach-Object {
+            if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                $_.Value
+            }
+            else {
+                $_.Extent.Text
+            }
+        })
+    $program = $words[0]
+    $arguments = @($words | Select-Object -Skip 1) + '--generate-shell-completion'
+    & $program @arguments | ForEach-Object {
         [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
     }
 }

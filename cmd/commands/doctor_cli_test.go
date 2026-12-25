@@ -175,6 +175,78 @@ func TestDoctorReportsInstalledVersionsWithoutPlugin(t *testing.T) {
 	mustContain(t, "doctor", r.stdout, "warn   sdk.plugin-missing  orphan", "fix: vfox add orphan")
 }
 
+func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.writePlugin(t, "alpha", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "alpha")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a plugin that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "parse error", "delete "+dir)
+
+	report := parseDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json with a plugin that does not load"))
+	if severity, _ := report.find("plugin.load-failed"); report.OK || severity != "error" {
+		t.Errorf("report = %+v, want the plugin as an error", report)
+	}
+	// It is added, only broken.
+	if _, found := report.find("sdk.plugin-missing"); found {
+		t.Errorf("report = %+v, want no missing plugin", report)
+	}
+
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:alpha").mustSucceed(t, "doctor with the plugin ignored")
+}
+
+// An older vfox kept the spelling a plugin was added under; the SDK is lower case.
+func TestDoctorReportsAPluginThatDoesNotLoadInLowerCase(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "Beta", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "Beta")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  beta", "delete "+dir)
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:beta").mustSucceed(t, "doctor ignoring the plugin")
+}
+
+// The install directory can have the old spelling as well.
+func TestDoctorReportsAMixedCasePluginThatLostItsFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", "Gamma"), 0755))
+	f.installOnDisk(t, "Gamma", "1.0.0", "gammatool")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with an empty mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  gamma")
+}
+
+// A plugin without main.lua is loaded from metadata.lua and its hooks.
+func TestDoctorReportsAPluginWhoseMetadataDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", strings.Replace(plainPlugin, `name="plain"`, `name="alpha"`, 1))
+	dir := filepath.Join(f.shared, "plugin", "delta")
+	must(t, os.MkdirAll(filepath.Join(dir, "hooks"), 0755))
+	must(t, os.WriteFile(filepath.Join(dir, "metadata.lua"), []byte("this is not lua ("), 0644))
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a metadata.lua that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  delta", "parse error")
+}
+
+func TestDoctorLeavesOutDirectoriesThatAreNoPlugin(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "plain", plainPlugin)
+	for _, name := range []string{".git", "my.dir", "node_modules", "empty"} {
+		must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", name), 0755))
+	}
+	r := f.run(t, "doctor").mustSucceed(t, "doctor with stray directories")
+	mustContain(t, "doctor", r.stdout, "No problems found.")
+
+	// With installed versions, the directory is a plugin that lost its files.
+	f.installOnDisk(t, "empty", "1.0.0", "emptytool")
+	r = f.run(t, "doctor").mustFail(t, "doctor with an empty plugin directory of an installed SDK")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  empty")
+	if strings.Contains(r.stdout, ".git") || strings.Contains(r.stdout, "node_modules") {
+		t.Errorf("doctor reports a stray directory:\n%s", r.stdout)
+	}
+}
+
 func TestDoctorReportsAPluginThatNeedsANewerVfox(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "future", strings.Replace(plainPlugin, `name="plain"`, `name="future"`, 1)+"PLUGIN.minRuntimeVersion = \"99.0.0\"\n")
@@ -344,6 +416,111 @@ func TestDoctorFollowsALegacyVersionFileLikeEnv(t *testing.T) {
 	// Switched off, the file is not read by env either, so nothing is in use.
 	f.writeUserConfig(t, "legacyVersionFile:\n  enable: false\n")
 	mustNotContain(t, "doctor legacy", f.run(t, "doctor", "legacy").mustSucceed(t, "doctor legacy").stdout, "path.shadowed")
+}
+
+// A plugin can fail to interpret an existing project version file even though
+// its installations are healthy. This should be visible to doctor, not env.
+func TestDoctorReportsLegacyHookFailure(t *testing.T) {
+	f := newCLIFixture(t, false)
+	const readVersion = `  local version = content:gsub("%s+", "")`
+	const validateVersion = `  if not version:match("^%d+%.%d+%.%d+$") then error("expected a numeric version") end`
+	if !strings.Contains(legacyPlugin, readVersion) {
+		t.Fatal("legacy fixture no longer reads the version as expected")
+	}
+	picky := strings.Replace(legacyPlugin, readVersion, readVersion+"\n"+validateVersion, 1)
+	f.writePlugin(t, "legacy", picky)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	f.run(t, "doctor", "--adopt", "legacy@1.0.0").mustSucceed(t, "adopt legacy test installation")
+	file := filepath.Join(f.work, ".legacy-version")
+	doctor := func(spec string) doctorJSON {
+		return parseDoctor(t, f.run(t, "doctor", spec, "--json").mustSucceed(t, "doctor "+spec+" --json"))
+	}
+	const findingID = "sdk.legacy-parse-failed"
+	for _, value := range []string{"", "1.0.0\n"} {
+		if value != "" {
+			must(t, os.WriteFile(file, []byte(value), 0644))
+		}
+		if got := doctor("legacy"); len(got.Findings) != 0 {
+			t.Errorf("doctor for %q = %+v, want no findings", value, got)
+		}
+	}
+	must(t, os.Remove(file))
+	withoutFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env without file").output()
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	withInvalidFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env with invalid file").output()
+	if withoutFile != withInvalidFile {
+		t.Errorf("legacy parse failure changed env: before %q, after %q", withoutFile, withInvalidFile)
+	}
+	report := doctor("legacy")
+	if !report.OK || len(report.Findings) != 1 {
+		t.Fatalf("doctor = %+v, want one non-fatal finding", report)
+	}
+	finding := report.Findings[0]
+	if finding.ID != findingID || finding.Severity != "warn" || finding.SDK != "legacy" || finding.Ignored {
+		t.Errorf("finding = %+v, want active warning for legacy", finding)
+	}
+	mustContain(t, "doctor finding message", finding.Message, ".legacy-version")
+	// The reason belongs in the message, as `vfox current` says it (#1138).
+	mustContain(t, "doctor finding reason", finding.Message, "expected a numeric version")
+	text := f.run(t, "doctor", "legacy").mustSucceed(t, "plain doctor").stdout
+	mustContain(t, "plain doctor", text, "sdk.legacy-parse-failed", "warn", ".legacy-version")
+	mustNotContain(t, "explicit installed version", f.run(t, "doctor", "legacy@1.0.0").mustSucceed(t, "doctor legacy@1.0.0").stdout, findingID)
+
+	// A file that exists but is not a regular file never reaches the plugin,
+	// and it is reported all the same.
+	must(t, os.Remove(file))
+	must(t, os.Mkdir(file, 0755))
+	notRegular := doctor("legacy")
+	if len(notRegular.Findings) != 1 || notRegular.Findings[0].ID != findingID {
+		t.Fatalf("doctor for a directory = %+v, want one legacy-parse finding", notRegular)
+	}
+	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not an ordinary file")
+	must(t, os.Remove(file))
+	// A link to a device would make the plugin's read hang, so it is refused too.
+	// On Windows a link to NUL reads as an ordinary empty file, so this is not
+	// the same case there.
+	if runtime.GOOS == "windows" {
+		t.Logf("skipping the link to %s on Windows", os.DevNull)
+	} else if err := os.Symlink(os.DevNull, file); err != nil {
+		t.Logf("cannot create a symlink: %v", err)
+	} else {
+		linked := doctor("legacy")
+		if len(linked.Findings) != 1 || linked.Findings[0].ID != findingID {
+			t.Fatalf("doctor for a link to %s = %+v, want one legacy-parse finding", os.DevNull, linked)
+		}
+		mustContain(t, "link to a device", linked.Findings[0].Message, "is not an ordinary file")
+		must(t, os.Remove(file))
+	}
+
+	// The callback hears about every SDK, so one SDK's failing file must not be
+	// reported for another.
+	other := strings.NewReplacer(`name="legacy"`, `name="other"`, `".legacy-version"`, `".other-version"`).Replace(legacyPlugin)
+	f.writePlugin(t, "other", strings.Replace(other, readVersion, readVersion+"\n"+validateVersion, 1))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\nother true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".other-version"), []byte("lts/*\n"), 0644))
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	for _, finding := range doctor("legacy").Findings {
+		if finding.SDK == "other" || strings.Contains(finding.Message, ".other-version") {
+			t.Errorf("doctor legacy = %+v, want nothing about another SDK's file", finding)
+		}
+	}
+	otherParseFindings := 0
+	for _, finding := range doctor("other").Findings {
+		if finding.ID == findingID {
+			otherParseFindings++
+			mustContain(t, "other sdk failure", finding.Message, ".other-version", "expected a numeric version")
+		}
+	}
+	if otherParseFindings != 1 {
+		t.Fatalf("doctor other = %+v, want its own legacy-parse finding", doctor("other").Findings)
+	}
+
+	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.legacy-parse-failed:legacy\n")
+	ignored := doctor("legacy")
+	if len(ignored.Findings) != 1 || !ignored.Findings[0].Ignored {
+		t.Errorf("ignored doctor = %+v, want marked ignored finding", ignored)
+	}
 }
 
 // Linking a system or Homebrew installation is the usual way to meet this: a
@@ -791,6 +968,24 @@ func TestDoctorDoesNotPrintAnUnsafeVersionAsIs(t *testing.T) {
 				t.Errorf("doctor --json = %+v, want a sdk.not-installed finding", report)
 			}
 		})
+	}
+}
+
+// A health check of one version must not pass because the version is not there.
+func TestDoctorRefusesAVersionThatIsNotInstalled(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.1.0", "alphatool")
+	f.run(t, "doctor", "alpha@1.1.0").mustSucceed(t, "doctor of an installed version")
+
+	for _, spec := range []string{"alpha@9.9.9", "alpha@1.1"} {
+		for _, args := range [][]string{{"doctor", spec}, {"doctor", "--json", spec}, {"doctor", "--ignore", "sdk.not-installed", spec}} {
+			what := strings.Join(args, " ")
+			r := f.run(t, args...).mustFail(t, what)
+			mustContain(t, what, r.stderr, spec+" is not installed")
+			if r.stdout != "" {
+				t.Errorf("%s printed a report: %q", what, r.stdout)
+			}
+		}
 	}
 }
 

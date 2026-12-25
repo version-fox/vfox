@@ -30,10 +30,11 @@ import (
 )
 
 var Current = &cli.Command{
-	Name:      "current",
-	Aliases:   []string{"c"},
-	Usage:     "Show current version of the target SDK",
-	UsageText: "Show current version of all SDK's if no parameters are passed",
+	Name:        "current",
+	Aliases:     []string{"c"},
+	Usage:       "Show current version of the target SDK",
+	ArgsUsage:   "[<sdk-name>]",
+	Description: "Show current version of all SDK's if no parameters are passed",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:  "json",
@@ -91,6 +92,12 @@ func (c currentVersion) notInstalled() string {
 }
 
 func currentCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
+		// to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err

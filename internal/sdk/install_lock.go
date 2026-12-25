@@ -85,7 +85,11 @@ func openInstallLock(path string) (*os.File, error) {
 	// written to the file.
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0666)
 	if isReadOnlyOpenError(err) {
-		file, err = os.Open(path)
+		// If that fails too, the first error is the one to report: a file that
+		// could not be created is merely missing for the second attempt.
+		if readOnly, openErr := os.Open(path); openErr == nil {
+			file, err = readOnly, nil
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open installation lock: %w", err)

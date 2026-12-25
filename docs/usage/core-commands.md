@@ -23,7 +23,7 @@ vfox search -- clang --help   # clang is the SDK name, --help goes to the plugin
 
 ::: warning Cache
 
-`vfox` will cache the results of the `search` command to reduce the number of network requests. The default cache time is `12h`. A search with plugin arguments is not cached, so the plugin runs every time. A plugin that refreshes its list on a flag such as `--no-cache` should also delete `.available.cache` in its directory, so that the next search without arguments is fresh too.
+`vfox` will cache the non-empty results of the `search` command to reduce the number of network requests. The default cache time is `12h`. An empty result is not cached, so the next search runs the plugin again. A search with plugin arguments is not cached either, so the plugin runs every time. A plugin that refreshes its list on a flag such as `--no-cache` should also delete `.available.cache` in its directory, so that the next search without arguments is fresh too.
 
 You can disable it through the following command.
 
@@ -39,7 +39,7 @@ Select the target version, and press Enter to install quickly.
 :::
 
 ::: tip
-`search` command will retrieve the plugin from the remote repository and add it locally if it is not installed locally.
+If the plugin is not installed locally, `search` asks to fetch it from the remote repository and add it. In a non-interactive shell it does not ask: it stops and tells you to run `vfox add <plugin-name>` first.
 :::
 
 ## Install
@@ -60,8 +60,8 @@ vfox i <sdk-name>@<version>
 
 **Options**
 
-- `-a, --all`: Install all SDK versions recorded in .vfox.toml
-- `-y, --yes`: Quick installation, skip interactive prompts​
+- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added.
+- `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first.
 - `-u, --use`: Use the installed version in the current shell session, as `vfox use` would, so it needs an activated shell (`vfox activate`) the same way. Cannot be combined with `--all`, takes a version (no picker) and one version per SDK.
 - `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as.
 - `--as <name>`: Install the version as a second copy under this name, so that the same version can be installed more than once. The name cannot be only digits and dots, such as `3.12` or `3.12.7`, since that reads as a version number, and it cannot be an [alias](#alias) of the SDK. Cannot be combined with `--all` or `--reinstall`, and takes one version. The note on named copies below explains it.
@@ -96,6 +96,8 @@ Quick installation, skip interactive prompts​​
 vfox install --yes nodejs@20
 vfox install --yes --all
 ```
+
+With `--all`, `--yes` still refuses to add plugins that are not added yet; run `vfox add <name>` for them first.
 
 :::
 
@@ -209,6 +211,8 @@ $ vfox list java
 -> 17.0.9-tem [alias: j17] <— current
 ```
 
+`<— current` marks the version that [`vfox current`](#current) reports, legacy version files such as `.nvmrc` included. No version is marked when the version asked for is not installed.
+
 ## Link
 
 Use an SDK that is already on your machine as a version of `vfox`. That can be a JDK from your system package manager, one an IDE downloaded, or one a CI runner ships in its tool cache.
@@ -304,23 +308,26 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 | Finding                   | Level   | Meaning                                                                                                                  |
 | :------------------------ | :------ | :----------------------------------------------------------------------------------------------------------------------- |
-| `path.shadowed`           | warn    | A command of the SDK is not the one that runs, because another executable sits earlier in `PATH` (a pnpm-installed `node`, a system JDK …) |
-| `path.not-activated`      | error   | `vfox activate` is not set up in this shell                                                                              |
-| `path.unusable`           | error   | A directory `vfox` needs (`~/.vfox/tmp`, `~/.vfox/sdks`, or the working directory) cannot be used or created             |
-| `sdk.drift`               | warn    | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
+| `path.shadowed`           | warn (info if in `path.preserve` or an active virtualenv or conda directory) | A command of the SDK is not the one that runs, because another executable sits earlier in `PATH` (a pnpm-installed `node`, a system JDK …) |
+| `path.not-activated`      | error (warn on Windows) | `vfox activate` is not set up in this shell                                                                              |
+| `path.unusable`           | error (warn if the path of the `vfox` executable cannot be determined) | A directory `vfox` needs (`~/.vfox/tmp`, `~/.vfox/sdks`, or the working directory) cannot be used or created             |
+| `sdk.drift`               | warn (info for a linked version) | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
+| `sdk.fingerprint-failed`  | warn    | The plugin's `Fingerprint` hook failed, so the version could not be compared with the facts recorded when it was installed (see `sdk.drift`) |
 | `sdk.link-dangling`       | error   | The directory a linked version points to is gone                                                                         |
-| `sdk.payload-empty`       | error   | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
+| `sdk.payload-empty`       | error (warn if the directory exists but holds no command) | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
+| `sdk.legacy-parse-failed` | warn    | The plugin could not parse a legacy project version file, such as `.nvmrc`, or the file is not a regular file. The message names the file and the first line of the error; `vfox --debug doctor` shows the full plugin error. |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
 | `sdk.not-installed`       | warn    | The version your project (`.vfox.toml` or a legacy version file), session or global settings ask for first is not installed, so `vfox env` falls back to another one or to none. Fix: `vfox install <sdk>@<version>`. `vfox env` matches the version as written, while install resolves `latest` and a partial version such as `22` to a full version and drops the `v` of `v1.0.0` (not of a name such as `vendor`), so for these the version file must name the version install put there; when it is already installed, no install is suggested. That is also the case for a version that install renamed, such as `21.0.5-tem` installed as `21.0.5+11-tem`, which doctor finds through the receipt. A version such as `8.10` may be a release of its own, so for it the install stays the fix and an installed `8.10.2` is offered as an alternative. Copies made with `vfox install --as` are left out, as by `vfox use`. A broken version on disk, such as a dangling link, gets only its own finding. A version that is not a usable version name, such as a range or one holding `;`, `$(`, a newline or an escape sequence, is shown quoted in the message only, with no fix, since the project file that holds it may come from anyone. Doctor does not run the plugin's `PreUse` hook to match versions. `system` is not reported, since vfox installs nothing for it |
 | `sdk.no-receipt`          | info    | Installed before receipts existed, so changes to it cannot be detected (`vfox doctor --adopt`)                            |
 | `sdk.plugin-missing`      | warn    | Versions are installed but the plugin is not added                                                                       |
 | `plugin.incompatible`     | warn    | The plugin needs a newer `vfox`                                                                                          |
+| `plugin.load-failed`      | error   | The plugin is added but does not load, so `vfox` leaves the SDK out                                                      |
 | `alias.dangling`          | warn    | An alias names a version that is not installed                                                                           |
 
 `path.shadowed` is checked for the version your shell uses, which is the one `vfox env` puts on `PATH`: the first installed version among those your project, session and global settings ask for. Name a version, as in `vfox doctor java@17`, to check that one instead. A command that is the very file the SDK provides, such as a symlink to a [linked](#link) installation, is not a shadow.
 
-The exit status is `1` when an error was found that is not ignored.
+The exit status is `1` when an error was found that is not ignored, or when the version you name is not installed.
 
 After `vfox use`, `vfox` runs the fast checks for the version it just selected by itself and prints the warnings. See [Diagnostics Settings](../guides/configuration.md#diagnostics-settings) to switch that off or to silence single findings.
 
@@ -420,6 +427,8 @@ vfox cd [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK name, if not passed, default `VFOX_HOME`.
+
+With an SDK name, the shell starts in the directory of the version that [`vfox current`](#current) reports. When a legacy version file such as `.nvmrc` names a version that is not installed, `vfox cd` opens the installed version that `vfox env` falls back to and says so on stderr. When the file says `system`, which has no directory, it opens the version your session or global settings select, with the same notice.
 
 **Options**
 

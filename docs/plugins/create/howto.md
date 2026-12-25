@@ -23,8 +23,8 @@ The directory structure is as follows:
 ```
 
 - `hooks` directory is used to store the plugin's hook functions. **One hook function corresponds to one `.lua` file.**
-- `lib` directory is used to store the plugin's dependent libraries. `vfox` will automatically load all `.lua` files in this directory. **If placed in other directories, it will not be loaded.**
-- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc.
+- `lib` directory is used to store the Lua modules the plugin depends on. `vfox` does not run these files by itself: a hook loads one with `require("name")`, and `require("a.b")` loads `a/b.lua`. `hooks` is searched before `lib`, so `hooks/name.lua` hides `lib/name.lua`. **A file in any other directory is not found by `require` unless the plugin adds that directory to `package.path`.** A plugin that uses `main.lua` instead of `metadata.lua` and `hooks` has only its own directory on the search path, so it loads `lib/name.lua` with `require("lib.name")`.
+- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames` and `shadowHints`. Any other field, such as `depends` or a misspelled name, is ignored without a warning.
 - `README.md` Plugin documentation.
 - `LICENSE` Plugin license.
 -
@@ -54,6 +54,16 @@ Every hook can read the current vfox runtime information from the global `RUNTIM
 `RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
 values specific to each hook.
 
+`RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` are the GitHub web and API bases that the user's
+[`github.baseUrl`](../../guides/configuration.md#plugin-registry-address) selects, `https://github.com` and
+`https://api.github.com` when it is unset (also in `vfox plugin test` and `vfox plugin run`, which read no user
+configuration). A plugin that builds its own GitHub URLs can use them to follow the user's mirror. vfox 1.1.1 and
+earlier do not set them, so keep a default:
+
+```lua
+local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
+```
+
 ## Required hook functions
 
 ### PreInstall
@@ -62,8 +72,11 @@ This hook function is called before the installation of the SDK. It is used to r
 such as
 the specific version, download source, and other information. `vfox` will help you download these files to a specific
 directory
-in advance. If it is a compressed package such as `tar`, `tar.gz`, `tar.xz`, `zip`, `vfox` will help you to decompress
-it directly.
+in advance. If the file is a `.tar.gz`, `.tgz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.tzst`, `.zip` or `.7z` file, `vfox`
+decompresses it directly. The extension must be in lower case. Any other file, including a plain `.tar`, is moved into
+the install directory as it is, and `PostInstall` can handle it.
+
+A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is: it is neither checked nor unpacked. `file://` URLs are not supported.
 
 By default, `vfox` reads the file name from the URL. If the last item in the URL is not a valid file name, you should
 specify the file name by appending a fragment at the end, so that `vfox` can identify the file format and decompress it.
@@ -88,7 +101,7 @@ function PLUGIN:PreInstall(ctx)
     return {
         --- sdk version
         version = "xxx",
-        --- remote URL or local file path [optional]
+        --- remote URL (http:// or https://) or local file path [optional]
         url = "xxx",
         --- request headers for remote URL [optional]
         headers = {
@@ -116,11 +129,15 @@ function PLUGIN:PreInstall(ctx)
 end
 ```
 
+A URL fragment that sets the file name must start with `/` and contain a `.`: `#filename.zip` is ignored. Without such a fragment, if the last item of the URL path has no `.`, `vfox` takes the name from the URL it was redirected to. A file whose name is not recognised as an archive is not unpacked, and the install is still reported as successful.
+
+A checksum is the bare hexadecimal digest of the downloaded file. A trailing newline or space, a whole line from `sha256sum`, or a `sha256:` prefix makes the install fail with `checksum error`. Write the digest in lower case: `vfox` 1.1.1 and earlier do not accept upper case. `vfox` uses the first of `sha256`, `md5`, `sha1` and `sha512`, in that order, that is not empty. If all are empty, the file is not checked.
+
 ### Available
 
 This hook function is called when the `vfox search` command is executed. It is used to return the current available
 version
-list. If there is no version, return an empty array.
+list. Return an empty array if there are no versions, or raise an error if the version list could not be read.
 
 ```lua
 function PLUGIN:Available(ctx)
@@ -143,8 +160,8 @@ end
 
 ::: warning Cache
 
-`vfox` will cache the results of the `Available` hook to reduce the number of network requests. The default cache time is
-`12h`. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
+`vfox` caches non-empty results from the `Available` hook to reduce network requests. The default cache time is `12h`.
+After an empty result, the next search runs the hook again. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
 
 A search with plugin arguments, such as `vfox search <sdk-name> --no-cache`, is not cached, so the hook runs every time. If
 your plugin refreshes its list on such a flag, also delete `.available.cache` in the plugin directory, so that the next
@@ -183,6 +200,11 @@ function PLUGIN:EnvKeys(ctx)
     }
 end
 ```
+
+`ctx.sdkInfo` lists the main runtime under the plugin's name and each `addition` under the `name` that `PreInstall`
+returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that run after the installation, such as
+`EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
+that goes through the whole table meets an addition twice.
 
 ## Optional hook functions
 
@@ -362,7 +384,7 @@ package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls i
 
 Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name to link it under. The name is used as
 written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and
-`-`, and must not be `latest`. Entries that are already linked or installed, or whose name is an alias of the SDK, are skipped by `vfox`.
+`-`, and must not be `latest`. Entries that are already linked or installed, whose name is an alias of the SDK, or whose path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), are skipped by `vfox`.
 
 **Location**: `hooks/detect.lua`
 
@@ -429,6 +451,8 @@ end
 This is metadata, not a hook. After `vfox use`, `vfox` tells the user when a command of the SDK is not the one that runs
 because another executable sits earlier in `PATH`. A plugin knows the usual culprits, so it can say what to do about them.
 Each entry matches part of the path of the shadowing executable (case-insensitive) and adds a message and, optionally, a link.
+
+Every entry whose `match` is part of the path is shown, in the order of the list, so give each message the narrowest `match` that fits. The path is compared as the operating system writes it: `/` is not changed into `\`, so list both spellings if a plugin needs both. An entry with an empty `match` is skipped.
 
 **Location**: `metadata.lua`
 

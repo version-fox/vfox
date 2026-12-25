@@ -64,10 +64,11 @@ func newDevelopmentVM(ctx context.Context, directory string, options Development
 	if options.Arch == "" {
 		options.Arch = string(util.GetArchType())
 	}
+	// No user configuration is read here, so RUNTIME has the GitHub defaults.
 	d := &developmentVM{
 		vm:          luai.NewLuaVM(),
 		transport:   &developmentTransport{online: options.Online},
-		runtime:     RuntimeInfo{OsType: options.OS, ArchType: options.Arch, Version: options.RuntimeVersion, PluginDirPath: directory},
+		runtime:     newRuntimeInfo(options.OS, options.Arch, options.RuntimeVersion, directory, nil),
 		environment: make(map[string]lua.LValue),
 	}
 	d.vm.Instance.SetContext(ctx)

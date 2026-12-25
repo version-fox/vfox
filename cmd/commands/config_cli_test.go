@@ -28,7 +28,19 @@ import (
 func TestAFreshUserFollowsTheSharedConfig(t *testing.T) {
 	f := newCLIFixture(t, true)
 	// Settings that differ from the defaults, so that losing them shows.
-	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("path:\n  mode: legacy\ndiagnostics:\n  onUse: false\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte(`path:
+  mode: legacy
+diagnostics:
+  onUse: false
+proxy:
+  url: http://proxy.corp.example:3128
+  enable: true
+gitignore:
+  enable: false
+legacyVersionFile:
+  enable: true
+  strategy: latest_installed
+`), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
 		t.Fatal("the user has a config file already: this is not a first run")
@@ -43,11 +55,20 @@ func TestAFreshUserFollowsTheSharedConfig(t *testing.T) {
 		if settings.Diagnostics.OnUse {
 			t.Errorf("run %d: diagnostics.onUse is on, but the shared config switched it off", run)
 		}
+		if !settings.Proxy.Enable || settings.Proxy.Url != "http://proxy.corp.example:3128" {
+			t.Errorf("run %d: proxy = %+v, want the shared one", run, *settings.Proxy)
+		}
+		if settings.Gitignore.Enable {
+			t.Errorf("run %d: gitignore.enable is on, but the shared config switched it off", run)
+		}
+		if strategy := settings.LegacyVersionFile.Strategy; strategy != "latest_installed" {
+			t.Errorf("run %d: legacyVersionFile.strategy = %q, want the shared latest_installed", run, strategy)
+		}
 	}
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "proxy:", "cache:", "legacyVersionFile:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:")
+	mustContain(t, "user config", user, "cache:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "gitignore:", "legacyVersionFile:")
 }
 
 // `vfox config` changes the user's own file, and in it only the key it sets. The
@@ -97,7 +118,22 @@ cache:
 // only the key that was set.
 func TestAFreshUserWhoSetsOneKeyStillFollowsTheSharedConfig(t *testing.T) {
 	f := newCLIFixture(t, true)
-	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("path:\n  mode: baseline\ndiagnostics:\n  onUse: false\naliases:\n  alpha:\n    team: 1.0.0\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte(`path:
+  mode: baseline
+diagnostics:
+  onUse: false
+aliases:
+  alpha:
+    team: 1.0.0
+proxy:
+  url: http://proxy.corp.example:3128
+  enable: true
+gitignore:
+  enable: true
+legacyVersionFile:
+  enable: true
+  strategy: latest_installed
+`), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
 		t.Fatal("the user has a config file already: this is not a first run")
@@ -106,10 +142,13 @@ func TestAFreshUserWhoSetsOneKeyStillFollowsTheSharedConfig(t *testing.T) {
 	f.run(t, "config", "gitignore.enable", "false").mustSucceed(t, "config gitignore.enable false")
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "gitignore:", "enable: false", "proxy:", "cache:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:")
+	mustContain(t, "user config", user, "gitignore:", "enable: false", "cache:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "legacyVersionFile:")
 	list := f.run(t, "config", "--list").mustSucceed(t, "config --list").stdout
-	mustContain(t, "config --list", list, "path.mode = baseline", "diagnostics.onUse = false", "aliases = map[alpha:map[team:1.0.0]]", "gitignore.enable = false")
+	// The key the user set wins over the shared gitignore; the rest follows the shared config.
+	mustContain(t, "config --list", list, "path.mode = baseline", "diagnostics.onUse = false", "aliases = map[alpha:map[team:1.0.0]]",
+		"gitignore.enable = false", "proxy.url = http://proxy.corp.example:3128", "proxy.enable = true",
+		"legacyVersionFile.strategy = latest_installed")
 }
 
 // --unset takes the key out of the file. Writing the default instead would pin
@@ -207,9 +246,21 @@ func TestConfigReadsBelowATableOrASetting(t *testing.T) {
 		t.Errorf("aliases.nodejs.2.0.0 = %q, want 1.0.0", got)
 	}
 	mustContain(t, "aliases.nodejs", f.run(t, "config", "aliases.nodejs").mustSucceed(t, "get aliases.nodejs").stdout, "lts:20.0.0")
-	for _, key := range []string{"aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
-		if got := f.run(t, "config", key).mustSucceed(t, "get "+key).stdout; strings.TrimSpace(got) != "" {
-			t.Errorf("%s = %q, want nothing", key, got)
+}
+
+// A misspelled or unknown key is an error when read, like it is when written,
+// so a script cannot mistake it for an empty setting.
+func TestConfigRefusesUnknownKeysOnRead(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "proxy:\n  enable: true\naliases:\n  nodejs:\n    lts: 20.0.0\n")
+	for _, key := range []string{"proxy.enabel", "nosuch", "proxy.url.extra", "aliases.java", "aliases.nodejs.lts.x", "gitignore.enable.x", "gitignore.nope"} {
+		r := f.run(t, "config", key).mustFail(t, "get "+key)
+		mustContain(t, "the error", r.output(), "unknown config key: "+key)
+		if strings.TrimSpace(r.stdout) != "" {
+			t.Errorf("%s printed %q on stdout", key, r.stdout)
 		}
+	}
+	if got := f.run(t, "config", "proxy.enable").mustSucceed(t, "get proxy.enable").stdout; strings.TrimSpace(got) != "true" {
+		t.Errorf("proxy.enable = %q, want true", got)
 	}
 }

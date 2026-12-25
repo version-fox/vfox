@@ -17,6 +17,8 @@
 package internal
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,24 +126,36 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	return s, nil
 }
 
-func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) sdk.Version {
+// ResolveVersion returns version, or the version the project config selects
+// when version is empty. A project config that cannot be read is returned as
+// an error rather than treated as having no version.
+func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) (sdk.Version, error) {
 	if version == "" {
 		// when version is empty, try to get version from workspace config
 		workspaceConfig, err := m.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project)
 		if err != nil {
-			logger.Errorf("Failed to get workspace config: %v", err)
-			return version
+			return "", fmt.Errorf("failed to load workspace config: %w", err)
 		}
 
 		logger.Debugf("workspace config: %+v\n", workspaceConfig.GetAllTools())
 		if v, ok := workspaceConfig.Tools.GetVersion(sdkName); ok {
-			return sdk.Version(v)
+			return sdk.Version(v), nil
 		}
 	}
-	return version
+	return version, nil
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, autoConfirm, "Use the -y flag to automatically install plugins in non-interactive environments")
+}
+
+// LookupSdkForSearch preserves the interactive install prompt. In a
+// non-interactive shell, search can only suggest adding the plugin separately.
+func (m *Manager) LookupSdkForSearch(name string) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, false, "Run 'vfox add <plugin-name>' first")
+}
+
+func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInteractiveHint string) (sdk.Sdk, error) {
 	logger.Debugf("Looking up SDK with auto-install option: %s (autoConfirm=%v)\n", name, autoConfirm)
 
 	source, err := m.LookupSdk(name)
@@ -152,7 +166,7 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 			if autoConfirm {
 				fmt.Printf("[%s] not added yet, automatically proceeding with installation.\n", pterm.LightBlue(name))
 			} else if util.IsNonInteractiveTerminal() {
-				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. Use the -y flag to automatically install plugins in non-interactive environments", name), 1)
+				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. %s", name, nonInteractiveHint), 1)
 			} else {
 				fmt.Printf("[%s] not added yet, confirm that you want to use [%s]? \n", pterm.LightBlue(name), pterm.LightRed(name))
 				result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
@@ -174,7 +188,7 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 				return nil, err
 			}
 			logger.Debugf("Adding plugin: %s (downloadUrl=%s)\n", manifest.Name, util.RedactSourceURL(manifest.DownloadUrl))
-			if _, err = m.Add(manifest.Name, manifest.DownloadUrl, ""); err != nil {
+			if _, err = m.add(manifest.Name, "", "", manifest); err != nil {
 				return nil, err
 			}
 			return m.LookupSdk(manifest.Name)
@@ -186,17 +200,40 @@ func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, 
 	}
 }
 
+// LookupRemovable is LookupSdk for what works without the plugin's hooks: a
+// plugin that is installed but does not load is found too.
+func (m *Manager) LookupRemovable(name string) (sdk.Removable, error) {
+	source, _, err := m.lookupRemovable(name)
+	return source, err
+}
+
+// lookupRemovable also returns why the plugin does not load, nil if it does.
+func (m *Manager) lookupRemovable(name string) (source sdk.Removable, loadErr, err error) {
+	source, err = m.LookupSdk(name)
+	if err == nil {
+		return source, nil, nil
+	}
+	if !plugin.IsValidName(name) || errors.As(err, &NotFoundError{}) {
+		return nil, nil, err
+	}
+	logger.Debugf("Plugin %s does not load: %v\n", name, err)
+	pluginPath := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, name)
+	return sdk.NewUnloadedSdk(m.RuntimeEnvContext, pluginPath), err, nil
+}
+
 func (m *Manager) LoadAllSdk() ([]sdk.Sdk, error) {
-	return m.loadAllSdk(false)
+	return m.loadAllSdk(false, nil)
 }
 
 // LoadAllSdkForCurrent reuses plugins opened during legacy file discovery.
 // Keep the fresh instances used by other callers, such as doctor.
 func (m *Manager) LoadAllSdkForCurrent() ([]sdk.Sdk, error) {
-	return m.loadAllSdk(true)
+	return m.loadAllSdk(true, nil)
 }
 
-func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
+// loadAllSdk leaves out an SDK whose plugin does not load, and hands it to
+// onLoadError unless that is nil.
+func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string, err error)) ([]sdk.Sdk, error) {
 	dir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
 	logger.Debugf("Loading all SDKs from: %s\n", dir)
 
@@ -218,7 +255,8 @@ func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
 		normalizedName := strings.ToLower(sdkName)
 		path := filepath.Join(dir, sdkName)
 
-		if f.IsDir() {
+		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			if reuseOpen {
 				// Distinct directories can have the same lower-case name.
 				if existing, _ := m.cachedSdk(normalizedName); existing != nil && existing.Metadata().PluginInstalledPath == path {
@@ -239,6 +277,9 @@ func (m *Manager) loadAllSdk(reuseOpen bool) ([]sdk.Sdk, error) {
 				logger.Debugf("SDK %s loaded successfully\n", sdkName)
 			} else {
 				logger.Debugf("Failed to load SDK %s: %v\n", sdkName, err)
+				if onLoadError != nil {
+					onLoadError(normalizedName, path, err)
+				}
 			}
 		} else if strings.HasSuffix(sdkName, ".lua") {
 			// Compatible with old format
@@ -269,7 +310,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 	logger.Debugf("Removing plugin: %s\n", pluginName)
 
 	// TODO: check write permission
-	source, err := m.LookupSdk(pluginName)
+	source, loadErr, err := m.lookupRemovable(pluginName)
 	if err != nil {
 		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
 		return err
@@ -322,12 +363,12 @@ func (m *Manager) Remove(pluginName string) (err error) {
 
 	pterm.Printf("Removing %s sdk...\n", sdkMetadata.SdkInstalledPath)
 	logger.Debugf("Removing SDK directory: %s\n", sdkMetadata.SdkInstalledPath)
-	if err = os.RemoveAll(sdkMetadata.SdkInstalledPath); err != nil {
+	if err = util.RemoveTree(sdkMetadata.SdkInstalledPath); err != nil {
 		logger.Debugf("Failed to remove SDK directory: %v\n", err)
 		return err
 	}
 	// clear legacy filenames
-	if len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
+	if loadErr != nil || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)
 		lfr, err := m.loadLegacyFileRecord()
 		if err != nil {
@@ -351,7 +392,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 func (m *Manager) Update(pluginName string) error {
 	logger.Debugf("Updating plugin: %s\n", pluginName)
 
-	source, err := m.LookupSdk(pluginName)
+	source, loadErr, err := m.lookupRemovable(pluginName)
 	if err != nil {
 		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
 		return fmt.Errorf("%s plugin not installed", pluginName)
@@ -359,13 +400,18 @@ func (m *Manager) Update(pluginName string) error {
 	sdkMetadata := source.Metadata()
 	pterm.Printf("Checking plugin manifest...\n")
 	// Update search priority: updateUrl > registry > manifestUrl
+	// updateUrl comes without a manifest, so only the other two can record a sha256.
 	pluginMetadata := sdkMetadata.PluginMetadata
 	downloadUrl := pluginMetadata.UpdateUrl
+	var manifest *RegistryPluginManifest
 	if pluginMetadata.UpdateUrl == "" {
 		address := m.GetRegistryAddress(pluginMetadata.Name + ".json")
 		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
 		registryManifest, err := m.fetchPluginManifest(address)
 		if errors.Is(err, ErrManifestNotFound) {
+			if loadErr != nil {
+				return fmt.Errorf("%s plugin does not load and is not in the registry, remove it and add it again: %w", pluginName, loadErr)
+			}
 			if pluginMetadata.ManifestUrl == "" {
 				return fmt.Errorf("%s plugin not support update", pluginName)
 			}
@@ -377,15 +423,16 @@ func (m *Manager) Update(pluginName string) error {
 		if err != nil {
 			return err
 		}
-		if util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
+		// The version of a plugin that does not load is unknown.
+		if loadErr == nil && util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
 			pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
 			return nil
 		}
 		downloadUrl = registryManifest.DownloadUrl
-
+		manifest = registryManifest
 	}
 	logger.Debugf("Installing plugin update from: %s\n", util.RedactSourceURL(downloadUrl))
-	tempPlugin, err := m.installPluginToTemp(downloadUrl)
+	tempPlugin, err := m.installPluginToTemp(downloadUrl, manifest)
 	if err != nil {
 		logger.Debugf("Failed to install plugin to temp: %v\n", err)
 		return err
@@ -394,7 +441,7 @@ func (m *Manager) Update(pluginName string) error {
 		_ = os.RemoveAll(tempPlugin.InstalledPath)
 		tempPlugin.Close()
 	}()
-	if util.CompareVersion(tempPlugin.Version, pluginMetadata.Version) <= 0 {
+	if loadErr == nil && util.CompareVersion(tempPlugin.Version, pluginMetadata.Version) <= 0 {
 		pterm.Printf("%s is already the latest version\n", pterm.Blue(pluginName))
 		return nil
 	}
@@ -445,6 +492,13 @@ func (m *Manager) Update(pluginName string) error {
 	}
 
 	return nil
+}
+
+// PluginManifest returns the registry manifest of a plugin that is not added
+// yet: where adding it would download the plugin from and what it requires. It
+// does not add the plugin or run its code.
+func (m *Manager) PluginManifest(name string) (*RegistryPluginManifest, error) {
+	return m.fetchPluginManifest(m.GetRegistryAddress(strings.ToLower(name) + ".json"))
 }
 
 // fetchPluginManifest fetch plugin from registry by manifest url
@@ -759,7 +813,19 @@ func (m *Manager) matchPluginsDirMode(path string) {
 //	vfox add --source /path/to/plugin.zip
 //	vfox add --source /path/to/plugin.zip --alias node [nodejs]
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
+	return m.add(pluginName, url, alias, nil)
+}
+
+// add is Add for callers that may have fetched the registry manifest already.
+// A nil manifest is fetched when url is empty.
+func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
+
+	// Without a source the name picks the plugin in the registry; an empty one
+	// would ask the registry for "/.json".
+	if pluginName == "" && url == "" {
+		return "", fmt.Errorf("invalid arguments: a plugin name or --source is required")
+	}
 
 	// For compatibility with older versions of plugin names <category>/<plugin-name>
 	if normalized := NormalizePluginName(pluginName); normalized != pluginName {
@@ -802,17 +868,20 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 	}
 	// official plugin
 	if len(url) == 0 {
-		fmt.Printf("Fetching %s manifest... \n", pterm.Green(pluginName))
-		logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
-		pluginManifest, err := m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
-		if err != nil {
-			return "", err
+		if manifest == nil {
+			fmt.Printf("Fetching %s manifest... \n", pterm.Green(pluginName))
+			logger.Debugf("Fetching official plugin manifest for: %s\n", pluginName)
+			var err error
+			manifest, err = m.fetchPluginManifest(m.GetRegistryAddress(pluginName + ".json"))
+			if err != nil {
+				return "", err
+			}
 		}
-		pluginPath = pluginManifest.DownloadUrl
+		pluginPath = manifest.DownloadUrl
 		logger.Debugf("Official plugin download URL: %s\n", util.RedactSourceURL(pluginPath))
 	}
 	logger.Debugf("Installing plugin to temp from: %s\n", util.RedactSourceURL(pluginPath))
-	tempPlugin, err := m.installPluginToTemp(pluginPath)
+	tempPlugin, err := m.installPluginToTemp(pluginPath, manifest)
 	if err != nil {
 		logger.Debugf("Failed to install plugin to temp: %v\n", err)
 		return "", err
@@ -873,7 +942,8 @@ func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 //
 //	1.only support .lua or .zip file type plugin.
 //	2.install plugin to temp dir first, then validate the plugin, if success, return *LuaPlugin
-func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
+//	3.manifest is the one path was read from, or nil. When it records a sha256, the file is checked before it is unpacked.
+func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManifest) (*plugin.Wrapper, error) {
 	logger.Debugf("Installing plugin to temp from: %s\n", util.RedactSourceURL(path))
 
 	ext := pluginSourceExt(path)
@@ -899,6 +969,12 @@ func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
 			// entries older than 24 hours.
 			_ = os.RemoveAll(filepath.Dir(localPath))
 		}()
+	}
+	if manifest != nil && manifest.Sha256 != "" {
+		if err := verifyPluginChecksum(localPath, manifest); err != nil {
+			logger.Debugf("Failed to verify plugin: %v\n", err)
+			return nil, err
+		}
 	}
 	success := false
 	tempInstallPath, err := os.MkdirTemp(m.RuntimeEnvContext.PathMeta.User.Temp, "vfox-")
@@ -946,6 +1022,22 @@ func (m *Manager) installPluginToTemp(path string) (*plugin.Wrapper, error) {
 	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
 
 	return wrapper, nil
+}
+
+// verifyPluginChecksum reports an error unless the file at path has the sha256
+// that the manifest records.
+func verifyPluginChecksum(path string, manifest *RegistryPluginManifest) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("verify %s plugin error: %w", manifest.Name, err)
+	}
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	// A digest is often published in upper case, see shared.Checksum.
+	if strings.EqualFold(actual, manifest.Sha256) {
+		return nil
+	}
+	return fmt.Errorf("checksum mismatch for %s plugin: the manifest records sha256 %s, the downloaded file has %s", manifest.Name, manifest.Sha256, actual)
 }
 
 func (m *Manager) Available() (RegistryIndex, error) {
@@ -1086,6 +1178,12 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
 func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
+	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, output, nil)
+}
+
+// ParseLegacyFileForSDKWithErrors also reports failures to an optional observer.
+// A failure for one SDK does not stop discovery for the others.
+func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version string), onError func(sdkname string, err error)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1112,6 +1210,8 @@ func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdknam
 				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 					logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
 					output(s.Metadata().Name, string(version))
+				} else if err != nil && onError != nil {
+					onError(s.Metadata().Name, err)
 				}
 			}
 		}
