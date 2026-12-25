@@ -92,7 +92,7 @@ type envJSON struct {
 }
 
 func infoCmd(ctx context.Context, cmd *cli.Command) error {
-	if cmd.IsSet("json") {
+	if cmd.Bool("json") {
 		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
 		// to stderr.
 		restore := redirectStdoutToStderr()
