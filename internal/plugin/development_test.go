@@ -179,6 +179,51 @@ function PLUGIN:Available(ctx) return {{version=util.value}} end`
 	}
 }
 
+// RUNTIME gives plugins the GitHub bases that github.baseUrl selects, and the
+// defaults where no user configuration is read, so that
+// `RUNTIME.githubApiBaseUrl or "https://api.github.com"` never keeps an empty string.
+func TestRuntimeGitHubBaseURLs(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", `PLUGIN = {name = "example", version = "0.0.1"}
+function PLUGIN:Available(ctx) return {{version = RUNTIME.githubBaseUrl, note = RUNTIME.githubApiBaseUrl}} end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version, url = "example.zip"} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	tests := []struct {
+		name, baseURL, web, api string
+	}{
+		{"unset", "", "https://github.com", "https://api.github.com"},
+		{"path proxy", "https://gh-proxy.org/https://github.com/", "https://gh-proxy.org/https://github.com", "https://gh-proxy.org/https://api.github.com"},
+		{"host only", "https://kkgithub.com", "https://kkgithub.com", "https://kkgithub.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userConfig := *config.DefaultConfig
+			userConfig.GitHub = &config.GitHub{BaseURL: tt.baseURL}
+			p, err := CreatePlugin(dir, &env.RuntimeEnvContext{UserConfig: &userConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			versions, err := p.Available(&AvailableHookCtx{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := versions[0]; got.Version != tt.web || got.Note != tt.api {
+				t.Errorf("RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want %q, %q", got.Version, got.Note, tt.web, tt.api)
+			}
+		})
+	}
+
+	result, err := RunDevelopmentHook(context.Background(), dir, "Available", nil, developmentOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.([]*AvailableHookResultItem)[0]; got.Version != "https://github.com" || got.Note != "https://api.github.com" {
+		t.Errorf("vfox plugin run: RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want the defaults", got.Version, got.Note)
+	}
+}
+
 func TestDevelopmentErrors(t *testing.T) {
 	for _, tc := range []struct{ name, source, script, want string }{
 		{"assert location", "", `local p=require("vfox.test").load()` + "\n" + `assert(false, "first failure")`, "case_test.lua:2: first failure"},
