@@ -19,6 +19,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -110,6 +111,76 @@ func TestSystemInAToolVersionsFileYieldsToPath(t *testing.T) {
 	mustNotContain(t, "doctor", f.run(t, "doctor").stdout, "sdk.not-installed")
 	mustContain(t, "install --all", f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all --yes").output(),
 		"All plugins and SDKs are already installed")
+}
+
+// writePathPrinter puts a command that prints its PATH into the system directory.
+func writePathPrinter(t *testing.T, f *cliFixture) string {
+	t.Helper()
+	path := writeCommand(t, f.system, "printpath")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$PATH\"\n"
+	if runtime.GOOS == "windows" {
+		script = "@echo off\r\necho %PATH%\r\n"
+	}
+	must(t, os.WriteFile(path, []byte(script), 0755))
+	return path
+}
+
+// exec reads system from the version files like env does: the command runs
+// with nothing of alpha on PATH although a global version is selected.
+func TestExecWithSystemConfiguredLeavesTheSDKOffPath(t *testing.T) {
+	for _, tt := range []struct{ file, content string }{
+		{".vfox.toml", "[tools]\nalpha = \"system\"\n"},
+		{".tool-versions", "alpha system\n"},
+	} {
+		t.Run(tt.file, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			// Written by hand: `use -g` would change the registry on Windows.
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, tt.file), []byte(tt.content), 0644))
+			printer := writePathPrinter(t, f)
+
+			r := f.run(t, "exec", "alpha", "--", printer).mustSucceed(t, "exec with system in "+tt.file)
+			for _, dir := range filepath.SplitList(strings.TrimSpace(r.stdout)) {
+				if strings.Contains(dir, "alpha") {
+					t.Errorf("%s: exec puts %s on PATH, want nothing of alpha", tt.file, dir)
+				}
+			}
+		})
+	}
+}
+
+// A typed @system is refused before exec or install creates anything.
+func TestExecAndInstallRefuseATypedSystemVersion(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	vSystem := filepath.Join(f.shared, "cache", "alpha", "v-system")
+
+	r := f.run(t, "exec", "alpha@system", "--", "alphatool").mustFail(t, "exec alpha@system")
+	mustContain(t, "exec alpha@system", r.output(),
+		`cannot exec alpha@system: "system" is reserved and leaves the SDK to PATH; select it with 'vfox use alpha@system'`)
+	if exists(vSystem) {
+		t.Errorf("exec alpha@system left %s", vSystem)
+	}
+
+	r = f.run(t, "install", "-y", "alpha@system").mustFail(t, "install -y alpha@system")
+	mustContain(t, "install -y alpha@system", r.output(),
+		`cannot install alpha@system: "system" is reserved and leaves the SDK to PATH; select it with 'vfox use alpha@system'`)
+	if exists(vSystem) {
+		t.Errorf("install alpha@system left %s", vSystem)
+	}
+}
+
+// include-path without a version follows what exec selected; system leaves no
+// version in effect.
+func TestIncludePathUnderExecWithSystemHasNoVersionInEffect(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, true)
+	home := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.MkdirAll(filepath.Join(home, "include"), 0755))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"system\"\n"), 0644))
+
+	r := f.run(t, "exec", "alpha", "--", f.vfoxCommand(t), "include-path", "alpha").mustFail(t, "include-path under exec with system")
+	mustContain(t, "include-path under exec with system", r.stderr, "no installed version of alpha is set here")
 }
 
 // system is a reserved name like latest: no link, copy or alias may take it.

@@ -151,6 +151,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				name = strings.ToLower(argArr[0])
 			}
 
+			if typedVersion == sdk.SystemVersion {
+				errorStore.AddAndShow(name, systemVersionError("install", name))
+				continue
+			}
+
 			sdkSource, err := manager.LookupSdkWithInstall(name, yes)
 
 			if err != nil {
