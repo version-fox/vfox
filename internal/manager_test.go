@@ -1221,6 +1221,25 @@ func TestRemoveUnsetsGlobalVersionAndCleansLinksWhenRemoved(t *testing.T) {
 	}
 }
 
+func TestRemoveDeletesReadOnlyDirectories(t *testing.T) {
+	f, s := setupGlobalAlphaForRemove(t)
+	installed := s.Metadata().SdkInstalledPath
+	dir := filepath.Join(installed, "v-1.0.0", "mod")
+	if err := os.MkdirAll(filepath.Join(dir, "dep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Remove("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatalf("SDK directory should be gone: %v", err)
+	}
+}
+
 func TestRemoveKeepsPluginAndSdkWhenConfigSaveFails(t *testing.T) {
 	f, s := setupGlobalAlphaForRemove(t)
 	meta := s.Metadata()

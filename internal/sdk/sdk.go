@@ -740,7 +740,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// marker behind and releases the OS lock; the next attempt can retry.
 	defer func() {
 		if !success {
-			if err := os.RemoveAll(newDirPath); err != nil {
+			if err := util.RemoveTree(newDirPath); err != nil {
 				installErr = errors.Join(installErr, fmt.Errorf("clean incomplete installation: %w", err))
 			} else if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
 				installErr = errors.Join(installErr, fmt.Errorf("remove copy marker: %w", err))
@@ -763,7 +763,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err := releaseSDKLock(); err != nil {
 		return "", err
 	}
-	if err := os.RemoveAll(newDirPath); err != nil {
+	if err := util.RemoveTree(newDirPath); err != nil {
 		return "", fmt.Errorf("remove interrupted installation: %w", err)
 	}
 	installedPackage := make(map[string]*plugin.InstalledPackageItem)
@@ -1620,7 +1620,7 @@ func deletePackage(path string) error {
 			return fmt.Errorf("remove link %s: %w", link, err)
 		}
 	}
-	return os.RemoveAll(path)
+	return util.RemoveTree(path)
 }
 
 // switchGlobal makes the first of candidates that can be used the global version,

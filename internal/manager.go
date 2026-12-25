@@ -356,7 +356,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 
 	pterm.Printf("Removing %s sdk...\n", sdkMetadata.SdkInstalledPath)
 	logger.Debugf("Removing SDK directory: %s\n", sdkMetadata.SdkInstalledPath)
-	if err = os.RemoveAll(sdkMetadata.SdkInstalledPath); err != nil {
+	if err = util.RemoveTree(sdkMetadata.SdkInstalledPath); err != nil {
 		logger.Debugf("Failed to remove SDK directory: %v\n", err)
 		return err
 	}

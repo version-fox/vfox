@@ -20,13 +20,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Uninstall = &cli.Command{
@@ -86,7 +86,7 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	// A version that no longer works keeps its directory: doctor reports it.
 	if !source.HasVersionDirs() {
-		_ = os.RemoveAll(source.Metadata().SdkInstalledPath)
+		_ = util.RemoveTree(source.Metadata().SdkInstalledPath)
 	}
 	return uninstallErr
 }
