@@ -38,7 +38,6 @@ import (
 	"time"
 
 	"github.com/pterm/pterm"
-	"github.com/schollz/progressbar/v3"
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -3054,24 +3053,7 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 		}
 	}()
 
-	bar := progressbar.NewOptions64(
-		resp.ContentLength,
-		progressbar.OptionSetWriter(os.Stderr),
-		progressbar.OptionEnableColorCodes(true),
-		progressbar.OptionShowBytes(true),
-		progressbar.OptionFullWidth(),
-		progressbar.OptionOnCompletion(func() {
-			fmt.Fprintf(os.Stderr, "\n")
-		}),
-		progressbar.OptionSetDescription("Downloading..."),
-		progressbar.OptionSetTheme(progressbar.Theme{
-			Saucer:        "[green]=[reset]",
-			SaucerHead:    "[green]>[reset]",
-			SaucerPadding: " ",
-			BarStart:      "[",
-			BarEnd:        "]",
-		}),
-	)
+	bar := util.NewDownloadBar(os.Stderr, resp.ContentLength, "Downloading...")
 	// The bar only draws on the terminal.
 	defer func() { _ = bar.Close() }()
 	_, err = io.Copy(io.MultiWriter(f, bar), resp.Body)
