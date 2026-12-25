@@ -699,7 +699,7 @@ func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
 // and the message says to install a version and write it in the file instead (#896
 // review, point 1: the check is the text's shape, not a list of names).
 func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
-	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest", "lts/-1", "lts/-2", ">=18", "default", "20;id"} {
+	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "iojs", "lts/latest", "lts/-1", "lts/-2", ">=18", "default", "20;id"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")

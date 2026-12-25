@@ -150,25 +150,49 @@ func TestExecWithSystemConfiguredLeavesTheSDKOffPath(t *testing.T) {
 	}
 }
 
-// A typed @system is refused before exec or install creates anything.
+// A legacy version file that holds system means the same for exec as it does for
+// env: the command runs with nothing of the SDK on PATH.
+func TestExecWithSystemInALegacyFileLeavesTheSDKOffPath(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.writePlugin(t, "legacyrange", legacyRangePlugin)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacyrange true\n"), 0644))
+	f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")
+	writeGlobalVersion(t, f, "legacyrange", "2.0.0")
+	writeLegacyVersion(t, f, "system")
+	printer := writePathPrinter(t, f)
+
+	r := f.run(t, "exec", "legacyrange", "--", printer).mustSucceed(t, "exec with system in a legacy file")
+	for _, dir := range filepath.SplitList(strings.TrimSpace(r.stdout)) {
+		if strings.Contains(dir, "legacyrange") {
+			t.Errorf("exec puts %s on PATH, want nothing of legacyrange", dir)
+		}
+	}
+}
+
+// system is refused before exec or install creates anything: typed, typed with a
+// leading v, and for install also when it is read from the project file.
 func TestExecAndInstallRefuseATypedSystemVersion(t *testing.T) {
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	vSystem := filepath.Join(f.shared, "cache", "alpha", "v-system")
 
-	r := f.run(t, "exec", "alpha@system", "--", "alphatool").mustFail(t, "exec alpha@system")
-	mustContain(t, "exec alpha@system", r.output(),
-		`cannot exec alpha@system: "system" is reserved and leaves the SDK to PATH; select it with 'vfox use alpha@system'`)
-	if exists(vSystem) {
-		t.Errorf("exec alpha@system left %s", vSystem)
+	mustRefuse := func(verb string, args ...string) {
+		t.Helper()
+		what := strings.Join(args, " ")
+		r := f.run(t, args...).mustFail(t, what)
+		mustContain(t, what, r.output(),
+			`cannot `+verb+` alpha@system: "system" is reserved and leaves the SDK to PATH; select it with 'vfox use alpha@system'`)
+		if exists(vSystem) {
+			t.Errorf("%s left %s", what, vSystem)
+		}
+	}
+	for _, version := range []string{"system", "vsystem"} {
+		mustRefuse("exec", "exec", "alpha@"+version, "--", "alphatool")
+		mustRefuse("install", "install", "-y", "alpha@"+version)
 	}
 
-	r = f.run(t, "install", "-y", "alpha@system").mustFail(t, "install -y alpha@system")
-	mustContain(t, "install -y alpha@system", r.output(),
-		`cannot install alpha@system: "system" is reserved and leaves the SDK to PATH; select it with 'vfox use alpha@system'`)
-	if exists(vSystem) {
-		t.Errorf("install alpha@system left %s", vSystem)
-	}
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"system\"\n"), 0644))
+	mustRefuse("install", "install", "-y", "alpha")
 }
 
 // include-path without a version follows what exec selected; system leaves no
