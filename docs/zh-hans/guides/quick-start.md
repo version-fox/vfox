@@ -131,7 +131,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。
+注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
 
 插件清单由注册表提供。升级和下载清单中的 GitHub 归档时使用 GitHub 镜像。
 

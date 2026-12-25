@@ -17,13 +17,17 @@
 package commands
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -255,5 +259,102 @@ func TestFetchLatestVersionRejectsInvalidTag(t *testing.T) {
 		if tag, err := fetchLatestVersion(client, nil); err == nil {
 			t.Fatalf("fetchLatestVersion(%q) = %q, nil; want error", rawTag, tag)
 		}
+	}
+}
+
+// installRelease unpacks an archive only when its SHA-256 is the one that the
+// release publishes for it in checksums.txt.
+func TestInstallReleaseVerifiesTheArchive(t *testing.T) {
+	const tag = "v9.9.9"
+	name := constructBinaryName(tag)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	content := []byte("new vfox")
+	if err := tw.WriteHeader(&tar.Header{Name: "vfox_9.9.9/vfox", Mode: 0755, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := buf.Bytes()
+	digest := fmt.Sprintf("%x", sha256.Sum256(archive))
+	otherDigest := strings.Repeat("0", 64)
+
+	tests := []struct {
+		name      string
+		checksums string // empty: the release has no checksums.txt
+		wantErr   []string
+		archive   []byte // nil: the valid archive
+	}{
+		{"match", otherDigest + "  other.tar.gz\n" + digest + "  " + name + "\n", nil, nil},
+		{"binary mode", digest + " *" + name + "\n", nil, nil},
+		{"upper case digest", strings.ToUpper(digest) + "  " + name + "\n", nil, nil},
+		{"CRLF line endings", otherDigest + "  other.tar.gz\r\n" + digest + "  " + name + "\r\n", nil, nil},
+		{"mismatch", otherDigest + "  " + name + "\n", []string{name, otherDigest, digest}, nil},
+		{"mismatch stops before unpacking", digest + "  " + name + "\n", []string{"Failed to verify file", digest}, []byte("not an archive")},
+		{"no line for the archive", digest + "  " + name + ".sig\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
+		{"no digest for the archive", name + "\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
+		{"no checksums.txt", "", []string{"unexpected HTTP status 404 Not Found", "/checksums.txt"}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.wantErr == nil && runtime.GOOS == "windows" {
+				t.Skip("a finished upgrade starts PowerShell to delete the old executable")
+			}
+			served := archive
+			if tt.archive != nil {
+				served = tt.archive
+			}
+			releasePath := "/version-fox/vfox/releases/download/" + tag + "/"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == releasePath+name:
+					_, _ = w.Write(served)
+				case r.URL.Path == releasePath+"checksums.txt" && tt.checksums != "":
+					_, _ = io.WriteString(w, tt.checksums)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			exePath := filepath.Join(dir, "vfox")
+			if err := os.WriteFile(exePath, []byte("old vfox"), 0755); err != nil {
+				t.Fatal(err)
+			}
+
+			err := installRelease(srv.Client(), &config.GitHub{BaseURL: srv.URL}, exePath, "v1.0.0", tag)
+			wantExe := "new vfox"
+			if tt.wantErr != nil {
+				wantExe = "old vfox"
+			}
+			if (err != nil) != (tt.wantErr != nil) {
+				t.Errorf("installRelease() error = %v, want error: %t", err, tt.wantErr != nil)
+			}
+			for _, want := range tt.wantErr {
+				if err != nil && !strings.Contains(err.Error(), want) {
+					t.Errorf("installRelease() error = %q, want it to contain %q", err, want)
+				}
+			}
+			got, err := os.ReadFile(exePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != wantExe {
+				t.Errorf("executable = %q, want %q", got, wantExe)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "vfox_upgrade")); !os.IsNotExist(err) {
+				t.Errorf("vfox_upgrade was left behind: %v", err)
+			}
+		})
 	}
 }
