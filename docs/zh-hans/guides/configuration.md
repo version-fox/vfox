@@ -3,7 +3,7 @@
 `vfox` 允许你修改一些配置, 所有配置信息都存放在`$HOME/.vfox/config.yaml`文件中。
 
 ::: tip 注意
-如果你是首次运行`vfox`, 则会自动创建一个 config.yaml 文件。它只包含 `cache`、`plugin`、`registry` 和 `storage` 配置段的默认值，其他配置段会继续沿用默认值和[共享配置](./multi-user-sharing.md)。
+如果你是首次运行`vfox`, 则会自动创建一个 config.yaml 文件。它只包含 `plugin`、`registry` 和 `storage` 配置段的默认值，其他配置段会继续沿用默认值和[共享配置](./multi-user-sharing.md)。
 :::
 
 ## 兼容版本文件
@@ -234,5 +234,5 @@ vfox config path.mode legacy
 - `-un, --unset`：删除一个配置。这一项会从你的 `config.yaml` 中移除；如果它是所在配置段的最后一项，这个配置段也会一起移除。也可以整段移除（`vfox config --unset path`）。文件里本来就没有的配置项不会报错。
 
 ::: tip 共享配置
-`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path`、`diagnostics`、`proxy`、`gitignore` 或 `legacyVersionFile` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。`vfox config --unset proxy` 对共享的代理配置也是如此。
+`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile` 或 `cache` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。`vfox config --unset proxy` 对共享的代理配置也是如此。
 :::

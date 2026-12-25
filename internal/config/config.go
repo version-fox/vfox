@@ -94,7 +94,7 @@ func cloneAliases(aliases map[string]map[string]string) map[string]map[string]st
 // decide them. A new section of this kind belongs in this list.
 var setOnDemand = map[string]bool{
 	"diagnostics": true, "path": true, "aliases": true, "github": true,
-	"proxy": true, "gitignore": true, "legacyVersionFile": true,
+	"proxy": true, "gitignore": true, "legacyVersionFile": true, "cache": true,
 }
 
 // newFileContent is what a config file vfox creates holds: the defaults of every
@@ -339,24 +339,16 @@ func mergeLegacyVersionFile(shared, user *LegacyVersionFile) *LegacyVersionFile 
 	return EmptyLegacyVersionFile
 }
 
-// mergeCache merges cache configs with user taking precedence
-// Special case: EmptyCache (12h default) is considered "unset" if shared has a different value
+// mergeCache merges cache configs, with the same rules as mergeDiagnostics: a
+// duration in the user's file wins, even if it equals the default.
 func mergeCache(shared, user *Cache) *Cache {
-	if user == nil {
-		if shared != nil {
-			return shared
-		}
-		return EmptyCache
+	if user != nil && user != EmptyCache {
+		return user
 	}
-	// User config exists, check if it's the default EmptyCache
-	if shared != nil && user.AvailableHookDuration == EmptyCache.AvailableHookDuration {
-		// User has default cache duration, but shared has something different, use shared
-		if shared.AvailableHookDuration != EmptyCache.AvailableHookDuration {
-			return shared
-		}
+	if shared != nil {
+		return shared
 	}
-	// User has a non-default cache setting, or both are default
-	return user
+	return EmptyCache
 }
 
 // mergeGitignore merges gitignore configs, with the same rules as

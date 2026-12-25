@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The first run creates the user's config file. It must not pin the settings
@@ -40,6 +41,8 @@ gitignore:
 legacyVersionFile:
   enable: true
   strategy: latest_installed
+cache:
+  availableHookDuration: 24h
 `), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
@@ -64,11 +67,14 @@ legacyVersionFile:
 		if strategy := settings.LegacyVersionFile.Strategy; strategy != "latest_installed" {
 			t.Errorf("run %d: legacyVersionFile.strategy = %q, want the shared latest_installed", run, strategy)
 		}
+		if duration := time.Duration(settings.Cache.AvailableHookDuration); duration != 24*time.Hour {
+			t.Errorf("run %d: cache.availableHookDuration = %v, want the shared 24h", run, duration)
+		}
 	}
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "cache:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "gitignore:", "legacyVersionFile:")
+	mustContain(t, "user config", user, "plugin:", "registry:", "storage:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "gitignore:", "legacyVersionFile:", "cache:")
 }
 
 // `vfox config` changes the user's own file, and in it only the key it sets. The
@@ -133,6 +139,8 @@ gitignore:
 legacyVersionFile:
   enable: true
   strategy: latest_installed
+cache:
+  availableHookDuration: 24h
 `), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
@@ -142,13 +150,30 @@ legacyVersionFile:
 	f.run(t, "config", "gitignore.enable", "false").mustSucceed(t, "config gitignore.enable false")
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "gitignore:", "enable: false", "cache:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "legacyVersionFile:")
+	mustContain(t, "user config", user, "gitignore:", "enable: false", "registry:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "legacyVersionFile:", "cache:")
 	list := f.run(t, "config", "--list").mustSucceed(t, "config --list").stdout
 	// The key the user set wins over the shared gitignore; the rest follows the shared config.
 	mustContain(t, "config --list", list, "path.mode = baseline", "diagnostics.onUse = false", "aliases = map[alpha:map[team:1.0.0]]",
 		"gitignore.enable = false", "proxy.url = http://proxy.corp.example:3128", "proxy.enable = true",
-		"legacyVersionFile.strategy = latest_installed")
+		"legacyVersionFile.strategy = latest_installed", "cache.availableHookDuration = 24h")
+}
+
+// The default is a value like any other: a user who sets it gets it, and
+// --unset brings the shared one back.
+func TestConfigSetsTheDefaultCacheDurationOverTheSharedOne(t *testing.T) {
+	f := newCLIFixture(t, true)
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("cache:\n  availableHookDuration: 24h\n"), 0644))
+
+	f.run(t, "config", "cache.availableHookDuration", "12h").mustSucceed(t, "config cache.availableHookDuration 12h")
+	if out := f.run(t, "config", "cache.availableHookDuration").mustSucceed(t, "config cache.availableHookDuration").stdout; strings.TrimSpace(out) != "12h" {
+		t.Errorf("cache.availableHookDuration = %q after setting 12h", out)
+	}
+
+	f.run(t, "config", "--unset", "cache.availableHookDuration").mustSucceed(t, "config --unset cache.availableHookDuration")
+	if out := f.run(t, "config", "cache.availableHookDuration").mustSucceed(t, "config cache.availableHookDuration").stdout; strings.TrimSpace(out) != "24h" {
+		t.Errorf("cache.availableHookDuration = %q after unset, want the shared 24h", out)
+	}
 }
 
 // --unset takes the key out of the file. Writing the default instead would pin

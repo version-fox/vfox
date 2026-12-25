@@ -21,14 +21,15 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // A section the user's file declares replaces the shared one, so the file vfox
 // creates on its first run must not declare the sections that are only the
 // user's when they set them. Otherwise the first run would write the defaults
-// of `path`, `diagnostics`, `proxy`, `gitignore` and `legacyVersionFile` into
-// the file, and from the second run on they would override what a shared
-// VFOX_HOME says.
+// of `path`, `diagnostics`, `proxy`, `gitignore`, `legacyVersionFile` and
+// `cache` into the file, and from the second run on they would override what a
+// shared VFOX_HOME says.
 func TestANewConfigFileLeavesOutTheSectionsThatAreSetOnDemand(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	created, err := NewConfigWithPath(path)
@@ -39,7 +40,7 @@ func TestANewConfigFileLeavesOutTheSectionsThatAreSetOnDemand(t *testing.T) {
 		t.Errorf("the first run works with the defaults: %+v %+v", created.Path, created.Diagnostics)
 	}
 
-	want := []string{"cache", "plugin", "registry", "storage"}
+	want := []string{"plugin", "registry", "storage"}
 	if got := topLevelKeys(t, path); !reflect.DeepEqual(got, want) {
 		t.Errorf("sections of the new file = %v, want %v", got, want)
 	}
@@ -53,7 +54,7 @@ func TestANewConfigFileLeavesOutTheSectionsThatAreSetOnDemand(t *testing.T) {
 		t.Errorf("the second run: path %+v, diagnostics %+v, aliases %v", loaded.Path, loaded.Diagnostics, loaded.Aliases)
 	}
 	if loaded.LegacyVersionFile.Enable != DefaultConfig.LegacyVersionFile.Enable || loaded.Cache.AvailableHookDuration != DefaultConfig.Cache.AvailableHookDuration {
-		t.Errorf("the sections that are in the file changed: %+v %+v", loaded.LegacyVersionFile, loaded.Cache)
+		t.Errorf("the second run does not work with the defaults: %+v %+v", loaded.LegacyVersionFile, loaded.Cache)
 	}
 }
 
@@ -146,5 +147,50 @@ func TestSharedProxyGitignoreAndLegacyVersionFileApplyOverANewUserConfigFile(t *
 	// did not write keeps its default.
 	if !c.LegacyVersionFile.Enable || c.LegacyVersionFile.Strategy != LatestAvailableStrategy {
 		t.Errorf("legacyVersionFile = %+v, want the user's own section", c.LegacyVersionFile)
+	}
+}
+
+// A cache duration in the user's file wins over the shared one, also when it
+// equals the default. Without one, the shared duration applies.
+func TestUserCacheDurationOverTheSharedOne(t *testing.T) {
+	tests := []struct {
+		name         string
+		shared, user string
+		want         time.Duration
+	}{
+		{"the default", "24h", "12h", 12 * time.Hour},
+		{"the default in minutes", "24h", "720m", 12 * time.Hour},
+		{"longer than the default", "24h", "13h", 13 * time.Hour},
+		{"no cache", "24h", "0", 0},
+		{"never expires", "24h", "-1", -1},
+		{"the default over a shorter shared one", "1h", "12h", 12 * time.Hour},
+		{"no shared file", "", "12h", 12 * time.Hour},
+		{"no user setting", "24h", "", 24 * time.Hour},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			shared := filepath.Join(dir, "shared.yaml")
+			if tt.shared != "" {
+				if err := os.WriteFile(shared, []byte("cache:\n  availableHookDuration: "+tt.shared+"\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			user := filepath.Join(dir, "config.yaml")
+			// The first run creates the user's file.
+			if _, err := LoadConfigWithFallback(shared, user); err != nil {
+				t.Fatal(err)
+			}
+			if tt.user != "" {
+				setKey(t, user, "cache.availableHookDuration", tt.user)
+			}
+			c, err := LoadConfigWithFallback(shared, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := time.Duration(c.Cache.AvailableHookDuration); got != tt.want {
+				t.Errorf("cache.availableHookDuration = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
