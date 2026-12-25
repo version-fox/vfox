@@ -799,6 +799,12 @@ func (m *Manager) matchPluginsDirMode(path string) {
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
 
+	// Without a source the name picks the plugin in the registry; an empty one
+	// would ask the registry for "/.json".
+	if pluginName == "" && url == "" {
+		return "", fmt.Errorf("invalid arguments: a plugin name or --source is required")
+	}
+
 	// For compatibility with older versions of plugin names <category>/<plugin-name>
 	if normalized := NormalizePluginName(pluginName); normalized != pluginName {
 		if normalized == "" {
