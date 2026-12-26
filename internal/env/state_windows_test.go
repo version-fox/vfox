@@ -25,48 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/version-fox/vfox/internal/shared/util"
 	"golang.org/x/sys/windows"
 )
-
-func TestRenameMayBeBusy(t *testing.T) {
-	dir := t.TempDir()
-	writable := filepath.Join(dir, "writable")
-	readOnly := filepath.Join(dir, "readonly")
-	missing := filepath.Join(dir, "missing")
-	for _, p := range []string{writable, readOnly} {
-		if err := os.WriteFile(p, []byte("x"), 0644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Chmod(readOnly, 0444); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(readOnly, 0644) })
-
-	// os.Rename reports failures as *os.LinkError around the Errno.
-	linkErr := func(errno error) error {
-		return &os.LinkError{Op: "rename", Old: "a", New: "b", Err: errno}
-	}
-	tests := []struct {
-		name string
-		err  error
-		path string
-		want bool
-	}{
-		{"sharing violation", linkErr(windows.ERROR_SHARING_VIOLATION), missing, true},
-		{"access denied, writable target", linkErr(windows.ERROR_ACCESS_DENIED), writable, true},
-		{"access denied, read-only target", linkErr(windows.ERROR_ACCESS_DENIED), readOnly, false},
-		{"access denied, target missing", linkErr(windows.ERROR_ACCESS_DENIED), missing, false},
-		{"other errno", linkErr(windows.ERROR_FILE_NOT_FOUND), writable, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := renameMayBeBusy(tc.err, tc.path); got != tc.want {
-				t.Fatalf("renameMayBeBusy = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
 
 // TestWriteFileAtomicWaitsForOpenReader holds the target open exclusively
 // (share mode 0, harder than a reader of env-state.json) while
@@ -156,7 +117,7 @@ func TestWriteFileAtomicWaitsForOpenReader(t *testing.T) {
 		if err != nil {
 			t.Fatalf("writeFileAtomic: %v", err)
 		}
-	case <-time.After(renameRetryTimeout + 2*time.Second):
+	case <-time.After(util.RenameRetryTimeout + 2*time.Second):
 		t.Fatal("writeFileAtomic did not finish after the target was closed")
 	}
 	got, err := os.ReadFile(path)
@@ -188,37 +149,4 @@ func writeAtomicTmpFiles(t *testing.T, path string) []string {
 		}
 	}
 	return matches
-}
-
-// TestReadStateFileWaitsForRename holds the state file open without sharing,
-// as Windows does for the moment a rename replaces it, and checks that
-// readStateFile waits for the handle to close instead of failing with
-// ERROR_SHARING_VIOLATION (#957).
-func TestReadStateFileWaitsForRename(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "env-state.json")
-	if err := os.WriteFile(path, []byte(`{"output":"x"}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	name, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	released := make(chan struct{})
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		_ = windows.CloseHandle(handle)
-		close(released)
-	}()
-	data, err := readStateFile(path)
-	<-released
-	if err != nil {
-		t.Fatalf("readStateFile() error = %v", err)
-	}
-	if string(data) != `{"output":"x"}` {
-		t.Fatalf("readStateFile() = %q", data)
-	}
 }

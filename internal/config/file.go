@@ -28,6 +28,7 @@ import (
 	"syscall"
 
 	"github.com/version-fox/vfox/internal/shared/filelock"
+	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,7 +64,7 @@ func LockFile(path string) (io.Closer, error) {
 // empty one, and Save creates it.
 func LoadFile(path string) (*File, error) {
 	f := &File{path: path}
-	content, err := os.ReadFile(path)
+	content, err := util.ReadReplacedFile(path)
 	switch {
 	case err == nil:
 		if err := yaml.Unmarshal(content, &f.doc); err != nil {
@@ -168,7 +169,7 @@ func (f *File) Save() error {
 
 // renameConfigFile moves the written temporary file over the config file.
 // Tests replace it to make the rename fail.
-var renameConfigFile = os.Rename
+var renameConfigFile = util.RenameReplace
 
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write that

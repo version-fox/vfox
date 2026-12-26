@@ -138,7 +138,7 @@ func NewConfigWithPath(p string) (*Config, error) {
 	if !util.FileExists(p) && createConfigFile(p) {
 		return DefaultConfig, nil
 	}
-	content, err := os.ReadFile(p)
+	content, err := util.ReadReplacedFile(p)
 	if err != nil {
 		return nil, err
 	}

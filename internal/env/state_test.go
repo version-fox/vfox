@@ -26,6 +26,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 func TestConfigState_Load_NotExist(t *testing.T) {
@@ -564,7 +566,7 @@ func TestConfigStateConcurrentSavesKeepTheFileWhole(t *testing.T) {
 			continue
 		}
 		// Read as Load does: a real vfox env process is the reader here.
-		data, err := readStateFile(stateFile)
+		data, err := util.ReadReplacedFile(stateFile)
 		if err != nil {
 			torn = fmt.Errorf("read %d: %v", reads, err)
 			continue
