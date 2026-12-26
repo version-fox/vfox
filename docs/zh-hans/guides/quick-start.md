@@ -189,6 +189,12 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 
 输入 `Y` 后按回车确认。
 
+vfox 还可以在 PowerShell 中补全它的命令和选项。发布压缩包中包含 `completions/powershell_autocomplete.ps1`，Homebrew、DEB 和 RPM 软件包不会安装它。如果通过压缩包或源码安装，请在 `$PROFILE` 中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
+
 </TabItem>
 <TabItem label="Clink & Cmder">
 
