@@ -146,8 +146,8 @@ func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"entry without name":        {"version = 1\n[[sdk]]\nversion = \"1.0.0\"\n", "no name"},
 		"entry without version":     {"version = 1\n[[sdk]]\nname = \"alpha\"\n", "no version"},
 		"platform without arch":     {"version = 1\n" + entry + "[[sdk.platform]]\nos = \"linux\"\n", "no arch"},
-		"version of the wrong type": {"version = 1\n[[sdk]]\nname = \"alpha\"\nversion = 1\n", "version"},
-		"source of the wrong type":  {"version = 1\n" + entry + platform + "[[sdk.platform.source]]\nname = 5\n", "name"},
+		"version of the wrong type": {"version = 1\n[[sdk]]\nname = \"alpha\"\nversion = 1\n", `"sdk.version"): incompatible types`},
+		"source of the wrong type":  {"version = 1\n" + entry + platform + "[[sdk.platform.source]]\nname = 5\n", `"sdk.platform.source.name"): incompatible types`},
 		"unknown key":               {"version = 1\nnote = \"x\"\n" + entry, "its key note"},
 		"unknown table":             {"version = 1\n" + entry + "[note]\nby = \"x\"\n", "its key note"},
 		"unknown key of an entry":   {"version = 1\n" + entry + "plugin = \"alpha@0.0.1\"\n", "its key sdk.plugin"},
@@ -210,17 +210,18 @@ func TestUpdateLockFileLeavesAnUnchangedFileAlone(t *testing.T) {
 	if err := os.WriteFile(file, []byte(lockedText), 0644); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.Stat(file)
-	if err != nil {
+	// Not os.SameFile, which can go by the name of the file on Windows.
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(file, old, old); err != nil {
 		t.Fatal(err)
 	}
 	updateLock(t, file, func(*LockFile) []LockedSDK { return lockedSDKs })
-	after, err := os.Stat(file)
+	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !os.SameFile(before, after) {
-		t.Error("the file was replaced by one with the same content")
+	if !info.ModTime().Equal(old) {
+		t.Errorf("the file was written again at %v", info.ModTime())
 	}
 }
 
@@ -251,6 +252,7 @@ func TestUpdateLockFileStartsOverWhenTheFileChanged(t *testing.T) {
 }
 
 // Runs on different platforms can share the directory, and each adds its entry.
+// They take turns by a file, so runs of one platform stand for all of them here.
 func TestUpdateLockFileKeepsWhatOthersAddAtTheSameTime(t *testing.T) {
 	for range 20 {
 		file := filepath.Join(t.TempDir(), LockFileName)
@@ -284,23 +286,72 @@ func TestUpdateLockFileKeepsWhatOthersAddAtTheSameTime(t *testing.T) {
 	}
 }
 
-// A call that hangs does not make the others hang.
+// shortenLockFileWait makes calls that wait for their turn give up soon.
+func shortenLockFileWait(t *testing.T, turn, denied time.Duration) {
+	t.Helper()
+	oldTurn, oldDenied := lockFileWait, lockFileDeniedWait
+	t.Cleanup(func() { lockFileWait, lockFileDeniedWait = oldTurn, oldDenied })
+	lockFileWait, lockFileDeniedWait = turn, denied
+}
+
+// A run that hangs or was killed does not make the others hang.
 func TestUpdateLockFileGivesUpWaiting(t *testing.T) {
-	wait := lockFileWait
-	t.Cleanup(func() { lockFileWait = wait })
-	lockFileWait = 50 * time.Millisecond
+	shortenLockFileWait(t, 50*time.Millisecond, 0)
 	file := filepath.Join(t.TempDir(), LockFileName)
-	updateLock(t, file, func(*LockFile) []LockedSDK {
+	held := filepath.Join(filepath.Dir(file), ".vfox.lock.held")
+	refused := func() {
+		t.Helper()
 		err := UpdateLockFile(file, func(*LockFile) []LockedSDK {
 			t.Error("a second call did not wait")
 			return nil
 		})
-		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+file) {
-			t.Errorf("error = %v, want one that says what holds the file", err)
+		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+file) || !strings.Contains(err.Error(), "delete "+held) {
+			t.Errorf("error = %v, want one that names both files", err)
+		}
+	}
+	updateLock(t, file, func(*LockFile) []LockedSDK {
+		refused()
+		return lockedSDKs
+	})
+	if entries, err := os.ReadDir(filepath.Dir(file)); err != nil || len(entries) != 1 {
+		t.Errorf("the directory holds %v, %v, want the lock file only", entries, err)
+	}
+
+	// Another build of vfox, or one that was killed, is known by the file alone.
+	if err := os.WriteFile(held, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	refused()
+	if _, err := os.Stat(held); err != nil {
+		t.Errorf("a call that had no turn removed the file of the one that has it: %v", err)
+	}
+	if err := os.Remove(held); err != nil {
+		t.Fatal(err)
+	}
+	updateLock(t, file, func(*LockFile) []LockedSDK { return lockedSDKs })
+}
+
+// A lock file that several projects link to is one file, so their calls take turns.
+func TestUpdateLockFileTakesTurnsAcrossLinks(t *testing.T) {
+	shortenLockFileWait(t, 50*time.Millisecond, 0)
+	target := filepath.Join(t.TempDir(), "shared.lock")
+	var files [2]string
+	for i := range files {
+		files[i] = filepath.Join(t.TempDir(), LockFileName)
+		if err := os.Symlink(target, files[i]); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("a symlink takes a privilege on Windows: %v", err)
+			}
+			t.Fatal(err)
+		}
+	}
+	updateLock(t, files[0], func(*LockFile) []LockedSDK {
+		err := UpdateLockFile(files[1], func(*LockFile) []LockedSDK { return nil })
+		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+files[1]) {
+			t.Errorf("error through the other link = %v, want one that says the file is held", err)
 		}
 		return lockedSDKs
 	})
-	updateLock(t, file, func(*LockFile) []LockedSDK { return lockedSDKs }) // it is free again
 }
 
 // A write that fails is reported once, also when the file changed meanwhile.

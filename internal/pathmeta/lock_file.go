@@ -21,6 +21,9 @@ import (
 	"fmt"
 	"io/fs"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 
@@ -132,41 +135,70 @@ func UpdateLockFile(file string, update func(old *LockFile) []LockedSDK) error {
 	}
 }
 
-var (
-	errLockFileChanged = errors.New("the file changed")
-	errLockFileHeld    = errors.New("another process holds the file")
-)
+var errLockFileChanged = errors.New("the file changed")
 
 // lockFileWait bounds how long a call waits for its turn. A turn is one small
-// write, so only a process that hangs makes a call wait this long. Tests shorten it.
+// write, so only a run that hangs or was killed makes a call wait this long.
+// Tests shorten it.
 var lockFileWait = 30 * time.Second
 
+// lockFileDeniedWait bounds how long a call takes a refusal to create the held
+// file for the turn of another one. Windows refuses it while the last one is
+// being deleted, with the same error as in a directory that allows no new file.
+var lockFileDeniedWait = func() time.Duration {
+	if runtime.GOOS == "windows" {
+		return time.Second
+	}
+	return 0
+}()
+
 // waitForLockFile waits until no other call works on file, and keeps the others
-// waiting until unlock is called or the process ends.
+// waiting until unlock is called.
 //
-// Some file systems have no locks, NFS among them for a directory, and some
-// directories cannot be opened. The call goes on without a turn there. The
-// comparison right before the file is replaced then remains, as for editors.
+// A call has its turn while a file that it created is next to file. That works
+// the same for every build of vfox: Windows, WSL and containers can share the
+// directory, and do not see the locks of each other. Nothing but vfox takes that
+// file for a lock. It stays when vfox is killed during its turn, and no other
+// call can know that, so the error names it.
+//
+// A directory that allows no new file, such as a read-only checkout, needs no
+// turn: file cannot be replaced there either.
 func waitForLockFile(file string) (unlock func(), err error) {
 	// Projects that link to the same file wait for each other.
 	target, _, err := resolveSaveTarget(file)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read %s: %w", file, err)
 	}
-	deadline := time.Now().Add(lockFileWait)
+	held := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".held")
+	start := time.Now()
 	for {
-		unlock, err := tryLockFile(target)
+		created, err := os.OpenFile(held, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 		if err == nil {
-			return unlock, nil
+			_ = created.Close() // Nothing was written to it.
+			return func() { removeHeldFile(held) }, nil
 		}
-		if !errors.Is(err, errLockFileHeld) {
-			logger.Debugf("Going on without a lock for %s: %v\n", file, err)
+		waited := time.Since(start)
+		if !errors.Is(err, fs.ErrExist) && (!errors.Is(err, fs.ErrPermission) || waited >= lockFileDeniedWait) {
+			logger.Debugf("Going on without %s: %v\n", held, err)
 			return func() {}, nil
 		}
-		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("another vfox has been working on %s for %s: try again when it is done", file, lockFileWait)
+		if waited >= lockFileWait {
+			return nil, fmt.Errorf("another vfox has been working on %s for %s, or was killed while it did: if none is running, delete %s", file, lockFileWait, held)
 		}
 		time.Sleep(5*time.Millisecond + rand.N(10*time.Millisecond))
+	}
+}
+
+// removeHeldFile tries again for a while, because Windows does not delete a file
+// that a virus scanner or an indexer has just opened.
+func removeHeldFile(held string) {
+	for range 100 {
+		err := os.Remove(held)
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		logger.Debugf("Failed to remove %s: %v\n", held, err)
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

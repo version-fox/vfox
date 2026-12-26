@@ -280,6 +280,8 @@ checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf72
 
 在这两种情况下，其他机器为同一版本锁定的来源会保留在文件中。
 
+`vfox lock` 处理 `vfox.lock` 时，会在旁边保留一个空文件 `.vfox.lock.held`，避免两次运行互相覆盖。如果运行恰好在此时被强制终止，该文件会留下，下一次运行会在 30 秒后停止并给出它的路径：确认没有 `vfox` 在运行后，删除该文件即可。
+
 ::: warning vfox.lock 不做什么
 
 - 它不影响安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`。

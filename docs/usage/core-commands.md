@@ -280,6 +280,8 @@ Some tools have no sources to record, and `vfox lock` says so:
 
 In both cases, sources that another machine locked for the same version stay in the file.
 
+While it works on `vfox.lock`, `vfox lock` keeps an empty `.vfox.lock.held` next to it, so that two runs do not overwrite each other. If a run is killed in that moment, the file stays and the next run stops after 30 seconds with its path: delete it if no `vfox` is running.
+
 ::: warning What the lock does not do
 
 - It changes no installation. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`.
