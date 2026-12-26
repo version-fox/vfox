@@ -4,13 +4,14 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//   http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package pathmeta
 
 import (
@@ -19,16 +20,18 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // lockedSDKs and lockedText are the same lock, the entries in no order.
 var lockedSDKs = []LockedSDK{
 	{Name: "java", Version: "21.0.5-tem", Platforms: []LockedPlatform{{OS: "linux", Arch: "amd64"}}},
-	{Name: "alpha", Version: "1.1.0", Plugin: "alpha@0.0.1", Platforms: []LockedPlatform{
-		{OS: "windows", Arch: "amd64", Sources: []LockedSource{{Name: "alpha"}}},
-		{OS: "linux", Arch: "arm64", Sources: []LockedSource{{Name: "alpha", URL: "https://example.com/arm64.tar.gz"}}},
-		{OS: "linux", Arch: "amd64", Sources: []LockedSource{
+	{Name: "alpha", Version: "1.1.0", Platforms: []LockedPlatform{
+		{OS: "windows", Arch: "amd64", Plugin: "alpha", Sources: []LockedSource{{Name: "alpha"}}},
+		{OS: "linux", Arch: "arm64", Plugin: "alpha@0.0.2", Sources: []LockedSource{{Name: "alpha", URL: "https://example.com/arm64.tar.gz"}}},
+		{OS: "linux", Arch: "amd64", Plugin: "alpha@0.0.1", Sources: []LockedSource{
 			{Name: "alpha", URL: "https://example.com/alpha.tar.gz", Checksum: "sha256:aa"},
 			{Name: "addon", Checksum: "md5:bb"},
 		}},
@@ -40,11 +43,11 @@ const lockedText = "# Written by `vfox lock`. Commit it next to .vfox.toml, and 
 [[sdk]]
 name = "alpha"
 version = "1.1.0"
-plugin = "alpha@0.0.1"
 
 [[sdk.platform]]
 os = "linux"
 arch = "amd64"
+plugin = "alpha@0.0.1"
 
 [[sdk.platform.source]]
 name = "alpha"
@@ -58,6 +61,7 @@ checksum = "md5:bb"
 [[sdk.platform]]
 os = "linux"
 arch = "arm64"
+plugin = "alpha@0.0.2"
 
 [[sdk.platform.source]]
 name = "alpha"
@@ -66,6 +70,7 @@ url = "https://example.com/arm64.tar.gz"
 [[sdk.platform]]
 os = "windows"
 arch = "amd64"
+plugin = "alpha"
 
 [[sdk.platform.source]]
 name = "alpha"
@@ -129,6 +134,7 @@ func TestLockFileFormat(t *testing.T) {
 func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 	const entry = "[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n"
 	const platform = "[[sdk.platform]]\nos = \"linux\"\narch = \"amd64\"\n"
+	const source = "[[sdk.platform.source]]\nname = \"alpha\"\n"
 	for name, tt := range map[string]struct{ content, want string }{
 		"newer version":             {"version = 2\nsdk = \"another shape\"\n", "version is 2"},
 		"no version":                {entry, "does not say `version = 1`"},
@@ -141,6 +147,15 @@ func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"entry without version":     {"version = 1\n[[sdk]]\nname = \"alpha\"\n", "no version"},
 		"platform without arch":     {"version = 1\n" + entry + "[[sdk.platform]]\nos = \"linux\"\n", "no arch"},
 		"version of the wrong type": {"version = 1\n[[sdk]]\nname = \"alpha\"\nversion = 1\n", "version"},
+		"source of the wrong type":  {"version = 1\n" + entry + platform + "[[sdk.platform.source]]\nname = 5\n", "name"},
+		"unknown key":               {"version = 1\nnote = \"x\"\n" + entry, "its key note"},
+		"unknown table":             {"version = 1\n" + entry + "[note]\nby = \"x\"\n", "its key note"},
+		"unknown key of an entry":   {"version = 1\n" + entry + "plugin = \"alpha@0.0.1\"\n", "its key sdk.plugin"},
+		"unknown key of a platform": {"version = 1\n" + entry + platform + "libc = \"musl\"\n", "its key sdk.platform.libc"},
+		"unknown key of a source":   {"version = 1\n" + entry + platform + source + "chksum = \"sha256:aa\"\n", "its key sdk.platform.source.chksum"},
+		"unknown table of an entry": {"version = 1\n" + entry + "[[sdk.mirror]]\nurl = \"x\"\n", "its key sdk.mirror"},
+		"too large":                 {"version = 1\n# " + strings.Repeat("x", maxLockFileSize), "larger than 262144 bytes"},
+		"nested too deeply":         {"version = 1\nx = " + strings.Repeat("{a=", 8000) + "1" + strings.Repeat("}", 8000), "nested deeper"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), LockFileName)
@@ -154,8 +169,8 @@ func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), file) {
 				t.Errorf("error = %v, want one that names the file and says %q", err, tt.want)
 			}
-			if got := readText(t, file); got != tt.content {
-				t.Errorf("the file was changed to %q", got)
+			if readText(t, file) != tt.content {
+				t.Error("the file was changed")
 			}
 		})
 	}
@@ -232,5 +247,105 @@ func TestUpdateLockFileStartsOverWhenTheFileChanged(t *testing.T) {
 	})
 	if entries, err := os.ReadDir(filepath.Dir(file)); err != nil || len(entries) != 1 {
 		t.Errorf("the directory holds %v, %v, want the lock file only", entries, err)
+	}
+}
+
+// Runs on different platforms can share the directory, and each adds its entry.
+func TestUpdateLockFileKeepsWhatOthersAddAtTheSameTime(t *testing.T) {
+	for range 20 {
+		file := filepath.Join(t.TempDir(), LockFileName)
+		names := []string{"a", "b", "c", "d", "e", "f"}
+		var wg sync.WaitGroup
+		for _, name := range names {
+			wg.Go(func() {
+				if err := UpdateLockFile(file, func(old *LockFile) []LockedSDK {
+					return append(old.SDKs, LockedSDK{Name: name, Version: "1"})
+				}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		lock, err := parseLockFile([]byte(readText(t, file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if _, ok := lock.SDK(name); !ok {
+				t.Errorf("the entry of %s is lost", name)
+			}
+		}
+		if entries, err := os.ReadDir(filepath.Dir(file)); err != nil || len(entries) != 1 {
+			t.Errorf("the directory holds %v, %v, want the lock file only", entries, err)
+		}
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// A call that hangs does not make the others hang.
+func TestUpdateLockFileGivesUpWaiting(t *testing.T) {
+	wait := lockFileWait
+	t.Cleanup(func() { lockFileWait = wait })
+	lockFileWait = 50 * time.Millisecond
+	file := filepath.Join(t.TempDir(), LockFileName)
+	updateLock(t, file, func(*LockFile) []LockedSDK {
+		err := UpdateLockFile(file, func(*LockFile) []LockedSDK {
+			t.Error("a second call did not wait")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+file) {
+			t.Errorf("error = %v, want one that says what holds the file", err)
+		}
+		return lockedSDKs
+	})
+	updateLock(t, file, func(*LockFile) []LockedSDK { return lockedSDKs }) // it is free again
+}
+
+// A write that fails is reported once, also when the file changed meanwhile.
+func TestUpdateLockFileReportsAFailedWrite(t *testing.T) {
+	const changed = "version = 1\n[[sdk]]\nname = \"other\"\nversion = \"1\"\n"
+	for name, tt := range map[string]struct {
+		sdks []LockedSDK
+		want string
+	}{
+		"two names":      {lockedSDKs, "the file has 2 links"}, // which writeFileAtomic refuses
+		"too large data": {[]LockedSDK{{Name: strings.Repeat("x", maxLockFileSize), Version: "1"}}, "it would be larger than 262144 bytes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, LockFileName)
+			if err := os.WriteFile(file, []byte("version = 1\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(file, filepath.Join(dir, "second name")); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			err := UpdateLockFile(file, func(*LockFile) []LockedSDK {
+				calls++
+				if err := os.WriteFile(file, []byte(changed), 0644); err != nil {
+					t.Fatal(err)
+				}
+				return tt.sdks
+			})
+			if err == nil || !strings.Contains(err.Error(), "failed to write "+file) || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v, want one that says %q", err, tt.want)
+			}
+			if got := readText(t, file); got != changed || calls != 1 {
+				t.Errorf("after %d calls the file holds %q, want it as it was after one", calls, got)
+			}
+		})
+	}
+}
+
+func TestUpdateLockFileRefusesADirectory(t *testing.T) {
+	file := filepath.Join(t.TempDir(), LockFileName)
+	if err := os.Mkdir(file, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateLockFile(file, func(*LockFile) []LockedSDK { return nil }); err == nil || !strings.Contains(err.Error(), file) {
+		t.Errorf("error = %v, want one that names the file", err)
 	}
 }

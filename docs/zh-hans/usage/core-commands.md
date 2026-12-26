@@ -255,11 +255,11 @@ version = 1
 [[sdk]]
 name = "nodejs"
 version = "20.11.0"
-plugin = "nodejs@0.5.6"
 
 [[sdk.platform]]
 os = "linux"
 arch = "amd64"
+plugin = "nodejs@0.5.6"
 
 [[sdk.platform.source]]
 name = "nodejs"
@@ -269,8 +269,8 @@ checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf72
 
 `vfox lock` 读取当前目录中的 `.vfox.toml`（或 `vfox.toml`），以及 `vfox install` 为每个版本留下的回执。它不下载任何内容，也不调用插件的钩子。如果某个版本没有安装，或者 `.vfox.toml` 中只写了 `20` 这样的部分版本号，它不会写入任何内容，并以 `1` 退出。
 
-- `[[sdk]]` 是 `.vfox.toml` 中的一个工具。`plugin` 是最近一次锁定其来源的机器上安装它的插件。
-- `[[sdk.platform]]` 是执行过 `vfox lock` 的一个平台。请在项目使用的每个平台上都执行一次：在 `.vfox.toml` 中的版本改变之前，其他平台的条目会保留。`.vfox.toml` 中已经没有的工具，其条目会被删除。
+- `[[sdk]]` 是 `.vfox.toml` 中的一个工具。
+- `[[sdk.platform]]` 是执行过 `vfox lock` 的一个平台。`plugin` 是在该平台上安装此版本的插件。请在项目使用的每个平台上都执行一次：在 `.vfox.toml` 中的版本改变之前，其他平台的条目会保留。`.vfox.toml` 中已经没有的工具，其条目会被删除。
 - `[[sdk.platform.source]]` 是一个下载来源，SDK 本身有一条，插件为它附加的每个包各有一条。`url` 不含凭据和查询参数；来源是本地路径时不写 `url`。插件没有提供校验和时不写 `checksum`。
 
 有些工具没有可记录的来源，`vfox lock` 会给出提示：
@@ -284,6 +284,7 @@ checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf72
 
 - 它不影响安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`。
 - 它记录插件提供的校验和，无法判断该校验和本身是否正确。
+- `plugin` 是插件自己声明的名称和版本，例如 `nodejs@0.5.6`。如果插件的副本被改动过，但名称和版本都没有变，`vfox.lock` 无法区分，因为 `vfox` 不记录插件文件的校验和。
 - 它不反映安装之后被改动的文件。[`vfox doctor`](#doctor) 会检查其中一部分改动。
 - 它不区分使用不同 C 库的 Linux 系统，例如 Debian 和 Alpine。
 - 它只涉及当前目录中的 `.vfox.toml` 和 `vfox.toml`，不涉及全局和会话作用域、上级目录，以及只有 `.tool-versions` 的目录。

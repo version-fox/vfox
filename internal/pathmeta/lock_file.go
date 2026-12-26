@@ -20,10 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
+	"math/rand/v2"
 	"slices"
+	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 // LockFileName is the file `vfox lock` writes next to .vfox.toml.
@@ -32,6 +35,10 @@ const LockFileName = "vfox.lock"
 // lockFileVersion is the format of the lock file, its first key. A change that
 // an older vfox would misread needs a new number, which that vfox refuses.
 const lockFileVersion = 1
+
+// maxLockFileSize is the largest lock file that is read or written. An entry
+// with one download takes about 300 bytes.
+const maxLockFileSize = 256 << 10
 
 const lockFileHeader = "# Written by `vfox lock`. Commit it next to .vfox.toml, and do not edit it by hand.\n"
 
@@ -46,15 +53,15 @@ type LockFile struct {
 type LockedSDK struct {
 	Name      string           `toml:"name"` // lower case
 	Version   string           `toml:"version"`
-	Plugin    string           `toml:"plugin,omitempty"` // "<name>@<version>", of the last platform that recorded sources
 	Platforms []LockedPlatform `toml:"platform"`
 }
 
 // LockedPlatform holds the sources of the version on one platform. It has none
 // when vfox does not know what the version was installed from.
 type LockedPlatform struct {
-	OS      string         `toml:"os"`   // as GOOS
-	Arch    string         `toml:"arch"` // as GOARCH
+	OS      string         `toml:"os"`               // as GOOS
+	Arch    string         `toml:"arch"`             // as GOARCH
+	Plugin  string         `toml:"plugin,omitempty"` // "<name>@<version>", what gave the sources
 	Sources []LockedSource `toml:"source"`
 }
 
@@ -77,14 +84,20 @@ func (l *LockFile) SDK(name string) (LockedSDK, bool) {
 
 // UpdateLockFile writes the entries that update makes of the ones in file, which
 // are empty when there is no file. A file that already holds them is not
-// written, and one that cannot be read is an error and stays as it is. update is
-// called again when somebody else wrote the file meanwhile, such as a container
-// of another platform that shares the directory.
+// written, and one that cannot be read is an error and stays as it is. Calls for
+// the same file take turns, so none of them loses what another one added.
+// Something else can still write the file meanwhile, such as an editor or a
+// `git pull`, and then update is called again.
 func UpdateLockFile(file string, update func(old *LockFile) []LockedSDK) error {
+	unlock, err := waitForLockFile(file)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	for {
 		before, err := readLockFile(file)
 		if err != nil {
-			return err
+			return fmt.Errorf("cannot read %s: %w", file, err)
 		}
 		old := &LockFile{}
 		if before != nil {
@@ -99,26 +112,67 @@ func UpdateLockFile(file string, update func(old *LockFile) []LockedSDK) error {
 		if bytes.Equal(data, before) {
 			return nil
 		}
-		if now, err := readLockFile(file); err != nil {
+		if len(data) > maxLockFileSize {
+			return fmt.Errorf("failed to write %s: it would be larger than %d bytes", file, maxLockFileSize)
+		}
+		err = writeFileAtomicIf(file, data, func() error {
+			now, err := readLockFile(file)
+			if err == nil && !bytes.Equal(now, before) {
+				err = errLockFileChanged
+			}
 			return err
-		} else if !bytes.Equal(now, before) {
+		})
+		if errors.Is(err, errLockFileChanged) {
 			continue
 		}
-		if err := writeFileAtomic(file, data); err != nil {
-			// Windows does not replace a file that another process has open, such as
-			// a third `vfox lock` that reads what a second one wrote just now.
-			if now, readErr := readLockFile(file); readErr == nil && !bytes.Equal(now, before) {
-				continue
-			}
+		if err != nil {
 			return fmt.Errorf("failed to write %s: %w", file, err)
 		}
 		return nil
 	}
 }
 
+var (
+	errLockFileChanged = errors.New("the file changed")
+	errLockFileHeld    = errors.New("another process holds the file")
+)
+
+// lockFileWait bounds how long a call waits for its turn. A turn is one small
+// write, so only a process that hangs makes a call wait this long. Tests shorten it.
+var lockFileWait = 30 * time.Second
+
+// waitForLockFile waits until no other call works on file, and keeps the others
+// waiting until unlock is called or the process ends.
+//
+// Some file systems have no locks, NFS among them for a directory, and some
+// directories cannot be opened. The call goes on without a turn there. The
+// comparison right before the file is replaced then remains, as for editors.
+func waitForLockFile(file string) (unlock func(), err error) {
+	// Projects that link to the same file wait for each other.
+	target, _, err := resolveSaveTarget(file)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	deadline := time.Now().Add(lockFileWait)
+	for {
+		unlock, err := tryLockFile(target)
+		if err == nil {
+			return unlock, nil
+		}
+		if !errors.Is(err, errLockFileHeld) {
+			logger.Debugf("Going on without a lock for %s: %v\n", file, err)
+			return func() {}, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("another vfox has been working on %s for %s: try again when it is done", file, lockFileWait)
+		}
+		time.Sleep(5*time.Millisecond + rand.N(10*time.Millisecond))
+	}
+}
+
 // readLockFile returns nil when there is no file.
 func readLockFile(file string) ([]byte, error) {
-	data, err := os.ReadFile(file)
+	data, err := readRegularFile(file, maxLockFileSize)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -128,6 +182,13 @@ func readLockFile(file string) ([]byte, error) {
 // parseLockFile refuses a file that it does not understand rather than skip
 // parts of it, because what it skips would be lost when the file is written.
 func parseLockFile(data []byte) (*LockFile, error) {
+	// The file comes with the project, as .vfox.toml does.
+	if len(data) > maxLockFileSize {
+		return nil, fmt.Errorf("it is larger than %d bytes", maxLockFileSize)
+	}
+	if err := checkTomlDepth(data); err != nil {
+		return nil, err
+	}
 	// The version is read on its own first: the rest of a newer file may not
 	// fit the types here.
 	var header struct {
@@ -144,8 +205,12 @@ func parseLockFile(data []byte) (*LockFile, error) {
 	}
 
 	lock := &LockFile{}
-	if _, err := toml.Decode(string(data), lock); err != nil {
+	meta, err := toml.Decode(string(data), lock)
+	if err != nil {
 		return nil, err
+	}
+	if unknown := meta.Undecoded(); len(unknown) > 0 {
+		return nil, fmt.Errorf("this vfox does not know its key %s", unknown[0])
 	}
 	// Merging two branches can leave an entry twice.
 	names := make(map[string]bool)
