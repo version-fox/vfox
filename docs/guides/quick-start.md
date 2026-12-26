@@ -133,7 +133,7 @@ curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfo
 
 Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and the script needs `sha256sum` or `shasum` to check the archive against it.
 
-Set the registry for plugin manifests and the GitHub mirror for upgrades and GitHub archives listed in those manifests.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins

@@ -35,6 +35,7 @@ func TestInstallFetchesGitHubArchivesFromMirror(t *testing.T) {
 	const (
 		asset       = "/acme/tool/releases/download/v1/tool.bin"
 		githubAsset = "https://github.com" + asset
+		secretQuery = "?X-Amz-Signature=SECRETSIG&token=SECRETTOKEN"
 		credentials = `headers={authorization="Bearer secret-token", ["Proxy-Authorization"]="Basic secret-proxy", Cookie="session=secret-cookie", ["X-Plugin"]="beta"}`
 	)
 	content := []byte("the bytes of a tool\n")
@@ -60,6 +61,7 @@ func TestInstallFetchesGitHubArchivesFromMirror(t *testing.T) {
 		{name: "addition", base: "/ok", url: githubAsset, fields: checksum(goodSum), addition: true, requests: []string{"GET /ok" + asset}},
 		{name: "other bytes", base: "/ok", url: githubAsset, fields: checksum(badSum), requests: []string{"GET /ok" + asset}, want: []string{"Checksum error: sha256 does not match.", "actual:   " + goodSum}},
 		{name: "not on the mirror", base: "/missing", url: githubAsset, fields: checksum(goodSum), requests: []string{"GET /missing" + asset}, want: []string{"source file not found: ", "/missing" + asset}},
+		{name: "secrets in the query", base: "/missing", url: githubAsset + secretQuery, fields: checksum(goodSum), requests: []string{"GET /missing" + asset + secretQuery}, want: []string{"source file not found: ", "/missing" + asset}},
 		{name: "another host", base: "/ok", url: "/files/tool.bin", fields: checksum(goodSum), requests: []string{"GET /files/tool.bin"}, credentials: true},
 		{name: "a mirror of the plugin", base: "/ok", url: "/own/" + githubAsset, fields: checksum(goodSum), requests: []string{"GET /own/" + githubAsset}, credentials: true},
 		{name: "no mirror", url: githubAsset, fields: checksum(goodSum), requests: []string{"CONNECT github.com:443"}, want: []string{"failed to download"}},
@@ -129,6 +131,7 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 			if len(tt.want) > 0 {
 				res.mustFail(t, "install")
 				mustContain(t, "install", res.output(), tt.want...)
+				mustNotContain(t, "install", res.output(), "SECRETSIG", "SECRETTOKEN")
 				if exists(versionDir) {
 					t.Error("a version directory was left behind")
 				}
