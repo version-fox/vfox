@@ -33,7 +33,8 @@ func TestAvailableLongShowsRegistryDescriptions(t *testing.T) {
 		fmt.Fprint(w, `[
 			{"name":"alpha","homepage":"https://example.test/alpha","desc":"  SDK\n manager\u0000for\talpha  "},
 			{"name":"beta","homepage":"https://example.test/beta","desc":" \n "},
-			{"name":"gamma","homepage":"https://example.test/gamma","desc":"Help for <name> and the </> closing tag"}
+			{"name":"gamma","homepage":"https://example.test/gamma","desc":"Help for <name> and the </> closing tag"},
+			{"name":"delta","homepage":"https://example.test/delta","desc":"plain <red>RED</> end"}
 		]`)
 	}))
 	defer registry.Close()
@@ -48,10 +49,12 @@ func TestAvailableLongShowsRegistryDescriptions(t *testing.T) {
 
 	const url = "https://example.test/alpha"
 	const gammaURL = "https://example.test/gamma"
-	mustContain(t, "available output", short, url, "https://example.test/beta", gammaURL)
+	const deltaURL = "https://example.test/delta"
+	mustContain(t, "available output", short, url, "https://example.test/beta", gammaURL, deltaURL)
 	want := strings.NewReplacer(
 		url, url+"  SDK manager for alpha",
 		gammaURL, gammaURL+"  Help for <name> and the </> closing tag",
+		deltaURL, deltaURL+"  plain <red>RED</> end",
 	).Replace(short)
 	if long != want {
 		t.Errorf("available --long output = %q, want %q", long, want)
