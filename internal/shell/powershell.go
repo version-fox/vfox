@@ -48,10 +48,10 @@ $env:__VFOX_SHELL = 'pwsh';
 
 $OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
 
-<# A profile that is read again can define its own prompt again, which drops this one: wrap the current prompt unless it is the hook's. #>
+<# A profile that is read again can define its own prompt again, which drops this one: wrap the current prompt unless it is the hook's. Each hook keeps its own copy of $originalPrompt so a wrapper like a virtualenv prompt cannot cause recursion after a reload. #>
 if ("$function:prompt" -notmatch 'vfoxPromptHook') {
 	$originalPrompt = $function:prompt;
-	function prompt {
+	$function:prompt = {
 		<# vfoxPromptHook #>
 		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
 		param()
@@ -67,8 +67,8 @@ if ("$function:prompt" -notmatch 'vfoxPromptHook') {
 		if (-not $previousSuccess) {
 			Write-Error 'status' -ErrorAction Ignore;
 		}
-		&$originalPrompt;	
-	}
+		&$originalPrompt;
+	}.GetNewClosure();
 }
 
 <# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>

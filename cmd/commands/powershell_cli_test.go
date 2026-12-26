@@ -189,3 +189,33 @@ Write-Output ('reloaded=' + $reloaded + ' again=' + ($function:prompt -match $ho
 		})
 	}
 }
+
+// TestPowerShellHookReloadedWithWrappedPrompt checks that reading the profile
+// again after a virtualenv-style prompt wraps vfox's hook does not recurse
+// infinitely when drawing the prompt.
+func TestPowerShellHookReloadedWithWrappedPrompt(t *testing.T) {
+	const probe = `
+$activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+function prompt { 'theme> ' }
+Invoke-Expression $activation
+Copy-Item function:prompt function:_OLD_VIRTUAL_PROMPT
+function global:prompt { Write-Host -NoNewline '(venv) '; _OLD_VIRTUAL_PROMPT }
+Invoke-Expression $activation
+prompt
+`
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	f.env["__VFOX_SHELL"] = "pwsh"
+	f.env["__VFOX_PID"] = "1"
+
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got, want := strings.TrimSpace(r.stdout), "(venv) theme>"; got != want {
+				t.Errorf("the wrapped prompt prints %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
