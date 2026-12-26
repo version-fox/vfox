@@ -48,11 +48,11 @@ $env:__VFOX_SHELL = 'pwsh';
 
 $OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
 
-<# A PowerShell started from this one inherits the flag, but it needs its own hook. #>
-if ($env:__VFOX_INITIALIZED -ne $pid) {
-	$env:__VFOX_INITIALIZED = $pid;
+<# A profile that is read again can define its own prompt again, which drops this one: wrap the current prompt unless it is the hook's. Each hook keeps its own copy of $originalPrompt so a wrapper like a virtualenv prompt cannot cause recursion after a reload. #>
+if ("$function:prompt" -notmatch 'vfoxPromptHook') {
 	$originalPrompt = $function:prompt;
 	function prompt {
+		<# vfoxPromptHook #>
 		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
 		param()
 		<# The original prompt may show the status of the last command, which the commands below overwrite. #>
@@ -67,9 +67,14 @@ if ($env:__VFOX_INITIALIZED -ne $pid) {
 		if (-not $previousSuccess) {
 			Write-Error 'status' -ErrorAction Ignore;
 		}
-		&$originalPrompt;	
+		&$originalPrompt;
 	}
-		
+	$function:prompt = $function:prompt.GetNewClosure();
+}
+
+<# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>
+if ($env:__VFOX_INITIALIZED -ne $pid) {
+	$env:__VFOX_INITIALIZED = $pid;
 	Register-EngineEvent -SourceIdentifier VfoxCleanup -Action {
         & {{.SelfPath}} env --cleanup
     } | Out-Null;

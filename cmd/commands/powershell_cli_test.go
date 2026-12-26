@@ -153,3 +153,69 @@ Write-Output ('hooked=' + ($function:prompt -match $hook) + ' twice=' + ($origin
 		})
 	}
 }
+
+// TestPowerShellHookAfterTheProfileIsReadAgain reads a profile twice that defines
+// its own prompt before it activates vfox, as `. $PROFILE` does after the profile
+// was edited. The second reading replaces the prompt that holds the hook, so the
+// activation has to wrap the new prompt. A third activation, with no prompt of
+// its own in between, must leave the prompt alone, and the cleanup handler must
+// still be registered only once.
+func TestPowerShellHookAfterTheProfileIsReadAgain(t *testing.T) {
+	const probe = `
+$activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+$hook = 'env -s pwsh'
+function prompt { 'theme> ' }
+Invoke-Expression $activation
+function prompt { 'theme> ' }
+Invoke-Expression $activation
+$reloaded = ($function:prompt -match $hook)
+Invoke-Expression $activation
+$cleanupCount = @(Get-EventSubscriber -SourceIdentifier VfoxCleanup -ErrorAction SilentlyContinue).Count
+Write-Output ('reloaded=' + $reloaded + ' again=' + ($function:prompt -match $hook) + ' wrapsItself=' + ($originalPrompt -match $hook) + ' cleanupCount=' + $cleanupCount)
+`
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	f.env["__VFOX_SHELL"] = "pwsh"
+	f.env["__VFOX_PID"] = "1"
+
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got, want := strings.TrimSpace(r.stdout), "reloaded=True again=True wrapsItself=False cleanupCount=1"; got != want {
+				t.Errorf("the session reports %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
+
+// TestPowerShellHookReloadedWithWrappedPrompt checks that reading the profile
+// again after a virtualenv-style prompt wraps vfox's hook does not recurse
+// infinitely when drawing the prompt.
+func TestPowerShellHookReloadedWithWrappedPrompt(t *testing.T) {
+	const probe = `
+$activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+function prompt { 'theme> ' }
+Invoke-Expression $activation
+Copy-Item function:prompt function:_OLD_VIRTUAL_PROMPT
+function global:prompt { Write-Host -NoNewline '(venv) '; _OLD_VIRTUAL_PROMPT }
+Invoke-Expression $activation
+prompt
+`
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	f.env["__VFOX_SHELL"] = "pwsh"
+	f.env["__VFOX_PID"] = "1"
+
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got, want := strings.TrimSpace(r.stdout), "(venv) theme>"; got != want {
+				t.Errorf("the wrapped prompt prints %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
