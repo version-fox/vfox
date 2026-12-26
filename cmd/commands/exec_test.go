@@ -528,6 +528,69 @@ func TestExecAnnouncesALegacyFallbackAndKeepsFailingForTheProjectConfig(t *testi
 
 		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an uninstalled version from .vfox.toml")
 		mustNotContain(t, "exec output", res.output(), "from a legacy version file")
+		mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0 is not installed")
+		mustContain(t, "exec stderr", res.stderr, "vfox install legacy@3.0.0")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in .vfox.toml instead: 2.0.0")
+		mustNotContain(t, "exec stderr", res.stderr, "failed to get runtime package")
+	})
+
+	// A version from .vfox.toml is used as written, so `2` stays missing while
+	// 2.0.0 is installed, and an install of `2` does not change that. The
+	// message names the installed version to write in the file.
+	t.Run("a version an install lands under another name gets the other way out", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"2\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with a partial version from .vfox.toml")
+		mustContain(t, "exec stderr", res.stderr, "legacy@2 is not installed")
+		mustContain(t, "exec stderr", res.stderr, "'vfox install legacy@2'; if that fails or exec still does not run it")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in .vfox.toml instead: 2.0.0")
+	})
+
+	// zsh and fish expand an unquoted `lts/*`, so the command quotes it.
+	t.Run("the install command quotes lts/*", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"lts/*\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with lts/* from .vfox.toml")
+		mustContain(t, "exec stderr", res.stderr, "legacy@lts/* is not installed")
+		mustContain(t, "exec stderr", res.stderr, `vfox install "legacy@lts/*"`)
+	})
+
+	// The directory is there, so the version is installed: the error is the one
+	// that stops exec from reading it, not an install command that cannot help.
+	t.Run("a version directory that cannot be read keeps its own error", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("the directory mode does not stop this user from reading it")
+		}
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		versionDir := filepath.Dir(f.installOnDisk(t, "legacy", "3.0.0", "legacytool"))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+		// It can be entered but not listed.
+		must(t, os.Chmod(versionDir, 0100))
+		t.Cleanup(func() { _ = os.Chmod(versionDir, 0755) })
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with a version directory that cannot be read")
+		mustContain(t, "exec stderr", res.stderr, "failed to get runtime package for legacy@3.0.0")
+		mustContain(t, "exec stderr", res.stderr, "permission denied")
+		mustNotContain(t, "exec stderr", res.stderr, "is not installed")
+	})
+
+	// The text goes into a command the user is told to run, so text that is
+	// not a version gets no command (installCommandLeadsOut).
+	t.Run("text from .vfox.toml that is not a version gets no install command", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0;id\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with text from .vfox.toml that is not a version")
+		mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0;id is not installed")
+		mustContain(t, "exec stderr", res.stderr, "installed: 2.0.0")
+		mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+		mustNotContain(t, "exec stderr", res.stderr, "failed to get runtime package")
 	})
 }
 
