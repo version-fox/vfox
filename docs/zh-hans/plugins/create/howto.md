@@ -174,6 +174,8 @@ function PLUGIN:Available(ctx)
 end
 ```
 
+可以为预发布版设置 `prerelease = true`（默认为 `false`）。`vfox install <sdk>@latest` 和 `vfox use <sdk>@latest` 会选取第一个未标为预发布版的版本。如果所有版本都标为预发布版，则选取第一项。`vfox search` 仍会列出预发布版，也可以指定版本号安装。
+
 ::: warning 缓存
 
 `vfox` 只缓存 `Available` 返回的非空结果，默认缓存时间为 `12h`。如果结果为空，下次搜索会再次调用该钩子。请查看[配置#缓存](../../guides/configuration.md#%E7%BC%93%E5%AD%98)。

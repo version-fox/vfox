@@ -91,8 +91,9 @@ type AvailableHookCtx struct {
 }
 
 type AvailableHookResultItem struct {
-	Version string `json:"version"`
-	Note    string `json:"note"`
+	Version    string `json:"version"`
+	Note       string `json:"note"`
+	PreRelease bool   `json:"prerelease"`
 
 	Addition []*PreInstallPackageItem `json:"addition"`
 }

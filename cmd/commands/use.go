@@ -162,11 +162,10 @@ func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Ve
 		if err != nil {
 			return "", fmt.Errorf("failed to get available versions for %s: %w", name, err)
 		}
-		if len(availableVersions) == 0 {
+		latestVersion, ok := sdk.LatestAvailable(availableVersions)
+		if !ok {
 			return "", fmt.Errorf("no available versions for %s", name)
 		}
-		// Use the first available version (should be the latest)
-		latestVersion := availableVersions[0].Version
 		pterm.Printf("Using latest version: %s\n", pterm.LightGreen(latestVersion))
 		version = latestVersion
 	}

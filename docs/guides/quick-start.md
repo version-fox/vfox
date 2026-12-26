@@ -267,7 +267,7 @@ vfox install nodejs@21.5.0
 
 ::: warning ⚠️ About the Latest Version
 
-`latest` is a special marker that takes the first version (usually the latest) from the list of available versions returned by the plugin. Both `install` and `use` commands support this marker, but **it is not recommended for production use**.
+For `install` and `use`, `latest` selects the first version the plugin has not marked as a pre-release. If all versions are marked, it selects the first one in the list. **Using `latest` is not recommended for production.**
 
 ```bash
 vfox install nodejs@latest

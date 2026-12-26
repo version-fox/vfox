@@ -183,6 +183,8 @@ function PLUGIN:Available(ctx)
 end
 ```
 
+An entry can set `prerelease = true` (default: `false`). `vfox install <sdk>@latest` and `vfox use <sdk>@latest` take the first unmarked entry, or the first entry if all are marked. Marked versions still appear in `vfox search` and can be installed by name.
+
 ::: warning Cache
 
 `vfox` caches non-empty results from the `Available` hook to reduce network requests. The default cache time is `12h`.
