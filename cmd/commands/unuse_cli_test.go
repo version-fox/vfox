@@ -17,11 +17,16 @@
 package commands
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pterm/pterm"
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // When `unuse -g` cannot save the global config, the SDK has to stay as it was
@@ -103,4 +108,74 @@ func TestUnuseOfAPluginThatDoesNotLoad(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.userHome, "sdks", "plain")); err != nil {
 		t.Errorf("unuse -g alpha removed the global link of plain: %v", err)
 	}
+}
+
+func TestResolveUnuseScopeWithoutHook(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := pterm.DefaultBasicText.Writer
+	pterm.SetDefaultOutput(&buf)
+	t.Cleanup(func() { pterm.SetDefaultOutput(origOut) })
+
+	scope, err := resolveUnuseScope(env.Session, false, "windows")
+	if err != nil {
+		t.Fatalf("resolveUnuseScope(session, false, windows) error = %v", err)
+	}
+	if scope != env.Global {
+		t.Errorf("resolveUnuseScope(session, false, windows) = %v, want global", scope)
+	}
+	mustContain(t, "windows warning", buf.String(), "Switching to global scope automatically")
+
+	if _, err := resolveUnuseScope(env.Session, false, "linux"); err == nil || !strings.Contains(err.Error(), "vfox requires hook support") {
+		t.Errorf("resolveUnuseScope(session, false, linux) = %v, want hook-support error", err)
+	}
+
+	for _, s := range []env.UseScope{env.Global, env.Project} {
+		got, err := resolveUnuseScope(s, false, "linux")
+		if err != nil || got != s {
+			t.Errorf("resolveUnuseScope(%v, false, linux) = (%v, %v), want (%v, nil)", s, got, err, s)
+		}
+	}
+}
+
+func TestUnuseWithoutHookRefusesSessionScopeButAllowsGlobalAndProject(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix non-hook refusal test; Windows switches session scope to global")
+	}
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+
+	f.env["__VFOX_SHELL"] = "-"
+	f.env["__VFOX_CURTMPPATH"] = "-"
+
+	out := f.run(t, "unuse", "alpha").mustFail(t, "unuse alpha without hook").output()
+	mustContain(t, "unuse without hook", out, "vfox requires hook support")
+	mustNotContain(t, "unuse without hook", out, "Unset alpha successfully")
+
+	cur := colorSequence.ReplaceAllString(f.run(t, "current", "alpha").mustSucceed(t, "current alpha").output(), "")
+	mustContain(t, "current alpha", cur, "-> 1.0.0")
+
+	// Explicit -g and -p scopes do not require the shell hook.
+	out = colorSequence.ReplaceAllString(f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha without hook").output(), "")
+	mustContain(t, "unuse -g without hook", out, "Unset alpha successfully")
+}
+
+func TestUnuseReportsWhenScopeHasNoEntry(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+
+	// Session scope is empty while global holds alpha@1.0.0.
+	out := colorSequence.ReplaceAllString(f.run(t, "unuse", "alpha").mustSucceed(t, "unuse alpha with empty session scope").output(), "")
+	mustNotContain(t, "unuse empty session", out, "Unset alpha successfully")
+	mustContain(t, "unuse empty session", out, "alpha is not set in the session scope (currently set in global).")
+
+	cur := colorSequence.ReplaceAllString(f.run(t, "current", "alpha").mustSucceed(t, "current alpha").output(), "")
+	mustContain(t, "current alpha still global", cur, "-> 1.0.0")
+
+	// After clearing global, unuse -p reports project scope has no entry and no other scope hint.
+	f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha")
+	out = colorSequence.ReplaceAllString(f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha when unset").output(), "")
+	mustNotContain(t, "unuse empty project", out, "Unset alpha successfully")
+	mustContain(t, "unuse empty project", out, "alpha is not set in the project scope.")
 }

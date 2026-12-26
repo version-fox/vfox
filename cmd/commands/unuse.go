@@ -19,7 +19,9 @@ package commands
 import (
 	"context"
 	"fmt"
+	"runtime"
 
+	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
@@ -50,6 +52,17 @@ var Unuse = &cli.Command{
 	Category: CategorySDK,
 }
 
+func resolveUnuseScope(scope env.UseScope, hookEnv bool, goos string) (env.UseScope, error) {
+	if scope != env.Session || hookEnv {
+		return scope, nil
+	}
+	if goos == "windows" {
+		pterm.Printf("Warning: The current shell lacks hook support. Switching to global scope automatically.\n")
+		return env.Global, nil
+	}
+	return scope, fmt.Errorf("vfox requires hook support. Please ensure vfox is properly initialized with 'vfox activate'")
+}
+
 func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
 	if args.Len() <= 1 && args.First() == "" {
@@ -61,6 +74,11 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 		scope = env.Global
 	} else if cmd.Bool("project") {
 		scope = env.Project
+	}
+
+	scope, err := resolveUnuseScope(scope, env.IsHookEnv(), runtime.GOOS)
+	if err != nil {
+		return err
 	}
 
 	manager, err := internal.NewSdkManager()

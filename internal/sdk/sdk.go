@@ -3237,15 +3237,53 @@ func (b *impl) Label(version Version) string {
 
 // Unuse removes the version setting for the SDK from the specified scope
 func (b *impl) Unuse(scopes ...env.UseScope) error {
-	if err := b.unuse(scopes...); err != nil {
+	hadEntry, err := b.unuseScopes(scopes...)
+	if err != nil {
 		return err
 	}
-	b.printUnset()
+	if hadEntry {
+		b.printUnset()
+	} else {
+		b.printNotSet(scopes...)
+	}
 	return nil
 }
 
 func (b *impl) printUnset() {
 	pterm.Printf("Unset %s successfully.\n", pterm.LightGreen(b.Name))
+}
+
+func (b *impl) otherSetScopes(exclude env.UseScope) []string {
+	var found []string
+	for _, scope := range []env.UseScope{env.Session, env.Project, env.Global} {
+		if scope == exclude {
+			continue
+		}
+		if scope == env.Session && !env.IsHookEnv() {
+			continue
+		}
+		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
+		if err != nil {
+			continue
+		}
+		if _, ok := vfoxtoml.GetToolConfig(b.Name); ok {
+			found = append(found, scope.String())
+		}
+	}
+	return found
+}
+
+func (b *impl) printNotSet(scopes ...env.UseScope) {
+	if len(scopes) == 1 {
+		scope := scopes[0]
+		if others := b.otherSetScopes(scope); len(others) > 0 {
+			pterm.Printf("%s is not set in the %s scope (currently set in %s).\n", b.Name, scope, strings.Join(others, ", "))
+			return
+		}
+		pterm.Printf("%s is not set in the %s scope.\n", b.Name, scope)
+		return
+	}
+	pterm.Printf("%s is not set in the specified scope.\n", b.Name)
 }
 
 type pendingUnuseScope struct {
@@ -3265,6 +3303,7 @@ type pendingUnuseScope struct {
 
 // PreparedUnuse separates clearing config, restoring prior config on rollback, and removing symlinks/registry state.
 type PreparedUnuse struct {
+	HadEntry      bool
 	ClearConfig   func() error
 	RestoreConfig func() error
 	CleanLinks    func()
@@ -3274,6 +3313,7 @@ type PreparedUnuse struct {
 // roll them back if plugin deletion fails, and remove links/registry entries after deletion succeeds.
 func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	pending := make([]pendingUnuseScope, 0, len(scopes))
+	hadAny := false
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
@@ -3282,6 +3322,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		entry := pendingUnuseScope{vfoxtoml: vfoxtoml}
 		// Check if the SDK is currently set in this scope
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
+			hadAny = true
 			entry.hadEntry = true
 			entry.prevEntries = vfoxtoml.Tools.Entries(b.Name)
 			if Version(toolCfg.Version) == SystemVersion {
@@ -3326,6 +3367,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	}
 
 	return &PreparedUnuse{
+		HadEntry: hadAny,
 		ClearConfig: func() error {
 			for _, entry := range pending {
 				entry.vfoxtoml.RemoveTool(b.Name)
@@ -3381,18 +3423,23 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 
 // unuse is Unuse without the message.
 func (b *impl) unuse(scopes ...env.UseScope) error {
+	_, err := b.unuseScopes(scopes...)
+	return err
+}
+
+func (b *impl) unuseScopes(scopes ...env.UseScope) (bool, error) {
 	prepared, err := b.PrepareUnuse(scopes...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Save the config before touching the links: a failed save must leave both
 	// the links and the config intact, otherwise `current` and `env` keep
 	// pointing at a version whose link no longer exists.
 	if err := prepared.ClearConfig(); err != nil {
-		return err
+		return false, err
 	}
 	prepared.CleanLinks()
-	return nil
+	return prepared.HadEntry, nil
 }
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
