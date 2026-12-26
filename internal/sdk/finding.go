@@ -67,6 +67,7 @@ const (
 	FindingEnvKeysFailed      = "sdk.envkeys-failed"
 	FindingLegacyParseFailed  = "sdk.legacy-parse-failed"
 	FindingNoReceipt          = "sdk.no-receipt"
+	FindingUnverified         = "sdk.unverified"
 	FindingInstallInterrupted = "sdk.install-interrupted"
 	FindingNotInstalled       = "sdk.not-installed"
 	FindingPluginMissing      = "sdk.plugin-missing"

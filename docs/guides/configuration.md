@@ -217,6 +217,31 @@ when that shell started; a shell that was started before `vfox` was upgraded has
 you open a new terminal.
 :::
 
+## Security Settings
+
+By default, if a plugin returns a download or local file without a checksum, `vfox` warns and installs it anyway. To
+refuse installs whose sources are not verified against a checksum, enable `security.requireChecksum`:
+
+```yaml
+security:
+  requireChecksum: false # set to true to refuse installs that come without a checksum
+```
+
+To enable via command:
+
+```shell
+vfox config security.requireChecksum true
+```
+
+When `security.requireChecksum` is `true`, `vfox install` (including `--reinstall`, `--all`, `--as`, and installs
+started by `vfox exec` and `vfox search`) refuses a version before downloading anything if the main package or any
+addition with a remote URL or local file path comes without a checksum. Items without a `url` and paths to directories
+have no file to verify and are not covered. A refused `--reinstall` leaves the existing installation untouched.
+
+A value in a shared `config.yaml` applies to every user of that `VFOX_HOME` unless a user's own `config.yaml` declares
+a `security` section. Downloads that a plugin performs itself (for example with `http` in `PreInstall` or in
+`PostInstall`) and installers it runs are outside what `vfox` sees and are not covered by this setting.
+
 ## Aliases
 
 Names you give to installed versions with [`vfox alias`](../usage/core-commands.md#alias) are stored in the same file.
@@ -264,7 +289,7 @@ this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) 
 
 ::: tip Shared configuration
 Your `config.yaml` is the only file `vfox config` changes. A `path`, `diagnostics`, `proxy`, `gitignore`,
-`legacyVersionFile` or `cache` section that your file declares replaces the section of the
+`legacyVersionFile`, `cache` or `security` section that your file declares replaces the section of the
 [shared configuration](./multi-user-sharing.md) as a whole: after
 `vfox config path.mode baseline`, the `path.preserve` of the shared configuration no longer applies to you.
 `vfox config --unset path` removes the section from your file, and the shared one applies again. The same goes for

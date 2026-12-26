@@ -750,6 +750,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		logger.Debugf("SDK %s already exists after version resolution\n", label)
 		return key, nil
 	}
+	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
+		return "", err
+	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
 	// Keep the marker outside the payload so failed cleanup cannot erase it
@@ -1079,6 +1082,70 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	}
 }
 
+// requireChecksum reports whether installations must refuse sources that come
+// without a checksum.
+func (b *impl) requireChecksum() bool {
+	return b.envContext != nil &&
+		b.envContext.UserConfig != nil &&
+		b.envContext.UserConfig.Security != nil &&
+		b.envContext.UserConfig.Security.RequireChecksum
+}
+
+// isWithinDir reports whether path is lexically equal to or inside dir.
+func isWithinDir(path, dir string) bool {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// checkRequiredChecksums refuses an installation when security.requireChecksum
+// is true and any file source (remote URL or local file) in the PreInstall
+// result has no checksum. Items without a url and paths to existing
+// directories are not covered; an addition inside versionDir does not exist
+// until the main package is unpacked and is checked in moveLocalFile instead.
+func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookResult, versionDir string) error {
+	if !b.requireChecksum() {
+		return nil
+	}
+	check := func(item *plugin.PreInstallPackageItem, addition bool) error {
+		if item == nil || item.Path == "" || len(item.Checksums()) > 0 {
+			return nil
+		}
+		if !strings.HasPrefix(item.Path, "https://") && !strings.HasPrefix(item.Path, "http://") {
+			if stat, err := os.Stat(item.Path); err == nil {
+				if stat.IsDir() {
+					return nil
+				}
+			} else if addition && isWithinDir(item.Path, versionDir) {
+				return nil
+			}
+		}
+		if addition {
+			return fmt.Errorf("%s (addition %s) comes without a checksum and security.requireChecksum is true: nothing was downloaded", label, item.Label())
+		}
+		return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true: nothing was downloaded", label)
+	}
+	if err := check(info.PreInstallPackageItem, false); err != nil {
+		return err
+	}
+	for _, add := range info.Addition {
+		if err := check(add, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // verifyChecksum fails unless the file at path has the digest of checksum.
 func verifyChecksum(checksum *shared.Checksum, path string) error {
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
@@ -1191,10 +1258,14 @@ func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath stri
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
 	// A source that is not there is reported by the move.
 	if source, err := os.Stat(info.Path); err == nil {
-		if source.IsDir() && info.CheckSumItem != nil {
-			// No digest describes a directory, so the receipt must not record one. It is
-			// written from another copy of the main package, which shares the checksums.
-			*info.CheckSumItem = plugin.CheckSumItem{}
+		if source.IsDir() {
+			if info.CheckSumItem != nil {
+				// No digest describes a directory, so the receipt must not record one. It is
+				// written from another copy of the main package, which shares the checksums.
+				*info.CheckSumItem = plugin.CheckSumItem{}
+			}
+		} else if b.requireChecksum() && len(info.Checksums()) == 0 {
+			return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true", info.Label())
 		}
 		for _, checksum := range info.Checksums() {
 			if err := verifyChecksum(checksum, info.Path); err != nil {

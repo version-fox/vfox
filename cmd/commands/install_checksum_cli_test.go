@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -412,4 +413,208 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 			})
 		}
 	}
+}
+
+// #1068: security.requireChecksum refuses installs whose file sources come
+// without a checksum, before any download or installation marker is written.
+func TestInstallRequireChecksum(t *testing.T) {
+	content := []byte("the bytes of a tool\n")
+	sum := sha256.Sum256(content)
+	goodSha256 := hex.EncodeToString(sum[:])
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write(content)
+	}))
+	defer srv.Close()
+
+	writeBeta := func(t *testing.T, f *cliFixture, body string) {
+		t.Helper()
+		f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
+function PLUGIN:PreInstall(ctx) %s end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
+`, body))
+	}
+
+	t.Run("setting off installs without checksum and warns", func(t *testing.T) {
+		requests.Store(0)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, srv.URL+"/tool.bin"))
+
+		res := f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "install")
+		mustContain(t, "install", res.output(), "Checksum is not provided, skip verify...")
+		if requests.Load() != 1 {
+			t.Errorf("server saw %d requests, want 1", requests.Load())
+		}
+	})
+
+	t.Run("setting on refuses remote source before download or marker", func(t *testing.T) {
+		requests.Store(0)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, srv.URL+"/tool.bin"))
+		sdkDir := filepath.Join(f.shared, "cache", "beta")
+
+		res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+		mustContain(t, "install", res.output(), "beta@1.0.0", "comes without a checksum", "security.requireChecksum is true", "failed to install beta")
+		if requests.Load() != 0 {
+			t.Errorf("server saw %d requests, want 0", requests.Load())
+		}
+		if exists(filepath.Join(sdkDir, "v-1.0.0")) {
+			t.Error("a version directory was left behind")
+		}
+		if exists(filepath.Join(sdkDir, ".v-1.0.0.installing")) {
+			t.Error("an installation marker was left behind")
+		}
+		if downloads, _ := filepath.Glob(filepath.Join(sdkDir, ".download-*")); len(downloads) != 0 {
+			t.Errorf("download directories were left behind: %v", downloads)
+		}
+	})
+
+	t.Run("reinstall leaves existing installation intact when refused", func(t *testing.T) {
+		requests.Store(0)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, srv.URL+"/tool.bin"))
+		f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "initial install")
+		requests.Store(0)
+
+		f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+		res := f.run(t, "install", "-y", "--reinstall", "beta@1.0.0").mustFail(t, "reinstall")
+		mustContain(t, "reinstall", res.output(), "comes without a checksum", "failed to install beta")
+		if requests.Load() != 0 {
+			t.Errorf("server saw %d requests, want 0", requests.Load())
+		}
+		sdkDir := filepath.Join(f.shared, "cache", "beta")
+		if !exists(filepath.Join(sdkDir, "v-1.0.0", "beta-1.0.0", "tool.bin")) {
+			t.Error("the existing installed version was removed")
+		}
+		if exists(filepath.Join(sdkDir, ".v-1.0.0.installing")) {
+			t.Error("an installation marker was left behind")
+		}
+
+		// Plain install resolving to an already-installed version still reports it installed.
+		again := f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "already installed")
+		mustContain(t, "already installed", again.output(), "beta@1.0.0 is already installed")
+	})
+
+	t.Run("addition without checksum refuses before downloading main", func(t *testing.T) {
+		requests.Store(0)
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q, sha256=%q, addition={{name="extra", version="1.0.0", url=%q}}}`,
+			srv.URL+"/main.bin", goodSha256, srv.URL+"/extra.bin"))
+
+		res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+		mustContain(t, "install", res.output(), "extra@1.0.0", "comes without a checksum", "failed to install beta")
+		if requests.Load() != 0 {
+			t.Errorf("server saw %d requests, want 0", requests.Load())
+		}
+		if exists(filepath.Join(f.shared, "cache", "beta", "v-1.0.0")) {
+			t.Error("a version directory was left behind")
+		}
+	})
+
+	t.Run("local file without checksum is refused, directory and url-less item allowed", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+
+		localFile := filepath.Join(f.root, "local", "tool.bin")
+		must(t, os.MkdirAll(filepath.Dir(localFile), 0755))
+		must(t, os.WriteFile(localFile, content, 0644))
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, filepath.ToSlash(localFile)))
+
+		res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "local file without checksum")
+		mustContain(t, "install", res.output(), "comes without a checksum", "failed to install beta")
+		if !exists(localFile) {
+			t.Error("the local file was moved despite refusal")
+		}
+
+		// Local directory without checksum succeeds.
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, filepath.ToSlash(filepath.Dir(localFile))))
+		f.run(t, "install", "-y", "beta@2.0.0").mustSucceed(t, "local directory")
+
+		// Item without url succeeds.
+		writeBeta(t, f, `return {version=ctx.version}`)
+		f.run(t, "install", "-y", "beta@3.0.0").mustSucceed(t, "item without url")
+
+		// Remote source with valid checksum succeeds.
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q, sha256=%q}`, srv.URL+"/tool.bin", goodSha256))
+		f.run(t, "install", "-y", "beta@4.0.0").mustSucceed(t, "remote with checksum")
+	})
+}
+
+// #1068: vfox doctor reports sdk.unverified (info) for receipt sources that have
+// a url and no checksum, and stays silent for verified sources, url-less sources,
+// versions without receipts, and linked versions.
+func TestDoctorReportsUnverifiedInstallations(t *testing.T) {
+	content := []byte("echo ok\n")
+	sum := sha256.Sum256(content)
+	goodSha256 := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(content)
+	}))
+	defer srv.Close()
+
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	binCmd := commandFile("betatool")
+	f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+local url = %q
+local sha = %q
+function PLUGIN:Available(ctx) return {{version="1.0.0"}, {version="2.0.0"}, {version="3.0.0"}} end
+function PLUGIN:PreInstall(ctx)
+	if ctx.version == "1.0.0" then return {version="1.0.0", url=url} end
+	if ctx.version == "2.0.0" then return {version="2.0.0", url=url, sha256=sha} end
+	return {version="3.0.0"}
+end
+function PLUGIN:PostInstall(ctx)
+	local f = assert(io.open(ctx.sdkInfo.beta.path .. "/" .. %q, "w"))
+	f:write("echo ok\n")
+	f:close()
+end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
+`, srv.URL+"/tool.bin", goodSha256, binCmd))
+
+	// 1.0.0: remote url, no checksum -> sdk.unverified
+	f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "install unverified")
+	// 2.0.0: remote url, valid checksum -> clean
+	f.run(t, "install", "-y", "beta@2.0.0").mustSucceed(t, "install verified")
+	// 3.0.0: no url -> clean
+	f.run(t, "install", "-y", "beta@3.0.0").mustSucceed(t, "install without url")
+	// 4.0.0: no receipt -> sdk.no-receipt only, no sdk.unverified
+	f.installOnDisk(t, "beta", "4.0.0", "betatool")
+	// linked: linked version -> clean
+	external := f.external(t, "betatool")
+	f.run(t, "link", "beta@linked", filepath.Join(external, "bin")).mustSucceed(t, "link")
+
+	// Unverified version: text and --json
+	r := f.run(t, "doctor", "beta@1.0.0").mustSucceed(t, "doctor unverified")
+	mustContain(t, "doctor", r.stdout, "Found 0 errors, 0 warnings and 1 notice.", "info   sdk.unverified  beta@1.0.0", srv.URL+"/tool.bin")
+
+	report := parseDoctor(t, f.run(t, "doctor", "--json", "beta@1.0.0").mustSucceed(t, "doctor --json"))
+	if severity, ok := report.find("sdk.unverified"); !ok || severity != "info" || !report.OK {
+		t.Errorf("report = %+v, want ok with info sdk.unverified", report)
+	}
+
+	// Clean versions: verified, url-less, and linked
+	for _, spec := range []string{"beta@2.0.0", "beta@3.0.0", "beta@linked"} {
+		out := f.run(t, "doctor", spec).mustSucceed(t, "doctor "+spec).stdout
+		mustNotContain(t, "doctor "+spec, out, "sdk.unverified")
+	}
+
+	// Version without receipt: sdk.no-receipt, not sdk.unverified
+	noReceipt := f.run(t, "doctor", "beta@4.0.0").mustSucceed(t, "doctor no-receipt").stdout
+	mustContain(t, "doctor no-receipt", noReceipt, "sdk.no-receipt")
+	mustNotContain(t, "doctor no-receipt", noReceipt, "sdk.unverified")
+
+	// --ignore silences sdk.unverified
+	ignored := f.run(t, "doctor", "--ignore", "sdk.unverified:beta@1.0.0", "beta@1.0.0").mustSucceed(t, "doctor --ignore")
+	mustContain(t, "doctor --ignore", ignored.stdout, "No problems found.", "1 finding ignored", "(ignored)")
+
+	// diagnostics.ignore in config.yaml silences sdk.unverified
+	must(t, os.WriteFile(filepath.Join(f.userHome, "config.yaml"), []byte("diagnostics:\n  ignore:\n    - \"sdk.unverified:beta@1.0.0\"\n"), 0644))
+	ignoredCfg := f.run(t, "doctor", "beta@1.0.0").mustSucceed(t, "doctor with diagnostics.ignore")
+	mustContain(t, "doctor diagnostics.ignore", ignoredCfg.stdout, "No problems found.", "1 finding ignored", "(ignored)")
 }
