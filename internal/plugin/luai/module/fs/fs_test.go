@@ -457,9 +457,9 @@ func TestListAndInspect(t *testing.T) {
 		local dir = fs.stat(entries[2])
 		assert(dir.is_dir and not dir.is_file and not dir.is_symlink and not dir.executable)
 		assert(dir.link_target == nil)
-		for _, path in ipairs({"missing", "it's $HOME/.hidden/child"}) do
-			local st, err = fs.stat(path)
-			assert(st == nil and err == nil and not fs.exists(path))
+		for _, path in ipairs({"missing", "it's $HOME/.hidden/child", "it's $HOME/.hidden/"}) do
+			assert(select("#", fs.stat(path)) == 1)
+			assert(fs.stat(path) == nil and not fs.exists(path))
 			local files, msg = fs.list(path)
 			assert(files == nil and type(msg) == "string")
 			local resolved, problem = fs.realpath(path)
@@ -512,6 +512,7 @@ func TestStatMatchesCommands(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "folder.exe"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	runLua(t, root, `assert(require("fs").stat("folder.exe").executable == false)`)
 	if runtime.GOOS != "windows" {
 		for _, name := range []string{"data", "tool.CMD", "missing"} {
 			if err := os.Symlink(name, filepath.Join(root, name+"-link")); err != nil {

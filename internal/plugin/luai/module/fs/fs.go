@@ -324,7 +324,10 @@ func (f *Operation) exists(L *lua.LState) int {
 }
 
 func missing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	// Windows returns ERROR_DIRECTORY for a trailing separator on a regular file.
+	const windowsErrorDirectory = syscall.Errno(267)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		(runtime.GOOS == "windows" && errors.Is(err, windowsErrorDirectory))
 }
 
 func (f *Operation) stat(L *lua.LState) int {
