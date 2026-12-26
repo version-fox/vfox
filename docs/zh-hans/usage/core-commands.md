@@ -551,6 +551,8 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 - **脚本执行**: 在 CI/CD 或构建脚本中使用特定 SDK 版本
 - **临时测试**: 临时使用不同版本的 SDK 测试代码
 
+在 Unix 上，`exec` 会把 `SIGTERM` 和 `SIGHUP` 转发给命令。它不会转发 `SIGINT` 和 `SIGQUIT`，因为终端会把这些信号同时发送给命令和 vfox；vfox 会继续等待，让命令的 Ctrl+C 清理在提示符返回前完成。如果命令因 `SIGINT` 或 `SIGQUIT` 终止，vfox 也会以相同信号结束，使外层 Shell 循环或脚本能够停止。vfox 启动时继承为忽略的信号会保持忽略，例如在 `nohup` 下或后台任务中。命令退出时，`exec` 返回其退出状态；命令被信号终止时使用 128+N。在 Windows 上，`exec` 会处理 `os.Interrupt`，并等待命令结束。
+
 ::: tip 非交互环境
 
 在 Docker、CI/CD 和其他非交互 Shell 中，推荐优先使用 `vfox exec`，而不是依赖 `vfox activate`。

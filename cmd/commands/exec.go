@@ -139,7 +139,12 @@ func execCmd(ctx context.Context, cmd *cli.Command) error {
 	if opts.ShowHelp {
 		return showExecHelp(cmd)
 	}
-	return executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	err = executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	var signalExit *signaledExecExit
+	if errors.As(err, &signalExit) {
+		_ = reRaiseExecSignal(signalExit.signal)
+	}
+	return err
 }
 
 func hasTrailingCompletionFlag(cmd *cli.Command) bool {
@@ -756,6 +761,16 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	return commandExit(startAndWaitExec(execCmd))
 }
 
+// signaledExecExit is a command killed by a signal that vfox should re-raise
+// after its own cleanup, so a surrounding shell sees the same signal.
+type signaledExecExit struct {
+	signal syscall.Signal
+	code   int
+}
+
+func (e *signaledExecExit) Error() string { return "" }
+func (e *signaledExecExit) ExitCode() int { return e.code }
+
 // commandExit makes vfox end the way the command did. How the command failed is
 // not an error of vfox, so nothing is printed for it. A command that a signal
 // killed has no exit code: it becomes 128+N, as a shell reports it.
@@ -766,7 +781,11 @@ func commandExit(err error) error {
 	}
 	code := exitErr.ExitCode()
 	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		code = 128 + int(status.Signal())
+		sig := status.Signal()
+		code = 128 + int(sig)
+		if shouldMirrorExecSignal(sig) {
+			return &signaledExecExit{signal: sig, code: code}
+		}
 	}
 	return cli.Exit("", code)
 }
