@@ -157,6 +157,11 @@ func downloadFile(c *http.Client, filepath string, url string) error {
 var runUpgradeForPlatform = upgradeForPlatform
 
 func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
+	// upgrade replaces vfox itself and takes no argument. A command that was
+	// not parsed has no arguments at all.
+	if args := cmd.Args(); args != nil && args.Len() > 0 {
+		return cli.Exit("usage: vfox upgrade", 1)
+	}
 	return runUpgradeForPlatform(runtime.GOOS, runtime.GOARCH, RequestPermission)
 }
 
