@@ -96,15 +96,17 @@ func MoveFiles(src, targetDir string) error {
 	return err
 }
 
-// MoveFilesRecorded is MoveFiles that also returns the entries it moved, those moved
-// before an error included.
+// MoveFilesRecorded is MoveFiles that also returns the entries it took from the source,
+// those moved before an error included. An entry that was copied but could not be
+// removed from the source is not one of them.
 func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return MoveAll([]Move{{Src: src, Dst: filepath.Join(targetDir, filepath.Base(src))}})
+		moved, err := MoveAll([]Move{{Src: src, Dst: filepath.Join(targetDir, filepath.Base(src))}})
+		return taken(moved), err
 	}
 	files, err := os.ReadDir(src)
 	if err != nil {
@@ -114,7 +116,31 @@ func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
 	for _, file := range files {
 		moves = append(moves, Move{Src: filepath.Join(src, file.Name()), Dst: filepath.Join(targetDir, file.Name())})
 	}
-	return MoveAll(moves)
+	moved, err := MoveAll(moves)
+	return taken(moved), err
+}
+
+// taken returns the moves whose source is gone. Of a directory that could be removed
+// only in part, it returns the entries that are gone.
+func taken(moves []Move) []Move {
+	var gone []Move
+	for _, move := range moves {
+		source, err := os.Lstat(move.Src)
+		if err != nil {
+			gone = append(gone, move)
+			continue
+		}
+		if !source.IsDir() {
+			continue
+		}
+		entries, _ := os.ReadDir(move.Dst)
+		var children []Move
+		for _, entry := range entries {
+			children = append(children, Move{Src: filepath.Join(move.Src, entry.Name()), Dst: filepath.Join(move.Dst, entry.Name())})
+		}
+		gone = append(gone, taken(children)...)
+	}
+	return gone
 }
 
 // MoveAll moves entries of one directory to another and returns those it moved, which

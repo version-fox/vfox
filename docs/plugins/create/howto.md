@@ -76,7 +76,7 @@ in advance. If the file is a `.tar.gz`, `.tgz`, `.tar.xz`, `.tar.bz2`, `.tar.zst
 decompresses it directly. The extension must be in lower case. Any other file, including a plain `.tar`, is moved into
 the install directory as it is, and `PostInstall` can handle it.
 
-A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is, without being unpacked. Its checksums are checked just before it is moved. If the install fails later, in `PostInstall` too, local files that were already moved are moved back; one that cannot be moved back is kept in the version directory, and the error says where. A checksum given with a directory is ignored. `file://` URLs are not supported.
+A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is, without being unpacked. Its checksums are checked just before it is moved. If the install fails later, in `PostInstall` too, local files that were already moved are moved back. If one cannot be moved back, for example because another file is at its old path, the files are kept in a `kept-` directory next to the versions, and the error says where. A checksum given with a directory is ignored. `file://` URLs are not supported.
 
 By default, `vfox` reads the file name from the URL. If the last item in the URL is not a valid file name, you should
 specify the file name by appending a fragment at the end, so that `vfox` can identify the file format and decompress it.

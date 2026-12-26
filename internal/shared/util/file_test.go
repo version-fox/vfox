@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -324,6 +325,44 @@ func TestMoveFilesRecordedReturnsWhatWasMovedBeforeAnError(t *testing.T) {
 	want := Move{Src: filepath.Join(srcDir, "a"), Dst: filepath.Join(targetDir, "a")}
 	if len(moved) != 1 || moved[0] != want {
 		t.Errorf("expected only %v, got %v", want, moved)
+	}
+}
+
+// A source that is still there was not taken, so a failed install has nothing to put back.
+func TestMoveFilesRecordedLeavesOutWhatIsStillAtTheSource(t *testing.T) {
+	forceCrossDeviceRename(t)
+	srcDir, targetDir := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(srcDir, "gone"), "a", 0644)
+	mustWrite(t, filepath.Join(srcDir, "part", "gone"), "b", 0644)
+	mustWrite(t, filepath.Join(srcDir, "part", "left"), "c", 0644)
+	mustWrite(t, filepath.Join(srcDir, "stays"), "d", 0644)
+	prevRemove, prevWarn := RemoveTree, warnCleanupFn
+	RemoveTree = func(path string) error {
+		switch filepath.Base(path) {
+		case "stays":
+			return os.ErrPermission
+		case "part":
+			return errors.Join(os.Remove(filepath.Join(path, "gone")), os.ErrPermission)
+		}
+		return removeTree(path)
+	}
+	warnCleanupFn = func(string, error) {}
+	t.Cleanup(func() { RemoveTree, warnCleanupFn = prevRemove, prevWarn })
+
+	moved, err := MoveFilesRecorded(srcDir, targetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Move{
+		{Src: filepath.Join(srcDir, "gone"), Dst: filepath.Join(targetDir, "gone")},
+		{Src: filepath.Join(srcDir, "part", "gone"), Dst: filepath.Join(targetDir, "part", "gone")},
+	}
+	if !slices.Equal(moved, want) {
+		t.Errorf("got %v, want %v", moved, want)
+	}
+	moved, err = MoveFilesRecorded(filepath.Join(srcDir, "stays"), t.TempDir())
+	if err != nil || len(moved) != 0 {
+		t.Errorf("a file that is still there: got %v, %v", moved, err)
 	}
 }
 

@@ -195,47 +195,83 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	}
 }
 
-// What cannot be put back is kept in the version directory, by the next install too.
-func TestInstallKeepsALocalSourceItCannotPutBack(t *testing.T) {
+// A failed install leaves nothing behind that is in the way of the next one, whatever
+// PostInstall did to the local source. The only copy of a source is never deleted.
+func TestInstallCanBeTriedAgainAfterPostInstallFailed(t *testing.T) {
+	const inVersionDir = `ctx.sdkInfo.beta.path .. "/tool.tar"`
 	tests := []struct {
 		name, post string
-		kept       string // where the source is, below the version directory
-		replaced   bool   // there is another file at its old path
+		kept       string // where the source is, below the kept directory
+		old        string // what is at the old path after the failure
 	}{
-		{name: "another file at the old path", post: `local f = io.open(tool, "w"); f:write("new"); f:close()`, kept: "beta-1.0.0/tool.bin", replaced: true},
-		{name: "renamed by PostInstall", post: `os.rename(ctx.sdkInfo.beta.path .. "/tool.bin", ctx.sdkInfo.beta.path .. "/renamed")`, kept: "beta-1.0.0/renamed"},
+		{name: "nothing", old: "old"},
+		{name: "unpacked and removed the source", post: `local f = io.open(ctx.sdkInfo.beta.path .. "/tool.bin", "w"); f:write("unpacked"); f:close(); os.remove(` + inVersionDir + `)`},
+		{name: "wrote the old path", post: `local f = io.open(source, "w"); f:write("new"); f:close()`, kept: "tool.tar", old: "new"},
+		{name: "renamed the source", post: `os.rename(` + inVersionDir + `, ctx.sdkInfo.beta.path .. "/renamed")`, kept: "renamed"},
+		{name: "renamed the source and put another file there", post: `os.rename(` + inVersionDir + `, ctx.sdkInfo.beta.path .. "/renamed"); local f = io.open(` + inVersionDir + `, "w"); f:write("new"); f:close()`, kept: "renamed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCLIFixtureWithoutRegistryGuard(t, false)
-			tool := filepath.Join(f.root, "local", "tool.bin")
-			must(t, os.MkdirAll(filepath.Dir(tool), 0755))
-			must(t, os.WriteFile(tool, []byte("old"), 0644))
+			source, failed := filepath.Join(f.root, "local", "tool.tar"), filepath.Join(f.root, "failed")
+			must(t, os.MkdirAll(filepath.Dir(source), 0755))
+			// PreInstall makes the file, and PostInstall fails the first time.
 			f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
-local tool = %q
+local source, failed = %q, %q
 function PLUGIN:Available(ctx) return {} end
-function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=tool} end
-function PLUGIN:PostInstall(ctx) %s; error("no luck") end
+function PLUGIN:PreInstall(ctx)
+	local f = io.open(source, "w"); f:write("old"); f:close()
+	return {version=ctx.version, url=source}
+end
+function PLUGIN:PostInstall(ctx)
+	local f = io.open(failed)
+	if f then f:close() end
+	if f or ctx.sdkInfo.beta.version ~= "1.0.0" then return end
+	f = io.open(failed, "w"); f:close()
+	%s
+	error("no luck")
+end
 function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
-`, filepath.ToSlash(tool), tt.post))
-			versionDir := filepath.Join(f.shared, "cache", "beta", "v-1.0.0")
+`, filepath.ToSlash(source), filepath.ToSlash(failed), tt.post))
+			sdkDir := filepath.Join(f.shared, "cache", "beta")
 
-			for _, want := range []string{"no luck", "still holds local files"} {
-				res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
-				mustContain(t, "install", res.output(), want, "could not move", filepath.Join(versionDir, "beta-1.0.0", "tool.bin"))
-				if got, err := os.ReadFile(filepath.Join(versionDir, tt.kept)); err != nil || string(got) != "old" {
-					t.Errorf("the source was not kept: %q, %v", got, err)
+			res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+			mustContain(t, "install", res.output(), "no luck", "failed to install beta")
+			if got, _ := os.ReadFile(source); string(got) != tt.old {
+				t.Errorf("%q is at the old path, want %q", got, tt.old)
+			}
+			for _, name := range []string{"v-1.0.0", ".v-1.0.0.installing"} {
+				if exists(filepath.Join(sdkDir, name)) {
+					t.Errorf("the failed install left %s", name)
 				}
-				if got, _ := os.ReadFile(tool); tt.replaced && string(got) != "new" {
-					t.Errorf("the file at the old path was replaced: %q", got)
+			}
+			if out := f.run(t, "doctor").output(); strings.Contains(out, "beta@1.0.0") {
+				t.Errorf("doctor reports the version that is not there:\n%s", out)
+			}
+
+			// Uninstalling the last version removes the directory of the SDK, unless
+			// it holds such files.
+			f.run(t, "install", "-y", "beta@2.0.0").mustSucceed(t, "install another version")
+			f.run(t, "uninstall", "beta@2.0.0").mustSucceed(t, "uninstall")
+			kept, err := filepath.Glob(filepath.Join(sdkDir, "kept-1.0.0-*", "v-1.0.0"))
+			must(t, err)
+			if tt.kept == "" {
+				if len(kept) != 0 || strings.Contains(res.output(), "kept in") {
+					t.Errorf("%v was kept, although there was nothing to keep:\n%s", kept, res.output())
+				}
+			} else if len(kept) != 1 {
+				t.Errorf("%v was kept, want one directory", kept)
+			} else {
+				mustContain(t, "install", res.output(), "were kept in "+kept[0], filepath.Join("beta-1.0.0", tt.kept)+" was not moved back to "+filepath.ToSlash(source))
+				if got, err := os.ReadFile(filepath.Join(kept[0], "beta-1.0.0", tt.kept)); err != nil || string(got) != "old" {
+					t.Errorf("the source was not kept: %q, %v", got, err)
 				}
 			}
 
-			// With the directory out of the way the version can be tried again.
-			must(t, os.RemoveAll(versionDir))
-			must(t, os.WriteFile(tool, []byte("old"), 0644))
-			res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
-			mustContain(t, "install", res.output(), "no luck")
+			f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "the next install")
+			if !exists(filepath.Join(sdkDir, "v-1.0.0", "beta-1.0.0", "tool.tar")) {
+				t.Error("the next install did not install the file")
+			}
 		})
 	}
 }

@@ -88,7 +88,7 @@ type Sdk interface {
 	// links into it, are left, because an uninstall could not remove them. Uninstall removes them.
 	HasLeftovers(version Version) bool
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
-	// interrupted installation of one.
+	// interrupted installation of one, or local files kept from a failed one.
 	HasVersionDirs() bool
 
 	// Installation describes an installed version: who owns it and what vfox recorded about it.
@@ -752,10 +752,6 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// Keep the marker outside the payload so failed cleanup cannot erase it
 	// before removing files still held open by a child process on Windows.
 	markerPath := b.installMarkerPath(key)
-	// A marker with text was left by an install that could not put local sources back.
-	if kept, err := os.ReadFile(markerPath); err == nil && len(kept) > 0 && util.FileExists(newDirPath) {
-		return "", fmt.Errorf("cannot install %s: %s still holds local files of a failed installation; move them out and delete that directory first:\n%s", label, newDirPath, kept)
-	}
 	if err := os.WriteFile(markerPath, nil, 0600); err != nil {
 		return "", fmt.Errorf("mark installation in progress: %w", err)
 	}
@@ -764,11 +760,15 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	var moves localMoves
 	defer func() {
 		if !success {
-			if err := moves.undo(); err != nil {
-				// The text in the marker keeps the next attempt from removing them.
-				installErr = errors.Join(installErr, fmt.Errorf("%s was kept, it holds local files:\n%w", newDirPath, err),
-					os.WriteFile(markerPath, []byte(err.Error()), 0600))
-			} else if err := util.RemoveTree(newDirPath); err != nil {
+			if err := moves.undo(newDirPath); err != nil {
+				kept, keepErr := b.keepLocalFiles(key)
+				if keepErr != nil {
+					installErr = errors.Join(installErr, fmt.Errorf("%s holds local files that could not be moved back; move them out first, the next install of %s deletes them:\n%w", newDirPath, label, errors.Join(err, keepErr)))
+					return
+				}
+				installErr = errors.Join(installErr, fmt.Errorf("local files that could not be moved back were kept in %s:\n%w", kept, err))
+			}
+			if err := util.RemoveTree(newDirPath); err != nil {
 				installErr = errors.Join(installErr, fmt.Errorf("clean incomplete installation: %w", err))
 			} else if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
 				installErr = errors.Join(installErr, fmt.Errorf("remove copy marker: %w", err))
@@ -1092,33 +1092,44 @@ func verifyChecksum(checksum *shared.Checksum, path string) error {
 }
 
 // localMoves are the moves of local sources into a version directory, in order, each
-// with the entries it moved.
-type localMoves [][]util.Move
+// with the entries it took from the source.
+type localMoves [][]localMove
+
+type localMove struct {
+	util.Move
+	info os.FileInfo // of the entry at Dst, right after the move
+}
 
 // undo puts the sources back, the last one first, because one may have been taken out
 // of another. It never replaces what is at the old path by now. An error means that
-// the version directory may hold the only copy of a source.
-func (m localMoves) undo() error {
+// dir, the version directory, still holds the only copy of a source.
+func (m localMoves) undo(dir string) error {
 	var errs []error
-	kept := func(move util.Move, err error) {
-		errs = append(errs, fmt.Errorf("could not move %s back from %s: %w", move.Src, move.Dst, err))
+	kept := func(path, source string, err error) {
+		if rel, relErr := filepath.Rel(dir, path); relErr == nil {
+			path = rel
+		}
+		errs = append(errs, fmt.Errorf("%s was not moved back to %s: %w", path, source, err))
 	}
 	for _, moved := range slices.Backward(m) {
 		var back []util.Move
 		for _, move := range moved {
-			source, err := os.Lstat(move.Src)
-			current, currentErr := os.Lstat(move.Dst)
-			switch {
-			case err == nil && currentErr == nil && os.SameFile(source, current):
-				// It was moved onto itself.
-			case err == nil:
-				kept(move, fs.ErrExist)
-			case !errors.Is(err, fs.ErrNotExist):
-				kept(move, err)
-			case currentErr != nil:
-				// PostInstall may have renamed it.
-				kept(move, currentErr)
-			default:
+			current, err := os.Lstat(move.Dst)
+			gone := errors.Is(err, fs.ErrNotExist)
+			if gone || !os.SameFile(current, move.info) {
+				if renamed := findEntry(dir, move.info); renamed != "" {
+					kept(renamed, move.Src, errors.New("it was renamed"))
+					continue
+				}
+			}
+			if gone {
+				continue // PostInstall removed it, so there is nothing to keep.
+			}
+			if _, err := os.Lstat(move.Src); err == nil {
+				kept(move.Dst, move.Src, fs.ErrExist)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				kept(move.Dst, move.Src, err)
+			} else {
 				back = append(back, util.Move{Src: move.Dst, Dst: move.Src})
 			}
 		}
@@ -1129,10 +1140,47 @@ func (m localMoves) undo() error {
 		_ = os.MkdirAll(filepath.Dir(back[0].Dst), pathmeta.ReadWriteAuth)
 		done, err := util.MoveAll(back)
 		for _, move := range back[len(done):] {
-			kept(util.Move{Src: move.Dst, Dst: move.Src}, err)
+			kept(move.Src, move.Dst, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// findEntry returns the path below dir of the entry that info describes, or "".
+func findEntry(dir string, info os.FileInfo) string {
+	found := ""
+	_ = filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		current, err := os.Lstat(path)
+		// A new file can get the ID of a removed one, but not its time as well.
+		if err != nil || !os.SameFile(current, info) || !info.IsDir() && !current.ModTime().Equal(info.ModTime()) {
+			return nil
+		}
+		found = path
+		return filepath.SkipAll
+	})
+	return found
+}
+
+// keptPrefix starts the name of a directory with local files that a failed
+// installation could not move back. It is outside the names of versions.
+const keptPrefix = "kept-"
+
+// keepLocalFiles moves the directory of version out of the way of the next
+// installation and returns where it is.
+func (b *impl) keepLocalFiles(version Version) (string, error) {
+	dir, err := os.MkdirTemp(b.InstallPath, keptPrefix+string(version)+"-")
+	if err != nil {
+		return "", err
+	}
+	path := b.packagePath(version)
+	kept := filepath.Join(dir, filepath.Base(path))
+	if err := os.Rename(path, kept); err != nil {
+		return "", errors.Join(err, os.Remove(dir))
+	}
+	return kept, nil
 }
 
 // moveLocalFile checks the local source and moves it, and adds what it moved to moves.
@@ -1157,7 +1205,13 @@ func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath stri
 	downloaded := len(*moves) == 0 && err == nil && leadsThrough(source, filepath.Dir(targetPath))
 	moved, err := util.MoveFilesRecorded(info.Path, targetPath)
 	if len(moved) > 0 && !downloaded {
-		*moves = append(*moves, moved)
+		var taken []localMove
+		for _, move := range moved {
+			info, _ := os.Lstat(move.Dst)
+			os.SameFile(info, info) // Windows reads the file ID only now, by path.
+			taken = append(taken, localMove{Move: move, info: info})
+		}
+		*moves = append(*moves, taken)
 	}
 	if err != nil {
 		var pathErr *fs.PathError
@@ -3027,7 +3081,7 @@ func (b *impl) HasLeftovers(version Version) bool {
 }
 
 // HasVersionDirs reports whether the directory of the SDK holds a version, usable
-// or not, or an interrupted installation of one.
+// or not, an interrupted installation of one, or local files kept from a failed one.
 func (b *impl) HasVersionDirs() bool {
 	entries, err := os.ReadDir(b.InstallPath)
 	if err != nil {
@@ -3035,7 +3089,7 @@ func (b *impl) HasVersionDirs() bool {
 	}
 	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
 		name := entry.Name()
-		return strings.HasPrefix(name, packageInstalledPrefix) ||
+		return strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
 			strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".installing")
 	})
 }
