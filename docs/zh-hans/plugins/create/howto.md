@@ -53,6 +53,8 @@
 `RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
 各钩子特有的值。
 
+`RUNTIME.osType` 和 `RUNTIME.archType` 是 Go 的 `GOOS` 与 `GOARCH` 名称，例如 `linux` 和 `amd64`；`RUNTIME.version` 是 `vfox` 的版本。`RUNTIME.pluginDirPath` 是插件自身的目录：`$VFOX_HOME/plugin/<name>`（默认为 `~/.vfox/plugin/<name>`），在 `vfox plugin run` 和 `vfox plugin test` 下则是传入的目录。它不表示 SDK 的安装位置，因为 `storage.sdkPath` 可以把 SDK 放到别处；`PostInstall` 可以从 `ctx.rootPath` 和 `ctx.sdkInfo` 得到安装的路径。
+
 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 是用户的
 [`github.baseUrl`](../../guides/configuration.md#插件注册表地址) 所选的 GitHub 网页地址和 API 地址，未设置时分别为
 `https://github.com` 和 `https://api.github.com`（`vfox plugin test` 和 `vfox plugin run` 不读取用户配置，也是这两个值）。
@@ -94,7 +96,9 @@ print(wrong(), right()) --- false true
 
 `vfox`默认从下载链接中获取文件名，如果下载链接最后一项不是有效的文件名，可以通过在链接末尾附加 Fragment 来指定文件名，以便于`vfox`识别文件格式并解压。 如：`https://example.com/1234567890#/filename.zip`
 
-如果版本的返回值为空，表示未找到版本，`vfox`会询问用户是否进行搜索操作。
+`ctx.version` 是要安装的版本，即用户在 `@` 之后输入的内容，或 `.vfox.toml` 中写的内容，所以 `1`、`lts/*` 这类不完整的版本要由 `PreInstall` 自己解析。它返回的版本会成为安装的名字：对 `sdk@1` 返回 `ctx.version`，会安装出名为 `1` 的版本。对命令行中输入的版本，`vfox` 在调用钩子之前会做两处改动：`vfox install` 和 `vfox exec` 会去掉开头的 `v`（已存在同名版本时除外），`vfox install` 还会把 `latest` 换成 [`Available`](#available) 返回的第一个版本。以下情况中 `latest` 仍会原样传给钩子：`vfox exec <sdk>@latest`、`vfox plugin run`，以及 `.vfox.toml` 中写的是 `latest`（`vfox install --all`，或不带版本的 `vfox install <sdk>`）。想在这些情况下支持它的插件需要自己解析。
+
+返回结果中没有 `version` 是错误，`vfox` 不会询问用户：返回 `{}` 时报 `plugin [PreInstall] method error: no version number provided`，返回 `nil` 时报 `no installable runtime provided`。只有在终端中输入不带版本的 `vfox install <sdk>`，并且项目的 `.vfox.toml` 没有指定该 SDK 的版本时，`vfox` 才会询问是否从可用版本中选择，而且是在 `PreInstall` 运行之前。要用自己的消息报错，请参阅[钩子中的错误](#钩子中的错误)。
 
 返回的版本，以及 `addition` 中每一项的 `name` 和 `version`，都会成为文件夹名的一部分，所以不能是 `.` 或 `..`，也不能包含 `/` 或 `\`。对这样的结果，`vfox` 会在写入任何内容之前拒绝，并报错，例如 `plugin [PreInstall] method error: invalid version "x/.."`（`addition` 中的项则为 `invalid addition name` 或 `invalid addition version`）。请求的版本可以包含斜杠（例如 `lts/*`），只要 `PreInstall` 把它解析成不含斜杠的版本即可。
 
@@ -106,7 +110,7 @@ print(wrong(), right()) --- false true
 
 ```lua
 function PLUGIN:PreInstall(ctx)
-    --- 用户输入
+    --- 要安装的版本，与用户输入的一致，可能不完整，例如 "1"
     local version = ctx.version
     --- 当前运行的 vfox 版本
     local runtimeVersion = RUNTIME.version
@@ -152,6 +156,8 @@ checksum 是下载文件的纯十六进制摘要。末尾的换行或空格、`s
 ### Available
 
 返回当前可用版本列表。如果没有可用版本，请返回空数组；如果无法读取版本列表，请抛出错误。
+
+`vfox install <sdk>@latest` 和 `vfox use <sdk>@latest` 取列表中的第一项，不论它的版本号是多少，所以请把 `latest` 应当代表的版本放在第一位。
 
 **位置**: `hooks/available.lua`
 
@@ -216,6 +222,8 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+`ctx.main.path` 是用来拼接 `PATH` 和 `JAVA_HOME` 等变量的目录。`ctx.path` 的值与它相同，`ctx.sdkInfo` 中以插件名为键的那一项的 `path` 也相同。`vfox` 为正在使用的版本设置 shell 环境时，它是所在作用域的链接：`<项目>/.vfox/sdks/<sdk>`、`~/.vfox/sdks/<sdk>` 或会话目录中的链接，指向该版本的运行时目录。`vfox` 也会直接传入运行时目录本身来调用这个钩子，例如在 `vfox exec` 和 `vfox doctor` 中，以及 `vfox use` 切换后检查该版本时。
+
 在所有能拿到 `ctx.sdkInfo` 的钩子里，主运行时以插件名为键，每个 `addition` 以 `PreInstall` 返回的 `name` 为键。在 `vfox` 1.1.1 及更早的版本中，安装完成之后运行的钩子（例如 `EnvKeys` 和 `PreUninstall`）只用 `add-<name>` 列出附加包。现在所有钩子里都同时有这个键，因此遍历整个表的插件会遇到同一个附加包两次。
 
 ## 可选钩子函数
@@ -232,7 +240,7 @@ end
 
 ```lua
 function PLUGIN:PostInstall(ctx)
-    --- ctx.rootPath SDK 安装目录
+    --- 本次安装的目录：<安装根目录>/<sdk>/v-<版本>
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
     --- 根据PreInstall返回的name获取
@@ -244,12 +252,20 @@ function PLUGIN:PostInstall(ctx)
 end
 ```
 
+解压后的运行时位于 `ctx.rootPath` 之中，路径为 `ctx.sdkInfo['sdk-name'].path`。`ctx.rootPath` 既不是安装根目录（`$VFOX_HOME/cache`，设置了 `storage.sdkPath` 时则为该目录），也不是该 SDK 在其中的目录。
+
+`PostInstall` 的返回值会被忽略。要报告失败，请抛出错误（见[钩子中的错误](#钩子中的错误)）。
+
 用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。
 
 ### PreUse
 
-当用户使用 `vfox use` 的时候，会调用插件的 `PreUse` 函数。这个函数的作用是返回用户输入的版本信息。
-如果 `PreUse` 函数返回了版本信息， `vfox` 将会使用这个新的版本信息。`ctx.installedSdks` 只包含各版本的安装。用 `vfox install --as` 做出的副本不在其中，因为它只能通过自己的名字选中。
+当用户使用 `vfox use` 的时候，会调用插件的 `PreUse` 函数。它可以把用户输入的版本换成另一个已安装的版本。
+`ctx.installedSdks` 只包含各版本的安装。用 `vfox install --as` 做出的副本不在其中，因为它只能通过自己的名字选中。它是以版本为键的表，没有顺序，需要顺序时请自行对键排序。
+
+- 如果 `PreUse` 返回带非空 `version` 的表，`vfox` 会原样使用该版本，它必须已经安装。之后不再做前缀匹配，所以写成 `return { version = ctx.version }` 时，`vfox use sdk@21` 会报 `sdk@21 is not installed`。
+- 如果返回 `nil` 或 `{}`，则由 `vfox` 解析用户的输入：先找名称完全相同的已安装版本，否则取名称以输入内容加 `.` 开头的最新已安装版本。`21` 能匹配 `21.0.12+8-tem`，`21.0.12` 则不能。
+- 其他返回值，例如 `return "1.2.3"`，会报错。
 
 **位置**: `hooks/pre_use.lua`
 
@@ -264,7 +280,12 @@ function PLUGIN:PreUse(ctx)
     --- 已安装的 SDK 信息（使用版本字符串作为键）
     --- 例如，如果你安装了版本 "1.19.2"，使用：
     --- local sdkInfo = ctx.installedSdks['1.19.2']
+    --- 只有已安装版本的完整名称才有对应条目：输入 "1" 时可能为 nil
     local sdkInfo = ctx.installedSdks[version]
+    if sdkInfo == nil then
+        --- 让 vfox 自己解析用户输入的内容
+        return nil
+    end
     local path = sdkInfo.path
     local name = sdkInfo.name
     local sdkVersion = sdkInfo.version
@@ -298,6 +319,8 @@ end
 `getInstalledVersions()` 只包含各版本的安装。用 `vfox install --as` 做出的副本不在其中，因为它只能通过自己的名字选中。
 :::
 
+`ctx.getInstalledVersions()` 按从新到旧返回版本，顺序与 `vfox list` 相同：数字按数值比较（`10.0.0` 在 `9.0.0` 之前），预发布版本排在对应的正式版之后（`2.0.0` 在 `2.0.0-rc1` 之前），不以数字开头的名称（如 `dev`）排在最后。
+
 **位置**: `metadata.lua`
 
 ```lua
@@ -319,7 +342,8 @@ function PLUGIN:ParseLegacyFile(ctx)
     --- 解析策略 (latest_installed, latest_available, specified)
     local strategy = ctx.strategy
     --- 获取当前插件已安装的版本列表
-    local versions = ctx:getInstalledVersions()
+    --- 该函数不接受参数：用点号调用，不能用冒号
+    local versions = ctx.getInstalledVersions()
 
     return {
         --- 返回具体版本号
@@ -387,7 +411,11 @@ end
 
 这个钩子用来找出本机上已经存在、但不是 `vfox` 安装的 SDK，例如系统包管理器、IDE 或 CI runner 装的 JDK。`vfox link --detect <sdk>` 会调用它，并把返回的内容链接进来。
 
-返回 SDK 的目录（也就是 `EnvKeys` 里 `ctx.path` 期望的那个目录）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它可以包含字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`。已经链接或已经安装的条目、名字是该 SDK 别名的条目，以及路径位于 `vfox` 自己目录（已安装的版本、`sdks` 链接、插件）内的条目，`vfox` 会自动跳过。
+返回 SDK 的目录（也就是 `EnvKeys` 直接或通过 `vfox` 建立的链接收到的 `ctx.main.path`）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它必须以字母或数字开头，之后可以包含字母、数字、`.`、`_`、`+` 和 `-`。`latest` 和 `system` 是保留名称。
+
+名字不符合要求或没有 `path` 的条目，`vfox` 会跳过并给出提示。与前面条目重名的条目会直接丢弃，不显示消息。如果同名版本已经存在、名字是该 SDK 的别名、已有链接的版本指向同一路径、路径位于 `vfox` 自己的目录（已安装的版本、`sdks` 链接、插件）内，或者该目录看起来不像该插件的 SDK，`vfox` 同样会跳过并给出提示。与已链接版本比较路径时，不会解析其中的链接。
+
+`ctx` 是空表。需要平台信息时请使用 `RUNTIME`。
 
 **位置**: `hooks/detect.lua`
 
@@ -468,6 +496,18 @@ PLUGIN.shadowHints = {
 ```
 
 检测“被遮蔽”本身由 `vfox` 对所有插件统一完成，不需要再在 `PreUse` 里扫描 `PATH`。
+
+## 钩子中的错误
+
+要在 `PreInstall` 或 `PostInstall` 中终止安装，请用字符串抛出错误：
+
+```lua
+error("1.2.3 is not available for " .. RUNTIME.osType)
+```
+
+`vfox` 会打印 `plugin [PreInstall] method error: <文件>:<行号>: <消息>` 和 Lua 调用栈，以状态码 1 退出，并且不会留下已安装的版本。如果抛出的是表，则只会显示为 `table: 0x...`。
+
+不要在钩子中调用 `os.exit`。它会让 `vfox` 自身以该状态码直接退出，不显示任何消息；在 `PostInstall` 中还会留下未完成的安装。在 `vfox plugin run` 和 `vfox plugin test` 下，它会变成 Lua 错误。
 
 ## 测试插件
 
