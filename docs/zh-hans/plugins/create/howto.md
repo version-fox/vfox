@@ -147,7 +147,7 @@ end
 
 用来指定文件名的 Fragment 必须以 `/` 开头且含有 `.`：`#filename.zip` 会被忽略。没有这样的 Fragment 时，如果下载链接路径的最后一项不含 `.`，`vfox` 会从重定向后的链接中取文件名。文件名无法识别为压缩包的文件不会被解压，安装仍会显示成功。
 
-checksum 是下载文件的纯十六进制摘要。末尾的换行或空格、`sha256sum` 输出的整行、`sha256:` 前缀，都会使安装以 `checksum error` 失败。请使用小写：`vfox` 1.1.1 及更早版本不接受大写。`sha256`、`md5`、`sha1`、`sha512` 中每个非空的值都必须匹配；`vfox` 1.1.1 及更早版本只按此顺序校验第一个，且不校验本地文件。如果都为空，则不校验文件。
+checksum 是下载文件的纯十六进制摘要。末尾的换行或空格、`sha256sum` 输出的整行、`sha256:` 前缀，都会使安装以 `checksum error` 失败。请使用小写：`vfox` 1.1.1 及更早版本不接受大写。`sha256`、`md5`、`sha1`、`sha512` 中每个非空的值都必须匹配；`vfox` 1.1.1 及更早版本只按此顺序校验第一个，且不校验本地文件。如果都为空，默认不校验文件，但启用 [`security.requireChecksum`](../../guides/configuration.md#%E5%AE%89%E5%85%A8%E8%AE%BE%E7%BD%AE) 后 `vfox` 会在下载前拒绝安装；`vfox doctor` 也会将未校验校验和安装的版本提示为 `sdk.unverified`。`security.requireChecksum` 只覆盖 `PreInstall` 返回的文件，不覆盖插件自行发起的下载（例如在 `PreInstall` 中使用 `http` 或在 `PostInstall` 中下载）以及插件运行的安装程序。
 
 ### Available
 

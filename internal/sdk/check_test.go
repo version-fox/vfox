@@ -484,3 +484,87 @@ func TestShadowChecksNeedWhatTheyLookAt(t *testing.T) {
 		t.Errorf("shadowHints = %v, want none without a plugin", got)
 	}
 }
+
+func TestDiagnoseUnverifiedReceipt(t *testing.T) {
+	t.Run("source with url and no checksum", func(t *testing.T) {
+		s := installedSDK(t)
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz"}}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified)
+		if f == nil || f.Severity != SeverityInfo || !strings.Contains(f.Message, "https://example.com/tool.tar.gz") {
+			t.Fatalf("finding = %+v, want info sdk.unverified naming the URL", f)
+		}
+		if f.Detail["sources"] != "https://example.com/tool.tar.gz" {
+			t.Errorf("detail = %v", f.Detail)
+		}
+		if fast := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0", Fast: true}), FindingUnverified); fast != nil {
+			t.Errorf("Fast Diagnose must not report sdk.unverified: %+v", fast)
+		}
+	})
+
+	t.Run("several sources", func(t *testing.T) {
+		s := installedSDK(t)
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{
+			{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz"},
+			{Name: "verified", Version: "1.0.0", URL: "https://example.com/verified.tar.gz", Checksum: "sha256:abc"},
+			{Name: "extra", Version: "1.0.0", URL: "https://example.com/extra.tar.gz"},
+			{Name: "nothing", Version: "1.0.0"}, // no url
+		}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified)
+		if f == nil || !strings.Contains(f.Message, "without verifying a checksum for 2 sources.") {
+			t.Fatalf("finding = %+v, want sdk.unverified for 2 sources", f)
+		}
+		if want := "https://example.com/tool.tar.gz, https://example.com/extra.tar.gz"; f.Detail["sources"] != want {
+			t.Errorf("sources = %q, want %q", f.Detail["sources"], want)
+		}
+	})
+
+	t.Run("silent for checksum, no url, no receipt, and linked", func(t *testing.T) {
+		s := installedSDK(t)
+		// Source with checksum
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{
+			{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz", Checksum: "sha256:abc"},
+			{Name: "extra", Version: "1.0.0"}, // no url
+		}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified); f != nil {
+			t.Errorf("verified source and url-less source must not report sdk.unverified: %+v", f)
+		}
+
+		// No receipt
+		if err := os.Remove(receiptPath(s.packagePath("1.0.0"))); err != nil {
+			t.Fatal(err)
+		}
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified); f != nil {
+			t.Errorf("version without receipt must not report sdk.unverified: %+v", f)
+		}
+
+		// Linked version
+		external := newExternalSDK(t, "tool")
+		mustLink(t, s, "linked", external)
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingUnverified); f != nil {
+			t.Errorf("linked version must not report sdk.unverified: %+v", f)
+		}
+	})
+}

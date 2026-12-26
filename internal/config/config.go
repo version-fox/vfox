@@ -39,6 +39,7 @@ type Config struct {
 	Diagnostics       *Diagnostics       `yaml:"diagnostics"`
 	GitHub            *GitHub            `yaml:"github"`
 	Path              *Path              `yaml:"path"`
+	Security          *Security          `yaml:"security"`
 	// Aliases maps an SDK name to user-defined names for installed versions:
 	// aliases[sdk][alias] = version. They are resolved for command-line input
 	// only and are never written to version files.
@@ -59,6 +60,7 @@ var (
 		Diagnostics:       EmptyDiagnostics,
 		GitHub:            emptyGitHub,
 		Path:              EmptyPath,
+		Security:          EmptySecurity,
 	}
 )
 
@@ -95,6 +97,7 @@ func cloneAliases(aliases map[string]map[string]string) map[string]map[string]st
 var setOnDemand = map[string]bool{
 	"diagnostics": true, "path": true, "aliases": true, "github": true,
 	"proxy": true, "gitignore": true, "legacyVersionFile": true, "cache": true,
+	"security": true,
 }
 
 // newFileContent is what a config file vfox creates holds: the defaults of every
@@ -159,6 +162,9 @@ func NewConfigWithPath(p string) (*Config, error) {
 	}
 	if config.Path == nil {
 		config.Path = EmptyPath
+	}
+	if config.Security == nil {
+		config.Security = EmptySecurity
 	}
 	return config, nil
 
@@ -246,6 +252,7 @@ func Merge(sharedConfig, userConfig *Config) *Config {
 		result.GitHub = userConfig.GitHub
 	}
 	result.Path = mergePath(sharedConfig.Path, userConfig.Path)
+	result.Security = mergeSecurity(sharedConfig.Security, userConfig.Security)
 
 	// Merge Aliases: entries of both are kept, the user wins on a clash
 	result.Aliases = mergeAliases(sharedConfig.Aliases, userConfig.Aliases)
@@ -288,6 +295,9 @@ func ensureDefaults(c *Config) *Config {
 	}
 	if c.Path == nil {
 		c.Path = EmptyPath
+	}
+	if c.Security == nil {
+		c.Security = EmptySecurity
 	}
 	return c
 }
@@ -387,6 +397,19 @@ func mergePath(shared, user *Path) *Path {
 		return shared
 	}
 	return EmptyPath
+}
+
+// mergeSecurity merges security configs, with the same rules as
+// mergeDiagnostics: a section the user's file declares replaces the shared one,
+// even when it switches requireChecksum back off.
+func mergeSecurity(shared, user *Security) *Security {
+	if user != nil && user != EmptySecurity {
+		return user
+	}
+	if shared != nil {
+		return shared
+	}
+	return EmptySecurity
 }
 
 // mergeAliases keeps the aliases of both configs; the user wins on a clash.

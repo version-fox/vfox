@@ -197,6 +197,27 @@ path:
 修改设置后，shell 在下一次提示符出现时生效。`baseline` 还需要 `vfox activate` 在该 shell 启动时记录下来的 `PATH`；在升级 `vfox` 之前启动的 shell 里没有这份记录，会按 `legacy` 处理，重新打开终端即可。
 :::
 
+## 安全设置
+
+默认情况下，如果插件返回的下载链接没有提供校验和，`vfox` 会发出警告并继续安装。如果想拒绝任何来源缺少校验和的安装，可以启用 `security.requireChecksum`：
+
+```yaml
+security:
+  requireChecksum: false # 设置为 true 以拒绝缺少校验和的安装
+```
+
+通过命令启用：
+
+```shell
+vfox config security.requireChecksum true
+```
+
+当 `security.requireChecksum` 为 `true` 时，如果主包或任意 `addition` 带有远程 URL 或本地文件路径却没有提供校验和，`vfox install`（包括 `--reinstall`、`--all`、`--as`，以及由 `vfox exec` 和 `vfox search` 触发的安装）会在下载任何文件之前拒绝该版本。没有 `url` 的项和指向目录的路径没有可校验的文件，不在此限制范围内。被拒绝的 `--reinstall` 会原样保留已安装的版本。
+
+例外情况是插件从主包中取出、作为 `addition` 安装的文件。`vfox` 只有在主包解压之后才能检查它，所以没有校验和时，它会在下载之后才被拒绝，而此时 `--reinstall` 已经删除了原有的安装。
+
+共享 `config.yaml` 中的设置对该 `VFOX_HOME` 的所有用户生效，除非用户自己的 `config.yaml` 声明了 `security` 配置段。插件自行发起的下载（例如在 `PreInstall` 中调用 `http` 或在 `PostInstall` 中下载）以及插件自行运行的安装程序不在 `vfox` 的控制范围内，不受此设置约束。
+
 ## 别名
 
 用 [`vfox alias`](../usage/core-commands.md#alias) 给已安装版本起的名字也保存在同一个文件里。它们只在命令行输入时解析，不会出现在 `.vfox.toml` 中。`vfox alias` 只修改 `aliases` 这一项，文件的其余部分保持原样，所以你没有设置的配置段会继续沿用共享配置。
@@ -234,5 +255,5 @@ vfox config path.mode legacy
 - `-un, --unset`：删除一个配置。这一项会从你的 `config.yaml` 中移除；如果它是所在配置段的最后一项，这个配置段也会一起移除。也可以整段移除（`vfox config --unset path`）。文件里本来就没有的配置项不会报错。
 
 ::: tip 共享配置
-`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile` 或 `cache` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。`vfox config --unset proxy` 对共享的代理配置也是如此。
+`vfox config` 只会修改你自己的 `config.yaml`。你的文件只要声明了 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile`、`cache` 或 `security` 配置段，它就会整段替换[共享配置](./multi-user-sharing.md)里的同名配置段：执行 `vfox config path.mode baseline` 之后，共享配置里的 `path.preserve` 对你不再生效。`vfox config --unset path` 会把这个配置段从你的文件里移除，共享配置的配置段就重新生效。`vfox config --unset proxy` 对共享的代理配置也是如此。
 :::

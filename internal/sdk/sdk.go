@@ -750,6 +750,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		logger.Debugf("SDK %s already exists after version resolution\n", label)
 		return key, nil
 	}
+	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
+		return "", err
+	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
 	// Keep the marker outside the payload so failed cleanup cannot erase it
@@ -1079,6 +1082,85 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	}
 }
 
+// requireChecksum reports whether installations must refuse sources that come
+// without a checksum.
+func (b *impl) requireChecksum() bool {
+	return b.envContext != nil &&
+		b.envContext.UserConfig != nil &&
+		b.envContext.UserConfig.Security != nil &&
+		b.envContext.UserConfig.Security.RequireChecksum
+}
+
+// isWithinDir reports whether path is dir or inside it, as written or with the
+// links on both followed. Neither has to exist.
+func isWithinDir(path, dir string) bool {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	within := func(path, dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	return within(absPath, absDir) || within(followLinks(absPath), followLinks(absDir))
+}
+
+// followLinks returns path with the links on it followed. Unlike with
+// filepath.EvalSymlinks, what the links lead to does not have to exist.
+func followLinks(path string) string {
+	for links := 0; links < 255; links++ {
+		link, rest, _ := firstLink(path, nil)
+		next, ok := followLink(link, rest)
+		if !ok {
+			break
+		}
+		path = next
+	}
+	return path
+}
+
+// checkRequiredChecksums refuses an installation when security.requireChecksum
+// is true and any file source (remote URL or local file) in the PreInstall
+// result has no checksum. Items without a url and paths to existing
+// directories are not covered; an addition inside versionDir does not exist
+// until the main package is unpacked and is checked in moveLocalFile instead.
+func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookResult, versionDir string) error {
+	if !b.requireChecksum() {
+		return nil
+	}
+	check := func(item *plugin.PreInstallPackageItem, addition bool) error {
+		if item == nil || item.Path == "" || len(item.Checksums()) > 0 {
+			return nil
+		}
+		if !strings.HasPrefix(item.Path, "https://") && !strings.HasPrefix(item.Path, "http://") {
+			if stat, err := os.Stat(item.Path); err == nil {
+				if stat.IsDir() {
+					return nil
+				}
+			} else if addition && isWithinDir(item.Path, versionDir) {
+				return nil
+			}
+		}
+		if addition {
+			return fmt.Errorf("%s (addition %s) comes without a checksum and security.requireChecksum is true: nothing was downloaded", label, item.Label())
+		}
+		return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true: nothing was downloaded", label)
+	}
+	if err := check(info.PreInstallPackageItem, false); err != nil {
+		return err
+	}
+	for _, add := range info.Addition {
+		if err := check(add, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // verifyChecksum fails unless the file at path has the digest of checksum.
 func verifyChecksum(checksum *shared.Checksum, path string) error {
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
@@ -1191,10 +1273,14 @@ func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath stri
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
 	// A source that is not there is reported by the move.
 	if source, err := os.Stat(info.Path); err == nil {
-		if source.IsDir() && info.CheckSumItem != nil {
-			// No digest describes a directory, so the receipt must not record one. It is
-			// written from another copy of the main package, which shares the checksums.
-			*info.CheckSumItem = plugin.CheckSumItem{}
+		if source.IsDir() {
+			if info.CheckSumItem != nil {
+				// No digest describes a directory, so the receipt must not record one. It is
+				// written from another copy of the main package, which shares the checksums.
+				*info.CheckSumItem = plugin.CheckSumItem{}
+			}
+		} else if b.requireChecksum() && len(info.Checksums()) == 0 {
+			return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true", info.Label())
 		}
 		for _, checksum := range info.Checksums() {
 			if err := verifyChecksum(checksum, info.Path); err != nil {
@@ -1872,20 +1958,29 @@ func leadsThrough(path, dir string) bool {
 		if through || link == "" {
 			return through
 		}
-		target, ok := linkTarget(link)
+		next, ok := followLink(link, rest)
 		if !ok {
 			return false
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(link), target)
-		}
-		path = filepath.Join(target, rest)
+		path = next
 	}
 	return false
 }
 
+// followLink returns the path that rest has below the target of link.
+func followLink(link, rest string) (string, bool) {
+	target, ok := linkTarget(link)
+	if !ok {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	return filepath.Join(target, rest), true
+}
+
 // firstLink goes down path until it finds a link, and returns the link and the part
-// of path after it, or until it comes to the directory moved.
+// of path after it, or until it comes to the directory moved, if it is not nil.
 func firstLink(path string, moved os.FileInfo) (link, rest string, through bool) {
 	root := filepath.VolumeName(path) + string(filepath.Separator)
 	names := strings.Split(strings.TrimPrefix(filepath.Clean(path), root), string(filepath.Separator))
