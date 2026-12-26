@@ -15,6 +15,7 @@
 package pathmeta
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -26,7 +27,8 @@ import (
 
 // The projects file lists the projects vfox knows of, one absolute path per
 // line, so that `vfox prune` can keep the versions they select. `vfox use -p`
-// and `vfox install --all` add to it, and nothing else writes it.
+// and `vfox install --all` add to it, `vfox prune` takes out the projects that are
+// gone when it removes versions, and nothing else writes it.
 
 // RecordProject adds the project in dir to the projects file, unless it is
 // there already. A line is only ever appended, so two shells that record a
@@ -60,6 +62,70 @@ func RecordProject(file, dir string) error {
 		return err
 	}
 	return f.Close()
+}
+
+// ForgetProjects takes the lines of the projects in dirs out of the projects file
+// and leaves the others as they are.
+func ForgetProjects(file string, dirs []string) error {
+	return rewriteFile(file, func(data []byte) []byte {
+		var kept []byte
+		for line := range bytes.Lines(data) {
+			dir := strings.TrimRight(strings.TrimPrefix(string(line), "\ufeff"), "\r\n")
+			if dir == "" || !slices.Contains(dirs, filepath.Clean(dir)) {
+				kept = append(kept, line...)
+			}
+		}
+		return kept
+	})
+}
+
+// rewriteFile gives file the content edit makes of the one it has. The file is
+// replaced as a whole, so an interruption does not cut it short, and edit starts
+// over when another shell wrote to it meanwhile. A symlink stays one, and what it
+// points to is replaced.
+func rewriteFile(file string, edit func(data []byte) []byte) error {
+	target, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	for {
+		data, err := os.ReadFile(target)
+		if err != nil {
+			return err
+		}
+		edited := edit(data)
+		if bytes.Equal(edited, data) {
+			return nil
+		}
+		replaced, err := replaceUnchanged(target, data, edited, info.Mode().Perm())
+		if replaced || err != nil {
+			return err
+		}
+	}
+}
+
+// replaceUnchanged gives file the content data, unless it no longer holds old.
+func replaceUnchanged(file string, old, data []byte, mode fs.FileMode) (bool, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(file), "."+filepath.Base(file)+".tmp-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }() // it is gone after the rename
+	_, err = tmp.Write(data)
+	if err := errors.Join(err, tmp.Close()); err != nil {
+		return false, err
+	}
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
+		return false, err
+	}
+	if current, err := os.ReadFile(file); err != nil || !bytes.Equal(current, old) {
+		return false, err
+	}
+	return true, os.Rename(tmp.Name(), file)
 }
 
 // LoadProjects returns the paths in the projects file, each once, in the order

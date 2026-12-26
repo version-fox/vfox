@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -33,16 +34,23 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/printer"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Prune = &cli.Command{
 	Name:      "prune",
-	Usage:     "List the installed versions that nothing vfox knows of selects",
+	Usage:     "Remove the installed versions that nothing vfox knows of selects",
 	ArgsUsage: "[<sdk>...]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:  "dry-run",
 			Usage: "Show which versions would be removed and why, and remove nothing",
+		},
+		&cli.BoolFlag{
+			Name:    "yes",
+			Aliases: []string{"y"},
+			Usage:   "Remove the versions without asking",
 		},
 	},
 	Action:   pruneCmd,
@@ -50,9 +58,6 @@ var Prune = &cli.Command{
 }
 
 func pruneCmd(ctx context.Context, cmd *cli.Command) error {
-	if !cmd.Bool("dry-run") {
-		return cli.Exit("vfox prune cannot remove versions yet, that comes next. `vfox prune --dry-run` shows which ones it would remove.", 1)
-	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -63,22 +68,111 @@ func pruneCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	// The installed versions are listed before the selections are read, so that a
-	// version another shell installs and selects meanwhile is not taken for one
-	// that nothing selects.
-	installed := make([][]*sdk.Installation, len(sdks))
-	for i, s := range sdks {
-		installed[i] = installations(s)
-	}
-	selections, err := loadSelections(manager)
+	unselected, selections, err := unselectedVersions(manager, sdks)
 	if err != nil {
 		return err
 	}
-	var candidates []pruneCandidate
-	for i, s := range sdks {
-		candidates = append(candidates, pruneCandidates(manager, s, installed[i], selections)...)
+	candidates := make([]pruneCandidate, len(unselected))
+	for i, version := range unselected {
+		candidates[i] = pruneCandidate{unselectedVersion: version, size: dirSize(version.PackagePath)}
 	}
-	return renderPrune(cmd.Writer, candidates, selections)
+	dryRun := cmd.Bool("dry-run")
+	if err := renderPrune(cmd.Writer, candidates, selections, dryRun); err != nil {
+		return err
+	}
+	if dryRun || len(candidates) == 0 {
+		return nil
+	}
+
+	if !cmd.Bool("yes") {
+		if util.IsNonInteractiveTerminal() {
+			return cli.Exit("Nothing was removed. Use the -y flag to automatically confirm the removal in non-interactive environments", 1)
+		}
+		confirmed, err := printer.Confirm(&pterm.DefaultInteractiveConfirm, fmt.Sprintf("Remove %s?", plural(len(candidates), "version")))
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			_, err := fmt.Fprintln(cmd.Writer, "Nothing was removed.")
+			return err
+		}
+	}
+	return removeCandidates(cmd.Writer, manager, candidates)
+}
+
+// removeCandidates removes each version the way `vfox uninstall` does. One that
+// cannot be removed does not stop the others.
+func removeCandidates(w io.Writer, manager *internal.Manager, candidates []pruneCandidate) error {
+	var removed int
+	var size int64
+	var failed []string
+	for _, c := range candidates {
+		label := fmt.Sprintf("%s@%s", c.sdk, c.Version)
+		done, err := removeUnselected(c.sdk, c.Version)
+		switch {
+		case err != nil:
+			pterm.Printf("%s\n", pterm.Red(fmt.Sprintf("Could not remove %s: %v", label, err)))
+			failed = append(failed, label)
+		case !done:
+			pterm.Printf("Left %s alone: something selects it by now, or it is gone.\n", label)
+		default:
+			removed++
+			size += c.size
+		}
+	}
+	if removed > 0 {
+		forgetProjects(manager)
+	}
+	if _, err := fmt.Fprintf(w, "Removed %s (%s).\n", plural(removed, "version"), formatSize(size)); err != nil {
+		return err
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("failed to remove %s", strings.Join(failed, ", "))
+	}
+	return nil
+}
+
+// removeUnselected removes a version, unless something selects it by now: the
+// question may have waited for an answer, and removing the versions before this
+// one takes time. A new manager also reads the aliases again.
+func removeUnselected(name string, version sdk.Version) (bool, error) {
+	manager, err := internal.NewSdkManager()
+	if err != nil {
+		return false, err
+	}
+	defer manager.Close()
+	source, err := manager.LookupSdk(name)
+	if err != nil {
+		return false, err
+	}
+	unselected, _, err := unselectedVersions(manager, []sdk.Sdk{source})
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(unselected, func(v unselectedVersion) bool { return v.Version == version }) {
+		return false, nil
+	}
+	err = uninstallResolved(manager, name, source, version)
+	// Another shell can remove the version while this one is about to, which makes
+	// the removal here fail. The version is gone all the same, unless this removal
+	// took it and left files or links of it behind.
+	if err != nil && !errors.Is(err, sdk.ErrFilesLeft) && !errors.Is(err, sdk.ErrLinksLeft) && !source.HasVersion(version) {
+		return false, nil
+	}
+	return true, err
+}
+
+// forgetProjects takes the projects that select nothing out of the known ones.
+// They are looked up again, since one may be back. The versions are removed by
+// now, so failing to write the list does not fail the command.
+func forgetProjects(manager *internal.Manager) {
+	selections, err := loadSelections(manager)
+	if err == nil && len(selections.gone) > 0 {
+		err = pathmeta.ForgetProjects(manager.RuntimeEnvContext.PathMeta.User.Projects, selections.gone)
+	}
+	if err != nil {
+		pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Could not update the known projects: %v", err)))
+	}
 }
 
 // sdksToPrune returns the SDKs called names, or all of them without a name. Of
@@ -138,9 +232,9 @@ func installations(s sdk.Sdk) []*sdk.Installation {
 // the scopes and of the known projects.
 type selections struct {
 	files    []*pathmeta.VfoxToml
-	shells   int // session directories
-	projects int // known projects
-	gone     int // known projects that no longer select anything
+	shells   int      // session directories
+	projects int      // known projects
+	gone     []string // known projects that no longer select anything
 }
 
 // loadSelections reads every version file vfox knows of. One that is there but
@@ -185,7 +279,7 @@ func loadSelections(manager *internal.Manager) (*selections, error) {
 			return nil, fmt.Errorf("cannot tell which versions the project %s selects (if it is not needed any more, remove its line from %s): %w", dir, paths.User.Projects, err)
 		}
 		if project.IsEmpty() {
-			result.gone++
+			result.gone = append(result.gone, dir)
 			continue
 		}
 		result.files = append(result.files, project)
@@ -256,19 +350,45 @@ func loadKnownProject(manager *internal.Manager, dir string) (*pathmeta.VfoxToml
 	return loadProject(manager, dir)
 }
 
-// pruneCandidate is an installed version that nothing vfox knows of selects.
-type pruneCandidate struct {
-	sdk         string
-	version     sdk.Version
-	size        int64
-	installedAt time.Time
+// unselectedVersion is an installed version that nothing vfox knows of selects.
+type unselectedVersion struct {
+	*sdk.Installation
+	sdk string
 }
 
-// pruneCandidates returns the installed versions of an SDK that `vfox prune`
-// may offer. It never offers what the user made on purpose or what vfox cannot
+// pruneCandidate is an unselected version with the space it takes.
+type pruneCandidate struct {
+	unselectedVersion
+	size int64
+}
+
+// unselectedVersions returns the versions of the SDKs that `vfox prune` may
+// remove, and what it checked to find them.
+func unselectedVersions(manager *internal.Manager, sdks []sdk.Sdk) ([]unselectedVersion, *selections, error) {
+	// The installed versions are listed before the selections are read, so that a
+	// version another shell installs and selects meanwhile is not taken for one
+	// that nothing selects.
+	installed := make([][]*sdk.Installation, len(sdks))
+	for i, s := range sdks {
+		installed[i] = installations(s)
+	}
+	selections, err := loadSelections(manager)
+	if err != nil {
+		return nil, nil, err
+	}
+	var versions []unselectedVersion
+	for i, s := range sdks {
+		versions = append(versions, unselectedOf(manager, s, installed[i], selections)...)
+	}
+	return versions, selections, nil
+}
+
+// unselectedOf returns the installed versions of an SDK that `vfox prune` may
+// remove. It never offers what the user made on purpose or what vfox cannot
 // vouch for, selected or not: a linked version, a copy made with `vfox install
-// --as`, and a version without a receipt, which an older vfox installed.
-func pruneCandidates(manager *internal.Manager, s sdk.Sdk, installed []*sdk.Installation, selections *selections) []pruneCandidate {
+// --as`, and a version without a receipt, which an older vfox installed. Nor
+// does it offer a version that one of the others is linked into.
+func unselectedOf(manager *internal.Manager, s sdk.Sdk, installed []*sdk.Installation, selections *selections) []unselectedVersion {
 	name := strings.ToLower(s.Metadata().Name)
 	selected := make(map[sdk.Version]bool)
 	for _, file := range selections.files {
@@ -280,19 +400,14 @@ func pruneCandidates(manager *internal.Manager, s sdk.Sdk, installed []*sdk.Inst
 		selected[selectedVersion(s, installed, sdk.Version(version))] = true
 	}
 
-	var candidates []pruneCandidate
+	var versions []unselectedVersion
 	for _, inst := range installed {
-		if inst.Receipt == nil || inst.Origin == sdk.OriginLinked || inst.Receipt.IsCopy() || selected[inst.Version] {
+		if inst.Receipt == nil || inst.Origin == sdk.OriginLinked || inst.Receipt.IsCopy() || selected[inst.Version] || len(s.Dependents(inst.Version)) > 0 {
 			continue
 		}
-		candidates = append(candidates, pruneCandidate{
-			sdk:         name,
-			version:     inst.Version,
-			size:        dirSize(inst.PackagePath),
-			installedAt: inst.Receipt.InstalledAt,
-		})
+		versions = append(versions, unselectedVersion{Installation: inst, sdk: name})
 	}
-	return candidates
+	return versions
 }
 
 // selectedVersion returns the installed version that requested, from a version
@@ -353,7 +468,7 @@ func formatSize(bytes int64) string {
 // renderPrune writes the candidates and what was checked to find them. The list
 // of projects is a lower bound, so it says that nothing vfox knows of selects a
 // version and never that the version is unused.
-func renderPrune(w io.Writer, candidates []pruneCandidate, selections *selections) error {
+func renderPrune(w io.Writer, candidates []pruneCandidate, selections *selections, dryRun bool) error {
 	checked := fmt.Sprintf("global, %s, the current directory, %s", plural(selections.shells, "shell"), plural(selections.projects, "known project"))
 	var out strings.Builder
 	if len(candidates) == 0 {
@@ -364,16 +479,23 @@ func renderPrune(w io.Writer, candidates []pruneCandidate, selections *selection
 		for _, c := range candidates {
 			total += c.size
 			_, _ = fmt.Fprintf(table, "%s\t%s\t%s\tinstalled %s\tnot selected by %s\n",
-				c.sdk, c.version, formatSize(c.size), c.installedAt.Local().Format(time.DateOnly), checked)
+				c.sdk, c.Version, formatSize(c.size), c.Receipt.InstalledAt.Local().Format(time.DateOnly), checked)
 		}
 		if err := table.Flush(); err != nil {
 			return err
 		}
-		fmt.Fprintf(&out, "Would remove %s (%s). Nothing was removed.\n", plural(len(candidates), "version"), formatSize(total))
+		if dryRun {
+			fmt.Fprintf(&out, "Would remove %s (%s). Nothing was removed.\n", plural(len(candidates), "version"), formatSize(total))
+		} else {
+			fmt.Fprintf(&out, "%s (%s) can be removed.\n", plural(len(candidates), "version"), formatSize(total))
+		}
 		out.WriteString("Not selected by anything vfox knows of does not mean unused: vfox knows a project once `vfox use -p` or `vfox install --all` ran in it, and does not know what other users of a shared VFOX_HOME select.\n")
 	}
-	if selections.gone > 0 {
-		fmt.Fprintf(&out, "Skipped %s whose version file is gone or empty.\n", plural(selections.gone, "known project"))
+	if len(selections.gone) > 0 {
+		fmt.Fprintf(&out, "Skipped %s whose version file is gone or empty:\n  %s\n", plural(len(selections.gone), "known project"), strings.Join(selections.gone, "\n  "))
+		if len(candidates) > 0 {
+			out.WriteString("Removing versions also makes vfox forget these projects. If one is on a drive that is not connected, connect it first: the versions it selects may be listed above.\n")
+		}
 	}
 	_, err := io.WriteString(w, out.String())
 	return err
