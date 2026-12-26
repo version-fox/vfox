@@ -158,7 +158,7 @@ func (b *impl) payloadFindings(version Version, inst *Installation) ([]Finding, 
 	if len(dirs) == 0 {
 		return nil, nil // the plugin only sets variables
 	}
-	own := pathsInside(inst.RuntimePackage.PackagePath, dirs)
+	own := pathsInside(inst.PackagePath, dirs)
 	if len(env.ListExecutables(own)) > 0 {
 		return nil, dirs
 	}
