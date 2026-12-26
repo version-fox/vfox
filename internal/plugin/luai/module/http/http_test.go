@@ -606,3 +606,102 @@ func TestHostHeaderOverrideThroughProxy(t *testing.T) {
 		})
 	}
 }
+
+func TestHostHeaderOverrideThroughProxyAuthAndHTTPS(t *testing.T) {
+	t.Run("proxy_auth", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+
+		ch := make(chan textproto.MIMEHeader, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			if _, err := tp.ReadLine(); err != nil {
+				return
+			}
+			hdrs, err := tp.ReadMIMEHeader()
+			if err != nil {
+				return
+			}
+			ch <- hdrs
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+		}()
+
+		m := newModule(&config.Proxy{Enable: true, Url: "http://puser:ppass@" + ln.Addr().String()}, nil)
+		ls := lua.NewState()
+		defer ls.Close()
+		ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+		if err := ls.DoString(`local resp, err = http.get({url = "http://10.0.0.5/index.json", headers = {Host = "internal.example"}}); assert(err == nil, err); assert(resp.status_code == 200)`); err != nil {
+			t.Fatal(err)
+		}
+		hdrs := <-ch
+		const wantProxyAuth = "Basic cHVzZXI6cHBhc3M="
+		if got := hdrs.Get("Proxy-Authorization"); got != wantProxyAuth {
+			t.Fatalf("Proxy-Authorization = %q, want %q", got, wantProxyAuth)
+		}
+	})
+
+	t.Run("https_uses_connect", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+
+		ch := make(chan string, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			line, err := tp.ReadLine()
+			if err != nil {
+				return
+			}
+			_, _ = tp.ReadMIMEHeader()
+			ch <- line
+			_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+		}()
+
+		m := newModule(&config.Proxy{Enable: true, Url: "http://" + ln.Addr().String()}, nil)
+		ls := lua.NewState()
+		defer ls.Close()
+		ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+		if err := ls.DoString(`local resp, err = http.get({url = "https://10.0.0.5/index.json", headers = {Host = "internal.example"}}); assert(resp == nil and err ~= nil)`); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-ch; got != "CONNECT 10.0.0.5:443 HTTP/1.1" {
+			t.Fatalf("proxy request line = %q, want %q", got, "CONNECT 10.0.0.5:443 HTTP/1.1")
+		}
+	})
+
+	t.Run("redacts_url_secrets_on_proxy_error", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		closedAddr := ln.Addr().String()
+		_ = ln.Close()
+
+		m := newModule(&config.Proxy{Enable: true, Url: "http://" + closedAddr}, nil)
+		ls := lua.NewState()
+		defer ls.Close()
+		ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+		if err := ls.DoString(`local resp, err = http.get({url = "http://user:SECRETPW@10.0.0.5/index.json?token=SECRETTOKEN", headers = {Host = "internal.example"}}); assert(resp == nil and err ~= nil); errMsg = err`); err != nil {
+			t.Fatal(err)
+		}
+		msg := ls.GetGlobal("errMsg").String()
+		if strings.Contains(msg, "SECRETPW") || strings.Contains(msg, "SECRETTOKEN") {
+			t.Fatalf("error leaked URL secret: %s", msg)
+		}
+	})
+}

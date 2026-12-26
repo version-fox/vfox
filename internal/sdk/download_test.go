@@ -870,3 +870,78 @@ func TestSdk_Download_HostHeaderOverrideThroughProxy(t *testing.T) {
 		t.Fatalf("proxy Authorization = %q, want %q", got.auth, "Bearer test")
 	}
 }
+
+func TestSdk_Download_HostHeaderOverrideThroughProxyAuthAndHTTPS(t *testing.T) {
+	t.Run("proxy_auth", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+
+		ch := make(chan textproto.MIMEHeader, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			if _, err := tp.ReadLine(); err != nil {
+				return
+			}
+			hdrs, err := tp.ReadMIMEHeader()
+			if err != nil {
+				return
+			}
+			ch <- hdrs
+			_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+		}()
+
+		sdk := newDownloadTestSDK(t)
+		sdk.envContext.UserConfig.Proxy = &config.Proxy{Enable: true, Url: "http://puser:ppass@" + ln.Addr().String()}
+		u, _ := url.Parse("http://10.0.0.5/archive.tar.gz")
+		if _, err = sdk.Download(u, map[string]string{"Host": "internal.example"}); err != nil {
+			t.Fatalf("Download() error = %v", err)
+		}
+		const wantProxyAuth = "Basic cHVzZXI6cHBhc3M="
+		if got := (<-ch).Get("Proxy-Authorization"); got != wantProxyAuth {
+			t.Fatalf("Proxy-Authorization = %q, want %q", got, wantProxyAuth)
+		}
+	})
+
+	t.Run("https_uses_connect", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		defer ln.Close()
+
+		ch := make(chan string, 1)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			line, err := tp.ReadLine()
+			if err != nil {
+				return
+			}
+			_, _ = tp.ReadMIMEHeader()
+			ch <- line
+			_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+		}()
+
+		sdk := newDownloadTestSDK(t)
+		sdk.envContext.UserConfig.Proxy = &config.Proxy{Enable: true, Url: "http://" + ln.Addr().String()}
+		u, _ := url.Parse("https://10.0.0.5/archive.tar.gz")
+		if _, err = sdk.Download(u, map[string]string{"Host": "internal.example"}); err == nil {
+			t.Fatal("Download() error = nil, want proxy error")
+		}
+		if got := <-ch; got != "CONNECT 10.0.0.5:443 HTTP/1.1" {
+			t.Fatalf("proxy request line = %q, want %q", got, "CONNECT 10.0.0.5:443 HTTP/1.1")
+		}
+	})
+}

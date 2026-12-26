@@ -117,7 +117,7 @@ func (t *hostOverrideProxyTransport) roundTripViaProxy(req *http.Request, proxyU
 	}
 	conn, err := dial(req.Context(), "tcp", addr)
 	if err != nil {
-		return nil, &url.Error{Op: firstNonEmpty(req.Method, http.MethodGet), URL: req.URL.String(), Err: fmt.Errorf("proxyconnect tcp: %w", err)}
+		return nil, fmt.Errorf("proxyconnect tcp: %w", err)
 	}
 
 	if proxyURL.Scheme == "https" {
@@ -131,9 +131,22 @@ func (t *hostOverrideProxyTransport) roundTripViaProxy(req *http.Request, proxyU
 			tlsCfg.ServerName = proxyURL.Hostname()
 		}
 		tlsConn := tls.Client(conn, tlsCfg)
-		if err := tlsConn.HandshakeContext(req.Context()); err != nil {
+		hsCtx := req.Context()
+		var cancelHS context.CancelFunc
+		if t.base.TLSHandshakeTimeout > 0 {
+			hsCtx, cancelHS = context.WithTimeout(hsCtx, t.base.TLSHandshakeTimeout)
+		}
+		hsErr := tlsConn.HandshakeContext(hsCtx)
+		timedOut := cancelHS != nil && errors.Is(hsCtx.Err(), context.DeadlineExceeded) && !errors.Is(req.Context().Err(), context.DeadlineExceeded)
+		if cancelHS != nil {
+			cancelHS()
+		}
+		if hsErr != nil {
 			_ = conn.Close()
-			return nil, &url.Error{Op: firstNonEmpty(req.Method, http.MethodGet), URL: req.URL.String(), Err: err}
+			if timedOut {
+				return nil, errors.New("proxyconnect tcp: net/http: TLS handshake timeout")
+			}
+			return nil, fmt.Errorf("proxyconnect tcp: %w", hsErr)
 		}
 		conn = tlsConn
 	}
@@ -164,13 +177,18 @@ func (t *hostOverrideProxyTransport) roundTripViaProxy(req *http.Request, proxyU
 		}
 		fmt.Fprintf(&wire, "Proxy-Authorization: Basic %s\r\n", base64.StdEncoding.EncodeToString([]byte(cred)))
 	}
-	if err := req.Header.WriteSubset(&wire, map[string]bool{"Host": true, "Connection": true}); err != nil {
+	if err := req.Header.WriteSubset(&wire, map[string]bool{
+		"Host":              true,
+		"Connection":        true,
+		"Content-Length":    true,
+		"Transfer-Encoding": true,
+	}); err != nil {
 		return nil, err
 	}
 	wire.WriteString("Connection: close\r\n\r\n")
 
 	if _, err := io.WriteString(conn, wire.String()); err != nil {
-		return nil, &url.Error{Op: method, URL: req.URL.String(), Err: err}
+		return nil, err
 	}
 
 	if t.base.ResponseHeaderTimeout > 0 {
@@ -182,7 +200,7 @@ func (t *hostOverrideProxyTransport) roundTripViaProxy(req *http.Request, proxyU
 
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
-		return nil, &url.Error{Op: method, URL: req.URL.String(), Err: err}
+		return nil, err
 	}
 	if deadline, ok := req.Context().Deadline(); ok {
 		_ = conn.SetReadDeadline(deadline)

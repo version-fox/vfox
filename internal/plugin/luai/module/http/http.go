@@ -317,7 +317,7 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 // timeout/cancellation errors remain unchanged, and only engages the proxy
 // Host-override transport when a proxied plain-HTTP request overrides Host.
 func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, error) {
-	if req.Host != "" && req.URL != nil && req.URL.Scheme == "http" {
+	if req.Host != "" && req.URL != nil && req.URL.Scheme == "http" && !strings.EqualFold(req.Host, req.URL.Host) {
 		if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil {
 			if proxyURL, err := tr.Proxy(req); err == nil && proxyURL != nil && (proxyURL.Scheme == "http" || proxyURL.Scheme == "https") {
 				proxyClient := &http.Client{
