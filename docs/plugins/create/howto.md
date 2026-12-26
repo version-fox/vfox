@@ -24,7 +24,7 @@ The directory structure is as follows:
 
 - `hooks` directory is used to store the plugin's hook functions. **One hook function corresponds to one `.lua` file.**
 - `lib` directory is used to store the Lua modules the plugin depends on. `vfox` does not run these files by itself: a hook loads one with `require("name")`, and `require("a.b")` loads `a/b.lua`. `hooks` is searched before `lib`, so `hooks/name.lua` hides `lib/name.lua`. **A file in any other directory is not found by `require` unless the plugin adds that directory to `package.path`.** A plugin that uses `main.lua` instead of `metadata.lua` and `hooks` has only its own directory on the search path, so it loads `lib/name.lua` with `require("lib.name")`.
-- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames` and `shadowHints`. Any other field, such as `depends` or a misspelled name, is ignored without a warning.
+- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames`, [`shadowHints`](#shadowhints) and [`depends`](#depends). Any other field, such as a misspelled name, is ignored without a warning.
 - `README.md` Plugin documentation.
 - `LICENSE` Plugin license.
 -
@@ -499,6 +499,24 @@ PLUGIN.shadowHints = {
 ```
 
 Detecting the shadowing itself is done by `vfox` for every plugin; there is no need to scan `PATH` in `PreUse`.
+
+### depends
+
+This is metadata, not a hook. It names the plugins whose SDKs this one needs at run time, as Elixir needs Erlang/OTP and Maven needs a JDK.
+
+**Location**: `metadata.lua`
+
+```lua
+PLUGIN.depends = { "erlang" }
+```
+
+`vfox` installs nothing because of it and picks no version. It uses the version of each dependency that is in effect:
+
+- [`vfox exec`](../../usage/core-commands.md#exec) adds the dependencies, and what those depend on, behind the SDKs named on the command line.
+- [`vfox doctor`](../../usage/core-commands.md#doctor) reports `sdk.dependency-unselected` when nothing selects a dependency.
+- `vfox install` prints a line before the installation when a dependency has no version in effect.
+
+List plugin names without versions. An SDK that was added under another name with `vfox add --alias` is not matched. Entries that are not plugin names, and the plugin's own name, are ignored. An older `vfox` ignores the field.
 
 ## Wait in a hook
 

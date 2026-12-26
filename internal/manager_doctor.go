@@ -17,6 +17,7 @@
 package internal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -96,6 +97,9 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
 			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
+			if opts.PathFor != "" {
+				findings = append(findings, m.dependencyFindings(s, required)...)
+			}
 		}
 	}
 
@@ -364,6 +368,57 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 		Message:  msg + advice,
 		Fix:      fix,
 	}}
+}
+
+// dependencyFindings reports the SDKs that the plugin of s declares in
+// PLUGIN.depends and that nothing selects, so a command of s that runs one of
+// theirs may not find it. A dependency set to system is left to PATH, and one
+// whose version is not installed is left to notInstalledFindings, just as a
+// plugin that does not load is left to pluginLoadFinding.
+func (m *Manager) dependencyFindings(s sdk.Sdk, required VersionRequired) []sdk.Finding {
+	if required == nil {
+		return nil
+	}
+	name := strings.ToLower(s.Metadata().Name)
+	var findings []sdk.Finding
+	for _, dependency := range s.Metadata().PluginMetadata.Depends {
+		finding := sdk.Finding{
+			ID:       sdk.FindingDependencyUnselected,
+			Severity: sdk.SeverityWarn,
+			SDK:      name,
+			Fix:      []string{fmt.Sprintf("vfox use %s@<version>", dependency)},
+		}
+		source, err := m.LookupSdk(dependency)
+		switch {
+		case errors.As(err, &NotFoundError{}):
+			if chain, err := m.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project); err == nil && SelectsSystem(chain, dependency) {
+				continue
+			}
+			finding.Message = fmt.Sprintf("%s needs %s at run time, but the %s plugin is not added.", name, dependency, dependency)
+		case err != nil:
+			continue
+		default:
+			if version, _ := required(source); version != "" {
+				continue
+			}
+			finding.Message = fmt.Sprintf("%s needs %s at run time, but no version of %s is selected.", name, dependency, dependency)
+		}
+		if source == nil || len(source.InstalledList()) == 0 {
+			finding.Fix = append([]string{fmt.Sprintf("vfox install %s@<version>", dependency)}, finding.Fix...)
+		}
+		findings = append(findings, finding)
+	}
+	return findings
+}
+
+// SelectsSystem reports whether a scope leaves the SDK called name to PATH.
+func SelectsSystem(chain env.VfoxTomlChain, name string) bool {
+	for _, toolConfig := range chain.GetToolConfigsByPriority(name) {
+		if sdk.Version(toolConfig.Config.Version) == sdk.SystemVersion {
+			return true
+		}
+	}
+	return false
 }
 
 // versionAdvice tells what to do about version, which a version file of scope

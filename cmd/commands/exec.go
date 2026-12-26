@@ -378,11 +378,12 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		selected[name] = selection
 	}
 
-	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
 	// An outer exec's selection stays for the SDKs this one does not name, and
 	// so do their directories on PATH, which splitting the system PATH takes out
 	// along with the rest of vfox's.
 	outer := env.ExecSelections()
+	sdkEnvs = append(sdkEnvs, selectExecDependencies(manager, sdkSpecs, selected, outer)...)
+	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
 	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
 		_, named := selected[name]
 		return named
@@ -400,6 +401,58 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	maps.Copy(outer, selected)
 	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
+}
+
+// selectExecDependencies returns the environments of the SDKs that the plugins of
+// the named ones declare in PLUGIN.depends, then of those that theirs do, and adds
+// them to selected. One that is named, or that an outer exec selected, stays as it
+// is. One without a version in effect gets a line on stderr, and the command runs.
+func selectExecDependencies(manager *internal.Manager, sdkSpecs []execSDKSpec, selected, outer map[string]env.ExecSelection) []*env.Envs {
+	var dependencyEnvs []*env.Envs
+	seen := make(map[string]bool)
+	queue := make([]string, 0, len(sdkSpecs))
+	for _, sdkSpec := range sdkSpecs {
+		seen[strings.ToLower(sdkSpec.Name)] = true
+		queue = append(queue, sdkSpec.Name)
+	}
+	for name := range outer {
+		seen[name] = true
+	}
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		source, err := manager.LookupSdk(name)
+		if err != nil {
+			continue // only an SDK that was found is in the queue
+		}
+		for _, dependency := range source.Metadata().PluginMetadata.Depends {
+			if seen[dependency] {
+				continue
+			}
+			seen[dependency] = true
+			version := dependencyInEffect(manager, dependency)
+			if version == sdk.SystemVersion {
+				continue
+			}
+			if version == "" {
+				fmt.Fprintf(os.Stderr, "SDK %s needs %s at run time, but no installed version of %s is in effect here (vfox use %s@<version>)\n",
+					name, dependency, dependency, dependency)
+				continue
+			}
+			specEnvs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: dependency, Version: version})
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "SDK %s needs %s at run time, which is left out: %v\n", name, dependency, err)
+				continue
+			}
+			dependencyEnvs = append(dependencyEnvs, specEnvs)
+			selected[dependency] = env.ExecSelection{
+				Version: string(version),
+				Paths:   filepath.SplitList(buildExecPath(specEnvs.Paths)),
+			}
+			queue = append(queue, dependency)
+		}
+	}
+	return dependencyEnvs
 }
 
 func executeInVfoxEnvWithSeparator(sdkSpecs []execSDKSpec, command string, cmdArgs []string, hasSeparator bool) error {

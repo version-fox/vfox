@@ -207,6 +207,30 @@ func installedVersionInEffect(manager *internal.Manager, s sdk.Sdk) (sdk.Version
 	return version, nil
 }
 
+// dependencyInEffect is the version of the SDK called name, which a plugin
+// declares in PLUGIN.depends, that a shell in this directory uses (see
+// installedVersionInEffect), or sdk.SystemVersion when it is left to PATH. It is
+// "" when there is none, also because the plugin is not added or the version
+// files cannot be read: what a plugin declares never fails a command.
+func dependencyInEffect(manager *internal.Manager, name string) sdk.Version {
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		return ""
+	}
+	source, err := manager.LookupSdk(name)
+	if err != nil {
+		logger.Debugf("Cannot load the dependency %s: %v\n", name, err)
+	} else if _, _, version, ok := resolveInstalledToolConfig(chain, source, source.Metadata().Name); ok {
+		return version
+	}
+	// No installed version comes before system, or it would have been found.
+	if internal.SelectsSystem(chain, name) {
+		return sdk.SystemVersion
+	}
+	return ""
+}
+
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {
 	toolConfig, ok := effectiveToolConfig(chain, sdkObj, sdkName)
 	if !ok {

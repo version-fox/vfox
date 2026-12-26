@@ -220,6 +220,9 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 					continue
 				}
 			} else {
+				if reinstall || named || !sdkSource.CheckRuntimeExist(resolvedVersion) {
+					noteMissingDependencies(manager, name, sdkSource)
+				}
 				var installed sdk.Version
 				if named {
 					installed, err = sdkSource.InstallAs(resolvedVersion, sdk.Version(asName))
@@ -258,6 +261,21 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 // confirmPlugins asks whether to add plugins. It is a variable so that a test can
 // give an answer together with an error, as a Windows console does.
 var confirmPlugins = printer.Confirm
+
+// noteMissingDependencies says which SDKs that the plugin of source declares in
+// PLUGIN.depends have no version in effect here, unless the user ignores the
+// finding `vfox doctor` has for it. The installation goes on.
+func noteMissingDependencies(manager *internal.Manager, name string, source sdk.Sdk) {
+	if manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores(sdk.FindingDependencyUnselected, name, "") {
+		return
+	}
+	for _, dependency := range source.Metadata().PluginMetadata.Depends {
+		if dependencyInEffect(manager, dependency) == "" {
+			pterm.Printf("%s declares that it needs %s at run time, and no installed version of %s is in effect here (vfox use %s@<version>, or vfox use %s@system if it comes from outside vfox)\n",
+				name, dependency, dependency, dependency, dependency)
+		}
+	}
+}
 
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()

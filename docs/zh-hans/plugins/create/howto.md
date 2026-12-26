@@ -24,7 +24,7 @@
 
 - `hooks` 目录用于存放插件的钩子函数。**一个钩子函数对应一个`.lua`文件。**
 - `lib` 目录用于存放插件依赖的 Lua 模块。`vfox` 不会自行执行这些文件：钩子通过 `require("name")` 加载，`require("a.b")` 加载 `a/b.lua`。先搜索 `hooks`，后搜索 `lib`，所以 `hooks/name.lua` 会盖住 `lib/name.lua`。**放在其他目录下的文件无法用 `require` 加载，除非插件自己把该目录加入 `package.path`。** 使用 `main.lua`（而非 `metadata.lua` 加 `hooks`）的插件，搜索路径只有插件目录本身，因此 `lib/name.lua` 要写成 `require("lib.name")`。
-- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。它设置 `PLUGIN` 表的字段。`vfox` 会读取 `name`（必填）、`version`、`description`、`homepage`、`license`、`notes`、`minRuntimeVersion`（需要更新版本 `vfox` 的插件会被拒绝）、`updateUrl` 和 `manifestUrl`（`vfox update` 据此查找更新）、`legacyFilenames` 以及 `shadowHints`。其他字段（例如 `depends` 或拼错的字段名）会被忽略，且没有任何警告。
+- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。它设置 `PLUGIN` 表的字段。`vfox` 会读取 `name`（必填）、`version`、`description`、`homepage`、`license`、`notes`、`minRuntimeVersion`（需要更新版本 `vfox` 的插件会被拒绝）、`updateUrl` 和 `manifestUrl`（`vfox update` 据此查找更新）、`legacyFilenames`、[`shadowHints`](#shadowhints) 以及 [`depends`](#depends)。其他字段（例如拼错的字段名）会被忽略，且没有任何警告。
 - `README.md` 插件的说明文档。
 - `LICENSE` 插件的许可证。
 
@@ -475,6 +475,24 @@ PLUGIN.shadowHints = {
 ```
 
 检测“被遮蔽”本身由 `vfox` 对所有插件统一完成，不需要再在 `PreUse` 里扫描 `PATH`。
+
+### depends
+
+这是元数据，不是钩子。它列出该 SDK 运行时需要哪些插件的 SDK，例如 Elixir 需要 Erlang/OTP，Maven 需要 JDK。
+
+**位置**: `metadata.lua`
+
+```lua
+PLUGIN.depends = { "erlang" }
+```
+
+`vfox` 不会因此安装任何东西，也不会选择版本，而是使用每个依赖当前生效的版本：
+
+- [`vfox exec`](../../usage/core-commands.md#exec) 会加入这些依赖以及它们自身的依赖，排在命令行指定的 SDK 之后。
+- 没有任何地方选择某个依赖时，[`vfox doctor`](../../usage/core-commands.md#doctor) 会报告 `sdk.dependency-unselected`。
+- 某个依赖没有生效的版本时，`vfox install` 会在安装之前输出一行提示。
+
+只写插件名，不写版本。用 `vfox add --alias` 以其他名称添加的 SDK 不会被匹配。不是插件名的条目以及插件自身的名称会被忽略。旧版 `vfox` 会忽略这个字段。
 
 ## 在钩子中等待
 
