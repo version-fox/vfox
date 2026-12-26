@@ -80,6 +80,10 @@ func TestRunShellScriptWindowsQuotedProgram(t *testing.T) {
 			if err := os.WriteFile(data, []byte("ok line\r\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
+			batch := filepath.Join(dir, "tool.cmd")
+			if err := os.WriteFile(batch, []byte("@echo ok line\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
 			line := `"` + exe + `" /c:ok "` + data + `"`
 			for _, command := range []string{
 				`"` + exe + `" /c:ok < "` + data + `"`,
@@ -88,6 +92,12 @@ func TestRunShellScriptWindowsQuotedProgram(t *testing.T) {
 				`"` + line + `"`,
 				`"` + line + `" 2>nul`,
 				`"type "` + data + `" 2>nul"`,
+				`"` + batch + `"`,
+				`"` + batch + `" `,
+				`"` + batch + "\"\t",
+				`"` + strings.TrimSuffix(batch, ".cmd") + `" a`,
+				`"findstr /c:"ok" "` + data + `""`,
+				`"echo ok line" 2>nul`,
 			} {
 				output, err := RunShellScript(command)
 				if err != nil || strings.TrimSpace(output) != "ok line" {

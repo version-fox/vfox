@@ -127,16 +127,7 @@ func TestWindowsCmdLine(t *testing.T) {
 		// alias) and paths with spaces, quotes, or backslashes survive.
 		{`C:\Windows\System32\cmd.exe`, `dir /b /ad`, `C:\Windows\System32\cmd.exe /d /c dir /b /ad`},
 		{`C:\Windows\System32\cmd.exe`, `mklink /j "C:\a b" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /c mklink /j "C:\a b" "C:\c d"`},
-		{`C:\Windows\System32\cmd.exe`, `"C:\Program Files\vfox\vfox.exe" --version`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\Program Files\vfox\vfox.exe" --version"`},
-		{`C:\Windows\System32\cmd.exe`, `"C:\R&D\tool.exe" --version`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\R&D\tool.exe" --version"`},
-		{`C:\Windows\System32\cmd.exe`, `"C:\a b\tool.exe" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\a b\tool.exe" "C:\c d""`},
-		{`C:\Windows\System32\cmd.exe`, ` "C:\a b\tool.exe" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /s /c " "C:\a b\tool.exe" "C:\c d""`},
-		// A command whose author already added the pair cmd.exe removes stays as
-		// it is, also with a redirection after that pair.
-		{`C:\Windows\System32\cmd.exe`, `""C:\R&D\tool.exe" --version 2>nul"`, `C:\Windows\System32\cmd.exe /d /c ""C:\R&D\tool.exe" --version 2>nul"`},
-		{`C:\Windows\System32\cmd.exe`, `""C:\R&D\tool.exe" "C:\c d"" 2>nul`, `C:\Windows\System32\cmd.exe /d /c ""C:\R&D\tool.exe" "C:\c d"" 2>nul`},
-		{`C:\Windows\System32\cmd.exe`, `"dir /b /ad "C:\a b" 2>nul"`, `C:\Windows\System32\cmd.exe /d /c "dir /b /ad "C:\a b" 2>nul"`},
-		{`C:\Windows\System32\cmd.exe`, `"echo hello"`, `C:\Windows\System32\cmd.exe /d /c "echo hello"`},
+		{`C:\Windows\System32\cmd.exe`, `"C:\Program Files\vfox\vfox.exe" --version`, `C:\Windows\System32\cmd.exe /d /c "C:\Program Files\vfox\vfox.exe" --version`},
 		{`C:\Windows\System32\cmd.exe`, `echo hello`, `C:\Windows\System32\cmd.exe /d /c echo hello`},
 		{`C:\Windows\System32\cmd.exe`, ``, `C:\Windows\System32\cmd.exe /d /c `},
 		// An interpreter path containing spaces is quoted.
@@ -145,6 +136,139 @@ func TestWindowsCmdLine(t *testing.T) {
 	for _, tc := range cases {
 		if got := windowsCmdLine(tc.comSpec, tc.command); got != tc.want {
 			t.Errorf("windowsCmdLine(%q, %q) = %q, want %q", tc.comSpec, tc.command, got, tc.want)
+		}
+	}
+}
+
+// A command gets a pair of quotes for cmd.exe to remove when it starts with a
+// quoted program that would not run without it, and reaches cmd.exe unchanged
+// otherwise.
+func TestWindowsCmdLineOuterQuotes(t *testing.T) {
+	for _, command := range []string{
+		// A folder name that cmd.exe splits without the quotes.
+		`"C:\R&D\tool.exe" --version`,
+		`"C:\R&D\tool.exe"`,
+		`"C:\R&D\tool.exe" `,
+		"\"C:\\R&D\\tool.exe\"\t",
+		"\t\"C:\\R&D\\tool.exe\" --version",
+		` "C:\R&D\tool.exe" --version`,
+		`"C:\R&D\tool.exe" 2>nul`,
+		`"C:\R & D\tool.exe"`,
+		`"C:\R^D\tool.exe"`,
+		`"C:\R(D)\tool.exe"`,
+		`"C:\R,D\tool.exe"`,
+		`"C:\R & D\tool.com"`,
+		`"C:\R & D\tool.bat"`,
+		`"C:\R & D\TOOL.CMD"`,
+		`"C:\R;D\tool.exe"`,
+		`"C:\R=D\tool.exe"`,
+		`"C:\R^D\my tools\tool.exe"`,
+		`"C:/R^D/my tools/tool.exe"`,
+		`"C:\R & D - old\tool.exe"`,
+		`"C:/R&D/tool.exe"`,
+		`"\\server\R&D\my tools\tool.exe"`,
+		`"%USERPROFILE%\tool.exe"`,
+		`"%USERPROFILE%\my tools\tool.exe" --version`,
+		`"R&D\tool.exe"`,
+		// Without an extension.
+		`"C:\R&D\tool"`,
+		`"C:\R&D\tool" 2>nul`,
+		`"C:/R&D/tool" --version`,
+		`"C:\R & D\tool" --version`,
+		"\"C:\\R & D\\tool\"\t10",
+		`"C:\R & D\tool" 7z`,
+		`"C:\R ^D\tool" --version`,
+		`"C:\R @D\tool" --version`,
+		// Another quote after the program, in any folder.
+		`"C:\a b\tool.exe" "C:\c d"`,
+		`"C:\a b\tool.exe" > "C:\c d"`,
+		`"C:\a b\tool" "C:\c d"`,
+		`"C:\tool" > "C:\c d"`,
+		`"C:\tool"> "C:\c d"`,
+		`"C:\tool"< "C:\c d"`,
+		`"C:\tool"&echo "x"`,
+		`"C:\tool"|findstr "x"`,
+		"\"C:\\tool\"\t> \"C:\\c d\"",
+		`"a b\tool.exe" "C:\c d"`,
+		`"tool" /c:ok "C:\c d"`,
+	} {
+		if got, want := windowsCmdLine(`cmd.exe`, command), `cmd.exe /d /s /c "`+command+`"`; got != want {
+			t.Errorf("windowsCmdLine(%q) = %q, want %q", command, got, want)
+		}
+	}
+
+	for _, command := range []string{
+		// Does not start with a quote, or has only one.
+		`set X="a b"`,
+		`C:\R&D\tool.exe" "C:\c d"`,
+		`"C:\R&D\tool.exe`,
+		// A whole command that the plugin wrapped already.
+		`"echo hello"`,
+		`"echo hello" `,
+		`"echo hello" 2>nul`,
+		`"echo hello" > nul`,
+		`"echo hello" & echo "x"`,
+		`"echo hello" world "x"`,
+		`"echo a, b (c)" 2>nul`,
+		`"where git"`,
+		`"where git.exe" 2>nul`,
+		`"where git.exe & where go.exe" 2>nul`,
+		`"findstr /c:"ok" "C:\c d""`,
+		`"echo x>"C:\c d""`,
+		`"cd/d"C:\c d""`,
+		`"dir /b /ad "C:\a b" 2>nul"`,
+		`""C:\R&D\tool.exe" --version 2>nul"`,
+		`""C:\R&D\tool.exe" "C:\c d"" 2>nul`,
+		`"" "C:\c d"`,
+		`"C:\tool.exe a.exe" 2>nul`,
+		`"C:\tool.exe a & b\c.exe" 2>nul`,
+		`"C:\tool.exe&D\b.exe" 2>nul`,
+		`"C:\tool a & D:\b.exe" 2>nul`,
+		`"C:\tool a & b.exe" 2>nul`,
+		`"C:\R&D\tool&b.exe" 2>nul`,
+		`"C:\tool /c a & b\c.exe" 2>nul`,
+		`"C:\tool a>b & c\d.exe"`,
+		`"C:\tool a<b & c\d.exe"`,
+		`"C:\tool a|b & c\d.exe"`,
+		`"C:\tool * & c\d.exe"`,
+		`"C:\tool ? & c\d.exe"`,
+		"\"C:\\tool\ra & c\\d.exe\"",
+		"\"C:\\tool\na & c\\d.exe\"",
+		`"C:\tool&dir/b" 2>nul`,
+		`"C:\tool --out=a.exe" 2>nul`,
+		`"C:\tool -o a & b\c.exe" 2>nul`,
+		`"C:\tool -o=bin\a.exe" 2>nul`,
+		`"C:\tool a,b\c.exe" 2>nul`,
+		`"C:\tool %TEMP%\a.exe" 2>nul`,
+		`"C:\tool HEAD^ b\c.exe" 2>nul`,
+		`"C:\tool HEAD^" 2>nul`,
+		`"C:\tool a & b\c" 2>nul`,
+		`"C:\Program Files (x86)\tool a\b.exe" 2>nul`,
+		`"del a & b\c.exe" 2>nul`,
+		`"echo a&b" c`,
+		`"echo a^b" c`,
+		`"C:\tool --format=^x" 2>nul`,
+		`"C:\tool --format=^x" & exit 1`,
+		`"C:\tool --format=^x" 2>&1`,
+		`"C:\tool --format=^x" 0<nul`,
+		`"C:\tool --format=^x" > nul`,
+		`"C:\tool --format=^x" < nul`,
+		`"C:\tool --format=^x" | more`,
+		`"C:\tool --format=^x" `,
+		`"C:\tool " a b" "c d""`,
+		`"C:\tool --x=" a b" "c d""`,
+		`"%ComSpec% /c a & b\c.exe" 2>nul`,
+		// cmd.exe runs these as they are, builtins and variables among them.
+		`"C:\a b\tool.exe" --version`,
+		`"C:\a b\tool" --version`,
+		`"C:\R@D\tool.exe" --version`,
+		`"C:\R D\R,D\tool" --version`,
+		`"C:\Program Files (x86)\tool.exe"`,
+		`"dir" /b`,
+		`"%EDITOR%" file`,
+	} {
+		if got, want := windowsCmdLine(`cmd.exe`, command), `cmd.exe /d /c `+command; got != want {
+			t.Errorf("windowsCmdLine(%q) = %q, want %q", command, got, want)
 		}
 	}
 }

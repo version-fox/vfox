@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode/utf16"
@@ -70,8 +71,8 @@ func powershellArgs(script string) []string {
 // When the text after /c starts with a quote, cmd.exe usually removes that
 // quote and the last one on the line, which breaks `"C:\R&D\tool.exe" --version`
 // and `"C:\tool.exe" "C:\file"`. Such a command gets a pair of quotes for cmd.exe
-// to remove, and /s, with which it always removes one. A command whose author
-// already added that pair (see startsWithQuotedProgram) is left alone.
+// to remove, and /s, with which it always removes one. Every other command, also
+// one whose author added that pair, is left alone (see needsOuterQuotes).
 //
 // Kept as a pure cross-platform function so it is unit-testable on any OS;
 // windowsShellCommand (in shell_windows.go) passes its result to the OS via
@@ -80,21 +81,55 @@ func windowsCmdLine(comSpec, command string) string {
 	if strings.Contains(comSpec, " ") && (!strings.HasPrefix(comSpec, `"`) || !strings.HasSuffix(comSpec, `"`)) {
 		comSpec = `"` + comSpec + `"`
 	}
-	if startsWithQuotedProgram(command) {
+	if needsOuterQuotes(command) {
 		return comSpec + ` /d /s /c "` + command + `"`
 	}
 	return comSpec + " /d /c " + command
 }
 
-// startsWithQuotedProgram reports whether command starts with a program in
-// quotes and has something after it. Plugins also quote a whole command for
-// cmd.exe to unquote: `""C:\tool.exe" --version"`, `"dir /b "C:\dir""` or
-// `"echo hello"`. There the second quote follows the first one or a space, or
-// ends the command.
-func startsWithQuotedProgram(command string) bool {
+var (
+	windowsExecutable = regexp.MustCompile(`(?i)\.(?:exe|com|bat|cmd)$`)
+	// A path from a drive, a share or a variable such as %ProgramFiles%.
+	windowsFullPath = regexp.MustCompile(`^(?:[A-Za-z]:|[\\/]|%[^%]+%)[\\/]`)
+	// Text no program path has, but a command line does: characters a file name
+	// cannot hold, a second drive, a /switch, a program with something after it,
+	// an & after the last separator, or a space or = before an inner quote.
+	windowsCommandText = regexp.MustCompile(`(?i)^$|[<>|*?\r\n]|..:|\s/|\.(?:exe|bat|cmd)[\s&]|&[^\\/]*$|[\s=]$`)
+	// A folder name with an &, or with a ^ before the first space.
+	windowsSplitFolder = regexp.MustCompile(`&.*[\\/]|^\S*\^.*[\\/]`)
+	windowsOption      = regexp.MustCompile(`\s-\S`)
+	windowsArgument    = regexp.MustCompile(`^[ \t]+(?:[^\s\d<>&|]|\d+(?:[^\d<>]|$))`)
+)
+
+// needsOuterQuotes reports whether command starts with a program in quotes that
+// cmd.exe would not run once it removed the first and the last quote. Plugins
+// also quote a whole command for cmd.exe to unquote, such as
+// `""C:\tool.exe" --version"`, `"findstr /c:"ok" "C:\file""` or
+// `"where git.exe" 2>nul`, so the text in the first pair of quotes has to read as
+// the path of a program. In doubt the command stays as it is.
+func needsOuterQuotes(command string) bool {
 	rest, quoted := strings.CutPrefix(strings.TrimLeft(command, " \t"), `"`)
-	program, args, closed := strings.Cut(rest, `"`)
-	return quoted && closed && program != "" && !strings.HasSuffix(program, " ") && strings.TrimSpace(args) != ""
+	program, after, closed := strings.Cut(rest, `"`)
+	if !quoted || !closed || windowsCommandText.MatchString(program) {
+		return false
+	}
+	executable := windowsExecutable.MatchString(program)
+	fullPath := windowsFullPath.MatchString(program)
+	oneWord := !strings.ContainsAny(program, " \t")
+	argument := windowsArgument.MatchString(after)
+	if strings.Contains(after, `"`) {
+		return executable || fullPath && argument || oneWord && strings.ContainsAny(after[:1], " \t<>&|")
+	}
+	// Without another quote cmd.exe runs the program itself, unless its path
+	// holds one of the characters below. They differ for a path with spaces.
+	if oneWord {
+		return strings.ContainsAny(program, "&(^,;=%") && (executable || fullPath && (argument || !strings.Contains(program, "/")))
+	}
+	if argument {
+		return fullPath && strings.ContainsAny(program, "&^@%")
+	}
+	// `C:\a b\c.exe` may also be a command, `C:\a` with the argument `b\c.exe`.
+	return executable && fullPath && windowsSplitFolder.MatchString(program) && !windowsOption.MatchString(program)
 }
 
 // PowerShellCommand builds an *exec.Cmd that runs the given PowerShell
