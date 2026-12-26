@@ -321,8 +321,14 @@ func installAll(autoConfirm bool) error {
 		pluginsResult = make(map[string]bool)
 		sdksResult    = make(map[string]bool)
 	)
-	os.Stdout = nil
-	os.Stderr = nil
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err == nil {
+		os.Stdout = devNull
+		os.Stderr = devNull
+	} else {
+		os.Stdout = nil
+		os.Stderr = nil
+	}
 	pterm.SetDefaultOutput(os.Stdout)
 
 	spinnerInfo := printer.StartSpinner(stdout, "Installing...", "⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ ")
@@ -366,6 +372,9 @@ func installAll(autoConfirm bool) error {
 	os.Stdout = stdout
 	os.Stderr = stderr
 	pterm.SetDefaultOutput(os.Stdout)
+	if devNull != nil {
+		_ = devNull.Close()
+	}
 
 	fmt.Printf("%s indicates successful installation, while %s indicates installation failure.\n", pterm.Green("Green"), pterm.Red("red"))
 	printPlugin(plugins, nil, pluginsResult)
