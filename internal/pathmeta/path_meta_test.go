@@ -490,3 +490,91 @@ func TestNewPathMetaSharedDirectories(t *testing.T) {
 		}
 	})
 }
+
+func TestNewPathMetaLegacyUserDir(t *testing.T) {
+	t.Run("uses .vfox when neither directory exists", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
+
+	t.Run("uses .vfox when only .vfox exists", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		vfoxDir := filepath.Join(home, vfoxDirPrefix)
+		if err := os.MkdirAll(filepath.Join(vfoxDir, pluginDirPrefix), 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		if meta.User.Home != vfoxDir {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, vfoxDir)
+		}
+	})
+
+	t.Run("ignores empty .version-fox and keeps .vfox", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		vfoxDir := filepath.Join(home, vfoxDirPrefix)
+		legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.MkdirAll(filepath.Join(vfoxDir, pluginDirPrefix), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(legacyDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		if meta.User.Home != vfoxDir {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, vfoxDir)
+		}
+		if entries, err := os.ReadDir(legacyDir); err != nil || len(entries) != 0 {
+			t.Fatalf("expected empty legacy dir to remain untouched, entries=%v err=%v", entries, err)
+		}
+	})
+
+	t.Run("ignores .version-fox containing only plugin cache", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		legacyCache := filepath.Join(home, oldVfoxDirPrefix, installedDirPrefix)
+		if err := os.MkdirAll(legacyCache, 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
+
+	for _, entry := range legacyUserDirEntries {
+		t.Run("uses .version-fox when it contains "+entry, func(t *testing.T) {
+			root := t.TempDir()
+			home := filepath.Join(root, "home")
+			legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+			if err := os.MkdirAll(legacyDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(legacyDir, entry)
+			switch entry {
+			case pluginDirPrefix, "temp", tmpDirPrefix, symlinkSdkDirPrefix:
+				if err := os.MkdirAll(target, 0755); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(target, []byte{}, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			meta := NewPathMeta(home, "", root, 1234)
+			if meta.User.Home != legacyDir {
+				t.Fatalf("User.Home = %q, want %q", meta.User.Home, legacyDir)
+			}
+		})
+	}
+}

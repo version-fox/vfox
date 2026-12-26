@@ -237,7 +237,7 @@ rm -rf ~/.vfox
 ```
 
 ::: tip
-vfox versions before 1.0.0 used `~/.version-fox` instead. If that directory still exists, vfox keeps using it, so remove it as well.
+vfox versions before 1.0.0 used `~/.version-fox` instead. If that directory still exists and contains vfox files or directories, vfox keeps using it, so remove it as well.
 :::
 
 This directory contains:

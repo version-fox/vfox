@@ -183,7 +183,7 @@ vfox un <sdk-name>@<version>
 
 If the version is the global version, the newest other installed version becomes the global version. Copies made with `install --as` are used only when nothing else is left. A version the plugin cannot set up is skipped with a warning, and if no version can take over, nothing is removed. When it was the only installed version, the global version is unset. A version that is linked into the directory of the one being uninstalled cannot take over either: it stops working, and a warning names it. If it is the global version, nothing is removed until the global version is switched or unset. The entry of a version that stops working is kept, and [`vfox doctor`](#doctor) reports it. If some files of the version, or global links to it, cannot be deleted, the version is uninstalled all the same, the command fails and says what is left, and the next uninstall of that version deletes the rest, whether it was installed again or not.
 
-If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` if that directory exists, otherwise `~/.vfox`) cannot be read, for example because of a syntax error, no version of any SDK is uninstalled, as the file may name that version or one linked into it. Correct the file, or delete it, and try again.
+If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` if that directory contains vfox files or directories, otherwise `~/.vfox`) cannot be read, for example because of a syntax error, no version of any SDK is uninstalled, as the file may name that version or one linked into it. Correct the file, or delete it, and try again.
 
 ::: tip Linked versions
 Uninstalling a version registered with [`vfox link`](#link) removes the link only. The SDK it points to is left untouched.
@@ -229,7 +229,7 @@ These versions are kept:
 If one of the version files cannot be read, `vfox prune` stops and removes nothing.
 
 ::: warning Not selected does not mean unused
-`vfox` knows a project once `vfox use -p` or `vfox install --all` ran in it. It keeps the paths in the file `projects` in the user root (`~/.version-fox` if that directory exists, otherwise `~/.vfox`), one per line. You can add a project by hand.
+`vfox` knows a project once `vfox use -p` or `vfox install --all` ran in it. It keeps the paths in the file `projects` in the user root (`~/.version-fox` if that directory contains vfox files or directories, otherwise `~/.vfox`), one per line. You can add a project by hand.
 
 It does not know the projects where neither command ran, versions that are only named in a command such as `vfox exec nodejs@18 -- npm test`, and what other users of a [shared `VFOX_HOME`](../guides/multi-user-sharing.md) select. Look through the list before you confirm.
 :::
