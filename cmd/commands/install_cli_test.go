@@ -813,3 +813,23 @@ func TestInstallCommandGoesOnAfterOsExitInAHook(t *testing.T) {
 		})
 	}
 }
+
+// #1191: install --all must not close stdout/stderr for hook commands.
+func TestInstallAllKeepsStdoutAndStderrOpen(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	plugin := alphaPlugin + `
+function PLUGIN:PostInstall(ctx)
+  local out = os.execute("echo out")
+  local err = os.execute("echo err >&2")
+  assert(out == 0, "stdout write failed with exit " .. tostring(out))
+  assert(err == 0, "stderr write failed with exit " .. tostring(err))
+end
+`
+	f.writePlugin(t, "alpha", plugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+
+	r := f.runProcess(t, "install", "--all", "-y")
+	if r.code != 0 {
+		t.Fatalf("install --all exited with %d, want 0:\n%s", r.code, r.output())
+	}
+}
