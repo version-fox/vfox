@@ -188,7 +188,7 @@ func (m *Module) retry(param *lua.LTable) (util.Retry, error) {
 	if value := param.RawGetString("retries"); value != lua.LNil {
 		n, ok := value.(lua.LNumber)
 		if !ok || n < 0 || n > math.MaxInt32 || float64(n) != math.Trunc(float64(n)) {
-			return retry, errors.New("retries must be a whole number that is not negative")
+			return retry, fmt.Errorf("retries must be a whole number from 0 to %d", math.MaxInt32)
 		}
 		retry.Retries = int(n)
 	}

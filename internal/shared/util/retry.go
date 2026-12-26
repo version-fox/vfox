@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -165,6 +166,12 @@ func retryAfter(value string) time.Duration {
 	if err != nil {
 		return 0
 	}
+	until := time.Until(date)
+	if until > math.MaxInt64-time.Second {
+		// time.Until stops at the largest time.Duration, so rounding up would
+		// wrap around.
+		return until
+	}
 	// A date has no fraction of a second, so neither has the pause.
-	return max(time.Until(date)+time.Second-1, 0).Truncate(time.Second)
+	return max(until+time.Second-1, 0).Truncate(time.Second)
 }

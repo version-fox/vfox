@@ -529,11 +529,17 @@ func TestRetries(t *testing.T) {
 		{"download", "/500/1", `
 			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
 			assert(err == nil, tostring(err))
-			assert(io.open(target):read("*a") == "body")`, 2},
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 2},
 		{"download cut", "/cut/2", `
 			local err = http.download_file({url = url, retries = 2, retry_wait = 0}, target)
 			assert(err == nil, tostring(err))
-			assert(io.open(target):read("*a") == "body")`, 3},
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 3},
 		{"download used up", "/504/99", `
 			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
 			assert(string.find(err, "504 Gateway Timeout", 1, true), tostring(err))`, 2},
@@ -557,7 +563,7 @@ func TestRetries(t *testing.T) {
 func TestRetriesRejectBadValues(t *testing.T) {
 	url, seen := retryServer(t)
 	for _, field := range []string{
-		"retries = -1", "retries = 1.5", "retries = 0/0", "retries = math.huge", "retries = '3'", "retries = true",
+		"retries = -1", "retries = 2147483648", "retries = 1.5", "retries = 0/0", "retries = math.huge", "retries = '3'", "retries = true",
 		"retry_wait = -1", "retry_wait = 0/0", "retry_wait = '3'", "retry_wait = {}",
 	} {
 		name, _, _ := strings.Cut(field, " ")

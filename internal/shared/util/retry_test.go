@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -142,8 +143,13 @@ func TestRetryAfter(t *testing.T) {
 				t.Errorf("retryAfter(%q) = %s, want %s", value, got, want)
 			}
 		}
-		// Too large for a time.Duration, or even for a uint64.
-		for _, value := range []string{"99999999999", "18446744073709551615", "99999999999999999999999"} {
+		// Too large for a time.Duration, or even for a uint64, and dates that are
+		// further ahead than a time.Duration reaches.
+		for _, value := range []string{
+			"99999999999", "18446744073709551615", "99999999999999999999999",
+			"Fri, 31 Dec 9999 23:59:59 GMT",
+			time.Now().Add(math.MaxInt64).UTC().Format(http.TimeFormat),
+		} {
 			if got := retryAfter(value); got <= MaxRetryWait {
 				t.Errorf("retryAfter(%q) = %s, want more than %s", value, got, MaxRetryWait)
 			}
