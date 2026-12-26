@@ -35,6 +35,8 @@ var ConfigFileNames = []string{
 // LoadConfig loads the config file from the specified directory
 // Priority: .vfox.toml > vfox.toml > .tool-versions
 // If .tool-versions is read, it will be automatically saved as .vfox.toml (without deleting the original file)
+// .tool-versions is only a source: the returned config always saves to a TOML file,
+// even when nothing was migrated or .vfox.toml could not be written.
 // pathmeta is not aware of scope, the caller should set it
 func LoadConfig(dir string) (*VfoxToml, error) {
 	config, err := loadConfigInternal(dir)
@@ -48,6 +50,10 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 			logger.Debugf("Failed to migrate .tool-versions to .vfox.toml: %v", err)
 			// Migration failure doesn't block the flow, return in-memory config
 		}
+		// Point the config at the TOML file even when there was nothing to
+		// migrate or the migration failed, so a later Save cannot write TOML
+		// back into .tool-versions.
+		config.Path = DetermineConfigPath(dir)
 	}
 
 	return config, nil
@@ -113,6 +119,10 @@ func loadFromToolVersions(path string) (*VfoxToml, error) {
 	}
 	// The .vfox.toml made from it lists the tools in the same order.
 	config.order = fileRecord.order
+	// Remember the tools .tool-versions selected: removing the last of them
+	// must write an empty .vfox.toml, which takes precedence over this file.
+	config.fromToolVersions = true
+	config.saved = config.Tools.clone()
 
 	return config, nil
 }

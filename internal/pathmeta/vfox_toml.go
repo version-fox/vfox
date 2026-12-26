@@ -279,8 +279,15 @@ type VfoxToml struct {
 	// source is the file as it was read (nil if there was none), and saved
 	// its tools, so that saving changes only the lines of the tools that
 	// differ from it, and putting a tool back as it was restores its lines.
+	// A config read from .tool-versions has no TOML source, but saved holds
+	// the tools that file selected.
 	source []byte
 	saved  Tools
+	// fromToolVersions is true for a config whose tools were read from
+	// .tool-versions. Removing all of them still writes an empty .vfox.toml
+	// (or reports why it could not), so the removal is not reported as done
+	// while .tool-versions keeps the tool selected.
+	fromToolVersions bool
 	// order is the order to write the tools of a new file in, such as that
 	// of the .tool-versions it is made from; other tools follow, sorted.
 	order []string
@@ -322,16 +329,32 @@ func (v *VfoxToml) SaveTo(dir string) error {
 }
 
 // SaveToPath saves the config to the specified full path
+// A path named .tool-versions is refused: that file is only read, never written as TOML.
 // If the config is empty:
-//   - If file doesn't exist: do nothing (don't create file)
+//   - If file doesn't exist: do nothing (don't create file), unless tools read
+//     from .tool-versions were removed: then an empty file records the removal
 //   - If file exists: update it with empty [tools] section
 func (v *VfoxToml) SaveToPath(path string) error {
+	if isToolVersionsFile(path) {
+		return fmt.Errorf("refusing to write TOML to %s: .tool-versions is only read as a source", path)
+	}
+
 	// If config is empty
 	if v.IsEmpty() {
 		// Check if file exists
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			// File doesn't exist, nothing to do
-			return nil
+		if _, err := os.Stat(path); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("failed to inspect %s: %w", path, err)
+			}
+			// File doesn't exist. Normally there is nothing to write, but
+			// removing every tool that .tool-versions selected still has to
+			// leave an empty .vfox.toml: it takes precedence over the retained
+			// .tool-versions, and if it cannot be written the removal failed
+			// instead of being reported done. saved holds the tools that file
+			// read, so len(v.saved) == 0 means none was removed.
+			if len(v.saved) == 0 || !v.fromToolVersions {
+				return nil
+			}
 		}
 		// File exists, need to update it with empty config
 	}
