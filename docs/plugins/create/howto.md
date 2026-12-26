@@ -132,7 +132,7 @@ function PLUGIN:PreInstall(ctx)
         headers = {
             ["xxx"] = "xxx",
         },
-        --- note information [optional]
+        --- note information [optional]; passed unchanged to PostInstall, for example to carry the resolved release
         note = "xxx",
         --- SHA256 checksum [optional]
         sha256 = "xxx",
@@ -248,15 +248,18 @@ function PLUGIN:PostInstall(ctx)
     --- SDK installation root path
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
-    ---  Get it from the name returned by PreInstall
+    --- Main SDK entry
     local sdkInfo = ctx.sdkInfo['sdk-name']
     local path = sdkInfo.path
+    --- Installed name: resolved release, or copy name from --as
     local version = sdkInfo.version
     local name = sdkInfo.name
+    --- Resolved release, when PreInstall returns it as note
+    local resolvedVersion = sdkInfo.note
 end
 ```
 
-For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to.
+For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release.
 
 ### PreUse
 
