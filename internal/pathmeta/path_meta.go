@@ -132,14 +132,22 @@ var legacyUserDirEntries = []string{
 	configFilePrefix,
 	projectsFilePrefix,
 	".vfox.toml",
+	"vfox.toml",
 	".tool-versions",
 }
 
 // isLegacyUserDir reports whether dir is a legacy ~/.version-fox directory
 // populated by vfox rather than an empty or unrelated directory.
 func isLegacyUserDir(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.IsDir() {
+		return false
+	}
 	for _, name := range legacyUserDirEntries {
-		if util.FileExists(filepath.Join(dir, name)) {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil || !errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
 	}

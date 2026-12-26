@@ -183,7 +183,7 @@ vfox un <sdk-name>@<version>
 
 如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
 
-如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 vfox 文件或目录，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
+如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
 
 ::: tip 通过 link 登记的版本
 卸载用 [`vfox link`](#link) 登记的版本，只会删除链接，它指向的 SDK 不会被动。
@@ -229,7 +229,7 @@ Would remove 2 versions (372 MB). Nothing was removed.
 如果其中某个版本文件无法读取，`vfox prune` 会停止，不删除任何内容。
 
 ::: warning 没有被选用不等于没有在使用
-只有在项目中执行过 `vfox use -p` 或 `vfox install --all`，`vfox` 才知道这个项目。项目路径保存在用户目录（如果 `~/.version-fox` 目录包含 vfox 文件或目录，就是它，否则是 `~/.vfox`）下的 `projects` 文件中，每行一个。你也可以手动添加项目。
+只有在项目中执行过 `vfox use -p` 或 `vfox install --all`，`vfox` 才知道这个项目。项目路径保存在用户目录（如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，就是它，否则是 `~/.vfox`）下的 `projects` 文件中，每行一个。你也可以手动添加项目。
 
 `vfox` 不知道从未执行过这两个命令的项目、只在命令中指定的版本（例如 `vfox exec nodejs@18 -- npm test`），也不知道[共享 `VFOX_HOME`](../guides/multi-user-sharing.md) 的其他用户选用了哪些版本。确认之前请先检查列表。
 :::

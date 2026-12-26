@@ -237,7 +237,7 @@ rm -rf ~/.vfox
 ```
 
 ::: tip 提示
-vfox 1.0.0 之前使用的目录是 `~/.version-fox`。如果该目录仍然存在且包含 vfox 文件或目录，vfox 会继续使用它，请一并删除。
+vfox 1.0.0 之前使用的目录是 `~/.version-fox`。如果该目录仍然存在且包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，vfox 会继续使用它，请一并删除。
 :::
 
 此目录包含：
