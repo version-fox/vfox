@@ -584,7 +584,8 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	// 3.0.0: no url -> clean
 	f.run(t, "install", "-y", "beta@3.0.0").mustSucceed(t, "install without url")
 	for _, ver := range []string{"1.0.0", "2.0.0", "3.0.0"} {
-		writeCommand(t, filepath.Join(f.shared, "cache", "beta", "v-"+ver, "beta-"+ver), "betatool")
+		// Lua writes the command without the executable bit doctor looks for on Unix.
+		must(t, os.Chmod(filepath.Join(f.shared, "cache", "beta", "v-"+ver, "beta-"+ver, binCmd), 0755))
 	}
 	// 4.0.0: no receipt -> sdk.no-receipt only, no sdk.unverified
 	f.installOnDisk(t, "beta", "4.0.0", "betatool")
