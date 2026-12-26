@@ -93,3 +93,119 @@ fi
 if grep -Fq "dummy-token" "$HOST_MIRROR_ARGS"; then
   fail "host mirror run leaked GITHUB_TOKEN in arguments"
 fi
+
+# From here on curl knows one release, with the assets that .goreleaser.yaml
+# builds, and answers like GitHub for any other: with -f it fails and writes no
+# file, without it saves the body of the error under the asset's name. It logs
+# the assets it is asked for.
+RELEASE_DIR="$TMP_ROOT/release"
+RELEASE_BIN_DIR="$TMP_ROOT/release-bin"
+mkdir -p "$RELEASE_DIR" "$RELEASE_BIN_DIR"
+for platform in linux_aarch64 linux_armv7 linux_i386 linux_loong64 linux_x86_64 macos_aarch64 macos_x86_64; do
+  mkdir "$RELEASE_DIR/vfox_9.9.9_$platform"
+  echo "$platform" >"$RELEASE_DIR/vfox_9.9.9_$platform/vfox"
+  tar -C "$RELEASE_DIR" -czf "$RELEASE_DIR/vfox_9.9.9_$platform.tar.gz" "vfox_9.9.9_$platform"
+done
+
+cat >"$RELEASE_BIN_DIR/curl" <<'EOF'
+#!/bin/bash
+set -eu
+url="${*: -1}"
+case "$url" in
+  */releases/latest) echo '  "tag_name": "v9.9.9",' ;;
+  */releases/download/*)
+    printf '%s\n' "${url##*/}" >>"$VFOX_TEST_DOWNLOADS_FILE"
+    if [ "${VFOX_TEST_NO_ASSETS:-}" != 1 ] && [ -f "$VFOX_TEST_RELEASE_DIR/${url##*/}" ]; then
+      cp "$VFOX_TEST_RELEASE_DIR/${url##*/}" .
+    elif [[ "$1" == -*f* ]]; then
+      exit 22
+    else
+      printf 'Not Found' >"${url##*/}"
+    fi
+    ;;
+esac
+EOF
+
+cat >"$RELEASE_BIN_DIR/uname" <<'EOF'
+#!/bin/bash
+case "$1" in
+  -s) echo "$VFOX_TEST_OS" ;;
+  -m) echo "$VFOX_TEST_MACHINE" ;;
+esac
+EOF
+chmod +x "$RELEASE_BIN_DIR/curl" "$RELEASE_BIN_DIR/uname"
+
+# install_release <uname -s> <uname -m> <$SHELL>: runs the installer in an empty
+# directory. Sets INSTALL_STATUS, INSTALL_OUTPUT, INSTALLED, DOWNLOADS and
+# LEFT_BEHIND.
+install_release() {
+  local home="$TMP_ROOT/release-home" work="$TMP_ROOT/release-work" downloads="$TMP_ROOT/release-downloads"
+  rm -rf "$home" "$work"
+  mkdir -p "$home" "$work"
+  : >"$downloads"
+  INSTALL_STATUS=0
+  INSTALL_OUTPUT=$(
+    cd "$work"
+    HOME="$home" \
+      SHELL="$3" \
+      PATH="$RELEASE_BIN_DIR:$PATH" \
+      GITHUB_TOKEN="" \
+      VFOX_TEST_OS="$1" \
+      VFOX_TEST_MACHINE="$2" \
+      VFOX_TEST_RELEASE_DIR="$RELEASE_DIR" \
+      VFOX_TEST_DOWNLOADS_FILE="$downloads" \
+      bash "$REPO_ROOT/install.sh" --user 2>&1
+  ) || INSTALL_STATUS=$?
+  INSTALLED=$(cat "$home/.local/bin/vfox" 2>/dev/null || true)
+  DOWNLOADS=$(cat "$downloads")
+  LEFT_BEHIND=$(ls -A "$work")
+}
+
+while read -r os machine want; do
+  install_release "$os" "$machine" /bin/bash
+  [ "$INSTALL_STATUS" = 0 ] || fail "$os $machine: installer failed: $INSTALL_OUTPUT"
+  [ "$DOWNLOADS" = "vfox_9.9.9_$want.tar.gz" ] || fail "$os $machine: downloaded '$DOWNLOADS', want vfox_9.9.9_$want.tar.gz"
+  [ "$INSTALLED" = "$want" ] || fail "$os $machine: installed '$INSTALLED', want $want"
+  [ -z "$LEFT_BEHIND" ] || fail "$os $machine: left $LEFT_BEHIND behind"
+done <<'EOF'
+Linux x86_64 linux_x86_64
+Linux aarch64 linux_aarch64
+Linux arm64 linux_aarch64
+Linux armv7l linux_armv7
+Linux armv8l linux_armv7
+Linux i686 linux_i386
+Linux i586 linux_i386
+Linux i386 linux_i386
+Linux loongarch64 linux_loong64
+Darwin arm64 macos_aarch64
+Darwin x86_64 macos_x86_64
+EOF
+
+while read -r os machine; do
+  install_release "$os" "$machine" /bin/bash
+  [ "$INSTALL_STATUS" = 1 ] || fail "$os $machine: exit status $INSTALL_STATUS, want 1"
+  [[ "$INSTALL_OUTPUT" == *"no prebuilt binary for"*"$machine"* ]] || fail "$os $machine: does not say that there is no binary: $INSTALL_OUTPUT"
+  [ -z "$DOWNLOADS" ] || fail "$os $machine: tried to download $DOWNLOADS"
+  [ -z "$LEFT_BEHIND" ] || fail "$os $machine: left $LEFT_BEHIND behind"
+done <<'EOF'
+Linux riscv64
+Linux armv6l
+Darwin i386
+FreeBSD x86_64
+EOF
+
+VFOX_TEST_NO_ASSETS=1 install_release Linux x86_64 /bin/bash
+[ "$INSTALL_STATUS" = 1 ] || fail "missing asset: exit status $INSTALL_STATUS, want 1"
+[[ "$INSTALL_OUTPUT" == *"Failed to download https://github.com/version-fox/vfox/releases/download/v9.9.9/vfox_9.9.9_linux_x86_64.tar.gz"* ]] || fail "missing asset: does not name the URL: $INSTALL_OUTPUT"
+[ -z "$LEFT_BEHIND" ] || fail "missing asset: left $LEFT_BEHIND behind"
+
+# The hint is for the login shell, not for the bash that runs the installer.
+while read -r shell heading; do
+  install_release Linux x86_64 "$shell"
+  [[ "$INSTALL_OUTPUT" == *"  For $heading:"* ]] || fail "SHELL=$shell: no hint for $heading: $INSTALL_OUTPUT"
+done <<'EOF'
+/bin/bash bash
+/usr/bin/zsh zsh
+/usr/bin/fish fish
+/bin/dash bash/zsh
+EOF
