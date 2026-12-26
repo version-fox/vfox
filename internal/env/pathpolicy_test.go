@@ -131,6 +131,13 @@ func TestSplitSystemPathsByMode(t *testing.T) {
 			wantClean:  []string{"/usr/local/bin", "/usr/bin"},
 		},
 		{
+			name:       "without vfox in PATH, preserve and the virtualenv still stay in front",
+			policy:     policyFor(config.PathModeBaseline, nil, []string{"/home/me/venv/bin"}, []string{"/home/me/.cargo/bin"}),
+			path:       []string{"/home/me/venv/bin", "/home/me/.cargo/bin", "/usr/local/bin", "/usr/bin"},
+			wantPrefix: []string{"/home/me/venv/bin", "/home/me/.cargo/bin"},
+			wantClean:  []string{"/usr/local/bin", "/usr/bin"},
+		},
+		{
 			name:       "demoted entries keep their order and come before what was behind vfox already",
 			policy:     policyFor(config.PathModeAggressive, nil, nil, nil),
 			path:       []string{"/a", "/b", vfox, "/c", "/d"},

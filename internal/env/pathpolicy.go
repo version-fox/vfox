@@ -164,13 +164,19 @@ func splitSystemPaths(pathEnv string, p pathPolicy) (prefix *Paths, clean *Paths
 		}
 	}
 
-	// If no vfox paths, all paths are clean system paths (no user-injected paths to preserve)
+	// With no vfox path yet, only entries with their own reason to win (an
+	// active virtualenv, `path.preserve`) stay in front.
 	if !hasVfoxPath {
 		for _, path := range systemPaths {
 			if path == "" {
 				continue
 			}
-			clean.Add(path)
+			switch p.sourceOf(path) {
+			case ShadowSourceActivatedEnv, ShadowSourcePreserved:
+				prefix.Add(path)
+			default:
+				clean.Add(path)
+			}
 		}
 		return prefix, clean
 	}
