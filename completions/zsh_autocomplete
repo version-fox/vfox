@@ -29,7 +29,7 @@ _vfox() {
 		opts=("${(@f)$(SHELL=zsh ${words[@]:0:#words[@]-1} --generate-shell-completion)}")
 	fi
 
-	if [[ "${opts[1]}" != "" ]]; then
+	if [[ "${opts[1]}" != "" && ! ( ${#opts[@]} -eq 1 && ( "${opts[1]}" == "help" || "${opts[1]}" == help:* ) ) ]]; then
 		_describe 'values' opts
 	else
 		_files
