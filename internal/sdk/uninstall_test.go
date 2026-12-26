@@ -978,3 +978,186 @@ func TestUninstallRefusesAPathVersionBehindABrokenLink(t *testing.T) {
 		t.Errorf("a folder outside the SDK is gone: %v", statErr)
 	}
 }
+
+// interrupt makes version look like an installation that was killed.
+func interrupt(t *testing.T, s *impl, version Version) {
+	t.Helper()
+	if err := os.WriteFile(s.installMarkerPath(version), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUninstallRemovesAnInterruptedInstallation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setUp func(t *testing.T, s *impl)
+	}{
+		{"with its directory", func(t *testing.T, s *impl) { mustInstall(t, s, "2.0.0") }},
+		{"before it made the directory", func(*testing.T, *impl) {}},
+		{"of a copy", func(t *testing.T, s *impl) {
+			if err := os.WriteFile(s.copyMarkerPath("2.0.0"), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := installedSDK(t, func(p *testPlugin) {
+				p.preUninstall = func(*plugin.PreUninstallHookCtx) error {
+					t.Error("PreUninstall ran for a version that was never installed")
+					return nil
+				}
+			})
+			stubShellAndRegistry(t)
+			out := capturePterm(t)
+			tc.setUp(t, s)
+			interrupt(t, s, "2.0.0")
+
+			if err := s.Uninstall("2.0.0", "1.0.0"); err != nil {
+				t.Fatalf("Uninstall(2.0.0): %v", err)
+			}
+			if !strings.Contains(out.String(), "Uninstalled test-sdk@2.0.0 successfully!") {
+				t.Errorf("output = %q", out)
+			}
+			for _, path := range []string{s.packagePath("2.0.0"), s.installMarkerPath("2.0.0"), s.copyMarkerPath("2.0.0"), s.leftoverPath("2.0.0", 0)} {
+				if exists(path) {
+					t.Errorf("%s was left", path)
+				}
+			}
+			if !s.CheckRuntimeExist("1.0.0") {
+				t.Error("1.0.0 is no longer installed")
+			}
+			// The lock is free again.
+			mustInstall(t, s, "2.0.0")
+		})
+	}
+}
+
+// An interrupted reinstall of the global version hands the global scope over, as
+// the uninstall of an installed version does.
+func TestUninstallOfAnInterruptedReinstallSwitchesTheGlobalVersion(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	mustMakeGlobal(t, s, "2.0.0")
+	interrupt(t, s, "2.0.0")
+
+	if err := s.Uninstall("2.0.0", "1.0.0"); err != nil {
+		t.Fatalf("Uninstall(2.0.0): %v", err)
+	}
+	if got := s.globalVersion(); got != "1.0.0" {
+		t.Errorf("global version = %q, want 1.0.0", got)
+	}
+}
+
+func TestUninstallRefusesAVersionThatIsBeingInstalled(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	mustMakeGlobal(t, s, "2.0.0")
+	interrupt(t, s, "2.0.0")
+	lock, err := AcquireInstallLock(s.versionLockPath("2.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	err = s.Uninstall("2.0.0", "1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "test-sdk@2.0.0: it is being installed right now") {
+		t.Fatalf("Uninstall(2.0.0) = %v, want an error about the running installation", err)
+	}
+	for _, path := range []string{s.mainRuntimePath("2.0.0"), s.installMarkerPath("2.0.0")} {
+		if !exists(path) {
+			t.Errorf("%s was removed", path)
+		}
+	}
+	if entry, err := s.globalEntry(); err != nil || entry == nil || entry.Version != "2.0.0" {
+		t.Errorf("global entry = %+v, %v, want 2.0.0", entry, err)
+	}
+}
+
+// An installed version has no marker, so its uninstall takes no version lock and
+// is not refused when someone else holds it.
+func TestUninstallOfAnInstalledVersionTakesNoVersionLock(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	lock, err := AcquireInstallLock(s.versionLockPath("2.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	if err := s.Uninstall("2.0.0", "1.0.0"); err != nil {
+		t.Fatalf("Uninstall(2.0.0): %v", err)
+	}
+	if exists(s.packagePath("2.0.0")) {
+		t.Error("the directory of the version was left")
+	}
+}
+
+// Without the lock of the version nothing says that no installation is running.
+func TestUninstallKeepsAnInterruptedInstallationItCannotLock(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	interrupt(t, s, "2.0.0")
+	// A directory in place of the lock file cannot be opened for writing.
+	if err := os.Mkdir(s.versionLockPath("2.0.0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := s.Uninstall("2.0.0", "1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "cannot uninstall test-sdk@2.0.0: open installation lock") {
+		t.Fatalf("Uninstall(2.0.0) = %v, want an error about the lock", err)
+	}
+	if !exists(s.installMarkerPath("2.0.0")) {
+		t.Error("the installation marker was removed")
+	}
+}
+
+func TestUninstallReportsAnInstallationMarkerItCannotRemove(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	// A directory that is not empty cannot be removed as a file.
+	if err := os.MkdirAll(filepath.Join(s.installMarkerPath("2.0.0"), "file"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := s.Uninstall("2.0.0", "1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "remove installation marker") {
+		t.Fatalf("Uninstall(2.0.0) = %v, want an error about the marker", err)
+	}
+	if exists(s.packagePath("2.0.0")) {
+		t.Error("the directory of the version was left")
+	}
+}
+
+func TestUninstallReportsAnInterruptedInstallationItCannotRemove(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop the rename")
+	}
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	interrupt(t, s, "2.0.0")
+	if err := os.Chmod(s.InstallPath, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(s.InstallPath, 0755) })
+
+	err := s.Uninstall("2.0.0", "1.0.0")
+	if err == nil || !strings.Contains(err.Error(), "could not remove test-sdk@2.0.0, it is still an interrupted installation") {
+		t.Fatalf("Uninstall(2.0.0) = %v, want an error about the removal", err)
+	}
+	for _, path := range []string{s.packagePath("2.0.0"), s.installMarkerPath("2.0.0")} {
+		if !exists(path) {
+			t.Errorf("%s was removed", path)
+		}
+	}
+}
