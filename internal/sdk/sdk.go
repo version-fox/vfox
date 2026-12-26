@@ -1236,7 +1236,7 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	if err != nil {
 		return util.RedactError(err)
 	}
-	filePath, err := b.Download(u, info.Headers)
+	filePath, err := b.Download(label, u, info.Headers)
 	if err != nil {
 		return fmt.Errorf("failed to download %s file, err:%w", label, err)
 	}
@@ -3136,7 +3136,10 @@ func removeStaleDownloads(installPath string) {
 	}
 }
 
-func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
+// Download fetches the archive at u and returns the path of the file, which is
+// in a directory of its own. A failure that can pass is retried as
+// plugin.http.retries says; label names the package in the line about it.
+func (b *impl) Download(label string, u *url.URL, headers map[string]string) (string, error) {
 	req, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
 		return "", util.RedactError(err)
@@ -3154,31 +3157,49 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	retries, wait := b.envContext.UserConfig.Plugin.HTTP.Retry()
+	retry := util.Retry{Retries: retries, Wait: wait, Notify: func(reason string, pause time.Duration, attempt, attempts int) {
+		_, _ = fmt.Fprintf(os.Stderr, "%s: %s, trying again in %s (attempt %d of %d)\n", label, reason, pause, attempt, attempts)
+	}}
+	var path string
+	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {
+		path, failure, err = b.downloadOnce(client, req, u)
+		return failure
+	})
+	if err != nil && gaveUp != nil {
+		return "", fmt.Errorf("%w; %w", err, gaveUp)
+	}
+	return path, err
+}
+
+// downloadOnce makes one request for the archive at u. The failure is set if
+// another one may succeed.
+func (b *impl) downloadOnce(client *http.Client, req *http.Request, u *url.URL) (string, *util.TransientFailure, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			var netErr net.Error
 			if errors.As(urlErr.Err, &netErr) && netErr.Timeout() {
-				return "", errors.New("request timeout")
+				return "", util.TransientError(err), errors.New("request timeout")
 			}
 		}
-		return "", util.RedactError(err)
+		return "", util.TransientError(err), util.RedactError(err)
 	}
 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return "", errors.New("source file not found")
+		return "", nil, errors.New("source file not found")
 	}
 
 	if err = util.UnexpectedStatusError(resp, u.String()); err != nil {
-		return "", err
+		return "", util.TransientStatus(resp), err
 	}
 
 	err = os.MkdirAll(b.InstallPath, 0755)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	fileName := filepath.Base(u.Path)
@@ -3187,7 +3208,7 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	} else if !strings.Contains(fileName, ".") {
 		finalURL, err := url.Parse(resp.Request.URL.String())
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		fileName = filepath.Base(finalURL.Path)
 	}
@@ -3197,14 +3218,14 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	removeStaleDownloads(b.InstallPath)
 	dir, err := os.MkdirTemp(b.InstallPath, downloadDirPrefix)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	path := filepath.Join(dir, fileName)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", err
+		return "", nil, err
 	}
 
 	// Only for the error paths: the success path closes it and checks the error.
@@ -3220,15 +3241,15 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	bar := util.NewDownloadBar(os.Stderr, resp.ContentLength, "Downloading...")
 	// The bar only draws on the terminal.
 	defer func() { _ = bar.Close() }()
-	_, err = io.Copy(io.MultiWriter(f, bar), resp.Body)
+	failure, err := util.CopyBody(io.MultiWriter(f, bar), resp.Body)
 	if err != nil {
-		return "", err
+		return "", failure, err
 	}
 	if err := f.Close(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	saved = true
-	return path, nil
+	return path, nil, nil
 }
 
 func (b *impl) Label(version Version) string {

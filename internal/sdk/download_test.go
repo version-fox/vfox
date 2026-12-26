@@ -70,7 +70,7 @@ func TestSdk_Download_ErrorStatusIsReported(t *testing.T) {
 				t.Fatalf("parse url: %v", err)
 			}
 
-			_, err = sdk.Download(u, nil)
+			_, err = sdk.Download("test-sdk@1.0.0", u, nil)
 			if err == nil {
 				t.Fatalf("Download() error = nil, want an error mentioning status %d", status)
 			}
@@ -102,7 +102,7 @@ func TestSdk_Download_NotFoundKeepsMessage(t *testing.T) {
 		t.Fatalf("parse url: %v", err)
 	}
 
-	_, err = sdk.Download(u, nil)
+	_, err = sdk.Download("test-sdk@1.0.0", u, nil)
 	if err == nil || !strings.Contains(err.Error(), "source file not found") {
 		t.Fatalf("Download() error = %v, want source file not found", err)
 	}
@@ -129,7 +129,7 @@ func TestSdk_Download_KeepsArchiveLabelledAsGzipEncoded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse url: %v", err)
 	}
-	path, err := newDownloadTestSDK(t).Download(u, nil)
+	path, err := newDownloadTestSDK(t).Download("test-sdk@1.0.0", u, nil)
 	if err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
@@ -155,7 +155,7 @@ func TestSdk_Download_KeepsAcceptEncodingOfThePlugin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse url: %v", err)
 	}
-	if _, err := newDownloadTestSDK(t).Download(u, map[string]string{"Accept-Encoding": "br"}); err != nil {
+	if _, err := newDownloadTestSDK(t).Download("test-sdk@1.0.0", u, map[string]string{"Accept-Encoding": "br"}); err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
 	if got != "br" {
@@ -176,7 +176,7 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 		t.Fatalf("parse url: %v", err)
 	}
 
-	path, err := sdk.Download(u, nil)
+	path, err := sdk.Download("test-sdk@1.0.0", u, nil)
 	if err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
@@ -213,7 +213,7 @@ func TestSdk_Download_ProgressGoesToStderr(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.Stderr = log
-		_, err = newDownloadTestSDK(t).Download(u, nil)
+		_, err = newDownloadTestSDK(t).Download("test-sdk@1.0.0", u, nil)
 		os.Stderr = stderr
 		if closeErr := log.Close(); err != nil || closeErr != nil {
 			t.Fatalf("Download() error = %v, close error = %v", err, closeErr)
@@ -251,7 +251,7 @@ func TestSdk_Download_IgnoresEarlierFile(t *testing.T) {
 		t.Fatalf("parse url: %v", err)
 	}
 
-	path, err := sdk.Download(u, nil)
+	path, err := sdk.Download("test-sdk@1.0.0", u, nil)
 	if err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
@@ -282,7 +282,7 @@ func TestSdk_Download_RemovesPartialFile(t *testing.T) {
 		t.Fatalf("parse url: %v", err)
 	}
 
-	if _, err := sdk.Download(u, nil); err == nil {
+	if _, err := sdk.Download("test-sdk@1.0.0", u, nil); err == nil {
 		t.Fatal("Download() error = nil, want an error for the broken off body")
 	}
 	entries, err := os.ReadDir(sdk.InstallPath)
@@ -338,7 +338,7 @@ func TestSdk_Download_FailedDownloadKeepsConcurrentOne(t *testing.T) {
 			done <- result{err: err}
 			return
 		}
-		path, err := sdk.Download(u, nil)
+		path, err := sdk.Download("test-sdk@1.0.0", u, nil)
 		done <- result{path, err}
 	}()
 	<-started
@@ -348,7 +348,7 @@ func TestSdk_Download_FailedDownloadKeepsConcurrentOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse url: %v", err)
 	}
-	if _, err := sdk.Download(u, nil); err == nil {
+	if _, err := sdk.Download("test-sdk@1.0.0", u, nil); err == nil {
 		t.Fatal("Download() error = nil, want an error for the dropped body")
 	}
 
@@ -546,7 +546,7 @@ func TestSdk_Download_RemovesStaleDownloadDirs(t *testing.T) {
 		t.Fatalf("parse url: %v", err)
 	}
 
-	if _, err := sdk.Download(u, nil); err != nil {
+	if _, err := sdk.Download("test-sdk@1.0.0", u, nil); err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
 	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
@@ -599,7 +599,7 @@ func TestSdk_Download_ErrorStatusRedactsPassword(t *testing.T) {
 	u.User = url.UserPassword("user", "s3cret")
 
 	sdk := newDownloadTestSDK(t)
-	_, err = sdk.Download(u, nil)
+	_, err = sdk.Download("test-sdk@1.0.0", u, nil)
 	if err == nil {
 		t.Fatal("Download() error = nil, want an error")
 	}
@@ -621,7 +621,7 @@ func TestSdk_Download_RedactsRequestBuildError(t *testing.T) {
 	u := &url.URL{Scheme: "http", User: url.UserPassword("user", "s3cret"), Host: "in valid", Path: "/repro.zip", RawQuery: "token=abc123"}
 
 	sdk := newDownloadTestSDK(t)
-	_, err := sdk.Download(u, nil)
+	_, err := sdk.Download("test-sdk@1.0.0", u, nil)
 	if err == nil {
 		t.Fatal("Download() error = nil, want a request build error")
 	}
@@ -637,7 +637,7 @@ func TestSdk_Download_RedactsConnectionError(t *testing.T) {
 	}
 
 	sdk := newDownloadTestSDK(t)
-	_, err = sdk.Download(u, nil)
+	_, err = sdk.Download("test-sdk@1.0.0", u, nil)
 	if err == nil {
 		t.Fatal("Download() error = nil, want a connection error")
 	}
@@ -730,7 +730,7 @@ func TestSdk_Download_UserAgent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse url: %v", err)
 			}
-			if _, err = sdk.Download(u, tt.headers); err != nil {
+			if _, err = sdk.Download("test-sdk@1.0.0", u, tt.headers); err != nil {
 				t.Fatalf("Download() error = %v", err)
 			}
 			if len(got) != 1 || got[0] != tt.want {
@@ -747,7 +747,140 @@ func TestSdk_Download_InvalidProxyURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse url: %v", err)
 	}
-	if _, err = sdk.Download(u, nil); err == nil {
+	if _, err = sdk.Download("test-sdk@1.0.0", u, nil); err == nil {
 		t.Fatal("Download() error = nil, want an error for the proxy URL")
+	}
+}
+
+// failFirst answers the first n requests with fail and the others with body,
+// and counts all of them.
+func failFirst(t *testing.T, n int32, body string, fail http.HandlerFunc) (*url.URL, *atomic.Int32) {
+	t.Helper()
+	requests := &atomic.Int32{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) <= n {
+			fail(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL + "/repro.zip")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	return u, requests
+}
+
+func answer(status int, retryAfter string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		w.WriteHeader(status)
+	}
+}
+
+func cutBody(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Length", "1000")
+	_, _ = w.Write([]byte("more bytes than the whole archive has"))
+	w.(http.Flusher).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+func TestSdk_Download_Retries(t *testing.T) {
+	const always = 1000
+	for _, tc := range []struct {
+		name     string
+		retries  int
+		failures int32
+		fail     http.HandlerFunc
+		requests int32
+		want     []string // what the error says; none if the download succeeds
+	}{
+		{"succeeds after two 503", 3, 2, answer(503, ""), 3, nil},
+		{"succeeds after a cut body", 3, 1, cutBody, 2, nil},
+		{"succeeds after a closed connection", 3, 1, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, 2, nil},
+		{"uses up its retries", 3, always, answer(503, ""), 4, []string{"503 Service Unavailable"}},
+		{"uses up its retries on cut bodies", 1, always, cutBody, 2, []string{"unexpected EOF"}},
+		{"does not retry 404", 3, always, answer(404, ""), 1, []string{"source file not found"}},
+		{"does not retry 403", 3, always, answer(403, ""), 1, []string{"403 Forbidden"}},
+		{"fails at once on a long Retry-After", 3, always, answer(429, "120"), 1, []string{"429 Too Many Requests", "asked to wait 2m0s"}},
+		{"makes one request by default", 0, always, answer(503, "120"), 1, []string{"503 Service Unavailable"}},
+		{"makes one request by default on a cut body", 0, always, cutBody, 1, []string{"unexpected EOF"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, requests := failFirst(t, tc.failures, "the archive bytes", tc.fail)
+			sdk := newDownloadTestSDK(t)
+			sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: tc.retries, RetryWait: time.Millisecond}
+
+			path, err := sdk.Download("test-sdk@1.0.0", u, nil)
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("the server saw %d requests, want %d", got, tc.requests)
+			}
+			entries, readErr := os.ReadDir(sdk.InstallPath)
+			if readErr != nil {
+				t.Fatalf("read SDK directory: %v", readErr)
+			}
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Download() error = %v", err)
+				}
+				if got, err := os.ReadFile(path); err != nil || string(got) != "the archive bytes" {
+					t.Errorf("downloaded %q, %v", got, err)
+				}
+				if len(entries) != 1 {
+					t.Errorf("Download() left %v, want one directory", entries)
+				}
+				return
+			}
+			for _, want := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("Download() error = %v, want %q", err, want)
+				}
+			}
+			if tc.retries == 0 && err != nil && strings.Contains(err.Error(), "asked to wait") {
+				t.Errorf("Download() error = %v, want the one of a version without retries", err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("Download() left %v, want nothing", entries)
+			}
+		})
+	}
+}
+
+func TestSdk_Download_SaysThatItRetries(t *testing.T) {
+	u, _ := failFirst(t, 2, "the archive bytes", answer(503, "1"))
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: 3, RetryWait: time.Millisecond}
+
+	stderr := os.Stderr
+	defer func() { os.Stderr = stderr }()
+	log, err := os.Create(filepath.Join(t.TempDir(), "err.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = log
+	start := time.Now()
+	_, err = sdk.Download("alpha@1.0.0", u, nil)
+	elapsed := time.Since(start)
+	os.Stderr = stderr
+	if closeErr := log.Close(); err != nil || closeErr != nil {
+		t.Fatalf("Download() error = %v, close error = %v", err, closeErr)
+	}
+	if elapsed < 2*time.Second {
+		t.Errorf("took %s, want the two seconds the server asked for", elapsed)
+	}
+	got, err := os.ReadFile(log.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"alpha@1.0.0: HTTP 503 Service Unavailable, trying again in 1s (attempt 2 of 4)\n",
+		"alpha@1.0.0: HTTP 503 Service Unavailable, trying again in 1s (attempt 3 of 4)\n",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
 	}
 }

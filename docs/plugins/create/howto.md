@@ -105,6 +105,8 @@ By default, `vfox` reads the file name from the URL. If the last item in the URL
 specify the file name by appending a fragment at the end, so that `vfox` can identify the file format and decompress it.
 For example: `https://example.com/1234567890#/filename.zip`.
 
+A plugin does not need a retry loop of its own: users can turn on retries for this download with `plugin.http.retries`, and the functions of the `http` module take `retries`. See [HTTP Library](../library/http.md).
+
 if the return value of version is empty, it means that the version is not found, and `vfox` will ask the user whether to perform a search operation.
 
 The version returned, and the `name` and `version` of each item in `addition`, become parts of folder names, so they must not be `.` or `..` or contain `/` or `\`. `vfox` refuses such a result before it writes anything, with an error such as `plugin [PreInstall] method error: invalid version "x/.."` (`invalid addition name` or `invalid addition version` for an addition). The version asked for may hold a slash (for example `lts/*`), as long as `PreInstall` resolves it to a version that does not.

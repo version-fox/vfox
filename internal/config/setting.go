@@ -68,6 +68,9 @@ func (f *File) Set(key, value string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", key, err)
 	}
+	if n, ok := typed.(int64); ok && n < 0 && key == "plugin.http.retries" {
+		return fmt.Errorf("%s: must not be negative", key)
+	}
 	return f.put(path, typed)
 }
 

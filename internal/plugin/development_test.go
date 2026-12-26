@@ -504,6 +504,42 @@ end`, method, server.URL))
 	}
 }
 
+// A handler sees every attempt, and the nil, error it returns is a failure to
+// try again, as a refused connection is. A pause ends at the deadline.
+func TestDevelopmentHTTPRetries(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreUse(ctx)
+    local resp = assert(require("http").get({url="https://example.com", retries=3, retry_wait=tonumber(ctx.cwd)}))
+    return {version=resp.body .. resp.attempts}
+end`)
+	const script = `
+local calls = 0
+local plugin = require("vfox.test").load({http=function(request)
+    calls = calls + 1
+    if calls == 1 then return nil, "connection refused" end
+    if calls == 2 then return {status_code=503} end
+    return {status_code=200, body="ok"}
+end})
+assert(plugin:PreUse({cwd="%s"}).version == "ok3")`
+	run := func(timeout time.Duration, wait string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		file := writePluginFile(t, dir, "tests/retry_test.lua", fmt.Sprintf(script, wait))
+		return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+	}
+	if err := run(30*time.Second, "0"); err != nil {
+		t.Error(err)
+	}
+	start := time.Now()
+	if err := run(200*time.Millisecond, "60"); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("took %s, so the pause was not cut short", elapsed)
+	}
+}
+
 func TestDevelopmentRunOutputAndEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("VFOX_PLUGIN_TEST_SECRET", "host")

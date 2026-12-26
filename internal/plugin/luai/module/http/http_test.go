@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -444,5 +445,164 @@ func TestDownloadUsesSeparateDeadline(t *testing.T) {
 	body, err := os.ReadFile(destination)
 	if err != nil || string(body) != "complete download" {
 		t.Fatalf("download = %q, err = %v", body, err)
+	}
+}
+
+// retryServer answers by the path: /STATUS/N fails the first N requests with
+// STATUS, /cut/N breaks off their body, and the ones after that get "body".
+// The returned function tells how many requests a path has had.
+func retryServer(t *testing.T) (string, func(path string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path]++
+		count := seen[r.URL.Path]
+		mu.Unlock()
+		var kind string
+		var failures int
+		if _, err := fmt.Sscanf(strings.ReplaceAll(r.URL.Path, "/", " "), "%s %d", &kind, &failures); err != nil {
+			t.Errorf("path %q: %v", r.URL.Path, err)
+		}
+		w.Header().Set("X-Request", fmt.Sprint(count))
+		if after := r.URL.Query().Get("after"); after != "" {
+			w.Header().Set("Retry-After", after)
+		}
+		var status int
+		switch {
+		case count > failures:
+			_, _ = w.Write([]byte("body"))
+		case kind == "cut":
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("longer than the body"))
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		default:
+			_, _ = fmt.Sscan(kind, &status)
+			w.WriteHeader(status)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[path]
+	}
+}
+
+func TestRetries(t *testing.T) {
+	url, seen := retryServer(t)
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "file"))
+	for _, tc := range []struct {
+		name, path, script string
+		requests           int
+	}{
+		{"get", "/503/2", `
+			local resp, err = http.get({url = url, retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 200 and resp.body == "body", tostring(err))
+			assert(resp.attempts == 3 and resp.headers["X-Request"] == "3")`, 3},
+		{"get used up", "/503/99", `
+			local resp, err = http.get({url = url, retries = 2, retry_wait = 0})
+			assert(err == nil and resp.status_code == 503 and resp.body == "", tostring(err))
+			assert(resp.attempts == 3 and resp.headers["X-Request"] == "3")`, 3},
+		{"get cut", "/cut/1", `
+			local resp, err = http.get({url = url, retries = 1, retry_wait = 0})
+			assert(err == nil and resp.body == "body" and resp.attempts == 2, tostring(err))`, 2},
+		{"get cut without retries", "/cut/98", `
+			local resp, err = http.get({url = url})
+			assert(resp == nil and err == "unexpected EOF", tostring(err))`, 1},
+		{"get 404", "/404/99", `
+			local resp, err = http.get({url = url, retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 404 and resp.attempts == 1, tostring(err))`, 1},
+		{"get without retries", "/503/98", `
+			local resp, err = http.get({url = url})
+			assert(err == nil and resp.status_code == 503 and resp.attempts == 1, tostring(err))`, 1},
+		{"get with a long Retry-After", "/429/99", `
+			local resp, err = http.get({url = url .. "?after=120", retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 429 and resp.attempts == 1, tostring(err))
+			assert(resp.headers["Retry-After"] == "120")`, 1},
+		{"head", "/502/1", `
+			local resp, err = http.head({url = url, retries = 1, retry_wait = 0})
+			assert(err == nil and resp.status_code == 200 and resp.attempts == 2, tostring(err))
+			assert(resp.body == nil and resp.content_length == 4)`, 2},
+		{"download", "/500/1", `
+			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
+			assert(err == nil, tostring(err))
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 2},
+		{"download cut", "/cut/2", `
+			local err = http.download_file({url = url, retries = 2, retry_wait = 0}, target)
+			assert(err == nil, tostring(err))
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 3},
+		{"download used up", "/504/99", `
+			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
+			assert(string.find(err, "504 Gateway Timeout", 1, true), tostring(err))`, 2},
+		{"download without retries", "/503/97", `
+			local err = http.download_file({url = url}, target)
+			assert(string.find(err, "503 Service Unavailable", 1, true), tostring(err))`, 1},
+		{"download with a long Retry-After", "/429/98", `
+			local err = http.download_file({url = url .. "?after=120", retries = 3}, target)
+			assert(string.find(err, "429 Too Many Requests", 1, true), tostring(err))
+			assert(string.find(err, "asked to wait 2m0s", 1, true), tostring(err))`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eval(fmt.Sprintf("local http, url, target = require('http'), %q, %q\n", url+tc.path, target)+tc.script, t)
+			if got := seen(tc.path); got != tc.requests {
+				t.Errorf("the server saw %d requests, want %d", got, tc.requests)
+			}
+		})
+	}
+}
+
+func TestRetriesRejectBadValues(t *testing.T) {
+	url, seen := retryServer(t)
+	for _, field := range []string{
+		"retries = -1", "retries = 2147483648", "retries = 1.5", "retries = 0/0", "retries = math.huge", "retries = '3'", "retries = true",
+		"retry_wait = -1", "retry_wait = 0/0", "retry_wait = '3'", "retry_wait = {}",
+	} {
+		name, _, _ := strings.Cut(field, " ")
+		eval(fmt.Sprintf(`
+			local http = require("http")
+			local request = {url = %q, %s}
+			for _, call in ipairs({http.get, http.head}) do
+				local resp, err = call(request)
+				assert(resp == nil and string.find(err, "%s must be", 1, true), tostring(err))
+			end
+			local err = http.download_file(request, "unused")
+			assert(string.find(err, "%s must be", 1, true), tostring(err))
+		`, url+"/200/0", field, name, name), t)
+	}
+	if got := seen("/200/0"); got != 0 {
+		t.Errorf("the server saw %d requests, want none", got)
+	}
+}
+
+// The setting gives the wait of a call that asks for retries, but its number of
+// retries is for the archives that vfox downloads.
+func TestRetriesAndTheSettings(t *testing.T) {
+	url, seen := retryServer(t)
+	s := lua.NewState()
+	defer s.Close()
+	Preload(s, config.EmptyProxy, &config.HTTP{Retries: 5, RetryWait: 300 * time.Millisecond})
+	run := func(path, fields string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		if err := s.DoString(fmt.Sprintf(`assert(require("http").get({url = %q%s}))`, url+path, fields)); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	run("/503/99", "")
+	if got := seen("/503/99"); got != 1 {
+		t.Errorf("a call without retries made %d requests, want 1", got)
+	}
+	if took := run("/503/1", ", retries = 1"); took < 300*time.Millisecond || seen("/503/1") != 2 {
+		t.Errorf("a call with retries made %d requests in %s, want 2 and the wait of the setting", seen("/503/1"), took)
 	}
 }

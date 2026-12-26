@@ -22,6 +22,34 @@ vfox config plugin.http.downloadTimeout 45m
 
 时长支持 `ms`、`s`、`m`、`h` 等单位。未设置的字段或 `0s` 会继承共享配置的对应值，再分别回退到 30 秒和 30 分钟；零值不会禁用超时保护。负数和无效时长会报错。使用 `vfox config --unset plugin.http.timeout` 可恢复该字段的继承行为。
 
+**重试**
+
+默认情况下每个请求只发送一次。网络不稳定时，用户可以让 `vfox` 重试 `PreInstall` 返回的压缩包的下载：
+
+```yaml
+plugin:
+  http:
+    retries: 3
+    retryWait: 2s
+```
+
+`retries`（默认 `0`）是请求失败后最多再请求的次数。`retryWait`（默认 `1s`）是第一次重试前的等待时间，之后每次加倍。两者与超时设置一样会继承共享配置，因此 `retries: 0` 不能关闭共享配置中的值。负数会报错。
+
+会重试的情况有：连接错误、超时、传输中断，以及状态码 408、429、500、502、503 和 504；其他错误（例如 404）不会重试。每次重试都从头下载文件。如果服务器返回的 `Retry-After` 比等待时间更长，`vfox` 会按它等待。等待时间不会超过 60 秒：`Retry-After` 更长时，下载会立即失败。每次等待前，`vfox` 会在 stderr 输出一行提示。
+
+`plugin.http.retries` 对插件自己的请求不生效。只有调用时设置了 `retries` 才会重试，适用的失败情况和等待规则与上面相同：
+
+```lua
+local resp, err = http.get({
+    url = "https://example.com/index.json",
+    retries = 3,    -- 可选，默认 0
+    retry_wait = 2, -- 可选，单位为秒，默认为 plugin.http.retryWait
+})
+--- resp 是最后一次响应；resp.attempts 是实际请求的次数
+```
+
+`http.head` 和 `http.download_file` 也支持这两个字段；`http.download_file` 不返回 `attempts`。重试时不会输出提示。超时对每次请求单独计算，因此带重试的调用耗时可能是原来的数倍，不要在 `EnvKeys` 等必须快速完成的 hook 中使用。`vfox` 1.1.1 及更早版本会忽略这些字段，也不会设置 `attempts`。
+
 **使用**
 
 ```lua
