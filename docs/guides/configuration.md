@@ -1,3 +1,4 @@
+---
 # Configuration
 
 `vfox` allows you to change some configurations, all configuration is stored in the `$HOME/.vfox/config.yaml`
@@ -39,7 +40,7 @@ legacyVersionFile:
    directory, `vfox` **priority read** the `.vfox.toml` file.
 2. Enabling this feature may cause `vfox` to refresh environment variables slightly slower, **please enable it according
    to your needs**.
-
+3. When `vfox` first reads a `.tool-versions` file, it will automatically generate a `.vfox.toml` file in the same directory and migrate the configuration. After that, `vfox` will only read the `.vfox.toml` file. If you modify `.tool-versions` later, `vfox` will not automatically sync the changes to `.vfox.toml`.
 :::
 
 If you want to disable this feature, you can use the command: `vfox config legacyVersionFile.enable false`
@@ -176,7 +177,7 @@ diagnostics:
 
 To switch the checks off via command:
 
-```shell
+```yaml
 vfox config diagnostics.onUse false
 ```
 
