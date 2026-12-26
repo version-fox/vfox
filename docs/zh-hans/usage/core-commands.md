@@ -157,9 +157,9 @@ vfox unuse [options] <sdk-name>
 - `-s, --session`: 从会话作用域移除（当前 Shell 会话）
 
 ::: tip 默认作用域
-`Windows`: 默认`Global`作用域
+默认`Session`作用域。
 
-`Unix-like`: 默认`Session`作用域
+与 `vfox use` 相同，它需要已激活的 shell（`vfox activate`）。在未激活的 shell 中，`unuse` 在 `Unix-like` 系统上会拒绝执行，在 `Windows` 上会给出警告并切换到 `Global` 作用域。`-g` 和 `-p` 不需要激活。
 :::
 
 ::: warning 效果

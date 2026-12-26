@@ -2177,6 +2177,20 @@ func (b *impl) Use(version Version, scope env.UseScope) error {
 	return b.UseWithConfig(version, scope, false)
 }
 
+// ScopeWithoutHook returns the scope to work on instead of scope in a shell
+// without the vfox hook: the global one on Windows, with a warning if that is a
+// change. Elsewhere it is an error.
+func ScopeWithoutHook(scope env.UseScope) (env.UseScope, error) {
+	if runtime.GOOS != "windows" {
+		logger.Debugf("Hook environment not available\n")
+		return scope, fmt.Errorf("vfox requires hook support. Please ensure vfox is properly initialized with 'vfox activate'")
+	}
+	if scope != env.Global {
+		pterm.Printf("Warning: The current shell lacks hook support. Switching to global scope automatically.\n")
+	}
+	return env.Global, nil
+}
+
 // UseWithConfig uses a version with custom link configuration
 // unlink: if true, disables link for project scope (downgrade to session scope)
 func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
@@ -2185,15 +2199,9 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 	// Verify hook environment is available
 	hookEnv := env.IsHookEnv()
 	if !hookEnv {
-		if runtime.GOOS == "windows" {
-			// On Windows without hook, force global scope
-			if scope != env.Global {
-				pterm.Printf("Warning: The current shell lacks hook support. Switching to global scope automatically.\n")
-				scope = env.Global
-			}
-		} else {
-			logger.Debugf("Hook environment not available\n")
-			return fmt.Errorf("vfox requires hook support. Please ensure vfox is properly initialized with 'vfox activate'")
+		var err error
+		if scope, err = ScopeWithoutHook(scope); err != nil {
+			return err
 		}
 	}
 
@@ -3425,10 +3433,19 @@ func (b *impl) Label(version Version) string {
 
 // Unuse removes the version setting for the SDK from the specified scope
 func (b *impl) Unuse(scopes ...env.UseScope) error {
-	if err := b.unuse(scopes...); err != nil {
+	hadEntry, err := b.unuse(scopes...)
+	if err != nil {
 		return err
 	}
-	b.printUnset()
+	if hadEntry {
+		b.printUnset()
+		return nil
+	}
+	names := make([]string, len(scopes))
+	for i, scope := range scopes {
+		names[i] = scope.String()
+	}
+	pterm.Printf("%s is not set in the %s scope.\n", b.Name, strings.Join(names, " or "))
 	return nil
 }
 
@@ -3453,6 +3470,8 @@ type PreparedUnuse struct {
 	ClearConfig   func() error
 	RestoreConfig func() error
 	CleanLinks    func()
+	// HadEntry tells whether any of the scopes had the SDK set.
+	HadEntry bool
 }
 
 // PrepareUnuse loads config, symlink, and Windows registry state so callers can persist config changes,
@@ -3489,6 +3508,7 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 // scopes, also while it runs the steps.
 func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	pending := make([]pendingUnuseScope, 0, len(scopes))
+	hadEntry := false
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
@@ -3497,6 +3517,7 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		var entry pendingUnuseScope
 		// Check if the SDK is currently set in this scope
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
+			hadEntry = true
 			if Version(toolCfg.Version) == SystemVersion {
 				// The system version has no links and no registry entries.
 				pending = append(pending, entry)
@@ -3541,6 +3562,7 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	// removed holds what ClearConfig took out of the config of each scope.
 	removed := make(map[env.UseScope]pathmeta.Tools, len(scopes))
 	return &PreparedUnuse{
+		HadEntry: hadEntry,
 		ClearConfig: func() error {
 			for _, scope := range scopes {
 				vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
@@ -3603,8 +3625,8 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	}, nil
 }
 
-// unuse is Unuse without the message.
-func (b *impl) unuse(scopes ...env.UseScope) error {
+// unuse is Unuse without the message. It tells whether any scope had the SDK set.
+func (b *impl) unuse(scopes ...env.UseScope) (hadEntry bool, err error) {
 	// A project without a config has nothing to unset, and the lock file must not
 	// create a .vfox directory in it. Whether a config names the SDK is only
 	// certain under the lock: another process may be in the middle of a save.
@@ -3613,21 +3635,21 @@ func (b *impl) unuse(scopes ...env.UseScope) error {
 	})
 	unlock, err := b.envContext.LockVfoxToml(selected...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	prepared, err := b.prepareUnuse(selected...)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Save the config before touching the links: a failed save must leave both
 	// the links and the config intact, otherwise `current` and `env` keep
 	// pointing at a version whose link no longer exists.
 	if err := prepared.ClearConfig(); err != nil {
-		return err
+		return false, err
 	}
 	prepared.CleanLinks()
-	return nil
+	return prepared.HadEntry, nil
 }
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.

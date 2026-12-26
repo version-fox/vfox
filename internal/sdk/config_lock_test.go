@@ -111,7 +111,7 @@ func TestUninstallLooksAtTheGlobalVersionAgain(t *testing.T) {
 		return s
 	}
 	t.Run("unset", func(t *testing.T) {
-		s := setUp(t, func(s *impl) error { return s.unuse(env.Global) })
+		s := setUp(t, func(s *impl) error { _, err := s.unuse(env.Global); return err })
 		if err := s.Uninstall("2.0.0", "1.0.0"); err != nil {
 			t.Errorf("Uninstall(2.0.0): %v", err)
 		}
@@ -239,7 +239,7 @@ func TestStepsWaitForTheGlobalConfig(t *testing.T) {
 			return func() error { return s.useSystem(env.Global) }
 		}, string(SystemVersion)},
 		{"unuse", func(_ *testing.T, s *impl) func() error {
-			return func() error { return s.unuse(env.Global) }
+			return func() error { _, err := s.unuse(env.Global); return err }
 		}, ""},
 		{"uninstall", func(_ *testing.T, s *impl) func() error {
 			return func() error { return s.Uninstall("2.0.0") }
