@@ -110,23 +110,80 @@ func TransientStatus(resp *http.Response) *TransientFailure {
 }
 
 // TransientError returns nil unless err, from http.Client.Do, is a connection
-// error or a timeout. A certificate that does not verify, a redirect loop or
-// an unsupported URL stays as it is when asked again.
+// error, a timeout or a status that TransientStatus takes from a proxy. A
+// certificate that does not verify, a redirect loop or an unsupported URL stays
+// as it is when asked again.
 func TransientError(err error) *TransientFailure {
 	// *url.Error is a net.Error whatever it wraps.
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		err = urlErr.Err
 	}
+	var status *proxyStatusError
+	if errors.As(err, &status) {
+		return status.failure
+	}
+	reason := err.Error()
+	// So is the *net.OpError around every error of the connection to a proxy.
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "proxyconnect" {
+		err = opErr.Err
+	}
 	var netErr net.Error
+	var reset http2StreamError
 	switch {
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return &TransientFailure{Reason: "request timeout"}
-	case netErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return &TransientFailure{Reason: err.Error()}
+	case netErr != nil, errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.As(err, &reset) && reset.transient(),
+		// An HTTP/2 connection the server closed. This error has no type to look for.
+		strings.HasPrefix(err.Error(), "http2: server sent GOAWAY and closed the connection"):
+		return &TransientFailure{Reason: reason}
 	}
 	return nil
 }
+
+// http2StreamError has the fields of the error that net/http returns when an
+// HTTP/2 stream is reset. That type is not exported, but errors.As fills a
+// struct with the same fields.
+type http2StreamError struct {
+	StreamID uint32
+	Code     uint32
+	Cause    error
+}
+
+func (e http2StreamError) Error() string {
+	return fmt.Sprintf("stream %d was reset with code %d", e.StreamID, e.Code)
+}
+
+// transient reports whether the same request may get past the reset. It does
+// not if the request itself is refused; net/http has also repeated it after a
+// PROTOCOL_ERROR.
+func (e http2StreamError) transient() bool {
+	const protocolError, http11Required = 0x1, 0xd
+	return e.Code != protocolError && e.Code != http11Required
+}
+
+// KeepProxyStatus lets TransientError see the status a proxy answers a CONNECT
+// with. net/http only keeps its text.
+func KeepProxyStatus(transport *http.Transport) {
+	transport.OnProxyConnectResponse = func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+		failure := TransientStatus(resp)
+		if failure == nil {
+			return nil // net/http reports it, or goes on after a 200
+		}
+		failure.Reason += " from the proxy"
+		return &proxyStatusError{resp.StatusCode, failure}
+	}
+}
+
+// proxyStatusError reads like the error of net/http that it replaces.
+type proxyStatusError struct {
+	status  int
+	failure *TransientFailure
+}
+
+func (e *proxyStatusError) Error() string { return http.StatusText(e.status) }
 
 // CopyBody copies a response body to dst. The failure is set if the body broke
 // off, and nil if dst did not take it.

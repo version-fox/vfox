@@ -849,10 +849,57 @@ func TestSdk_Download_Retries(t *testing.T) {
 	}
 }
 
-func TestSdk_Download_SaysThatItRetries(t *testing.T) {
-	u, _ := failFirst(t, 2, "the archive bytes", answer(503, "1"))
+// A server that does not answer in time is asked again.
+func TestSdk_Download_RetriesATimeout(t *testing.T) {
+	done := make(chan struct{})
+	u, requests := failFirst(t, 1, "the archive bytes", func(http.ResponseWriter, *http.Request) { <-done })
+	defer close(done)
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	transport := original.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 500 * time.Millisecond
+	http.DefaultTransport = transport
+
 	sdk := newDownloadTestSDK(t)
-	sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: 3, RetryWait: time.Millisecond}
+	sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: 1, RetryWait: time.Millisecond}
+	if _, err := sdk.Download("test-sdk@1.0.0", u, nil); err != nil {
+		t.Errorf("Download() error = %v", err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("the server saw %d requests, want 2", got)
+	}
+}
+
+// For an https: URL the proxy answers the CONNECT.
+func TestSdk_Download_RetriesTheStatusOfAProxy(t *testing.T) {
+	proxy, requests := failFirst(t, 1000, "", answer(503, ""))
+	u, err := url.Parse("https://vfox.invalid/repro.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.Proxy = &config.Proxy{Enable: true, Url: "http://" + proxy.Host}
+	sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: 2, RetryWait: time.Millisecond}
+	if _, err := sdk.Download("test-sdk@1.0.0", u, nil); err == nil || !strings.Contains(err.Error(), "Service Unavailable") {
+		t.Errorf("Download() error = %v", err)
+	}
+	if got := requests.Load(); got != 3 {
+		t.Errorf("the proxy saw %d requests, want 3", got)
+	}
+}
+
+func TestSdk_Download_SaysThatItRetries(t *testing.T) {
+	// The first pause is the one of the setting, the second the one of the server.
+	var failures atomic.Int32
+	u, _ := failFirst(t, 2, "the archive bytes", func(w http.ResponseWriter, r *http.Request) {
+		if failures.Add(1) == 1 {
+			answer(503, "")(w, r)
+			return
+		}
+		answer(503, "1")(w, r)
+	})
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.Plugin.HTTP = &config.HTTP{Retries: 3, RetryWait: 300 * time.Millisecond}
 
 	stderr := os.Stderr
 	defer func() { os.Stderr = stderr }()
@@ -868,15 +915,15 @@ func TestSdk_Download_SaysThatItRetries(t *testing.T) {
 	if closeErr := log.Close(); err != nil || closeErr != nil {
 		t.Fatalf("Download() error = %v, close error = %v", err, closeErr)
 	}
-	if elapsed < 2*time.Second {
-		t.Errorf("took %s, want the two seconds the server asked for", elapsed)
+	if elapsed < 1300*time.Millisecond {
+		t.Errorf("took %s, want at least both pauses", elapsed)
 	}
 	got, err := os.ReadFile(log.Name())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"alpha@1.0.0: HTTP 503 Service Unavailable, trying again in 1s (attempt 2 of 4)\n",
+		"alpha@1.0.0: HTTP 503 Service Unavailable, trying again in 300ms (attempt 2 of 4)\n",
 		"alpha@1.0.0: HTTP 503 Service Unavailable, trying again in 1s (attempt 3 of 4)\n",
 	} {
 		if !strings.Contains(string(got), want) {

@@ -36,7 +36,7 @@ plugin:
 
 `retries` (default `0`) is how many more requests may follow a failed one. `retryWait` (default `1s`) is the wait before the first of them, and it doubles each time. Both are inherited from the shared configuration like the timeouts, so `retries: 0` does not turn off a shared value. Negative values are rejected.
 
-Connection errors, timeouts, transfers that break off and the statuses 408, 429, 500, 502, 503 and 504 are retried; other errors, such as a 404, are not. Each retry starts the file from the beginning. If the server sends a `Retry-After` that is longer than the wait, `vfox` waits that long instead. It never waits more than 60 seconds: a longer `Retry-After` makes the download fail at once. `vfox` prints a line on stderr before each wait.
+Connection errors, timeouts, transfers that break off and the statuses 408, 429, 500, 502, 503 and 504, from the server or from a proxy, are retried; other errors, such as a 404, are not. Each retry starts the file from the beginning. If the server sends a `Retry-After` that is longer than the wait, `vfox` waits that long instead. It never waits more than 60 seconds: a longer `Retry-After` makes the download fail at once. `vfox` prints a line on stderr before each wait.
 
 `plugin.http.retries` does not apply to the requests of a plugin. Those are only repeated if the call sets `retries`, for the same failures and with the same waits:
 
@@ -88,4 +88,4 @@ assert(err == nil, err)
 
 ```
 
-`http.get` and `http.head` return `nil, err` when the request itself fails, for example on a DNS, connection, TLS or timeout error. A 404 or 503 is still a response, with `err == nil`, so check `resp.status_code` before you use `resp.body`. `http.download_file` returns an error string for any status other than 200 (`file not found` for 404) and creates no file.
+`http.get` and `http.head` return `nil, err` when the request itself fails, for example on a DNS, connection, TLS or timeout error. A 404 or 503 is still a response, with `err == nil`, so check `resp.status_code` before you use `resp.body`. `http.download_file` returns an error string for any status other than 200 (`file not found` for 404), and that response creates no file. A download that breaks off leaves the part it received. With `retries`, that part can also remain when a later attempt fails with a status, so do not use the file after an error.

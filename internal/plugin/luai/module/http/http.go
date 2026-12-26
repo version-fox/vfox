@@ -134,11 +134,14 @@ func (m *Module) request(L *lua.LState, method string) int {
 		body = content.Bytes()
 		return util.TransientStatus(resp)
 	})
+	var tooLong *util.RetryAfterError
 	if err != nil {
+		if errors.As(gaveUp, &tooLong) {
+			err = fmt.Errorf("%w; %w", err, gaveUp)
+		}
 		return fail(err)
 	}
 	// A response whose Retry-After is too long is still the last response.
-	var tooLong *util.RetryAfterError
 	if gaveUp != nil && !errors.As(gaveUp, &tooLong) {
 		return fail(gaveUp)
 	}
@@ -299,6 +302,7 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 		KeepAlive: 30 * time.Second,
 	}).DialContext
 	transport.ResponseHeaderTimeout = requestTimeout
+	util.KeepProxyStatus(transport)
 	if proxy != nil && proxy.Enable {
 		if uri, err := url.Parse(proxy.Url); err == nil {
 			transport.Proxy = http.ProxyURL(uri)

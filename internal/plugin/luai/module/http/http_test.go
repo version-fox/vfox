@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -557,6 +558,44 @@ func TestRetries(t *testing.T) {
 				t.Errorf("the server saw %d requests, want %d", got, tc.requests)
 			}
 		})
+	}
+}
+
+// For an https: URL the proxy answers the CONNECT.
+func TestRetriesOfTheStatusOfAProxy(t *testing.T) {
+	var requests atomic.Int32
+	var after atomic.Value
+	after.Store("")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", after.Load().(string))
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	s := lua.NewState()
+	defer s.Close()
+	Preload(s, &config.Proxy{Enable: true, Url: proxy.URL}, nil)
+	for _, tc := range []struct {
+		after, want string
+		requests    int32
+	}{
+		{"", "Bad Gateway", 2},
+		{"120", "asked to wait 2m0s", 1},
+	} {
+		after.Store(tc.after)
+		for _, call := range []string{"local _, err = http.get(request)", "local err = http.download_file(request, 'unused')"} {
+			requests.Store(0)
+			if err := s.DoString(fmt.Sprintf(`
+				local http = require("http")
+				local request = {url = "https://vfox.invalid/", retries = 1, retry_wait = 0}
+				%s
+				assert(string.find(err, %q, 1, true), tostring(err))`, call, tc.want)); err != nil {
+				t.Error(err)
+			}
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("%s: the proxy saw %d requests, want %d", call, got, tc.requests)
+			}
+		}
 	}
 }
 
