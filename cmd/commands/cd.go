@@ -46,10 +46,9 @@ func cdCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	runtimeEnvContext := manager.RuntimeEnvContext
 
 	if cmd.Args().Len() == 0 {
-		dir = runtimeEnvContext.PathMeta.User.Home
+		dir = manager.RuntimeEnvContext.PathMeta.Shared.Root
 	} else {
 		sdkName := cmd.Args().First()
 		sdk, err := manager.LookupSdk(sdkName)

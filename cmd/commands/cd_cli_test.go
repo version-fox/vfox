@@ -58,6 +58,33 @@ func skipWithoutSh(t *testing.T) {
 	}
 }
 
+func TestCdWithoutAnSDKOpensVfoxHome(t *testing.T) {
+	skipWithoutSh(t)
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	for name, tt := range map[string]struct {
+		splitShared bool
+		vfoxHome    string // replaces the VFOX_HOME of the fixture; "-" leaves it unset
+		wantError   string
+	}{
+		"VFOX_HOME names a shared root":       {splitShared: true},
+		"VFOX_HOME is not set":                {vfoxHome: "-"},
+		"VFOX_HOME names a missing directory": {vfoxHome: missing, wantError: "chdir " + missing + ": no such file or directory"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, tt.splitShared)
+			if tt.vfoxHome != "" {
+				f.env["VFOX_HOME"] = tt.vfoxHome
+			}
+			r := runCd(t, f)
+			if tt.wantError != "" {
+				mustContain(t, "cd stderr", r.mustFail(t, "cd").stderr, tt.wantError)
+				return
+			}
+			mustOpenIn(t, "cd", r, f.shared) // the user's directory unless splitShared
+		})
+	}
+}
+
 // cd opens the version `vfox current` reports, so a legacy version file wins over
 // the global version, and .vfox.toml over the legacy file.
 func TestCdOpensTheVersionOfALegacyFile(t *testing.T) {
