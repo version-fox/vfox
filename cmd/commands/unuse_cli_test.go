@@ -170,3 +170,23 @@ func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
 	out = f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha again").output()
 	mustContain(t, "unuse -g again", out, "alpha is not set in the global scope.")
 }
+
+// A version that a file selects is set, whether or not `use` ever linked it. In
+// a fresh clone the version is not even installed.
+func TestUnuseOfAVersionThatWasNeverUsed(t *testing.T) {
+	for file, content := range map[string]string{
+		".vfox.toml":     "[tools]\nalpha = \"1.0.0\"\n",
+		".tool-versions": "alpha 1.0.0\n",
+	} {
+		for _, installed := range []string{"1.0.0", "2.0.0"} {
+			t.Run(file+" with "+installed+" installed", func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				f.installOnDisk(t, "alpha", installed, "alphatool")
+				must(t, os.WriteFile(filepath.Join(f.work, file), []byte(content), 0644))
+				out := f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha").output()
+				mustContain(t, "unuse -p", out, "Unset", "successfully")
+				mustNotContain(t, "unuse -p", out, "is not set in")
+			})
+		}
+	}
+}

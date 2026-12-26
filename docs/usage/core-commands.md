@@ -125,9 +125,9 @@ vfox u [options] <sdk-name>[@<version>]
 
 ::: tip Default scope
 
-`Windows`: `Global` scope
+`Session` scope.
 
-`Unix-like`: `Session` scope
+It needs an activated shell (`vfox activate`). Without one, `use` refuses on Unix-like systems, whatever the scope, and switches to the `Global` scope with a warning on `Windows`.
 :::
 
 The version `system` takes the SDK out of vfox in that scope, as in asdf and mise: `vfox env` puts nothing of the SDK on `PATH` and does not fall back to a lower scope, so the shell finds whatever is on `PATH` outside vfox. Nothing is installed under that name, so `vfox use` writes it to the scope without checking for an installed version, makes no link, and removes the links of the version the scope selected before. `<sdk> = "system"` in a `.vfox.toml` and `<sdk> system` in a `.tool-versions` work the same way. [`vfox unuse`](#unuse) removes it, and the scope below applies again. When the configured version is `system`, `vfox exec` also runs its command with nothing of the SDK on `PATH`. `vfox install <sdk>@system` and `vfox exec <sdk>@system` fail; select it with `vfox use <sdk>@system` instead.

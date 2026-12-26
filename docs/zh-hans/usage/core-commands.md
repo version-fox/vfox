@@ -125,10 +125,9 @@ vfox u [options] <sdk-name>[@<version>]
 - `-s, --session`: 当前 Shell 会话内生效
 
 ::: tip 默认作用域
-`Windows`: 默认`Global`作用域
+默认`Session`作用域。
 
-`Unix-like`: 默认`Session`作用域
-
+它需要已激活的 shell（`vfox activate`）。在未激活的 shell 中，无论指定哪个作用域，`use` 在 `Unix-like` 系统上都会拒绝执行，在 `Windows` 上会给出警告并切换到 `Global` 作用域。
 :::
 
 版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。配置的版本是 `system` 时，`vfox exec` 运行命令时同样不会把该 SDK 的任何目录放到 `PATH` 上。`vfox install <sdk>@system` 和 `vfox exec <sdk>@system` 会失败；请改用 `vfox use <sdk>@system` 选择它。
