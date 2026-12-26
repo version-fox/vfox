@@ -1154,8 +1154,8 @@ func findEntry(dir string, info os.FileInfo) string {
 			return nil
 		}
 		current, err := os.Lstat(path)
-		// A new file can get the ID of a removed one, but not its time as well.
-		if err != nil || !os.SameFile(current, info) || !info.IsDir() && !current.ModTime().Equal(info.ModTime()) {
+		// A new file can get the ID of a removed one. Then too much is kept, not too little.
+		if err != nil || !os.SameFile(current, info) {
 			return nil
 		}
 		found = path

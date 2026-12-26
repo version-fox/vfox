@@ -276,6 +276,41 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	}
 }
 
+// A source that PostInstall renamed is kept, also when PostInstall changed it afterwards.
+func TestInstallKeepsASourceThatPostInstallRenamedAndChanged(t *testing.T) {
+	for name, source := range map[string]string{"directory": "local", "single file": "local/tool"} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			must(t, os.MkdirAll(filepath.Join(f.root, "local"), 0755))
+			must(t, os.WriteFile(filepath.Join(f.root, "local", "tool"), []byte("original\n"), 0644))
+			f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q} end
+function PLUGIN:PostInstall(ctx)
+	local p = ctx.sdkInfo.beta.path
+	os.rename(p .. "/tool", p .. "/renamed")
+	local f = io.open(p .. "/renamed", "a")
+	f:write("patched\n")
+	f:close()
+	error("build failed")
+end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
+`, filepath.ToSlash(filepath.Join(f.root, source))))
+
+			res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+			mustContain(t, "install", res.output(), "build failed", "were kept in ")
+			kept, err := filepath.Glob(filepath.Join(f.shared, "cache", "beta", "kept-1.0.0-*", "v-1.0.0", "beta-1.0.0", "renamed"))
+			must(t, err)
+			if len(kept) != 1 {
+				t.Fatalf("%v was kept, want one file:\n%s", kept, res.output())
+			}
+			if got, err := os.ReadFile(kept[0]); err != nil || string(got) != "original\npatched\n" {
+				t.Errorf("the source was not kept: %q, %v", got, err)
+			}
+		})
+	}
+}
+
 // An addition can be taken out of the main package. It is moved like any other local
 // source and its checksums hold.
 func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
