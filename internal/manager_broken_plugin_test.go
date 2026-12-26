@@ -478,13 +478,15 @@ func readPlugin(t *testing.T, f *managerFixture, name string) string {
 
 // assertOnlyPlugin fails when anything but the plugin called name is left in
 // the plugin directory, such as a backup.
+// The name is compared in any case: a volume that ignores case finds Sample
+// under the name sample, so the plugin that replaces it is stored as sample.
 func assertOnlyPlugin(t *testing.T, f *managerFixture, name string) {
 	t.Helper()
 	entries, err := os.ReadDir(f.meta.Shared.Plugins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != name {
+	if len(entries) != 1 || !strings.EqualFold(entries[0].Name(), name) {
 		t.Errorf("plugin directory holds %v, want only %s", entries, name)
 	}
 }
