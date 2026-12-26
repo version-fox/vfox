@@ -174,6 +174,12 @@ nfpms:
           mode: 0644
       - src: ./completions/zsh_autocomplete
         dst: /usr/share/zsh/site-functions/_vfox
+        packager: rpm
+        file_info:
+          mode: 0644
+      - src: ./completions/zsh_autocomplete
+        dst: /usr/share/zsh/vendor-completions/_vfox
+        packager: deb
         file_info:
           mode: 0644
       - src: ./completions/vfox.fish
