@@ -802,14 +802,14 @@ func TestLinkRefusesWhenNoDirectoryOnPathIsInsideAndNoneHoldsCommands(t *testing
 	}
 }
 
-func TestLinkRefusesAnSDKDirectoryBesideAToolsDirectory(t *testing.T) {
+func TestLinkRefusesAnSDKDirectoryBesideASiblingToolsDirectory(t *testing.T) {
 	parent := t.TempDir()
-	writeTestCommand(t, filepath.Join(parent, "tools", "bin"), "mytool")
+	writeTestCommand(t, filepath.Join(parent, "stub-1.0-tools", "bin"), "mytool")
 	sdkDir := filepath.Join(parent, "stub-1.0")
 	if err := os.MkdirAll(sdkDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	s := newTestSDK(t, pathPlugin("bin", filepath.Join(parent, "tools", "bin")))
+	s := newTestSDK(t, pathPlugin("bin", filepath.Join(parent, "stub-1.0-tools", "bin")))
 	if err := s.Link("beside", sdkDir, LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
 		t.Fatalf("err = %v, want the plugin's verdict: a directory beside the SDK is not inside it", err)
 	}

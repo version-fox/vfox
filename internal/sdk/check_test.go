@@ -504,8 +504,8 @@ func TestDiagnoseEmptyPayloadIgnoresCommandsOutsideTheInstallation(t *testing.T)
 	if f.Detail["directories"] != own {
 		t.Errorf("directories = %q, want %q", f.Detail["directories"], own)
 	}
-	if !strings.Contains(f.Message, own) || strings.Contains(f.Message, "tools") {
-		t.Errorf("message = %q, want it to name only %s", f.Message, own)
+	if want := "test-sdk@linked has no command in " + own + "."; f.Message != want {
+		t.Errorf("message = %q, want %q", f.Message, want)
 	}
 }
 

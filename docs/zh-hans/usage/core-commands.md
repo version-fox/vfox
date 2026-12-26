@@ -305,7 +305,7 @@ vfox uninstall java@17-system
 ```
 
 ::: tip 插件有发言权
-`vfox link` 会让插件判断这个目录像不像它的 SDK：插件放进 `PATH` 的目录必须存在且里面有命令。否则会拒绝链接并说明原因。
+`vfox link` 会让插件判断这个目录像不像它的 SDK：插件放进 `PATH` 且位于 SDK 内的目录必须存在且里面有命令；如果没有任何一个目录位于 SDK 内，则 `PATH` 上任一有命令的目录都可以。否则会拒绝链接并说明原因。
 :::
 
 ## Alias
@@ -361,7 +361,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
 | `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
-| `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 插件放进 `PATH` 的目录不存在，或里面没有命令                                                                      |
+| `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 位于 SDK 内、插件放进 `PATH` 的目录不存在或里面没有命令；你自己添加的目录（如 GOPATH 的 `bin`）只在没有目录位于 SDK 内时才算                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
