@@ -213,6 +213,34 @@ func TestSplitSystemPathsReadsTheEnvironment(t *testing.T) {
 	}
 }
 
+func TestSplitSystemPathsWithoutVfoxDirectory(t *testing.T) {
+	root := t.TempDir()
+	venv := filepath.Join(root, "venv")
+	conda := filepath.Join(root, "conda")
+	venvBin := filepath.Join(venv, "bin")
+	condaBin := filepath.Join(conda, "bin")
+	preserved := filepath.Join(root, "kept")
+	inherited := filepath.Join(root, "inherited")
+	added := filepath.Join(root, "added")
+
+	t.Setenv("VIRTUAL_ENV", venv)
+	t.Setenv("CONDA_PREFIX", conda)
+	t.Setenv(OrigPathFlag, joinPath(inherited, preserved, condaBin))
+	t.Setenv("PATH", joinPath(venvBin, inherited, preserved, added, condaBin))
+
+	for _, mode := range []string{config.PathModeBaseline, config.PathModeAggressive, config.PathModeLegacy} {
+		t.Run(mode, func(t *testing.T) {
+			prefix, clean := pathContext(mode, preserved).SplitSystemPaths()
+			if got, want := prefix.Slice(), []string{venvBin, preserved, condaBin}; !reflect.DeepEqual(got, want) {
+				t.Errorf("prefix = %v, want %v", got, want)
+			}
+			if got, want := clean.Slice(), []string{inherited, added}; !reflect.DeepEqual(got, want) {
+				t.Errorf("clean = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // The key tells when cached output no longer follows the settings.
 func TestPathPolicyKey(t *testing.T) {
 	if runtime.GOOS == "windows" {
