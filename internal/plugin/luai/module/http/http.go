@@ -17,8 +17,12 @@
 package http
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -39,6 +43,8 @@ type Module struct {
 	client         *http.Client
 	downloadClient *http.Client
 	output         io.Writer
+	// retryWait is the first pause of a call that sets retries and no retry_wait.
+	retryWait time.Duration
 }
 
 // Options customize a single VM's HTTP module without replacing its Lua API.
@@ -68,6 +74,8 @@ func requestContext(L *lua.LState) context.Context {
 // Get performs a http get request
 // @param url string
 // @param headers table
+// @param retries number of requests that may follow a failed one, 0 by default
+// @param retry_wait seconds before the first of them, plugin.http.retryWait by default
 // @return resp table
 // @return err string
 // local http = require("http")
@@ -79,94 +87,61 @@ func requestContext(L *lua.LState) context.Context {
 //	response : {
 //	    body = "",
 //	    status_code = 200,
-//	    headers = table
+//	    headers = table,
+//	    attempts = 1
 //	}
 func (m *Module) Get(L *lua.LState) int {
-	param := L.CheckTable(1)
-	urlStr := param.RawGetString("url")
-	if urlStr == lua.LNil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString("url is required"))
-		return 2
-	}
+	return m.request(L, http.MethodGet)
+}
 
-	req, err := http.NewRequestWithContext(requestContext(L), "GET", urlStr.String(), nil)
-	if err != nil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 2
-	}
+// Head performs a http head request. It takes and returns what Get does,
+// without the body.
+func (m *Module) Head(L *lua.LState) int {
+	return m.request(L, http.MethodHead)
+}
 
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
-	}
-	m.ensureUserAgent(L, req)
-
-	resp, err := m.client.Do(req)
-	if err != nil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 2
-	}
-	defer resp.Body.Close()
-	headers := L.NewTable()
-	for k, v := range resp.Header {
-		if len(v) > 0 {
-			headers.RawSetString(k, lua.LString(v[0]))
-		}
-	}
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
+func (m *Module) request(L *lua.LState, method string) int {
+	fail := func(err error) int {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(err.Error()))
 		return 2
 	}
-	result := L.NewTable()
-	L.SetField(result, "body", lua.LString(body))
-	L.SetField(result, "status_code", lua.LNumber(resp.StatusCode))
-	L.SetField(result, "headers", headers)
-	L.SetField(result, "content_length", lua.LNumber(resp.ContentLength))
-	L.Push(result)
-	return 1
-}
-
-func (m *Module) Head(L *lua.LState) int {
 	param := L.CheckTable(1)
-	urlStr := param.RawGetString("url")
-	if urlStr == lua.LNil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString("url is required"))
-		return 2
+	req, err := m.newRequest(L, method, param)
+	if err != nil {
+		return fail(err)
+	}
+	retry, err := m.retry(param)
+	if err != nil {
+		return fail(err)
 	}
 
-	req, err := http.NewRequestWithContext(requestContext(L), "HEAD", urlStr.String(), nil)
-	if err != nil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 2
-	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
+	var resp *http.Response
+	var body []byte
+	attempts, gaveUp := retry.Do(req.Context(), func() *util.TransientFailure {
+		if resp, err = m.client.Do(req); err != nil {
+			failure := util.TransientError(err)
+			err = util.RedactError(err)
+			return failure
 		}
-	}
-	m.ensureUserAgent(L, req)
-
-	resp, err := m.client.Do(req)
+		defer resp.Body.Close()
+		var content bytes.Buffer
+		failure, copyErr := util.CopyBody(&content, resp.Body)
+		if copyErr != nil {
+			err = copyErr
+			return failure
+		}
+		body = content.Bytes()
+		return util.TransientStatus(resp)
+	})
 	if err != nil {
-		L.Push(lua.LNil)
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 2
+		return fail(err)
 	}
-	defer resp.Body.Close()
+	// A response whose Retry-After is too long is still the last response.
+	var tooLong *util.RetryAfterError
+	if gaveUp != nil && !errors.As(gaveUp, &tooLong) {
+		return fail(gaveUp)
+	}
 
 	headers := L.NewTable()
 	for k, v := range resp.Header {
@@ -175,16 +150,62 @@ func (m *Module) Head(L *lua.LState) int {
 		}
 	}
 	result := L.NewTable()
+	if method != http.MethodHead {
+		L.SetField(result, "body", lua.LString(body))
+	}
 	L.SetField(result, "status_code", lua.LNumber(resp.StatusCode))
 	L.SetField(result, "headers", headers)
 	L.SetField(result, "content_length", lua.LNumber(resp.ContentLength))
+	L.SetField(result, "attempts", lua.LNumber(attempts))
 	L.Push(result)
 	return 1
+}
+
+// newRequest builds the request that the table of a call describes.
+func (m *Module) newRequest(L *lua.LState, method string, param *lua.LTable) (*http.Request, error) {
+	urlStr := param.RawGetString("url")
+	if urlStr == lua.LNil {
+		return nil, errors.New("url is required")
+	}
+	req, err := http.NewRequestWithContext(requestContext(L), method, urlStr.String(), nil)
+	if err != nil {
+		return nil, util.RedactError(err)
+	}
+	if table, ok := param.RawGetString("headers").(*lua.LTable); ok {
+		table.ForEach(func(key lua.LValue, value lua.LValue) {
+			req.Header.Add(key.String(), value.String())
+		})
+	}
+	m.ensureUserAgent(L, req)
+	return req, nil
+}
+
+// retry reads retries and retry_wait from the table of a call. Only a call that
+// asks for retries is repeated: a hook can run for every shell prompt, so a user
+// setting must not make it wait.
+func (m *Module) retry(param *lua.LTable) (util.Retry, error) {
+	retry := util.Retry{Wait: m.retryWait}
+	if value := param.RawGetString("retries"); value != lua.LNil {
+		n, ok := value.(lua.LNumber)
+		if !ok || n < 0 || n > math.MaxInt32 || float64(n) != math.Trunc(float64(n)) {
+			return retry, errors.New("retries must be a whole number that is not negative")
+		}
+		retry.Retries = int(n)
+	}
+	if value := param.RawGetString("retry_wait"); value != lua.LNil {
+		n, ok := value.(lua.LNumber)
+		if !ok || !(n >= 0) { // also NaN
+			return retry, errors.New("retry_wait must be a number of seconds that is not negative")
+		}
+		retry.Wait = time.Duration(min(float64(n), util.MaxRetryWait.Seconds()) * float64(time.Second))
+	}
+	return retry, nil
 }
 
 // DownloadFile performs a http get request to write stream to a file.
 // @param url string
 // @param headers table
+// @param retries, retry_wait as for Get
 // @return err string
 // local http = require("http")
 //
@@ -193,51 +214,54 @@ func (m *Module) Head(L *lua.LState) int {
 //	     headers = {}
 //		}, "/usr/path/file/") return error
 func (m *Module) DownloadFile(L *lua.LState) int {
+	fail := func(err error) int {
+		L.Push(lua.LString(err.Error()))
+		return 1
+	}
 	param := L.CheckTable(1)
 	fp := L.CheckString(2)
 	if fp == "" {
-		L.Push(lua.LString("filepath is required"))
-		return 1
+		return fail(errors.New("filepath is required"))
 	}
-	urlStr := param.RawGetString("url")
-	if urlStr == lua.LNil {
-		L.Push(lua.LString("url is required"))
-		return 1
-	}
-
-	req, err := http.NewRequestWithContext(requestContext(L), "GET", urlStr.String(), nil)
+	req, err := m.newRequest(L, http.MethodGet, param)
 	if err != nil {
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 1
+		return fail(err)
 	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
-	}
-	m.ensureUserAgent(L, req)
 	util.KeepContentEncoding(req)
+	retry, err := m.retry(param)
+	if err != nil {
+		return fail(err)
+	}
+	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {
+		failure, err = m.downloadOnce(req, param.RawGetString("url").String(), fp)
+		return failure
+	})
+	if err != nil && gaveUp != nil {
+		err = fmt.Errorf("%w; %w", err, gaveUp)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+// downloadOnce makes one request and writes the body to the file fp. The
+// failure is set if another one may succeed.
+func (m *Module) downloadOnce(req *http.Request, sourceURL, fp string) (*util.TransientFailure, error) {
 	resp, err := m.downloadClient.Do(req)
 	if err != nil {
-		L.Push(lua.LString(util.RedactError(err).Error()))
-		return 1
+		return util.TransientError(err), util.RedactError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		L.Push(lua.LString("file not found"))
-		return 1
+		return nil, errors.New("file not found")
 	}
-	if err := util.UnexpectedStatusError(resp, urlStr.String()); err != nil {
-		L.Push(lua.LString(err.Error()))
-		return 1
+	if err := util.UnexpectedStatusError(resp, sourceURL); err != nil {
+		return util.TransientStatus(resp), err
 	}
 	out, err := os.Create(fp)
 	if err != nil {
-		L.Push(lua.LString(err.Error()))
-		return 1
+		return nil, err
 	}
 	// Only for the error paths: the success path closes it and checks the error.
 	defer func() { _ = out.Close() }()
@@ -250,16 +274,10 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 	bar := util.NewDownloadBar(m.output, resp.ContentLength, desc)
 	// The bar only draws on the terminal.
 	defer func() { _ = bar.Close() }()
-	_, err = io.Copy(io.MultiWriter(out, bar), resp.Body)
-	if err != nil {
-		L.Push(lua.LString(err.Error()))
-		return 1
+	if failure, err := util.CopyBody(io.MultiWriter(out, bar), resp.Body); err != nil {
+		return failure, err
 	}
-	if err := out.Close(); err != nil {
-		L.Push(lua.LString(err.Error()))
-		return 1
-	}
-	return 0
+	return nil, out.Close()
 }
 
 func (m *Module) luaMap() map[string]lua.LGFunction {
@@ -272,6 +290,7 @@ func (m *Module) luaMap() map[string]lua.LGFunction {
 
 func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 	requestTimeout, downloadTimeout := settings.Timeouts()
+	_, retryWait := settings.Retry()
 	// Keep the standard transport defaults (including TLS handshake timeout)
 	// when using an explicit proxy as well as for direct requests.
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -286,9 +305,10 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 		}
 	}
 	return &Module{
-		output: os.Stderr,
-		proxy:  proxy,
-		client: &http.Client{Transport: transport, Timeout: requestTimeout},
+		output:    os.Stderr,
+		proxy:     proxy,
+		retryWait: retryWait,
+		client:    &http.Client{Transport: transport, Timeout: requestTimeout},
 		// Downloads need a larger total budget, while retaining the connection
 		// and response-header deadlines so an unresponsive server fails promptly.
 		downloadClient: &http.Client{Transport: transport, Timeout: downloadTimeout},

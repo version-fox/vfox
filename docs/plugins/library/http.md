@@ -23,6 +23,34 @@ vfox config plugin.http.downloadTimeout 45m
 
 Values use duration units such as `ms`, `s`, `m`, or `h`. Omitted fields and `0s` inherit the corresponding shared configuration value, falling back to 30 seconds and 30 minutes respectively. Zero does not disable timeout protection. Negative and invalid durations are rejected. `vfox config --unset plugin.http.timeout` restores inheritance for that setting.
 
+**Retries**
+
+By default every request is made once. A user on an unreliable connection can let `vfox` repeat the download of the archive that `PreInstall` returns:
+
+```yaml
+plugin:
+  http:
+    retries: 3
+    retryWait: 2s
+```
+
+`retries` (default `0`) is how many more requests may follow a failed one. `retryWait` (default `1s`) is the wait before the first of them, and it doubles each time. Both are inherited from the shared configuration like the timeouts, so `retries: 0` does not turn off a shared value. Negative values are rejected.
+
+Connection errors, timeouts, transfers that break off and the statuses 408, 429, 500, 502, 503 and 504 are retried; other errors, such as a 404, are not. Each retry starts the file from the beginning. If the server sends a `Retry-After` that is longer than the wait, `vfox` waits that long instead. It never waits more than 60 seconds: a longer `Retry-After` makes the download fail at once. `vfox` prints a line on stderr before each wait.
+
+`plugin.http.retries` does not apply to the requests of a plugin. Those are only repeated if the call sets `retries`, for the same failures and with the same waits:
+
+```lua
+local resp, err = http.get({
+    url = "https://example.com/index.json",
+    retries = 3,    -- optional, default 0
+    retry_wait = 2, -- optional, in seconds, default plugin.http.retryWait
+})
+--- resp is the last response; resp.attempts is the number of requests made
+```
+
+`http.head` and `http.download_file` take the same two fields; `http.download_file` returns no `attempts`. Nothing is printed. The timeouts apply to each request on its own, so a call with retries can take several times as long. Do not use them in hooks that must be fast, such as `EnvKeys`. `vfox` 1.1.1 and earlier ignore the fields and do not set `attempts`.
+
 **Usage**
 
 ```lua
