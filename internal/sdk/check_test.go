@@ -493,7 +493,67 @@ func TestDiagnoseEmptyPayloadIgnoresCommandsOutsideTheInstallation(t *testing.T)
 	if err := os.RemoveAll(filepath.Join(external, "bin")); err != nil {
 		t.Fatal(err)
 	}
-	if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty); f == nil {
-		t.Errorf("no %s finding: the user's own directory made the installation look complete", FindingPayloadEmpty)
+	f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty)
+	if f == nil {
+		t.Fatalf("no %s finding: the user's own directory made the installation look complete", FindingPayloadEmpty)
+	}
+	own := filepath.Join(s.mainRuntimePath("linked"), "bin")
+	if f.Severity != SeverityError {
+		t.Errorf("severity = %s, want error: the installation's own directory is gone", f.Severity)
+	}
+	if f.Detail["directories"] != own {
+		t.Errorf("directories = %q, want %q", f.Detail["directories"], own)
+	}
+	if !strings.Contains(f.Message, own) || strings.Contains(f.Message, "tools") {
+		t.Errorf("message = %q, want it to name only %s", f.Message, own)
+	}
+}
+
+func TestDiagnoseEmptyPayloadWhenNoDirectoryOnPathIsInside(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Run("an outside directory with a command", func(t *testing.T) {
+		tools := filepath.Join(t.TempDir(), "bin")
+		writeTestCommand(t, tools, "mytool")
+		s := newTestSDK(t, pathPlugin(tools))
+		mustLink(t, s, "linked", newExternalSDK(t))
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty); f != nil {
+			t.Errorf("finding = %+v, want none: the commands are on PATH", f)
+		}
+	})
+	t.Run("an outside directory without one", func(t *testing.T) {
+		tools := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(tools, 0755); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestSDK(t, pathPlugin(tools))
+		// Linking is refused for such a plugin, so link while a command exists.
+		writeTestCommand(t, tools, "mytool")
+		mustLink(t, s, "linked", newExternalSDK(t))
+		if err := os.Remove(commandFile(tools, "mytool")); err != nil {
+			t.Fatal(err)
+		}
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty)
+		if f == nil || f.Detail["directories"] != tools {
+			t.Errorf("finding = %+v, want one naming %s", f, tools)
+		}
+	})
+}
+
+func TestDiagnoseEmptyPayloadCountsDirectoriesBesideTheMainRuntimeAsInside(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	s := newTestSDK(t, &testPlugin{
+		postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+			return writeTestCommandAt(filepath.Join(filepath.Dir(ctx.SdkInfo["test-sdk"].Path), "extra", "bin"), "addcmd")
+		},
+		envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+			return []*plugin.EnvKeysHookResultItem{
+				{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")},
+				{Key: "PATH", Value: filepath.Join(filepath.Dir(ctx.Path), "extra", "bin")},
+			}, nil
+		},
+	})
+	mustInstall(t, s, "1.0.0")
+	if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingPayloadEmpty); f != nil {
+		t.Errorf("finding = %+v, want none: a command in a directory beside the main runtime counts", f)
 	}
 }

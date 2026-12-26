@@ -774,3 +774,52 @@ func TestLinkLooksAtAllDirectoriesWhenNoneIsInsideTheSDK(t *testing.T) {
 	}})
 	mustLink(t, s, "outside", newExternalSDK(t))
 }
+
+// pathPlugin puts the given directories on PATH: ctx.Path joined with each
+// relative one, and each absolute one as it is.
+func pathPlugin(dirs ...string) *testPlugin {
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		var items []*plugin.EnvKeysHookResultItem
+		for _, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(ctx.Path, dir)
+			}
+			items = append(items, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: dir})
+		}
+		return items, nil
+	}}
+}
+
+func TestLinkRefusesWhenNoDirectoryOnPathIsInsideAndNoneHoldsCommands(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	if err := os.MkdirAll(tools, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin(tools))
+	err := s.Link("nothing", newExternalSDK(t), LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+}
+
+func TestLinkRefusesAnSDKDirectoryBesideAToolsDirectory(t *testing.T) {
+	parent := t.TempDir()
+	writeTestCommand(t, filepath.Join(parent, "tools", "bin"), "mytool")
+	sdkDir := filepath.Join(parent, "stub-1.0")
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin("bin", filepath.Join(parent, "tools", "bin")))
+	if err := s.Link("beside", sdkDir, LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: a directory beside the SDK is not inside it", err)
+	}
+}
+
+func TestLinkRefusesAnSDKRootWithoutCommandsWhenThePluginPutsTheRootOnPath(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	writeTestCommand(t, tools, "mytool")
+	s := newTestSDK(t, pathPlugin(".", tools))
+	if err := s.Link("root", newExternalSDK(t), LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: the SDK root itself is inside the SDK", err)
+	}
+}
