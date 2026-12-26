@@ -516,7 +516,12 @@ $cases = [ordered]@{
     'commands'               = 'vfox '
     'partial-command'        = 'vfox in'
     'partial-command-prefix' = 'vfox ins'
+    'use-alias'              = 'vfox u'
+    'uninstall-alias'        = 'vfox un'
+    'install-alias'          = 'vfox i'
+    'current-alias'          = 'vfox c'
     'partial-flag'           = 'vfox use --g'
+    'single-dash'            = 'vfox use -'
     'quoted-flag'            = 'vfox use "--g'
     'global-flag'            = 'vfox --de'
     'install-flag'           = 'vfox install --y'
@@ -642,7 +647,12 @@ func TestPowerShellCompletion(t *testing.T) {
 						{name: "commands", contains: []string{"install", "use"}, absent: []string{"activate", "completion"}},
 						{name: "partial-command", want: []string{"info", "install", "include-path"}},
 						{name: "partial-command-prefix", want: []string{"install"}},
+						{name: "use-alias", want: []string{"use", "unuse", "uninstall", "update", "upgrade"}},
+						{name: "uninstall-alias", want: []string{"unuse", "uninstall"}},
+						{name: "install-alias", want: []string{"info", "install", "include-path"}},
+						{name: "current-alias", want: []string{"current", "config", "cd"}},
 						{name: "partial-flag", want: []string{"--global"}},
+						{name: "single-dash", want: []string{"--global", "--project", "--session", "--unlink", "--help"}},
 						{name: "quoted-flag", want: []string{"--global"}},
 						{name: "global-flag", want: []string{"--debug"}},
 						{name: "install-flag", want: []string{"--yes"}},
@@ -656,6 +666,10 @@ func TestPowerShellCompletion(t *testing.T) {
 						{name: "case-variant", want: []string{"info", "install", "include-path"}},
 						{name: "cursor-before-end", want: []string{"--global"}},
 					} {
+						// Windows PowerShell 5.1 does not call a native completer for a lone dash.
+						if tt.name == "single-dash" && !strings.HasPrefix(filepath.Base(shell), "pwsh") {
+							continue
+						}
 						got := candidates[tt.name]
 						if tt.want != nil {
 							want := slices.Clone(tt.want)
