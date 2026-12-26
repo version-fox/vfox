@@ -410,7 +410,7 @@ func (m *Manager) Update(pluginName string) error {
 		registryManifest, err := m.fetchPluginManifest(address)
 		if errors.Is(err, ErrManifestNotFound) {
 			if loadErr != nil {
-				return fmt.Errorf("%s plugin does not load and is not in the registry, add it again with `vfox add --source <url-or-path> %s`: %w", pluginName, sdkMetadata.Name, loadErr)
+				return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
 			}
 			if pluginMetadata.ManifestUrl == "" {
 				return fmt.Errorf("%s plugin not support update", pluginName)
@@ -492,17 +492,27 @@ func backupPluginDir(installedPath string) (finish func(success bool), err error
 	backupPath := installedPath + "-bak"
 	logger.Debugf("Backup %s plugin to %s \n", installedPath, backupPath)
 	if err := os.Rename(installedPath, backupPath); err != nil {
+		if util.FileExists(backupPath) {
+			return nil, fmt.Errorf("backup %s plugin failed, %s is in the way, delete it if an earlier replacement left it there: %w", installedPath, backupPath, err)
+		}
 		return nil, fmt.Errorf("backup %s plugin failed, err: %w", installedPath, err)
 	}
 	return func(success bool) {
 		if success {
 			logger.Debugf("Removing backup: %s\n", backupPath)
-			_ = os.RemoveAll(backupPath)
+			if err := util.RemoveTree(backupPath); err != nil {
+				pterm.Warning.Printf("Failed to delete the old plugin, delete %s by hand: %v\n", backupPath, err)
+			}
 			return
 		}
 		logger.Debugf("Restoring from backup: %s\n", backupPath)
-		_ = os.RemoveAll(installedPath)
-		_ = os.Rename(backupPath, installedPath)
+		err := util.RemoveTree(installedPath)
+		if err == nil {
+			err = os.Rename(backupPath, installedPath)
+		}
+		if err != nil {
+			pterm.Warning.Printf("Failed to put the old plugin back, move %s to %s by hand: %v\n", backupPath, installedPath, err)
+		}
 	}, nil
 }
 
@@ -986,9 +996,18 @@ func (m *Manager) checkReplaceable(name, installPath string) error {
 	}
 	// Replacing would put a copy in the place of the link.
 	if env.IsDirSymlink(installPath) {
-		return fmt.Errorf("plugin named %s already exists and its directory %s is a link, correct the plugin it leads to: %w", name, installPath, loadErr)
+		return fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
 	}
 	return nil
+}
+
+// pluginRepair says how to repair the plugin called name in the directory path
+// when it does not load. Add refuses to replace a link, see checkReplaceable.
+func pluginRepair(name, path string) string {
+	if env.IsDirSymlink(path) {
+		return fmt.Sprintf("correct the plugin that the link %s leads to", path)
+	}
+	return fmt.Sprintf("correct the plugin in %s, or add it again with `vfox add --source <url-or-path> %s`", path, name)
 }
 
 // installPluginToTemp install plugin from path that can be a local or remote file to temp dir.

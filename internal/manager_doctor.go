@@ -250,7 +250,7 @@ func pluginLoadFinding(name, path string, err error) sdk.Finding {
 		Message:  fmt.Sprintf("The %s plugin does not load, so vfox leaves %s out: %s", name, name, strings.TrimSpace(err.Error())),
 		Detail:   map[string]string{"path": path},
 		Hints: []string{
-			fmt.Sprintf("Correct the plugin in %s, or add it again with `vfox add --source <url-or-path> %s`. The installed versions are kept.", path, name),
+			"To repair it, " + pluginRepair(name, path) + ". The installed versions are kept.",
 		},
 	}
 }

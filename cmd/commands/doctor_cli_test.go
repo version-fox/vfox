@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 type doctorJSON struct {
@@ -194,6 +196,22 @@ func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
 	}
 
 	f.run(t, "doctor", "--ignore", "plugin.load-failed:alpha").mustSucceed(t, "doctor with the plugin ignored")
+}
+
+// `vfox add` does not replace a link, so doctor must not suggest it.
+func TestDoctorReportsALinkedPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "alpha")
+	target := filepath.Join(f.root, "vfox-alpha")
+	must(t, os.Rename(dir, target))
+	must(t, env.CreateDirSymlink(target, dir))
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a linked plugin that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "To repair it, correct the plugin that the link "+dir+" leads to.")
+	if strings.Contains(r.stdout, "vfox add") {
+		t.Errorf("doctor suggests vfox add, which refuses a link:\n%s", r.stdout)
+	}
 }
 
 // An older vfox kept the spelling a plugin was added under; the SDK is lower case.
