@@ -62,6 +62,28 @@
 local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
 ```
 
+::: warning 捕获错误之后的闭包
+当 `pcall` 捕获到错误时，所有仍在运行的函数都会与它们之前创建的闭包断开：闭包和函数不再共享局部变量，
+此后任何一方的赋值，另一方都看不到。错误在辅助函数或通过 `require` 加载的模块中被捕获时也是如此。
+在 Lua 5.1 中二者会保持共享；这是 `vfox` 所用 Lua 库的一个[尚未修复的 bug](https://github.com/yuin/gopher-lua/issues/448)。
+
+请把共享的值放在表的字段中，或者作为参数传给闭包：
+
+```lua
+local found = false
+local state = { found = false }
+local function wrong() return found end
+local function right() return state.found end
+
+pcall(error, "caught")
+
+found = true
+state.found = true
+print(wrong(), right()) --- false true
+```
+
+:::
+
 ## 必须实现的钩子函数
 
 ### PreInstall
