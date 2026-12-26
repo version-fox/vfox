@@ -17,6 +17,9 @@
 package commands
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"crypto/md5"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -28,6 +31,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // #1068: every checksum that PreInstall returns is compared, for a local file too,
@@ -176,6 +181,108 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 					if !exists(path) {
 						t.Errorf("the failed install removed %s", path)
 					}
+				}
+			})
+		}
+	}
+}
+
+// An addition can be taken out of the main package, which is not in place when the
+// other local sources are checked. It is moved like any other and its checksums hold.
+func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
+	content := []byte("the bytes of a tool\n")
+	sum := sha256.Sum256(content)
+	goodSha256, badSha256 := hex.EncodeToString(sum[:]), strings.Repeat("0", 64)
+
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(gz)
+	for _, name := range []string{"main/tool.bin", "main/extras/extra.bin"} {
+		must(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(content))}))
+		_, err := tw.Write(content)
+		must(t, err)
+	}
+	must(t, tw.Close())
+	must(t, gz.Close())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	const inside = `ctx.installPathFor(ctx.version) .. `
+	additions := []struct {
+		name    string
+		url     string // a Lua expression; linked is a link to the main package's folder
+		fields  string
+		want    string // what a refused install prints
+		receipt string // the checksum the receipt records
+	}{
+		{name: "directory", url: inside + `"/extras"`},
+		{name: "directory, checksum ignored", url: inside + `"/extras"`, fields: fmt.Sprintf("sha256=%q", badSha256)},
+		{name: "directory through a link", url: `linked .. "/extras"`},
+		{name: "file, right sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", goodSha256), receipt: "sha256:" + goodSha256},
+		{name: "file, wrong sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
+		// Found only once the main package is in place, so its local source is lost.
+		{name: "file through a link, wrong sha256", url: `linked .. "/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
+		{name: "missing", url: inside + `"/missing"`, want: "failed to move file"},
+	}
+	for _, mainSource := range []string{"local directory", "archive"} {
+		for _, tt := range additions {
+			t.Run(mainSource+", addition "+tt.name, func(t *testing.T) {
+				f := newCLIFixtureWithoutRegistryGuard(t, false)
+				local := filepath.Join(f.root, "local")
+				tool, other := filepath.Join(local, "main", "tool.bin"), filepath.Join(local, "other.bin")
+				must(t, os.MkdirAll(filepath.Join(local, "main", "extras"), 0755))
+				must(t, os.WriteFile(tool, content, 0644))
+				must(t, os.WriteFile(filepath.Join(local, "main", "extras", "extra.bin"), content, 0644))
+				must(t, os.WriteFile(other, content, 0644))
+				source := srv.URL + "/main.tar.gz"
+				if mainSource == "local directory" {
+					source = filepath.ToSlash(filepath.Join(local, "main"))
+				}
+				versionDir := filepath.Join(f.shared, "cache", "beta", "v-1.0.0")
+				linked := filepath.Join(f.root, "linked")
+				if strings.HasPrefix(tt.url, "linked") {
+					// A junction is made to a directory that exists; the install makes it again.
+					target := filepath.Join(versionDir, "beta-1.0.0")
+					must(t, os.MkdirAll(target, 0755))
+					must(t, env.CreateDirSymlink(target, linked))
+					must(t, os.RemoveAll(versionDir))
+				}
+				f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+local linked = %q
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q, addition={{name="other", version="1.0.0", url=%q}, {name="extra", version="1.0.0", url=%s, %s}}} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
+`, filepath.ToSlash(linked), source, filepath.ToSlash(other), tt.url, tt.fields))
+
+				res := f.run(t, "install", "-y", "beta@1.0.0")
+				if tt.want != "" {
+					res.mustFail(t, "install")
+					mustContain(t, "install", res.output(), tt.want, "failed to install beta")
+					if exists(versionDir) {
+						t.Error("a version directory was left behind")
+					}
+					if tt.name == "file, wrong sha256" && (!exists(tool) || !exists(other)) {
+						t.Error("the failed install removed a local source")
+					}
+					return
+				}
+				res.mustSucceed(t, "install")
+				for _, path := range []string{"beta-1.0.0/tool.bin", "add-other-1.0.0/other.bin", "add-extra-1.0.0/extra.bin"} {
+					if !exists(filepath.Join(versionDir, path)) {
+						t.Errorf("%s was not installed", path)
+					}
+				}
+				if exists(filepath.Join(versionDir, "beta-1.0.0", "extras", "extra.bin")) {
+					t.Error("the addition was not moved out of the main package")
+				}
+				receipt, err := os.ReadFile(filepath.Join(versionDir, ".vfox-receipt.json"))
+				must(t, err)
+				if tt.receipt != "" {
+					mustContain(t, "receipt", string(receipt), fmt.Sprintf("%q: %q", "checksum", tt.receipt))
+				} else if strings.Contains(string(receipt), `"checksum"`) {
+					t.Errorf("the receipt names a checksum that was not compared:\n%s", receipt)
 				}
 			})
 		}

@@ -68,7 +68,7 @@ local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
 
 返回预安装信息， 例如具体版本号、下载源等信息。 `vfox`会帮你提前将这些文件下载到特定目录下。如果文件是 `.tar.gz`、`.tgz`、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.tzst`、`.zip` 或 `.7z`，`vfox` 会直接帮你解压。扩展名必须是小写。其他文件（包括普通的 `.tar`）会原样移动到安装目录，可在 `PostInstall` 中处理。
 
-远程地址会被下载、校验 checksum 并解压。本地文件路径会被原样移动（不是复制）到安装目录，不会解压。所有本地文件（包括 addition）的 checksum 都会在移动任何文件之前校验，远程文件会先下载；为目录提供的 checksum 会被忽略。不支持 `file://`。
+远程地址会被下载、校验 checksum 并解压。本地文件路径会被原样移动（不是复制）到安装目录，不会解压。所有本地文件（包括 addition）的 checksum 都会在移动任何文件之前校验，远程文件会先下载；位于正在安装的版本目录中的文件（例如主包的一部分）会在移动前再次校验；为目录提供的 checksum 会被忽略。不支持 `file://`。
 
 `vfox`默认从下载链接中获取文件名，如果下载链接最后一项不是有效的文件名，可以通过在链接末尾附加 Fragment 来指定文件名，以便于`vfox`识别文件格式并解压。 如：`https://example.com/1234567890#/filename.zip`
 

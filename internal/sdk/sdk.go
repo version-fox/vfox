@@ -788,9 +788,19 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 
 	// A failure from here on removes the version directory, and a local source that was
 	// moved into it goes with it. So whatever can be checked is checked before the first
-	// move, and the remote packages are fetched before the local ones are moved.
-	if err := checkLocalSources(append([]*plugin.PreInstallPackageItem{mainSdk}, installInfo.Addition...)); err != nil {
-		return "", err
+	// move, and the remote packages are fetched before the local ones are moved. A
+	// source in the version directory is part of a package that is not there yet, so
+	// moveLocalFile checks it. The directory is made first, to be found through links.
+	if err := os.MkdirAll(b.mainRuntimePath(key), pathmeta.ReadWriteAuth); err != nil {
+		return "", fmt.Errorf("failed to create directory, err:%w", err)
+	}
+	for _, info := range append([]*plugin.PreInstallPackageItem{mainSdk}, installInfo.Addition...) {
+		if !isLocalSource(info) || isTakenFrom(newDirPath, info) {
+			continue
+		}
+		if err := checkLocalSource(info); err != nil {
+			return "", err
+		}
 	}
 
 	// The main runtime is where mainRuntimePath looks for it, so it is named after the
@@ -821,6 +831,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	announced := false
 	for _, local := range []bool{false, true} {
+		if local {
+			if err := checkTakenSources(newDirPath, mainItem.Path, mainSdk, installInfo.Addition); err != nil {
+				return "", err
+			}
+		}
 		for i, download := range downloads {
 			if isLocalSource(download) != local {
 				continue
@@ -1103,25 +1118,54 @@ func isLocalSource(info *plugin.PreInstallPackageItem) bool {
 	return info.Path != "" && !strings.HasPrefix(info.Path, "https://") && !strings.HasPrefix(info.Path, "http://")
 }
 
-// checkLocalSources fails unless every local source is there and has the checksums
+// isTakenFrom reports whether the local source of the package is in versionDir, which
+// must exist, however the path is spelled.
+func isTakenFrom(versionDir string, info *plugin.PreInstallPackageItem) bool {
+	source, err := filepath.Abs(info.Path)
+	return err == nil && leadsThrough(source, versionDir)
+}
+
+// checkLocalSource fails unless the local source is there and has every checksum
 // given for it. It moves nothing.
-func checkLocalSources(items []*plugin.PreInstallPackageItem) error {
-	for _, info := range items {
-		if !isLocalSource(info) {
+func checkLocalSource(info *plugin.PreInstallPackageItem) error {
+	source, err := os.Stat(info.Path)
+	if err != nil {
+		return localSourceError(err)
+	}
+	if source.IsDir() && info.CheckSumItem != nil {
+		// No digest describes a directory, so the receipt must not record one. It is
+		// written from another copy of the main package, which shares the checksums.
+		*info.CheckSumItem = plugin.CheckSumItem{}
+	}
+	for _, checksum := range info.Checksums() {
+		if err := verifyChecksum(checksum, info.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkTakenSources checks the additions that are taken out of versionDir, as far as
+// their sources can be found before the local sources are moved: in a remote package,
+// which is there by now, or in the directory that main will be moved from. Any other
+// one is left to moveLocalFile.
+func checkTakenSources(versionDir, mainPath string, main *plugin.PreInstallPackageItem, additions []*plugin.PreInstallPackageItem) error {
+	for _, info := range additions {
+		if !isLocalSource(info) || !isTakenFrom(versionDir, info) {
 			continue
 		}
-		source, err := os.Stat(info.Path)
-		if err != nil {
-			return localSourceError(err)
-		}
-		if source.IsDir() {
-			// No digest describes a directory, so the receipt must not record one.
-			info.CheckSumItem = nil
-		}
-		for _, checksum := range info.Checksums() {
-			if err := verifyChecksum(checksum, info.Path); err != nil {
-				return err
+		source := *info
+		if isLocalSource(main) {
+			if path, err := filepath.Abs(info.Path); err == nil && isInside(mainPath, path) {
+				rel, _ := filepath.Rel(mainPath, path)
+				source.Path = filepath.Join(main.Path, rel)
 			}
+		}
+		if !util.FileExists(source.Path) {
+			continue
+		}
+		if err := checkLocalSource(&source); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1142,6 +1186,12 @@ func localSourceError(err error) error {
 
 func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath string) error {
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
+	if isTakenFrom(filepath.Dir(targetPath), info) {
+		// It may not have been there when the other local sources were checked.
+		if err := checkLocalSource(info); err != nil {
+			return err
+		}
+	}
 	if err := util.MoveFiles(info.Path, targetPath); err != nil {
 		return localSourceError(err)
 	}
