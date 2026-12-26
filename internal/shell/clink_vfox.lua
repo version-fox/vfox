@@ -128,6 +128,42 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         })
         :addflags("--all", "-a", "--yes", "-y", "--help", "-h")
 
+    local vfox_prune = clink
+        .argmatcher()
+        :nofiles()
+        :addarg({
+            onadvance = function()
+                return 0
+            end,
+            vfox_sdk_func,
+        })
+        :addflags("--dry-run", "--yes", "-y", "--help", "-h")
+    -- The second argument of link is a directory, so it completes files.
+    local vfox_link =
+        clink.argmatcher():addarg(vfox_sdk_func):addflags("--force", "-f", "--detect", "--yes", "-y", "--help", "-h")
+    local vfox_alias = clink
+        .argmatcher()
+        :nofiles()
+        :addarg("set" .. vfox_sdk, "list" .. vfox_sdk, "ls" .. vfox_sdk, "unset" .. vfox_sdk)
+        :addflags("--help", "-h")
+    local vfox_doctor = clink
+        .argmatcher()
+        :nofiles()
+        :addarg(vfox_sdk_version_func)
+        :addflags("--json", "--ignore", "--adopt", "--help", "-h")
+    local vfox_directory = clink.argmatcher():nofiles():addarg(vfox_sdk_version_func):addflags("--help", "-h")
+    -- Both subcommands of plugin take a directory first.
+    local vfox_plugin_test = clink.argmatcher():addflags("--file", "--online", "--timeout", "--help", "-h")
+    local vfox_plugin_run =
+        clink
+            .argmatcher()
+            :addflags("--input", "--input-file", "--offline", "--os", "--arch", "--json", "--timeout", "--help", "-h")
+    local vfox_plugin = clink
+        .argmatcher()
+        :nofiles()
+        :addarg("test" .. vfox_plugin_test, "run" .. vfox_plugin_run)
+        :addflags("--help", "-h")
+
     vfox:addarg(
         "add"
             .. clink
@@ -166,6 +202,14 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         "un" .. vfox_uninstall,
         "install" .. vfox_install,
         "i" .. vfox_install,
+        "prune" .. vfox_prune,
+        "link" .. vfox_link,
+        "ln" .. vfox_link,
+        "alias" .. vfox_alias,
+        "doctor" .. vfox_doctor,
+        "include-path" .. vfox_directory,
+        "lib-path" .. vfox_directory,
+        "plugin" .. vfox_plugin,
         "env"
             .. clink.argmatcher():nofiles():addflags(
                 "--shell" .. vfox_shell,

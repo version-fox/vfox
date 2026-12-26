@@ -365,7 +365,8 @@ func TestClinkCompletions(t *testing.T) {
 	}{
 		{"vfox ", []string{
 			"add", "use", "u", "unuse", "info", "remove", "search", "update", "available", "upgrade",
-			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "env", "activate", "config",
+			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "prune", "link", "ln", "alias",
+			"doctor", "include-path", "lib-path", "plugin", "env", "activate", "config",
 			"migrate", "cd", "exec", "x", "help", "h",
 		}},
 		{"vfox -", []string{"--debug", "--help", "-h", "--version", "-v", "-V"}},
@@ -430,6 +431,22 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox add d", []string{"dotnet-core"}},
 		{"vfox add -", []string{"--source", "-s", "--alias", "--help", "-h"}},
 
+		{"vfox prune ", clinkSdks},
+		{"vfox prune nodejs ", clinkSdks},
+		{"vfox prune -", []string{"--dry-run", "--yes", "-y", "--help", "-h"}},
+		{"vfox link ", clinkSdks},
+		{"vfox link -", []string{"--force", "-f", "--detect", "--yes", "-y", "--help", "-h"}},
+		{"vfox alias ", []string{"set", "list", "ls", "unset"}},
+		{"vfox alias set ", clinkSdks},
+		{"vfox alias unset ", clinkSdks},
+		{"vfox doctor ", clinkUsable},
+		{"vfox doctor -", []string{"--json", "--ignore", "--adopt", "--help", "-h"}},
+		{"vfox include-path ", clinkUsable},
+		{"vfox lib-path ", clinkUsable},
+		{"vfox plugin ", []string{"test", "run"}},
+		{"vfox plugin test -", []string{"--file", "--online", "--timeout", "--help", "-h"}},
+		{"vfox plugin run --o", []string{"--offline", "--os"}},
+
 		{"vfox config ", []string{"proxy.url", "proxy.enable", "storage.sdkPath", "registry.address"}},
 		{"vfox config proxy", []string{"proxy.url", "proxy.enable"}},
 		{"vfox config -", []string{"--list", "-l", "--unset", "-un", "--help", "-h"}},
@@ -443,7 +460,7 @@ func TestClinkCompletions(t *testing.T) {
 
 func TestClinkCommandAliases(t *testing.T) {
 	for alias, command := range map[string]string{
-		"u": "use", "x": "exec", "c": "current", "ls": "list", "un": "uninstall", "i": "install",
+		"u": "use", "x": "exec", "c": "current", "ls": "list", "un": "uninstall", "i": "install", "ln": "link",
 	} {
 		t.Run(alias, func(t *testing.T) {
 			rt := loadedClink(t)
