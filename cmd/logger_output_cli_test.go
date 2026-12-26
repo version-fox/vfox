@@ -126,6 +126,7 @@ func TestDebugLogsGoToStderrForMachineOutput(t *testing.T) {
 	}{
 		{"current --json", []string{"current", "--json"}, true},
 		{"doctor --json", []string{"doctor", "--json"}, true},
+		{"lock --json", []string{"lock", "--json"}, true},
 		{"info --json", []string{"info", "--json", "alpha@1.0.0"}, true},
 		{"env --json", []string{"env", "--json"}, true},
 		{"env -s bash", []string{"env", "-s", "bash"}, false},

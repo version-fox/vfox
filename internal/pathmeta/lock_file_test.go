@@ -361,6 +361,27 @@ func TestUpdateLockFileDoesNotWaitWithoutAHeldFile(t *testing.T) {
 	}
 }
 
+// A read makes no held file, and one that a killed call left does not stop it.
+func TestReadLockFileNeedsNoTurn(t *testing.T) {
+	file := filepath.Join(t.TempDir(), LockFileName)
+	if lock, err := ReadLockFile(file); err != nil || len(lock.SDKs) != 0 {
+		t.Errorf("without a file, read %v, %v, want no entries", lock, err)
+	}
+	updateLock(t, file, func(*LockFile) []LockedSDK { return lockedSDKs })
+	if err := os.WriteFile(filepath.Join(filepath.Dir(file), ".vfox.lock.held"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := withTimeout(t, func() error {
+		lock, err := ReadLockFile(file)
+		if err == nil && len(lock.SDKs) != len(lockedSDKs) {
+			t.Errorf("read %v, want the entries", lock.SDKs)
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
 // A run that hangs or was killed does not make the others hang.
 func TestUpdateLockFileGivesUpWaiting(t *testing.T) {
 	shortenLockFileWait(t, 50*time.Millisecond, 0)

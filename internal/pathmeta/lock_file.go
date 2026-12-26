@@ -71,9 +71,9 @@ type LockedPlatform struct {
 // LockedSource is a package the version was installed from: first that of the
 // main runtime, then those of the additions, in the order the plugin gave them.
 type LockedSource struct {
-	Name     string `toml:"name"`
-	URL      string `toml:"url,omitempty"`      // absent for a local path
-	Checksum string `toml:"checksum,omitempty"` // "<type>:<value>", absent when the plugin gave none
+	Name     string `toml:"name" json:"name"`
+	URL      string `toml:"url,omitempty" json:"url,omitempty"`           // absent for a local path
+	Checksum string `toml:"checksum,omitempty" json:"checksum,omitempty"` // "<type>:<value>", absent when the plugin gave none
 }
 
 // SDK returns the entry of a tool.
@@ -83,6 +83,24 @@ func (l *LockFile) SDK(name string) (LockedSDK, bool) {
 		return LockedSDK{}, false
 	}
 	return l.SDKs[i], true
+}
+
+// Platform returns the entry of a platform.
+func (s LockedSDK) Platform(os, arch string) (LockedPlatform, bool) {
+	i := slices.IndexFunc(s.Platforms, func(p LockedPlatform) bool { return p.OS == os && p.Arch == arch })
+	if i < 0 {
+		return LockedPlatform{}, false
+	}
+	return s.Platforms[i], true
+}
+
+// ReadLockFile returns the entries of file, which are none when there is no file.
+// It creates nothing next to file, so it does not wait for its turn: a call that
+// replaces file meanwhile does it in one step, and util.OpenReplacedFile gets
+// along with that on Windows.
+func ReadLockFile(file string) (*LockFile, error) {
+	_, lock, err := loadLockFile(file)
+	return lock, err
 }
 
 // UpdateLockFile writes the entries that update makes of the ones in file, which
@@ -98,15 +116,9 @@ func UpdateLockFile(file string, update func(old *LockFile) []LockedSDK) error {
 	}
 	defer unlock()
 	for {
-		before, err := readLockFile(file)
+		before, old, err := loadLockFile(file)
 		if err != nil {
-			return fmt.Errorf("cannot read %s: %w", file, err)
-		}
-		old := &LockFile{}
-		if before != nil {
-			if old, err = parseLockFile(before); err != nil {
-				return fmt.Errorf("cannot read %s: %w", file, err)
-			}
+			return err
 		}
 		data, err := formatLockFile(update(old))
 		if err != nil {
@@ -200,6 +212,22 @@ func removeHeldFile(held string) {
 		logger.Debugf("Failed to remove %s: %v\n", held, err)
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// loadLockFile returns the bytes of file, nil when there is none, and its entries.
+func loadLockFile(file string) ([]byte, *LockFile, error) {
+	data, err := readLockFile(file)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	if data == nil {
+		return nil, &LockFile{}, nil
+	}
+	lock, err := parseLockFile(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	return data, lock, nil
 }
 
 // readLockFile returns nil when there is no file.

@@ -242,8 +242,13 @@ Would remove 2 versions (372 MB). Nothing was removed.
 **用法**
 
 ```shell
-vfox lock
+vfox lock [--check] [--json]
 ```
+
+**选项**
+
+- `--check`: 将已安装的版本与 `vfox.lock` 进行比较，不写入任何内容。
+- `--json`: 以 JSON 输出每个工具锁定的内容和已安装的内容。
 
 `.vfox.toml` 只写明版本名。如果发布者之后替换了下载文件，两台机器上同名的版本可能包含不同的文件。`vfox.lock` 会记下锁定时该版本对应的内容。请把它和 `.vfox.toml` 一起提交。
 
@@ -281,12 +286,71 @@ checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf72
 
 `vfox lock` 处理 `vfox.lock` 时，会在旁边保留一个空文件 `.vfox.lock.held`，避免两次运行互相覆盖。如果运行恰好在此时被强制终止，该文件会留下，下一次运行会在 30 秒后停止并给出它的路径：确认没有 `vfox` 在运行后，删除该文件即可。
 
+**检查**
+
+`vfox lock --check` 在当前平台上将已安装的版本与 `vfox.lock` 进行比较。请在 `vfox install --all` 之后执行，例如在 CI 任务中。它不写入、不下载任何内容，也不调用插件的钩子。
+
+```shell
+$ vfox lock --check
+nodejs@20.11.0   checksum differs on linux/amd64
+                 locked    sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0
+                 installed sha256:0f3a5e3f6b3c0f1c1d1a7e0a9b1f3e6d5c4b3a29181706f5e4d3c2b1a0998877
+Differs from vfox.lock on linux/amd64: 1 of 1 tool.
+```
+
+只要有一个工具不一致，退出码就为 `1`，否则为 `0`。每个工具有一个状态，`--json` 以 `status` 输出：
+
+| 状态 | 含义 | 退出码 |
+| :--- | :--- | :----- |
+| `ok` | 版本、插件和所有校验和都与 `vfox.lock` 一致 | 0 |
+| `not-locked` | 没有 `vfox.lock`，或其中没有该工具或当前平台的条目 | 1 |
+| `version` | `vfox.lock` 中的版本与 `.vfox.toml` 中的不同 | 1 |
+| `not-installed` | 锁定的版本没有安装 | 1 |
+| `checksum` | 某个校验和不同，或某个包只存在于 `vfox.lock` 或只存在于已安装的版本中 | 1 |
+| `stale` | `vfox.lock` 中有 `.vfox.toml` 已经没有的工具 | 1 |
+| `no-receipt` | 至少有一个包无法比较：没有回执，没有锁定的来源，或者两边没有相同类型的校验和 | 0，并给出提示 |
+| `plugin` | 校验和相同，但安装它的插件版本不同 | 0，并给出提示 |
+| `linked`、`system` | 该版本不是由 `vfox` 安装的，因此没有可比较的内容 | 0，并给出提示 |
+
+如果校验和不同，请先查明原因再接受它：`vfox install --reinstall <sdk-name>@<version>` 会重新下载该版本，`vfox lock` 则会用已安装版本的校验和替换锁定的校验和。URL 不参与比较。
+
+使用 `--json` 时，`vfox lock --check` 输出每个工具两边的内容，`vfox lock` 输出的内容与随后立即执行 `vfox lock --check --json` 的结果相同。如果任务要求不能在没有比较的情况下通过，可以在其中查找 `no-receipt`：
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "required": "20.11.0",
+      "status": "no-receipt",
+      "locked": {
+        "version": "20.11.0",
+        "plugin": "nodejs@0.5.6",
+        "sources": [
+          {
+            "name": "nodejs",
+            "url": "https://nodejs.org/dist/v20.11.0/node-v20.11.0-linux-x64.tar.gz",
+            "checksum": "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0"
+          }
+        ]
+      },
+      "installed": {
+        "version": "20.11.0",
+        "sources": []
+      }
+    }
+  ]
+}
+```
+
+`required` 是 `.vfox.toml` 中的版本，状态为 `stale` 时为 `null`。`locked` 和 `installed` 在没有内容时为 `null`。如果 `vfox lock` 失败，或者无法读取 `vfox.lock`，原因会输出到 stderr，不输出 JSON。
+
 ::: warning vfox.lock 不做什么
 
-- 它不影响安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`。
+- 它不影响安装，也不会阻止安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`，而 `vfox lock --check` 执行时版本已经安装完毕。
 - 它记录插件提供的校验和，无法判断该校验和本身是否正确。
 - `plugin` 是插件自己声明的名称和版本，例如 `nodejs@0.5.6`。如果插件的副本被改动过，但名称和版本都没有变，`vfox.lock` 无法区分，因为 `vfox` 不记录插件文件的校验和。
-- 它不反映安装之后被改动的文件。[`vfox doctor`](#doctor) 会检查其中一部分改动。
+- `--check` 比较的是记录，而不是文件。它不反映安装之后被改动的文件。[`vfox doctor`](#doctor) 会检查其中一部分改动。
 - 它不区分使用不同 C 库的 Linux 系统，例如 Debian 和 Alpine。
 - 它只涉及当前目录中的 `.vfox.toml` 和 `vfox.toml`，不涉及全局和会话作用域、上级目录，以及只有 `.tool-versions` 的目录。
 
