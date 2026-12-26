@@ -154,7 +154,7 @@ function PLUGIN:PreInstall(ctx)
 end
 ```
 
-A URL fragment that sets the file name must start with `/` and contain a `.`: `#filename.zip` is ignored. Without such a fragment, if the last item of the URL path has no `.`, `vfox` takes the name from the URL it was redirected to. A file whose name is not recognised as an archive is not unpacked, and the install is still reported as successful.
+A URL fragment that sets the file name must start with `/` and contain a `.`: `#filename.zip` is ignored. What follows the `/` must be a plain file name: the download fails if it is `.` or `..`, or contains `/` or `\`. Without such a fragment, if the last item of the URL path has no `.`, `vfox` takes the name from the URL it was redirected to. A file whose name is not recognised as an archive is not unpacked, and the install is still reported as successful.
 
 A checksum is the bare hexadecimal digest of the downloaded file. A trailing newline or space, a whole line from `sha256sum`, or a `sha256:` prefix makes the install fail with `checksum error`. Write the digest in lower case: `vfox` 1.1.1 and earlier do not accept upper case. Every one of `sha256`, `md5`, `sha1` and `sha512` that is not empty must match; `vfox` 1.1.1 and earlier check only the first, in that order, and do not check local files. If all are empty, the file is not checked.
 
