@@ -2224,12 +2224,6 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 // version the scope selected before go, and so do its registry entries for the
 // global scope on Windows, as with unuse.
 func (b *impl) useSystem(scope env.UseScope) error {
-	if scope == env.Project {
-		// The lock of the project's config is in there.
-		if err := b.ensureProjectDir(); err != nil {
-			return err
-		}
-	}
 	unlock, err := b.envContext.LockVfoxToml(scope)
 	if err != nil {
 		return err

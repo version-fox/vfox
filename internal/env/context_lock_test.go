@@ -19,7 +19,9 @@
 package env
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/pathmeta"
@@ -55,5 +57,39 @@ func TestLockVfoxTomlTakesASharedLockOnce(t *testing.T) {
 	unlock()
 	if err := filelock.TryLock(file, filelock.Exclusive); err != nil {
 		t.Errorf("locking %s after unlock: %v", path, err)
+	}
+}
+
+// In a read-only project no lock file can be created. That is not an error: the
+// save says what cannot be written.
+func TestLockVfoxTomlOfAReadOnlyProject(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop the write here")
+	}
+	home, project := t.TempDir(), t.TempDir()
+	m := &RuntimeEnvContext{PathMeta: &pathmeta.PathMeta{
+		User: pathmeta.UserPaths{Home: home},
+		Working: pathmeta.WorkingPaths{
+			Directory:     project,
+			ProjectSdkDir: filepath.Join(project, ".vfox", "sdks"),
+		},
+	}}
+	if err := os.Chmod(project, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(project, 0755) })
+
+	unlock, err := m.LockVfoxToml(Project, Global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	file, err := filelock.Open(filepath.Join(home, vfoxTomlLockName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := filelock.TryLock(file, filelock.Exclusive); !filelock.IsHeld(err) {
+		t.Errorf("locking the global config = %v, want it held all the same", err)
 	}
 }

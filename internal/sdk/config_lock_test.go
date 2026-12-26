@@ -133,6 +133,57 @@ func TestUninstallLooksAtTheGlobalVersionAgain(t *testing.T) {
 	})
 }
 
+// The links into the removed version go last. If another process is changing the
+// global version by then, Uninstall waits for it before it looks at the links, or it
+// could remove one that the other process has just pointed at another version.
+func TestUninstallWaitsBeforeItRemovesTheLinks(t *testing.T) {
+	p := &testPlugin{}
+	s := newTestSDK(t, p)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "1.0.0")
+	mustInstall(t, s, "2.0.0")
+	mustMakeGlobal(t, s, "2.0.0")
+	link := func() string {
+		links, err := s.linksOfScope(env.Global)
+		if err != nil {
+			t.Error(err)
+		}
+		return links["test-sdk"]
+	}
+	selected := make(chan error, 1)
+	p.preUninstall = func(*plugin.PreUninstallHookCtx) error {
+		change, err := s.prepareChange("1.0.0", env.Global)
+		if err != nil {
+			return err
+		}
+		unlock, err := s.envContext.LockVfoxToml(env.Global)
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer unlock()
+			time.Sleep(200 * time.Millisecond)
+			if got := link(); !strings.Contains(got, "2.0.0") {
+				t.Errorf("the link leads to %q while the config is locked, want it left at 2.0.0", got)
+			}
+			_, err := s.applyLocked(change, false)
+			selected <- err
+		}()
+		return nil
+	}
+
+	if err := s.Uninstall("2.0.0"); err != nil {
+		t.Errorf("Uninstall(2.0.0): %v", err)
+	}
+	if err := <-selected; err != nil {
+		t.Errorf("select 1.0.0: %v", err)
+	}
+	if got := link(); s.globalVersion() != "1.0.0" || !strings.Contains(got, "1.0.0") {
+		t.Errorf("global version = %q, link to %q, want both 1.0.0", s.globalVersion(), got)
+	}
+}
+
 // editMeanwhile changes the global config as another vfox process does: it holds
 // the lock from the load, which has happened when it returns, to the save a moment
 // later. A step that does not take the lock saves in between, and its change is

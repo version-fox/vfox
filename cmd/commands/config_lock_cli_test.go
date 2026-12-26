@@ -266,33 +266,67 @@ func TestUnuseCreatesNothingInAnUnrelatedProject(t *testing.T) {
 	}
 }
 
+// The lock file cannot be created in a read-only project. An SDK that the project
+// does not name is still unset there without an error, as nothing has to change.
+func TestUnuseInAReadOnlyProjectWithNothingToChange(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop the write here")
+	}
+	f := newCLIFixture(t, false)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nplain = \"1.0.0\"\n"), 0644))
+	must(t, os.Chmod(f.work, 0555))
+	t.Cleanup(func() { _ = os.Chmod(f.work, 0755) })
+
+	f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse")
+	if tools := toolsIn(t, f.work); tools["plain"] != "1.0.0" {
+		t.Errorf("the project asks for %v, want plain 1.0.0 as before", tools)
+	}
+}
+
 // The lock of a project that has no .vfox directory yet does not show up in the
-// project's git status: unuse has no reason to change its .gitignore.
-func TestUnuseLeavesNothingForGit(t *testing.T) {
+// project's git status, and the commands that only need the lock do not change its
+// .gitignore, which is a tracked file.
+func TestTheProjectLockLeavesNothingForGit(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git is not installed")
 	}
-	f := newCLIFixture(t, false)
-	status := func() string {
-		out, err := exec.Command(git, "-C", f.work, "status", "--porcelain").CombinedOutput()
-		if err != nil {
-			t.Fatalf("git status: %v\n%s", err, out)
-		}
-		return string(out)
-	}
-	if out, err := exec.Command(git, "init", "-q", f.work).CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
-	}
-	must(t, os.WriteFile(filepath.Join(f.work, ".gitignore"), []byte("*.log\n.vfox.toml\n"), 0644))
-	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
-	before := status()
+	const ignored = "*.log\n.vfox.toml\n"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"unuse", "-p", "alpha"}, ""},
+		{[]string{"use", "-p", "alpha@system"}, "system"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			status := func() string {
+				out, err := exec.Command(git, "-C", f.work, "status", "--porcelain").CombinedOutput()
+				if err != nil {
+					t.Fatalf("git status: %v\n%s", err, out)
+				}
+				return string(out)
+			}
+			if out, err := exec.Command(git, "init", "-q", f.work).CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v\n%s", err, out)
+			}
+			must(t, os.WriteFile(filepath.Join(f.work, ".gitignore"), []byte(ignored), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+			before := status()
 
-	f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse")
-	if tools := toolsIn(t, f.work); len(tools) != 0 {
-		t.Errorf("the project still asks for %v", tools)
-	}
-	if after := status(); after != before {
-		t.Errorf("git status = %q, want %q as before", after, before)
+			f.run(t, tc.args...).mustSucceed(t, tc.args[0])
+			if got := toolsIn(t, f.work)["alpha"]; got != tc.want {
+				t.Errorf("the project asks for alpha %q, want %q", got, tc.want)
+			}
+			if after := status(); after != before {
+				t.Errorf("git status = %q, want %q as before", after, before)
+			}
+			content, err := os.ReadFile(filepath.Join(f.work, ".gitignore"))
+			must(t, err)
+			if string(content) != ignored {
+				t.Errorf(".gitignore = %q, want it unchanged", content)
+			}
+		})
 	}
 }

@@ -67,6 +67,10 @@ const vfoxTomlLockName = ".vfox.toml.lock"
 // unlock is called. Take it before loading a config that is going to be saved:
 // without it, two processes load the same file, and the one that saves last
 // drops the change of the other. It is not reentrant.
+//
+// A config is not locked where this user may not create the lock file, as in a
+// read-only project. A command that has nothing to change there still works, and
+// one that has fails when it saves.
 func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err error) {
 	var paths []string
 	for _, scope := range scopes {
@@ -90,11 +94,14 @@ func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err
 		}
 	}
 	for _, path := range paths {
-		if err := m.makeLockDir(filepath.Dir(path)); err != nil {
-			unlock()
-			return nil, fmt.Errorf("cannot lock the version config: %w", err)
+		err := m.makeLockDir(filepath.Dir(path))
+		var file *os.File
+		if err == nil {
+			file, err = filelock.Acquire(path)
 		}
-		file, err := filelock.Acquire(path)
+		if filelock.IsReadOnlyOpenError(err) {
+			continue
+		}
 		if err != nil {
 			unlock()
 			return nil, fmt.Errorf("cannot lock the version config: %w", err)
@@ -106,8 +113,8 @@ func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err
 
 // makeLockDir creates the directory of a lock file if it does not exist. A command
 // that puts links in the .vfox directory of a project also adds the directory to
-// the project's .gitignore. One that only needs the lock leaves that file alone,
-// so the .vfox directory it creates ignores itself.
+// the project's .gitignore. One that only needs the lock, such as unuse, leaves
+// that file alone, so the .vfox directory it creates ignores itself.
 func (m *RuntimeEnvContext) makeLockDir(dir string) error {
 	if dir == filepath.Dir(m.PathMeta.Working.ProjectSdkDir) && os.Mkdir(dir, pathmeta.ReadWriteAuth) == nil {
 		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0644); err != nil {
