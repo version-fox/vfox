@@ -3445,7 +3445,7 @@ func (b *impl) Unuse(scopes ...env.UseScope) error {
 	for i, scope := range scopes {
 		names[i] = scope.String()
 	}
-	pterm.Printf("%s is not set in the %s scope.\n", b.Name, strings.Join(names, " or "))
+	pterm.Printf("%s is not set in the .vfox.toml of the %s scope.\n", b.Name, strings.Join(names, " or "))
 	return nil
 }
 

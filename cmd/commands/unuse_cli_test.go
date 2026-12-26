@@ -95,7 +95,9 @@ func TestUnuseOfAPluginThatDoesNotLoad(t *testing.T) {
 	f.run(t, "use", "-g", "plain@1.0.0").mustSucceed(t, "use -g plain@1.0.0")
 	f.writePlugin(t, "alpha", "PLUGIN = {")
 
-	f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha")
+	out := f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha").output()
+	mustContain(t, "unuse -g alpha", out, "Unset")
+	mustNotContain(t, "unuse -g alpha", out, "is not set")
 
 	mustNotContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), "alpha")
 	if _, err := os.Lstat(filepath.Join(f.userHome, "sdks", "alpha")); !os.IsNotExist(err) {
@@ -160,7 +162,7 @@ func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
 		"project": {"unuse", "-p", "alpha"},
 	} {
 		out := f.run(t, args...).mustSucceed(t, strings.Join(args, " ")).output()
-		mustContain(t, "unuse", out, "alpha is not set in the "+scope+" scope.")
+		mustContain(t, "unuse", out, "alpha is not set in the .vfox.toml of the "+scope+" scope.")
 		mustNotContain(t, "unuse", out, "Unset")
 	}
 	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
@@ -168,7 +170,7 @@ func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
 	out := f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha").output()
 	mustContain(t, "unuse -g", out, "Unset", "successfully")
 	out = f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha again").output()
-	mustContain(t, "unuse -g again", out, "alpha is not set in the global scope.")
+	mustContain(t, "unuse -g again", out, "alpha is not set in the .vfox.toml of the global scope.")
 }
 
 // A version that a file selects is set, whether or not `use` ever linked it. In
@@ -185,8 +187,37 @@ func TestUnuseOfAVersionThatWasNeverUsed(t *testing.T) {
 				must(t, os.WriteFile(filepath.Join(f.work, file), []byte(content), 0644))
 				out := f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha").output()
 				mustContain(t, "unuse -p", out, "Unset", "successfully")
-				mustNotContain(t, "unuse -p", out, "is not set in")
+				mustNotContain(t, "unuse -p", out, "is not set", "legacy version file")
 			})
 		}
+	}
+
+	// unuse leaves a legacy version file alone, so the project still selects the
+	// version in it, also when the .vfox.toml named another one.
+	for tools, want := range map[string]string{
+		"":                     "legacy is not set in the .vfox.toml of the project scope.",
+		"legacy = \"2.0.0\"\n": "Unset",
+	} {
+		t.Run("legacy file with .vfox.toml "+strings.TrimSpace(tools), func(t *testing.T) {
+			f := newLegacyCurrentFixture(t, "2.0.0")
+			f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
+			if tools != "" {
+				must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\n"+tools), 0644))
+			}
+			for _, name := range []string{"legacy", "LEGACY"} {
+				out := f.run(t, "unuse", "-p", name).mustSucceed(t, "unuse -p "+name).output()
+				if name == "legacy" {
+					mustContain(t, "unuse -p", out, want)
+				}
+				mustContain(t, "unuse -p "+name, out, "A legacy version file still selects legacy@1.0.0 in the project scope.")
+			}
+			out := colorSequence.ReplaceAllString(f.run(t, "current", "legacy").mustSucceed(t, "current legacy").output(), "")
+			mustContain(t, "current legacy", out, "-> 1.0.0")
+
+			// The other scopes do not read the file.
+			out = f.run(t, "unuse", "-g", "legacy").mustSucceed(t, "unuse -g legacy").output()
+			mustNotContain(t, "unuse -g", out, "legacy version file")
+		})
 	}
 }
