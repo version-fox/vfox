@@ -123,7 +123,9 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 - `-1`: 永不过期
 - `0`: 不进行缓存
-  :::
+
+其他值必须带单位。如果配置文件里写的是 `3600` 这样不带单位的数字, vfox 会报错。
+:::
 
 ```yaml
 cache:
