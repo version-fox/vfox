@@ -709,6 +709,30 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		assertNothingAdded(t, f)
 	})
 
+	t.Run("in a terminal No leaves out the plugin and installs the SDKs of added plugins", func(t *testing.T) {
+		f := newFixture(t, "alpha = \"1.0.0\"\ndemo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "n\n")
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all answered with n")
+		mustContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?")
+		mustContain(t, "what was left out", res.stdout, "Not added: demo.", "vfox add <name>")
+		_, result, _ := strings.Cut(res.stdout, "indicates successful installation")
+		mustContain(t, "result", result, "alpha@1.0.0")
+		mustNotContain(t, "result", result, "demo")
+		if !exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")) {
+			t.Error("expected alpha@1.0.0, the SDK of an added plugin, to be installed")
+		}
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal No with nothing else to install says what was left out", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "n\n")
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all answered with n")
+		mustContain(t, "what was left out", res.stdout, "Not added: demo.", "vfox add <name>")
+		mustNotContain(t, "output", res.stdout, "indicates successful installation")
+		assertNothingAdded(t, f)
+	})
+
 	t.Run("in a terminal y adds the plugin and installs its SDK", func(t *testing.T) {
 		f := newFixture(t, "demo = \"1.0.0\"\n")
 		forceInteractiveTerminal(t, "y\n")
