@@ -624,7 +624,10 @@ func newInstallAllRegistry(t *testing.T, sources map[string]string) *httptest.Se
 // #1114: a plugin named only by a .vfox.toml is not added without the person
 // naming it: install --all refuses under -y and without a terminal.
 func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
-	srv := newInstallAllRegistry(t, map[string]string{"demo": demoLoadPlugin})
+	srv := newInstallAllRegistry(t, map[string]string{
+		"demo":  demoLoadPlugin,
+		"other": strings.ReplaceAll(demoLoadPlugin, "demo", "other"),
+	})
 	newFixture := func(t *testing.T, tools string) *cliFixture {
 		t.Helper()
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
@@ -724,6 +727,34 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		assertNothingAdded(t, f)
 	})
 
+	t.Run("in a terminal No leaves out every plugin that is not added", func(t *testing.T) {
+		f := newFixture(t, "alpha = \"1.0.0\"\ndemo = \"1.0.0\"\nother = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "n\n")
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all answered with n")
+		mustContain(t, "what was left out", res.stdout, "Not added: demo, other.")
+		_, result, _ := strings.Cut(res.stdout, "indicates successful installation")
+		mustContain(t, "result", result, "alpha@1.0.0")
+		mustNotContain(t, "result", result, "demo", "other")
+		assertNothingAdded(t, f)
+		if exists(filepath.Join(f.shared, "plugin", "other")) {
+			t.Error("the plugin other was added after No")
+		}
+	})
+
+	// Ctrl-D or a closed input is not an answer, so it stops the command.
+	t.Run("in a terminal an input that ends installs nothing", func(t *testing.T) {
+		f := newFixture(t, "alpha = \"1.0.0\"\ndemo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "")
+		endInput(t)
+		res := f.run(t, "install", "--all").mustSucceed(t, "install --all with an input that ends")
+		mustContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?")
+		mustNotContain(t, "output", res.stdout, "Not added", "indicates successful installation")
+		if exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")) {
+			t.Error("alpha@1.0.0 was installed without an answer")
+		}
+		assertNothingAdded(t, f)
+	})
+
 	t.Run("in a terminal No with nothing else to install says what was left out", func(t *testing.T) {
 		f := newFixture(t, "demo = \"1.0.0\"\n")
 		forceInteractiveTerminal(t, "n\n")
@@ -809,6 +840,17 @@ func forceInteractiveTerminal(t *testing.T, answer string) {
 		_ = reader.Close()
 		_ = writer.Close()
 	})
+}
+
+// endInput gives the command a stdin that ends without an answer, as after Ctrl-D.
+// It comes after forceInteractiveTerminal, which puts the former stdin back.
+func endInput(t *testing.T) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	must(t, err)
+	must(t, writer.Close())
+	t.Cleanup(func() { _ = reader.Close() })
+	os.Stdin = reader
 }
 
 // #1097: os.exit in a hook fails that SDK like an error() does, instead of

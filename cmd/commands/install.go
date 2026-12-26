@@ -295,8 +295,12 @@ func installAll(autoConfirm bool) error {
 		}
 		plugins = nil
 	} else if len(plugins) > 0 {
-		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
+		result, err := printer.Confirm(pterm.DefaultInteractiveConfirm.
 			WithDefaultValue(false), "Do you want to add these plugins and run their code?")
+		if err != nil {
+			// Ctrl-D or a closed input is not a No: nothing is installed.
+			return nil
+		}
 		if !result {
 			// No is about the plugins. As with -y, they and their SDKs are left
 			// out and the SDKs of the plugins that are already added install.
