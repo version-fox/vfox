@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 func TestSplitSystemPaths(t *testing.T) {
@@ -304,5 +306,39 @@ func TestHttpClient_InvalidProxyURL(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "secret") {
 		t.Fatalf("error contains the proxy password: %v", err)
+	}
+}
+
+// Without a proxy in the settings the client still uses the one of the default
+// transport, and must not change that transport: the whole process shares it.
+func TestHttpClient_LeavesTheDefaultTransportAlone(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer proxy.Close()
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := http.DefaultTransport
+	defer func() { http.DefaultTransport = original }()
+	shared := original.(*http.Transport).Clone()
+	shared.Proxy = http.ProxyURL(proxyURL)
+	http.DefaultTransport = shared
+
+	client, err := (&RuntimeEnvContext{UserConfig: &config.Config{Proxy: config.EmptyProxy}}).HttpClient()
+	if err != nil {
+		t.Fatalf("HttpClient() error = %v", err)
+	}
+	if shared.OnProxyConnectResponse != nil {
+		t.Error("HttpClient() changed http.DefaultTransport")
+	}
+	resp, err := client.Get("https://vfox.invalid/")
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the request did not fail")
+	}
+	if util.TransientError(err) == nil {
+		t.Errorf("the status of the proxy is lost: %v", err)
 	}
 }
