@@ -154,6 +154,14 @@ main() {
     *) ARCH_TYPE="$MACHINE" ;;
   esac
 
+  # A 32-bit ARM userland on a 64-bit Linux kernel (e.g. 32-bit Raspberry Pi OS)
+  # reports aarch64 from uname -m; install armv7 when getconf reports 32-bit.
+  if [ "$OS_TYPE" = "linux" ] && [ "$ARCH_TYPE" = "aarch64" ] && command -v getconf >/dev/null 2>&1; then
+    if [ "$(getconf LONG_BIT 2>/dev/null || true)" = "32" ]; then
+      ARCH_TYPE="armv7"
+    fi
+  fi
+
   case "${OS_TYPE}_${ARCH_TYPE}" in
     linux_aarch64 | linux_armv7 | linux_i386 | linux_loong64 | linux_x86_64) ;;
     macos_aarch64 | macos_x86_64) ;;
