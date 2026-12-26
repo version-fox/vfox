@@ -75,6 +75,8 @@ Hook names are case-sensitive: `Available`, `PreInstall`, `EnvKeys`, `PostInstal
 
 `PreInstall` and `PreUse` therefore see only the `installedSdks` the input supplies, and an empty table when it is left out, while `vfox use` and a plain `vfox install` pass the installed versions (`vfox install --reinstall` and `--as` pass an empty table). A hook that maps a version to an installed one answers differently in `run` unless the input lists them, as in the last `PreInstall` example above.
 
+In both `vfox plugin test` and `vfox plugin run`, give `PreInstall` an `installPaths` map keyed by **resolved** version to test `ctx.installPathFor`. For example, `plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})` in Lua or `--input '{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}'` in `run` makes `ctx.installPathFor("1.2.3")` return `my sdks/example`. Other versions return `nil, message`. Omit `installPaths` to test a plugin's fallback on older vfox versions where the function is absent.
+
 `run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress (drawn only when stderr is a terminal or `VFOX_PROGRESS` is set) and `os.execute` output go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
 
 ## Execution boundaries and CI

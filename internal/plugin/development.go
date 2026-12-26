@@ -276,6 +276,11 @@ func callDevelopmentHook[C, R any](decode func(any) error, call func(*C) (R, err
 	return result, err
 }
 
+type developmentPreInstallContext struct {
+	PreInstallHookCtx
+	InstallPaths map[string]string `json:"installPaths"`
+}
+
 type developmentLegacyContext struct {
 	Filepath          string   `json:"filepath"`
 	Filename          string   `json:"filename"`
@@ -291,7 +296,18 @@ func invokeDevelopmentHook(p Plugin, name string, decode func(any) error) (any, 
 	case "Available":
 		return callDevelopmentHook(decode, p.Available)
 	case "PreInstall":
-		return callDevelopmentHook(decode, p.PreInstall)
+		return callDevelopmentHook(decode, func(ctx *developmentPreInstallContext) (*PreInstallHookResult, error) {
+			if paths := ctx.InstallPaths; paths != nil {
+				ctx.InstallPathFor = func(version string) (string, error) {
+					path, ok := paths[version]
+					if !ok {
+						return "", fmt.Errorf("no install path supplied for version %q", version)
+					}
+					return path, nil
+				}
+			}
+			return p.PreInstall(&ctx.PreInstallHookCtx)
+		})
 	case "EnvKeys":
 		return callDevelopmentHook(decode, p.EnvKeys)
 	case "PreUse":

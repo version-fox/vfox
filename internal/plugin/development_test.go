@@ -136,6 +136,35 @@ assert(requests == 4)
 	}
 }
 
+func TestDevelopmentPreInstallPaths(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "old" then
+    assert(ctx.installPathFor == nil)
+  else
+    assert(ctx.installPathFor("1.2.3") == "my sdks/example")
+    local path, err = ctx.installPathFor("unknown")
+    assert(path == nil and type(err) == "string")
+  end
+  return {version=ctx.version}
+end
+`)
+	file := writePluginFile(t, dir, "tests/path_test.lua", `
+local plugin = require("vfox.test").load()
+plugin:PreInstall({version="old"})
+plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})
+`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{`{"version":"old"}`, `{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}`} {
+		if _, err := RunDevelopmentHook(context.Background(), dir, "PreInstall", []byte(input), developmentOptions()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDevelopmentLayouts(t *testing.T) {
 	for _, layout := range []string{"main", "metadata"} {
 		t.Run(layout, func(t *testing.T) {
