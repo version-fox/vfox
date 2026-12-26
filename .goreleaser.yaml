@@ -138,7 +138,7 @@ brews:
       name: "Han Li"
       email: aooohan@gmail.com
     test: |
-      system "#{bin}/vfox version"
+      assert_match version.to_s, shell_output("#{bin}/vfox --version")
     extra_install: |-
       bash_completion.install "completions/bash_autocomplete" => "vfox"
       zsh_completion.install "completions/zsh_autocomplete" => "_vfox"
