@@ -133,13 +133,26 @@ case "$1" in
   -m) echo "$VFOX_TEST_MACHINE" ;;
 esac
 EOF
-chmod +x "$RELEASE_BIN_DIR/curl" "$RELEASE_BIN_DIR/uname"
 
-# install_release <uname -s> <uname -m> <$SHELL>: runs the installer in an empty
+cat >"$RELEASE_BIN_DIR/getconf" <<'EOF'
+#!/bin/bash
+if [ "${1:-}" = "LONG_BIT" ]; then
+  if [ -z "${VFOX_TEST_LONG_BIT:-}" ]; then
+    exit 1
+  fi
+  echo "$VFOX_TEST_LONG_BIT"
+  exit 0
+fi
+exec /usr/bin/getconf "$@"
+EOF
+chmod +x "$RELEASE_BIN_DIR/curl" "$RELEASE_BIN_DIR/uname" "$RELEASE_BIN_DIR/getconf"
+
+# install_release <uname -s> <uname -m> <$SHELL> [LONG_BIT]: runs the installer in an empty
 # directory. Sets INSTALL_STATUS, INSTALL_OUTPUT, INSTALLED, DOWNLOADS and
 # LEFT_BEHIND.
 install_release() {
   local home="$TMP_ROOT/release-home" work="$TMP_ROOT/release-work" downloads="$TMP_ROOT/release-downloads"
+  local long_bit="${4-64}"
   rm -rf "$home" "$work"
   mkdir -p "$home" "$work"
   : >"$downloads"
@@ -152,6 +165,7 @@ install_release() {
       GITHUB_TOKEN="" \
       VFOX_TEST_OS="$1" \
       VFOX_TEST_MACHINE="$2" \
+      VFOX_TEST_LONG_BIT="$long_bit" \
       VFOX_TEST_RELEASE_DIR="$RELEASE_DIR" \
       VFOX_TEST_DOWNLOADS_FILE="$downloads" \
       bash "$REPO_ROOT/install.sh" --user 2>&1
@@ -180,6 +194,16 @@ Linux loongarch64 linux_loong64
 Darwin arm64 macos_aarch64
 Darwin x86_64 macos_x86_64
 EOF
+
+# 32-bit ARM userland on a 64-bit Linux kernel reports aarch64/arm64 from uname -m.
+for tc in "Linux:aarch64:32:linux_armv7" "Linux:arm64:32:linux_armv7" "Linux:aarch64:64:linux_aarch64" "Linux:aarch64::linux_aarch64" "Darwin:arm64:32:macos_aarch64"; do
+  IFS=: read -r os machine long_bit want <<<"$tc"
+  install_release "$os" "$machine" /bin/bash "$long_bit"
+  [ "$INSTALL_STATUS" = 0 ] || fail "$os $machine LONG_BIT=$long_bit: installer failed: $INSTALL_OUTPUT"
+  [ "$DOWNLOADS" = "vfox_9.9.9_$want.tar.gz" ] || fail "$os $machine LONG_BIT=$long_bit: downloaded '$DOWNLOADS', want vfox_9.9.9_$want.tar.gz"
+  [ "$INSTALLED" = "$want" ] || fail "$os $machine LONG_BIT=$long_bit: installed '$INSTALLED', want $want"
+  [ -z "$LEFT_BEHIND" ] || fail "$os $machine LONG_BIT=$long_bit: left $LEFT_BEHIND behind"
+done
 
 while read -r os machine; do
   install_release "$os" "$machine" /bin/bash
