@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
@@ -2410,5 +2411,200 @@ func TestSevenZipDecompressorDamagedArchiveReturnsError(t *testing.T) {
 				t.Fatal("expected a damaged 7z archive to return an error")
 			}
 		})
+	}
+}
+
+// Archives of sdk/ (1999-01-01), sdk/bin/ (2000-06-15 12:00:00) and
+// sdk/bin/tool (2001-02-03 04:05:06), written by bsdtar because Go has no
+// writer for these formats.
+const (
+	timesTarBz2 = "QlpoOTFBWSZTWdTJ0QkAAJrbkNGQQAD/hAREdC2eAAQAAAggAJKGoelPU9IABoAAilDJMTQA0GT1PUvfW4zLcHCqXghcb+OzeDJCcITVxyHlkWDIljwJXGurE3LOxAkwATgA52vZhDvporo6PEooXPDjahNSIbwXlBXCcQElZgrBWmEYWThiM0KPko6mzQoQTKO6pVwcbaskP4u5IpwoSGpk6ISA"
+	times7z     = "N3q8ryccAANEJfy4mQAAAAAAAAAiAAAAAAAAAIsVey4AOhvs2AqBXv///8AQAAAAAIEzB64Pzt0HYQkqrtViZNtPpJt61ji0ejSygvLLdJ3A92iWqt+gC19Nyc5eO0Z1QGzJgqcA4JAWNNMH9bTV/2I4tZtjtB2eMbp1ae9C7rfKUJFpqk6c99H6/6gzdYCv8EkDP+FyC09V8ZfuFgRlVJbghcC8qHSQKnJ+BLUw0anhJfFf/wU0AAAXBg8BCYCKAAcLAQABIwMBAQVdAACAAAyAwwoB0AVV5AAA"
+	// sdk/bin/ and sdk/bin/tool without times, like 7z a -mtm=off makes them.
+	noTimes7z = "N3q8ryccAANIpxVDQQAAAAAAAAAgAAAAAAAAACbm1HMAAIF6w8VgQa0zcw3mFPiBS0a1O7B+w+QS2bpEksLsqkEXwSgWH8O402cxlqgWSLQsv9LVm60DZTyeA///+56AABcGAAEJQQAHCwEAASMDAQEFXQAAgAAMUAoB5tsljwAA"
+)
+
+func TestDecompressorsKeepModTimes(t *testing.T) {
+	rootTime := time.Date(1999, 1, 1, 0, 0, 0, 0, time.UTC)
+	dirTime := time.Date(2000, 6, 15, 12, 0, 0, 0, time.UTC)
+	fileTime := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+
+	base := t.TempDir()
+	archives := []string{"test.zip", "test.tar.bz2", "test.7z"}
+	for _, format := range tarFormats {
+		archives = append(archives, format.archive)
+		writeTar(t, filepath.Join(base, format.archive), format.compress, []tarEntry{
+			{header: tar.Header{Name: "sdk/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: rootTime}},
+			{header: tar.Header{Name: "sdk/bin/", Typeflag: tar.TypeDir, Mode: 0755, ModTime: dirTime}},
+			{header: tar.Header{Name: "sdk/bin/tool", Typeflag: tar.TypeReg, Mode: 0644, ModTime: fileTime}, body: "tool\n"},
+		})
+	}
+	for name, content := range map[string]string{"test.tar.bz2": timesTarBz2, "test.7z": times7z} {
+		data, err := base64.StdEncoding.DecodeString(content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, name), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeZipTimes(t, filepath.Join(base, "test.zip"), []zip.FileHeader{
+		{Name: "sdk/", Modified: rootTime},
+		{Name: "sdk/bin/", Modified: dirTime},
+		{Name: "sdk/bin/tool", Modified: fileTime},
+	})
+
+	for _, archive := range archives {
+		t.Run(archive, func(t *testing.T) {
+			start := time.Now().Add(-time.Minute)
+			kept, fresh := filepath.Join(t.TempDir(), "kept"), filepath.Join(t.TempDir(), "fresh")
+			if err := NewDecompressor(filepath.Join(base, archive), KeepModTimes).Decompress(kept); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewDecompressor(filepath.Join(base, archive)).Decompress(fresh); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]time.Time{"bin": dirTime, "bin/tool": fileTime} {
+				if got := modTime(t, filepath.Join(kept, name)); !got.Equal(want) {
+					t.Errorf("%s has the time %v, want the stored %v", name, got, want)
+				}
+				if got := modTime(t, filepath.Join(fresh, name)); got.Before(start) {
+					t.Errorf("%s has the time %v without KeepModTimes, want that of the extraction", name, got)
+				}
+			}
+			if got := modTime(t, kept); got.Before(start) {
+				t.Errorf("the destination has the time %v, want it left alone", got)
+			}
+		})
+	}
+}
+
+func TestZipDecompressorKeepsExtractionTimeOfEntryWithoutTime(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	archive := filepath.Join(t.TempDir(), "test.zip")
+	writeZipTimes(t, archive, []zip.FileHeader{{Name: "sdk/bin/"}, {Name: "sdk/tool"}})
+	dest := filepath.Join(t.TempDir(), "dest")
+	if err := NewDecompressor(archive, KeepModTimes).Decompress(dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bin", "tool"} {
+		if got := modTime(t, filepath.Join(dest, name)); got.Before(start) {
+			t.Errorf("%s has the time %v, want that of the extraction", name, got)
+		}
+	}
+}
+
+func TestSevenZipDecompressorKeepsExtractionTimeOfEntryWithoutTime(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	archive := filepath.Join(t.TempDir(), "test.7z")
+	writeSevenZip(t, archive, noTimes7z)
+	dest := filepath.Join(t.TempDir(), "dest")
+	if err := NewDecompressor(archive, KeepModTimes).Decompress(dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bin", "bin/tool"} {
+		if got := modTime(t, filepath.Join(dest, name)); got.Before(start) {
+			t.Errorf("%s has the time %v, want that of the extraction", name, got)
+		}
+	}
+}
+
+// A symlink that replaces a directory must not pass the directory's time on to
+// its target.
+func TestZipDecompressorDoesNotGiveTheTimeOfAReplacedDirectoryToTheLinkTarget(t *testing.T) {
+	skipWithoutSymlinks(t)
+	fileTime := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	dirTime := time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC)
+	link := zip.FileHeader{Name: "sdk/d", Modified: dirTime}
+	link.SetMode(os.ModeSymlink | 0o777)
+
+	archive := filepath.Join(t.TempDir(), "test.zip")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	for _, entry := range []struct {
+		header zip.FileHeader
+		body   string
+	}{
+		{zip.FileHeader{Name: "sdk/file", Modified: fileTime}, "file"},
+		{zip.FileHeader{Name: "sdk/d/", Modified: dirTime}, ""},
+		{link, "file"},
+	} {
+		w, err := zw.CreateHeader(&entry.header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, entry.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "dest")
+	if err := NewDecompressor(archive, KeepModTimes).Decompress(dest); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := os.Readlink(filepath.Join(dest, "d")); err != nil || target != "file" {
+		t.Fatalf("Readlink(d) = %q, %v, want the link to file", target, err)
+	}
+	if got := modTime(t, filepath.Join(dest, "file")); !got.Equal(fileTime) {
+		t.Errorf("file has the time %v, want its own %v", got, fileTime)
+	}
+}
+
+func TestTarDecompressorsDoNotGiveTheTimeOfASymlinkToItsTarget(t *testing.T) {
+	skipWithoutSymlinks(t)
+	fileTime := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			archive := filepath.Join(t.TempDir(), format.archive)
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "sdk/tool", Typeflag: tar.TypeReg, Mode: 0644, ModTime: fileTime}, body: "tool"},
+				{header: tar.Header{Name: "sdk/link", Typeflag: tar.TypeSymlink, Linkname: "tool", ModTime: fileTime.Add(time.Hour)}},
+			})
+			dest := filepath.Join(t.TempDir(), "dest")
+			if err := NewDecompressor(archive, KeepModTimes).Decompress(dest); err != nil {
+				t.Fatal(err)
+			}
+			if got := modTime(t, filepath.Join(dest, "tool")); !got.Equal(fileTime) {
+				t.Errorf("tool has the time %v, want its own %v", got, fileTime)
+			}
+		})
+	}
+}
+
+func modTime(t *testing.T, path string) time.Time {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.ModTime()
+}
+
+func writeZipTimes(t *testing.T, path string, headers []zip.FileHeader) {
+	t.Helper()
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	for i := range headers {
+		if _, err := zw.CreateHeader(&headers[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

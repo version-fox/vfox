@@ -31,14 +31,65 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/klauspost/compress/zstd"
 	"github.com/ulikunitz/xz"
+
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 type Decompressor interface {
 	Decompress(dest string) error
+}
+
+// DecompressOption changes how NewDecompressor extracts.
+type DecompressOption func(*entryTimes)
+
+// KeepModTimes gives files and directories the modification time the archive
+// stores for them, as tar -x does, instead of the time of the extraction.
+func KeepModTimes(t *entryTimes) { t.keep = true }
+
+// entryTimes sets the modification times of extracted entries. A time that
+// cannot be set does not fail the extraction.
+type entryTimes struct {
+	keep bool
+	dirs []dirTime
+}
+
+type dirTime struct {
+	path    string
+	modTime time.Time
+}
+
+func (t *entryTimes) restoreFile(path string, modTime time.Time) {
+	if !t.keep || modTime.IsZero() {
+		return
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		logger.Debugf("Failed to set the modification time of %s: %v\n", path, err)
+	}
+}
+
+// addDir remembers the time of a directory for restoreDirs, because every entry
+// written into the directory changes it.
+func (t *entryTimes) addDir(path string, modTime time.Time) {
+	t.dirs = append(t.dirs, dirTime{path, modTime})
+}
+
+// restoreDirs runs once every entry is in place. It leaves dest alone, whose
+// entry is the root folder that was removed, and a directory that a later entry
+// replaced with a link.
+func (t *entryTimes) restoreDirs(dest string) {
+	for _, d := range t.dirs {
+		if filepath.Clean(d.path) == filepath.Clean(dest) {
+			continue
+		}
+		if fi, err := os.Lstat(d.path); err == nil && fi.IsDir() {
+			t.restoreFile(d.path, d.modTime)
+		}
+	}
 }
 
 type symlink struct {
@@ -149,6 +200,7 @@ func tarEntryTarget(dest, name, rootFolder string) (string, error) {
 }
 
 type GzipTarDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -204,6 +256,7 @@ loop:
 					return err
 				}
 			}
+			g.addDir(target, header.ModTime)
 		case tar.TypeReg:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
@@ -221,6 +274,7 @@ loop:
 			if err := f.Close(); err != nil {
 				return err
 			}
+			g.restoreFile(target, header.ModTime)
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
@@ -242,10 +296,15 @@ loop:
 	if err := createHardLinks(dest, hardlinks, asides); err != nil {
 		return err
 	}
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	g.restoreDirs(dest)
+	return nil
 }
 
 type XZTarDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -300,6 +359,7 @@ loop:
 					return err
 				}
 			}
+			g.addDir(target, header.ModTime)
 		case tar.TypeReg:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
@@ -317,6 +377,7 @@ loop:
 			if err := f.Close(); err != nil {
 				return err
 			}
+			g.restoreFile(target, header.ModTime)
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
@@ -338,10 +399,15 @@ loop:
 	if err := createHardLinks(dest, hardlinks, asides); err != nil {
 		return err
 	}
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	g.restoreDirs(dest)
+	return nil
 }
 
 type Bzip2TarDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -397,6 +463,7 @@ loop:
 					return err
 				}
 			}
+			b.addDir(target, header.ModTime)
 		case tar.TypeReg:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
@@ -413,6 +480,7 @@ loop:
 			if err := f.Close(); err != nil {
 				return err
 			}
+			b.restoreFile(target, header.ModTime)
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
@@ -435,10 +503,15 @@ loop:
 	if err := createHardLinks(dest, hardlinks, asides); err != nil {
 		return err
 	}
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	b.restoreDirs(dest)
+	return nil
 }
 
 type ZstdTarDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -498,6 +571,7 @@ loop:
 					return err
 				}
 			}
+			z.addDir(target, header.ModTime)
 		case tar.TypeReg:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
@@ -516,6 +590,7 @@ loop:
 			if err := f.Close(); err != nil {
 				return err
 			}
+			z.restoreFile(target, header.ModTime)
 		case tar.TypeSymlink:
 			symlinks = append(symlinks, symlink{header.Linkname, target})
 		case tar.TypeLink:
@@ -538,7 +613,11 @@ loop:
 	if err := createHardLinks(dest, hardlinks, asides); err != nil {
 		return err
 	}
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	z.restoreDirs(dest)
+	return nil
 }
 
 // The readers of the tar compressions, for findRootFolderInTar.
@@ -1043,6 +1122,7 @@ func safeZstdTarTarget(dest string, name string, rootFolderInTar string) (string
 }
 
 type ZipDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -1068,7 +1148,11 @@ func (z *ZipDecompressor) Decompress(dest string) (err error) {
 			return err
 		}
 	}
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	z.restoreDirs(dest)
+	return nil
 }
 
 func findRootFolderInZip(zipFilePath string) string {
@@ -1104,6 +1188,15 @@ func isDir(path string) bool {
 	return strings.HasSuffix(path, "/")
 }
 
+// zipModTime returns the zero time for an entry without a time, for which
+// archive/zip returns the date that an empty MS-DOS date field spells.
+func zipModTime(f *zip.File) time.Time {
+	if f.Modified.Equal(time.Date(1980, 0, 0, 0, 0, 0, 0, time.UTC)) {
+		return time.Time{}
+	}
+	return f.Modified
+}
+
 func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZip string) error {
 	rc, err := f.Open()
 	if err != nil {
@@ -1135,6 +1228,7 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 		if err != nil {
 			return err
 		}
+		z.addDir(fpath, zipModTime(f))
 	} else if isSymlink(f.FileInfo()) {
 		// symlink target is the contents of the file
 		buf := new(bytes.Buffer)
@@ -1151,6 +1245,7 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 		if err != nil {
 			return err
 		}
+		modTime := zipModTime(f)
 		f, err := os.OpenFile(
 			fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
@@ -1160,7 +1255,10 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 			_ = f.Close()
 			return err
 		}
-		return f.Close()
+		if err := f.Close(); err != nil {
+			return err
+		}
+		z.restoreFile(fpath, modTime)
 	}
 	return nil
 }
@@ -1194,6 +1292,7 @@ func writeNewSymbolicLink(dest string, fpath string, target string) error {
 }
 
 type SevenZipDecompressor struct {
+	entryTimes
 	src string
 }
 
@@ -1250,7 +1349,11 @@ func (s *SevenZipDecompressor) Decompress(dest string) (err error) {
 		}
 	}
 
-	return verifyLinksWithinDest(dest, pre)
+	if err := verifyLinksWithinDest(dest, pre); err != nil {
+		return err
+	}
+	s.restoreDirs(dest)
+	return nil
 }
 
 func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFolderInZip string) error {
@@ -1284,6 +1387,7 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 		if err != nil {
 			return err
 		}
+		s.addDir(fpath, f.Modified)
 	} else if isSymlink(f.FileInfo()) {
 		// symlink target is the contents of the file
 		buf := new(bytes.Buffer)
@@ -1305,6 +1409,7 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 		if err != nil {
 			return err
 		}
+		modTime := f.Modified
 		f, err := os.OpenFile(
 			fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
@@ -1314,41 +1419,56 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 			_ = f.Close()
 			return err
 		}
-		return f.Close()
+		if err := f.Close(); err != nil {
+			return err
+		}
+		s.restoreFile(fpath, modTime)
 	}
 	return nil
 }
 
-func NewDecompressor(src string) Decompressor {
+// NewDecompressor returns the decompressor for the archive type that the name
+// of src says, or nil if it is not a supported one.
+func NewDecompressor(src string, opts ...DecompressOption) Decompressor {
+	var times entryTimes
+	for _, opt := range opts {
+		opt(&times)
+	}
 	filename := filepath.Base(src)
 	if strings.HasSuffix(filename, ".tar.gz") || strings.HasSuffix(filename, ".tgz") {
 		return &GzipTarDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	if strings.HasSuffix(filename, ".tar.xz") {
 		return &XZTarDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	if strings.HasSuffix(filename, ".tar.bz2") {
 		return &Bzip2TarDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	if strings.HasSuffix(filename, ".tar.zst") || strings.HasSuffix(filename, ".tzst") {
 		return &ZstdTarDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	if strings.HasSuffix(filename, ".zip") {
 		return &ZipDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	if strings.HasSuffix(filename, ".7z") {
 		return &SevenZipDecompressor{
-			src: src,
+			entryTimes: times,
+			src:        src,
 		}
 	}
 	return nil
