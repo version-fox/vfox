@@ -358,6 +358,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `path.shadowed`           | warn (info if in `path.preserve` or an active virtualenv or conda directory) | A command of the SDK is not the one that runs, because another executable sits earlier in `PATH` (a pnpm-installed `node`, a system JDK …) |
 | `path.not-activated`      | error (warn on Windows) | `vfox activate` is not set up in this shell                                                                              |
 | `path.unusable`           | error (warn if the path of the `vfox` executable cannot be determined) | A directory `vfox` needs (`~/.vfox/tmp`, `~/.vfox/sdks`, or the working directory) cannot be used or created             |
+| `scope.shadowed`          | warn    | The version `vfox use` just selected is not the one that runs in this directory, because a closer scope selects another (Project > Session > Global). Only `vfox use` and `vfox install --use` print it, `vfox doctor` does not |
 | `sdk.drift`               | warn (info for a linked version) | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
 | `sdk.fingerprint-failed`  | warn    | The plugin's `Fingerprint` hook failed, so the version could not be compared with the facts recorded when it was installed (see `sdk.drift`) |
 | `sdk.link-dangling`       | error   | The directory a linked version points to is gone                                                                         |

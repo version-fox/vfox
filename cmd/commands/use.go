@@ -123,7 +123,61 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	if scope == env.Project && env.IsHookEnv() {
 		recordProject(manager)
 	}
+	warnScopeShadowed(manager, sdkSource, scope)
 	return nil
+}
+
+// warnScopeShadowed says so when the version just written to scope is not the one
+// the shell runs in this directory, because a closer scope selects another one.
+func warnScopeShadowed(manager *internal.Manager, s sdk.Sdk, scope env.UseScope) {
+	// Without the hook nothing runs `vfox env`, so no scope takes precedence.
+	if scope == env.Project || !env.IsHookEnv() || !manager.DiagnosticsOnUse() {
+		return
+	}
+	name := s.Metadata().Name
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot tell which version of %s is in effect: %v\n", name, err)
+		return
+	}
+	written, ok := chain.GetTomlByScope(scope)
+	if !ok {
+		return
+	}
+	// Not the version that was asked for: the PreUse hook may have chosen another.
+	selected, _ := written.GetToolVersion(name)
+	winner, ok := effectiveToolConfig(chain, s, name)
+	if !ok || winner.Config.Version == selected {
+		return
+	}
+
+	where, flag, source := "globally", "-p", "a legacy version file"
+	if scope == env.Session {
+		where = "for this shell session"
+	}
+	if winner.Scope == env.Session {
+		flag, source = "-s", "this shell session"
+	} else if project, err := manager.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project); err == nil {
+		// The chain holds the versions of the legacy files too, the file does not.
+		if _, ok := project.GetToolVersion(name); ok {
+			source = project.Path
+		}
+	}
+	runs := fmt.Sprintf("%s@%s is the one that runs", name, winner.Config.Version)
+	if winner.Config.Version == string(sdk.SystemVersion) {
+		runs = fmt.Sprintf("the %s on PATH outside vfox is the one that runs", name)
+	}
+	findings := []sdk.Finding{{
+		ID:       sdk.FindingScopeShadowed,
+		Severity: sdk.SeverityWarn,
+		SDK:      name,
+		Version:  selected,
+		Message: fmt.Sprintf("%s@%s is selected %s, but %s selects %s@%s and the %s scope comes first, so %s in this directory.",
+			name, selected, where, source, name, winner.Config.Version, winner.Scope, runs),
+		Fix: []string{fmt.Sprintf("vfox use %s %s@%s", flag, name, selected)},
+	}}
+	sdk.ApplyIgnore(findings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+	sdk.PrintFindings(findings, sdk.SeverityWarn)
 }
 
 // parseSdkArg parses the SDK argument in format "name@version". The version is

@@ -358,6 +358,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `path.shadowed`           | warn（位于 `path.preserve` 中，或属于已激活的 virtualenv 或 conda 目录时为 info） | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
 | `path.not-activated`      | error（Windows 上为 warn） | 当前 shell 没有设置 `vfox activate`                                                                               |
 | `path.unusable`           | error（无法确定 `vfox` 可执行文件的路径时为 warn） | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
+| `scope.shadowed`          | warn  | `vfox use` 刚选中的版本在当前目录中并不生效，因为更近的作用域选择了另一个版本（项目 > 会话 > 全局）。只有 `vfox use` 和 `vfox install --use` 会打印它，`vfox doctor` 不会 |
 | `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
 | `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
