@@ -43,6 +43,29 @@ vfox plugin test . --online --timeout 45s
 
 `--file` 相对于插件目录，也可以使用绝对文件路径。命令保留当前工作目录。为了让 fixture 在任意工作目录都能读取，可用普通 `io.open` 打开 `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"`，读取后关闭文件。示例目录包含完整的 fixture 和错误响应测试。
 
+如果 `tests/fixtures` 包含 `1.0.0`、`2.0.0` 两个目录和一个说明文件，可在插件的 `Available` 中只列出目录。即使在 `test.load` 中设置了其他系统，`fs` 也使用宿主机的文件系统。
+
+```lua
+function PLUGIN:Available(ctx)
+    local fs = require("fs")
+    local versions = {}
+    for _, path in ipairs(assert(fs.list(RUNTIME.pluginDirPath .. "/tests/fixtures"))) do
+        if fs.stat(path).is_dir then
+            table.insert(versions, {version = path:match("([^/\\]+)$")})
+        end
+    end
+    return versions
+end
+```
+
+在 `tests/available_test.lua` 中检查返回的版本。
+
+```lua
+local plugin = require("vfox.test").load()
+local versions = plugin:Available({})
+assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version == "2.0.0")
+```
+
 ## 配置测试环境
 
 `test.load({ ... })` 支持以下选项：

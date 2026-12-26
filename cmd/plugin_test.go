@@ -252,3 +252,30 @@ assert(not ok and tostring(err):find("fixture failure",1,true))
 		t.Fatalf("handler must not fall through to real HTTP: %d, %q, %d requests", code, stderr, requests.Load())
 	}
 }
+
+func TestPluginListFixturesCLI(t *testing.T) {
+	root := t.TempDir()
+	writeCLIPluginFile(t, root, "plugin/main.lua", cliTestPlugin+`
+function PLUGIN:Available(ctx)
+    local fs = require("fs")
+    local versions = {}
+    for _, path in ipairs(assert(fs.list(RUNTIME.pluginDirPath .. "/tests/fixtures"))) do
+        if fs.stat(path).is_dir then
+            table.insert(versions, {version = path:match("([^/\\]+)$")})
+        end
+    end
+    return versions
+end`)
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/2.0.0/file", "")
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/1.0.0/file", "")
+	writeCLIPluginFile(t, root, "plugin/tests/fixtures/notes.txt", "")
+	writeCLIPluginFile(t, root, "plugin/tests/available_test.lua", `
+local plugin = require("vfox.test").load()
+local versions = plugin:Available({})
+assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version == "2.0.0")
+`)
+	stdout, stderr, code := runPluginCLI(t, root, "plugin", "test", "plugin")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "PASS ") {
+		t.Fatalf("fixtures: %q, %q, %d", stdout, stderr, code)
+	}
+}

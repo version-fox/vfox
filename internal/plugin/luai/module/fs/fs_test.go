@@ -17,6 +17,7 @@
 package fs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,6 +25,8 @@ import (
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 func runLua(t *testing.T, root, script string) {
@@ -72,6 +75,9 @@ func TestRequire(t *testing.T) {
 		assert(type(fs.remove) == "function")
 		assert(type(fs.move) == "function")
 		assert(type(fs.symlink) == "function")
+		for _, key in ipairs({"list", "exists", "stat", "mkdir", "realpath", "chmod"}) do
+			assert(type(fs[key]) == "function", key)
+		end
 		assert(fs.read == nil)
 		assert(fs.write == nil)
 		assert(pcall(require, "file") == false)
@@ -433,4 +439,354 @@ func TestCopyDirectoryDoesNotOverwriteFiles(t *testing.T) {
 	writeFile(t, filepath.Join(root, "destination", "data"), "keep", 0600)
 	runLua(t, root, `assert(not pcall(require("fs").copy, "source", "destination"))`)
 	assertFileContent(t, filepath.Join(root, "destination", "data"), "keep")
+}
+
+func TestListAndInspect(t *testing.T) {
+	root, err := env.EvalDirLinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "it's $HOME", ".hidden"), "", 0600)
+	writeFile(t, filepath.Join(root, "it's $HOME", "z", "file"), "", 0600)
+	runLua(t, root, fmt.Sprintf(`
+		local fs = require("fs")
+		assert(not fs.exists(nil))
+		local entries = assert(fs.list("it's $HOME"))
+		assert(#entries == 2 and entries[1] == %q and entries[2] == %q)
+		assert(fs.exists(entries[1]) and fs.stat(entries[1]).is_file)
+		local dir = fs.stat(entries[2])
+		assert(dir.is_dir and not dir.is_file and not dir.is_symlink and not dir.executable)
+		assert(dir.link_target == nil)
+		for _, path in ipairs({"missing", "it's $HOME/.hidden/child"}) do
+			local st, err = fs.stat(path)
+			assert(st == nil and err == nil and not fs.exists(path))
+			local files, msg = fs.list(path)
+			assert(files == nil and type(msg) == "string")
+			local resolved, problem = fs.realpath(path)
+			assert(resolved == nil and type(problem) == "string")
+		end
+	`, filepath.Join(root, "it's $HOME", ".hidden"), filepath.Join(root, "it's $HOME", "z")))
+}
+
+func TestExistsConvertsNumericPathsWithoutRaising(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "12"), "", 0o600)
+	writeFile(t, filepath.Join(root, "true"), "", 0o600)
+	runLua(t, root, `
+		local fs = require("fs")
+		assert(fs.exists("12") == true and fs.exists(12) == true)
+		assert(fs.exists(13) == false)
+		assert(fs.exists("true") == true and fs.exists(true) == false)
+		assert(fs.exists({}) == false and fs.exists(nil) == false)
+		assert(fs.exists() == false)
+	`)
+}
+
+func TestDirectoryLink(t *testing.T) {
+	t.Setenv("GODEBUG", "winsymlink=1")
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	writeFile(t, filepath.Join(target, "file"), "", 0600)
+	if err := env.CreateDirSymlink(target, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := env.EvalDirLinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runLua(t, root, fmt.Sprintf(`
+		local fs = require("fs")
+		local st = fs.stat("link")
+		assert(st.is_symlink and st.is_dir and not st.is_file and st.link_target == %q)
+		assert(fs.realpath("link") == %q)
+	`, target, resolved))
+}
+
+func TestStatMatchesCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("PATHEXT", ".CMD;.EXE;.CUSTOM")
+	for _, name := range []string{"tool.CMD", "exe.exe", "custom.custom", "script.ps1", "plain.txt"} {
+		writeFile(t, filepath.Join(root, name), "", 0700)
+	}
+	writeFile(t, filepath.Join(root, "data"), "", 0600)
+	if err := os.Mkdir(filepath.Join(root, "folder.exe"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, name := range []string{"data", "tool.CMD", "missing"} {
+			if err := os.Symlink(name, filepath.Join(root, name+"-link")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runLua(t, root, `
+			local fs = require("fs")
+			local listed = false
+			for _, entry in ipairs(assert(fs.list("."))) do
+				if entry:match("/missing%-link$") then listed = true end
+			end
+			assert(listed)
+			local link = fs.stat("missing-link")
+			assert(link.is_symlink and link.link_target == "missing" and not fs.exists("missing-link"))
+			assert(not link.is_file and not link.is_dir and not link.executable)
+			assert(fs.stat("data-link").is_file and fs.exists("data-link"))
+		`)
+	}
+	commands := map[string]bool{}
+	for _, c := range env.ListExecutables([]string{root}) {
+		commands[c.Path] = true
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(root, entry.Name())
+		runLua(t, "", fmt.Sprintf(`assert(require("fs").stat(%q).executable == %t, %q)`, path, commands[path], path))
+	}
+}
+
+func TestQueryUncleanedPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix path resolution")
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "other", "file"), "", 0600)
+	if err := os.Mkdir(filepath.Join(root, "other", "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other/sub", filepath.Join(root, "hop")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loop", filepath.Join(root, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	runLua(t, "", `
+		local fs = require("fs")
+		local path = "hop/../file"
+		assert(fs.realpath("") == nil)
+		assert(fs.exists(path) and fs.stat(path).is_file)
+		assert(fs.realpath(path) == fs.realpath("other/file"))
+		local entries = assert(fs.list("hop/.."))
+		assert(#entries == 2 and entries[1] == fs.realpath(path))
+		assert(not fs.exists("other/file/") and fs.stat("other/file/") == nil)
+		local st, message = fs.stat("loop")
+		assert(st == nil and type(message) == "string")
+	`)
+}
+
+func TestMkdirAndChmod(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "file")
+	writeFile(t, path, "", 0600)
+	runLua(t, root, `
+		local fs = require("fs")
+		assert(fs.mkdir("a/b") and fs.mkdir("a/b") and fs.stat("a/b").is_dir)
+		assert(not pcall(fs.mkdir,"file/child"))
+		for _, mode in ipairs({755,"888","-1","1000",""}) do
+			assert(not pcall(fs.chmod,"file",mode))
+		end
+		assert(fs.chmod("file","0755"))
+	`)
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0755 {
+			t.Fatalf("mode = %v", info.Mode())
+		}
+		runLua(t, root, `assert(not pcall(require("fs").chmod,"missing","755"))`)
+	} else {
+		runLua(t, root, `assert(require("fs").chmod("missing","755"))`)
+	}
+}
+
+func TestRealpathFromSymlinkedWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix logical working directory")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdk := filepath.Join(root, "actual", "sdk")
+	if err := os.MkdirAll(sdk, 0755); err != nil {
+		t.Fatal(err)
+	}
+	tool := filepath.Join(root, "actual", "tool")
+	writeFile(t, tool, "real", 0600)
+	writeFile(t, filepath.Join(root, "tool"), "other", 0600)
+	current := filepath.Join(root, "current")
+	if err := os.Symlink(sdk, current); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(current)
+	for _, pwd := range []string{current, sdk} {
+		t.Run(filepath.Base(pwd), func(t *testing.T) {
+			t.Setenv("PWD", pwd)
+			runLua(t, "", fmt.Sprintf(`
+				local fs = require("fs")
+				assert(fs.realpath("../tool") == %q)
+				assert(fs.realpath(".") == %q)
+			`, tool, sdk))
+		})
+	}
+}
+
+func TestListEmptyPath(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "sentinel"), "", 0600)
+	t.Chdir(root)
+	runLua(t, "", `
+		local fs = require("fs")
+		local entries, err = fs.list("")
+		assert(entries == nil and type(err) == "string" and #err > 0)
+		local cwd = assert(fs.list("."))
+		assert(#cwd == 1 and cwd[1]:match("sentinel$"))
+	`)
+}
+
+func TestDanglingDirectoryLink(t *testing.T) {
+	t.Setenv("GODEBUG", "winsymlink=1")
+	root := t.TempDir()
+	target := filepath.Join(root, "missing")
+	if err := env.CreateDirSymlink(target, filepath.Join(root, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	runLua(t, root, fmt.Sprintf(`
+		local fs = require("fs")
+		local link = assert(fs.stat("broken"))
+		assert(link.is_symlink and link.link_target == %q)
+		assert(not link.is_dir and not link.is_file and not link.executable)
+		assert(not fs.exists("broken"))
+		local resolved, err = fs.realpath("broken")
+		assert(resolved == nil and type(err) == "string")
+	`, target))
+}
+
+func TestListWindowsDrivePaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows drive-relative paths")
+	}
+	root, err := env.EvalDirLinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	drive := filepath.VolumeName(root)
+	if len(drive) != 2 || drive[1] != ':' {
+		t.Skip("requires a temporary directory on a drive letter")
+	}
+	work := filepath.Join(root, "work")
+	absolute := filepath.Join(root, "sdks")
+	rooted := strings.TrimPrefix(absolute, drive)
+	relative := filepath.Join(work, "sdks")
+	writeFile(t, filepath.Join(absolute, "ROOT.txt"), "genuine", 0600)
+	writeFile(t, filepath.Join(work, strings.TrimLeft(rooted, "\\"), "CWD.txt"), "unrelated", 0600)
+	writeFile(t, filepath.Join(relative, "REL.txt"), "relative", 0600)
+	t.Chdir(work)
+
+	for _, tc := range []struct{ name, path, wantDir, file string }{
+		{"rooted", rooted, absolute, "ROOT.txt"},
+		{"drive-relative", drive + "sdks", relative, "REL.txt"},
+		{"absolute", absolute, absolute, "ROOT.txt"},
+		{"relative", "sdks", relative, "REL.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runLua(t, "", fmt.Sprintf(`
+				local fs = require("fs")
+				local dir = %q
+				assert(fs.stat(dir).is_dir and fs.exists(dir .. "/" .. %q))
+				assert(fs.realpath(dir) == %q)
+				local entries = assert(fs.list(dir))
+				assert(#entries == 1 and entries[1] == %q, entries[1])
+			`, tc.path, tc.file, tc.wantDir, filepath.Join(tc.wantDir, tc.file)))
+		})
+	}
+}
+
+func TestListUnixLiteralPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix filenames")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	for _, name := range []string{"C:sdks", "\\sdks"} {
+		file := filepath.Join(root, name, "literal.txt")
+		writeFile(t, file, "", 0600)
+		runLua(t, "", fmt.Sprintf(`
+			local entries = assert(require("fs").list(%q))
+			assert(#entries == 1 and entries[1] == %q)
+		`, name, file))
+	}
+}
+
+func TestListParentViaLink(t *testing.T) {
+	root, err := env.EvalDirLinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, other := filepath.Join(root, "work"), filepath.Join(root, "other")
+	writeFile(t, filepath.Join(work, "WORK.txt"), "work", 0600)
+	writeFile(t, filepath.Join(other, "OTHER.txt"), "other", 0600)
+	sub := filepath.Join(other, "sub")
+	if err := os.Mkdir(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(sub, filepath.Join(work, "hop")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(work)
+
+	// Keep hop/.. intact. Win32 cancels the pair before following the
+	// junction, whereas Unix follows the symlink before moving up.
+	sep := string(filepath.Separator)
+	rel := "hop" + sep + ".."
+	abs := work + sep + rel
+	want := other
+	if runtime.GOOS == "windows" {
+		want = work
+	}
+	check := func(name, dir, expected string) {
+		t.Run(name, func(t *testing.T) {
+			runLua(t, "", fmt.Sprintf(`
+				local fs = require("fs")
+				local dir, want, marker, sep = %q, %q, %q, %q
+				local resolved = assert(fs.realpath(dir))
+				assert(resolved == want, resolved)
+				local file = dir .. sep .. marker:upper() .. ".txt"
+				assert(fs.stat(dir).is_dir and fs.exists(file) and fs.stat(file).is_file)
+				local entries = assert(fs.list(dir))
+				local via = assert(fs.list(resolved))
+				assert(#entries == 2 and #via == 2)
+				for i, path in ipairs(entries) do
+					assert(path == via[i], path .. " ~= " .. via[i])
+				end
+				assert(entries[1] == fs.realpath(file), entries[1])
+				local f = assert(io.open(entries[1], "r"))
+				local content = f:read("*a")
+				f:close()
+				assert(content == marker, content)
+			`, dir, expected, filepath.Base(expected), sep))
+		})
+	}
+	check("relative", rel, want)
+	check("absolute", abs, want)
+	check("normalized", filepath.Clean(abs), work)
+	if drive := filepath.VolumeName(root); len(drive) == 2 && drive[1] == ':' {
+		check("rooted", strings.TrimPrefix(abs, drive), work)
+		check("drive-relative", drive+rel, work)
+	}
+}
+
+func TestWindowsListPathPreservesDevicePaths(t *testing.T) {
+	for _, path := range []string{`\\?\C:\hop\..`, `\\.\C:\hop\..`, `\??\C:\hop\..`, `\\?\UNC\host\share\hop\..`} {
+		got, err := windowsListPath(path)
+		if err != nil || got != path {
+			t.Errorf("windowsListPath(%q) = %q, %v", path, got, err)
+		}
+	}
 }

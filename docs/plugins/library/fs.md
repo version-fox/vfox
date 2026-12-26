@@ -1,6 +1,26 @@
 # FS Library
 
-`vfox` exposes basic path utilities to Lua plugins. Use `require("fs")` to access them. Every API works with both files and directories without exposing file-content reading or writing.
+`vfox` exposes basic path utilities to Lua plugins. Use `require("fs")` to access them. Paths may be absolute or relative to the current working directory. The module does not expose file-content reading or writing.
+
+## Inspect paths
+
+- `fs.list(dir)` returns the absolute paths of the immediate entries, sorted by name, including dot files. It does not follow links in the listing. Use `fs.list(".")` for the working directory. An empty path returns `nil, message`, as do other failures.
+- `fs.exists(path)` follows links and returns `false` for missing or inaccessible paths and dangling links. A numeric argument is treated as a path string, so `fs.exists(12)` checks for a file or directory named `12`.
+- `fs.realpath(path)` resolves symbolic links and Windows junctions and returns an absolute path, or `nil, message` on failure.
+- `fs.stat(path)` returns the fields below, `nil` for a missing path, or `nil, message` for other errors such as permission denied.
+
+| Field | Meaning |
+| --- | --- |
+| `is_dir`, `is_file` | Whether the target is a directory or a regular file. Both are `false` for dangling links. |
+| `is_symlink`, `link_target` | Whether the path itself is a symlink or Windows junction, and its stored target. Other paths have a `nil` target. |
+| `executable` | Uses the same command check as `vfox link`. Unix requires a regular file with an execute bit. Windows accepts file extensions in `PATHEXT` and `.ps1`. |
+
+## Create directories and change permissions
+
+The operations from here on return `true` on success and raise a Lua error on failure.
+
+- `fs.mkdir(path)` creates missing parent directories and succeeds if the directory already exists.
+- `fs.chmod(path, "755")` takes an octal permission string (`"000"` through `"777"`, optionally with a leading zero). Numeric arguments raise an error. On Windows it validates the arguments and returns `true` without changing the file.
 
 ## Copy, remove, and move paths
 
@@ -19,6 +39,6 @@ local fs = require("fs")
 fs.symlink(source_path, link_path)
 ```
 
-Paths may be absolute or relative to the current `vfox` process. Every operation returns `true` on success and raises a Lua error on failure. Directory copies and removals are recursive. Like `mv`, `move` renames when its destination is a new path and moves the source under its original basename when the destination is an existing directory. When the destination is an existing file, `move` replaces it with the source file; moving a file onto itself (or onto a hard link of itself) changes nothing. A move across file systems copies the source and then removes it, and a failed move leaves an existing destination file unchanged.
+Directory copies and removals are recursive. Like `mv`, `move` renames when its destination is a new path and moves the source under its original basename when the destination is an existing directory. When the destination is an existing file, `move` replaces it with the source file; moving a file onto itself (or onto a hard link of itself) changes nothing. A move across file systems copies the source and then removes it, and a failed move leaves an existing destination file unchanged.
 
 Directory copies preserve symbolic links, including their stored targets, without traversing them. The source path passed to `symlink` is resolved relative to the current process directory, even when the link is created in a subdirectory.
