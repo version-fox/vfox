@@ -752,14 +752,23 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// Keep the marker outside the payload so failed cleanup cannot erase it
 	// before removing files still held open by a child process on Windows.
 	markerPath := b.installMarkerPath(key)
+	// A marker with text was left by an install that could not put local sources back.
+	if kept, err := os.ReadFile(markerPath); err == nil && len(kept) > 0 && util.FileExists(newDirPath) {
+		return "", fmt.Errorf("cannot install %s: %s still holds local files of a failed installation; move them out and delete that directory first:\n%s", label, newDirPath, kept)
+	}
 	if err := os.WriteFile(markerPath, nil, 0600); err != nil {
 		return "", fmt.Errorf("mark installation in progress: %w", err)
 	}
 	// Ordinary errors clean up immediately. Process termination leaves the
 	// marker behind and releases the OS lock; the next attempt can retry.
+	var moves localMoves
 	defer func() {
 		if !success {
-			if err := util.RemoveTree(newDirPath); err != nil {
+			if err := moves.undo(); err != nil {
+				// The text in the marker keeps the next attempt from removing them.
+				installErr = errors.Join(installErr, fmt.Errorf("%s was kept, it holds local files:\n%w", newDirPath, err),
+					os.WriteFile(markerPath, []byte(err.Error()), 0600))
+			} else if err := util.RemoveTree(newDirPath); err != nil {
 				installErr = errors.Join(installErr, fmt.Errorf("clean incomplete installation: %w", err))
 			} else if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
 				installErr = errors.Join(installErr, fmt.Errorf("remove copy marker: %w", err))
@@ -786,67 +795,37 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		return "", fmt.Errorf("remove interrupted installation: %w", err)
 	}
 
-	// A failure from here on removes the version directory, and a local source that was
-	// moved into it goes with it. So whatever can be checked is checked before the first
-	// move, and the remote packages are fetched before the local ones are moved. A
-	// source in the version directory is part of a package that is not there yet, so
-	// moveLocalFile checks it. The directory is made first, to be found through links.
-	if err := os.MkdirAll(b.mainRuntimePath(key), pathmeta.ReadWriteAuth); err != nil {
-		return "", fmt.Errorf("failed to create directory, err:%w", err)
-	}
-	for _, info := range append([]*plugin.PreInstallPackageItem{mainSdk}, installInfo.Addition...) {
-		if !isLocalSource(info) || isTakenFrom(newDirPath, info) {
-			continue
-		}
-		if err := checkLocalSource(info); err != nil {
-			return "", err
-		}
-	}
-
 	// The main runtime is where mainRuntimePath looks for it, so it is named after the
 	// installation, which for a copy is not the version the plugin resolved to.
 	// Progress and download errors name the SDK as installed by the user,
 	// but the plugin and its receipt still identify it by PLUGIN.name.
 	mainDownload := *mainSdk
 	mainDownload.Name = strings.ToLower(b.Name)
+	path, err := b.preInstallSdk(&mainDownload, b.mainRuntimePath(key), &moves)
+
+	if err != nil {
+		return "", err
+	}
 	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
-		Path:    b.mainRuntimePath(key),
+		Path:    path,
 		Note:    mainSdk.Note,
 	}
-	downloads := []*plugin.PreInstallPackageItem{&mainDownload}
-	paths := []string{mainItem.Path}
 	var additionItems []*plugin.InstalledPackageItem
-	for _, oSdk := range installInfo.Addition {
-		path := filepath.Join(newDirPath, additionDirName(oSdk.Name, oSdk.Version))
-		downloads = append(downloads, oSdk)
-		paths = append(paths, path)
-		additionItems = append(additionItems, &plugin.InstalledPackageItem{
-			Name:    additionRuntimePrefix + oSdk.Name,
-			Version: oSdk.Version,
-			Path:    path,
-			Note:    oSdk.Note,
-		})
-	}
-	announced := false
-	for _, local := range []bool{false, true} {
-		if local {
-			if err := checkTakenSources(newDirPath, mainItem.Path, mainSdk, installInfo.Addition); err != nil {
+	if len(installInfo.Addition) > 0 {
+		pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
+		for _, oSdk := range installInfo.Addition {
+			path, err = b.preInstallSdk(oSdk, filepath.Join(newDirPath, additionDirName(oSdk.Name, oSdk.Version)), &moves)
+			if err != nil {
 				return "", err
 			}
-		}
-		for i, download := range downloads {
-			if isLocalSource(download) != local {
-				continue
-			}
-			if i > 0 && !announced {
-				pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
-				announced = true
-			}
-			if err := b.preInstallSdk(download, paths[i]); err != nil {
-				return "", err
-			}
+			additionItems = append(additionItems, &plugin.InstalledPackageItem{
+				Name:    additionRuntimePrefix + oSdk.Name,
+				Version: oSdk.Version,
+				Path:    path,
+				Note:    oSdk.Note,
+			})
 		}
 	}
 	installedPackage := hookSdkInfo(mainItem, additionItems)
@@ -856,7 +835,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	if b.plugin.HasFunction("PostInstall") {
 		logger.Debugf("Running post-installation steps...\n")
-		err := withPostInstallLock(b.versionLockPath(key), func() error {
+		err = withPostInstallLock(b.versionLockPath(key), func() error {
 			return b.plugin.PostInstall(postCtx)
 		})
 		if err != nil {
@@ -1112,88 +1091,84 @@ func verifyChecksum(checksum *shared.Checksum, path string) error {
 	return errors.New("checksum error")
 }
 
-// isLocalSource reports whether the package is moved from a local path, rather than
-// downloaded or left to PostInstall.
-func isLocalSource(info *plugin.PreInstallPackageItem) bool {
-	return info.Path != "" && !strings.HasPrefix(info.Path, "https://") && !strings.HasPrefix(info.Path, "http://")
-}
+// localMoves are the moves of local sources into a version directory, in order, each
+// with the entries it moved.
+type localMoves [][]util.Move
 
-// isTakenFrom reports whether the local source of the package is in versionDir, which
-// must exist, however the path is spelled.
-func isTakenFrom(versionDir string, info *plugin.PreInstallPackageItem) bool {
-	source, err := filepath.Abs(info.Path)
-	return err == nil && leadsThrough(source, versionDir)
-}
-
-// checkLocalSource fails unless the local source is there and has every checksum
-// given for it. It moves nothing.
-func checkLocalSource(info *plugin.PreInstallPackageItem) error {
-	source, err := os.Stat(info.Path)
-	if err != nil {
-		return localSourceError(err)
+// undo puts the sources back, the last one first, because one may have been taken out
+// of another. It never replaces what is at the old path by now. An error means that
+// the version directory may hold the only copy of a source.
+func (m localMoves) undo() error {
+	var errs []error
+	kept := func(move util.Move, err error) {
+		errs = append(errs, fmt.Errorf("could not move %s back from %s: %w", move.Src, move.Dst, err))
 	}
-	if source.IsDir() && info.CheckSumItem != nil {
-		// No digest describes a directory, so the receipt must not record one. It is
-		// written from another copy of the main package, which shares the checksums.
-		*info.CheckSumItem = plugin.CheckSumItem{}
-	}
-	for _, checksum := range info.Checksums() {
-		if err := verifyChecksum(checksum, info.Path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// checkTakenSources checks the additions that are taken out of versionDir, as far as
-// their sources can be found before the local sources are moved: in a remote package,
-// which is there by now, or in the directory that main will be moved from. Any other
-// one is left to moveLocalFile.
-func checkTakenSources(versionDir, mainPath string, main *plugin.PreInstallPackageItem, additions []*plugin.PreInstallPackageItem) error {
-	for _, info := range additions {
-		if !isLocalSource(info) || !isTakenFrom(versionDir, info) {
-			continue
-		}
-		source := *info
-		if isLocalSource(main) {
-			if path, err := filepath.Abs(info.Path); err == nil && isInside(mainPath, path) {
-				rel, _ := filepath.Rel(mainPath, path)
-				source.Path = filepath.Join(main.Path, rel)
+	for _, moved := range slices.Backward(m) {
+		var back []util.Move
+		for _, move := range moved {
+			source, err := os.Lstat(move.Src)
+			current, currentErr := os.Lstat(move.Dst)
+			switch {
+			case err == nil && currentErr == nil && os.SameFile(source, current):
+				// It was moved onto itself.
+			case err == nil:
+				kept(move, fs.ErrExist)
+			case !errors.Is(err, fs.ErrNotExist):
+				kept(move, err)
+			case currentErr != nil:
+				// PostInstall may have renamed it.
+				kept(move, currentErr)
+			default:
+				back = append(back, util.Move{Src: move.Dst, Dst: move.Src})
 			}
 		}
-		if !util.FileExists(source.Path) {
+		if len(back) == 0 {
 			continue
 		}
-		if err := checkLocalSource(&source); err != nil {
-			return err
+		// If this fails, so do the moves.
+		_ = os.MkdirAll(filepath.Dir(back[0].Dst), pathmeta.ReadWriteAuth)
+		done, err := util.MoveAll(back)
+		for _, move := range back[len(done):] {
+			kept(util.Move{Src: move.Dst, Dst: move.Src}, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
-// localSourceError reports a local source that cannot be moved. A PreInstall source
-// can be a URL with credentials, and a PathError prints its Path, so the copy the
-// user sees is redacted.
-func localSourceError(err error) error {
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
-		redacted := *pathErr
-		redacted.Path = util.RedactSourceURL(pathErr.Path)
-		err = &redacted
-	}
-	return fmt.Errorf("failed to move file, err:%w", err)
-}
-
-func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath string) error {
+// moveLocalFile checks the local source and moves it, and adds what it moved to moves.
+func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath string, moves *localMoves) error {
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
-	if isTakenFrom(filepath.Dir(targetPath), info) {
-		// It may not have been there when the other local sources were checked.
-		if err := checkLocalSource(info); err != nil {
-			return err
+	// A source that is not there is reported by the move.
+	if source, err := os.Stat(info.Path); err == nil {
+		if source.IsDir() && info.CheckSumItem != nil {
+			// No digest describes a directory, so the receipt must not record one. It is
+			// written from another copy of the main package, which shares the checksums.
+			*info.CheckSumItem = plugin.CheckSumItem{}
+		}
+		for _, checksum := range info.Checksums() {
+			if err := verifyChecksum(checksum, info.Path); err != nil {
+				return err
+			}
 		}
 	}
-	if err := util.MoveFiles(info.Path, targetPath); err != nil {
-		return localSourceError(err)
+	// A part of a downloaded package is not the user's, so it need not go back unless
+	// a local source was moved before it, which it may be a part of.
+	source, err := filepath.Abs(info.Path)
+	downloaded := len(*moves) == 0 && err == nil && leadsThrough(source, filepath.Dir(targetPath))
+	moved, err := util.MoveFilesRecorded(info.Path, targetPath)
+	if len(moved) > 0 && !downloaded {
+		*moves = append(*moves, moved)
+	}
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			// A PreInstall source can be a URL with credentials, and the
+			// PathError prints its Path, so the copy the user sees is redacted.
+			redacted := *pathErr
+			redacted.Path = util.RedactSourceURL(pathErr.Path)
+			err = &redacted
+		}
+		return fmt.Errorf("failed to move file, err:%w", err)
 	}
 	return nil
 }
@@ -1295,21 +1270,29 @@ func additionDirName(name, version string) string {
 	return additionRuntimePrefix + name + "-" + version
 }
 
-func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, path string) error {
+func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string, moves *localMoves) (string, error) {
 	pterm.Printf("Preinstalling %s...\n", info.Label())
 
+	path := sdkDestPath
 	if !util.FileExists(path) {
 		if err := os.MkdirAll(path, pathmeta.ReadWriteAuth); err != nil {
-			return fmt.Errorf("failed to create directory, err:%w", err)
+			return "", fmt.Errorf("failed to create directory, err:%w", err)
 		}
 	}
 	if info.Path == "" {
-		return nil
+		return path, nil
 	}
-	if isLocalSource(info) {
-		return b.moveLocalFile(info, path)
+	if strings.HasPrefix(info.Path, "https://") || strings.HasPrefix(info.Path, "http://") {
+		if err := b.moveRemoteFile(info, path); err != nil {
+			return "", err
+		}
+		return path, nil
+	} else {
+		if err := b.moveLocalFile(info, path, moves); err != nil {
+			return "", err
+		}
+		return path, nil
 	}
-	return b.moveRemoteFile(info, path)
 }
 
 // Uninstall removes version. If it is the global version, the first of

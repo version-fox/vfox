@@ -130,9 +130,9 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	}
 }
 
-// Local sources are moved, and a failed install removes what was moved. So an addition
-// that is refused must not cost the main package's local source.
-func TestInstallKeepsLocalSourcesWhenAnAdditionIsRefused(t *testing.T) {
+// Local sources are moved, and a failed install removes the version directory. So it
+// has to put them back first.
+func TestInstallPutsLocalSourcesBackWhenItFails(t *testing.T) {
 	content := []byte("the bytes of a tool\n")
 	sum := sha256.Sum256(content)
 	goodSha256 := hex.EncodeToString(sum[:])
@@ -143,34 +143,42 @@ func TestInstallKeepsLocalSourcesWhenAnAdditionIsRefused(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	additions := []struct {
-		name   string
-		url    string // relative to the directory of the local sources, unless remote
-		fields string
-		want   string
+	badSum := fmt.Sprintf("sha256=%q", badSha256)
+	const addition = `{name="extra", version="1.0.0", url=%s, %s}`
+	tests := []struct {
+		name      string
+		additions string // Lua; dir is the directory of the local sources, path that of the main package
+		post      string // the body of PostInstall
+		want      string
 	}{
-		{name: "local, wrong sha256", url: "extra.bin", fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
-		{name: "local, missing", url: "missing.bin", want: "failed to move file"},
-		{name: "remote, right sha256 and wrong sha512", url: srv.URL + "/extra.bin", fields: fmt.Sprintf("sha256=%q, sha512=%q", goodSha256, badSha512), want: "Checksum error: sha512 does not match."},
+		{name: "local addition, wrong sha256", additions: fmt.Sprintf(addition, `dir .. "/add/extra.bin"`, badSum), want: "Checksum error: sha256 does not match."},
+		{name: "local addition, missing", additions: fmt.Sprintf(addition, `dir .. "/missing.bin"`, ""), want: "failed to move file"},
+		{name: "remote addition, right sha256 and wrong sha512", additions: fmt.Sprintf(addition, fmt.Sprintf("%q", srv.URL+"/extra.bin"), fmt.Sprintf("sha256=%q, sha512=%q", goodSha256, badSha512)), want: "Checksum error: sha512 does not match."},
+		{name: "a main file as the addition, wrong sha256", additions: fmt.Sprintf(addition, `path .. "/tool.bin"`, badSum), want: "Checksum error: sha256 does not match."},
+		{name: "addition out of another one, wrong sha256", additions: `{name="a", version="1.0.0", url=dir .. "/add"}, ` + fmt.Sprintf(addition, `path .. "/../add-a-1.0.0/extra.bin"`, badSum), want: "Checksum error: sha256 does not match."},
+		{name: "third addition missing", additions: `{name="a", version="1.0.0", url=dir .. "/add"}, {name="b", version="1.0.0", url=path .. "/../add-a-1.0.0/extra.bin"}, ` + fmt.Sprintf(addition, `path .. "/missing"`, ""), want: "failed to move file"},
+		{name: "PostInstall fails", additions: `{name="a", version="1.0.0", url=dir .. "/add"}, ` + fmt.Sprintf(addition, `path .. "/tool.bin"`, ""), post: `error("no luck")`, want: "no luck"},
 	}
 	for _, mainSource := range []string{"main/tool.bin", "main"} {
-		for _, tt := range additions {
-			t.Run(mainSource+", addition "+tt.name, func(t *testing.T) {
+		for _, tt := range tests {
+			t.Run(mainSource+", "+tt.name, func(t *testing.T) {
 				f := newCLIFixtureWithoutRegistryGuard(t, false)
 				local := filepath.Join(f.root, "local")
-				tool, extra := filepath.Join(local, "main", "tool.bin"), filepath.Join(local, "extra.bin")
-				must(t, os.MkdirAll(filepath.Dir(tool), 0755))
-				must(t, os.WriteFile(tool, content, 0644))
-				must(t, os.WriteFile(extra, content, 0644))
-				url := tt.url
-				if !strings.HasPrefix(url, "http://") {
-					url = filepath.ToSlash(filepath.Join(local, url))
+				tool, extra := filepath.Join(local, "main", "tool.bin"), filepath.Join(local, "add", "extra.bin")
+				for _, path := range []string{tool, extra} {
+					must(t, os.MkdirAll(filepath.Dir(path), 0755))
+					must(t, os.WriteFile(path, content, 0644))
 				}
 				f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+local dir = %q
 function PLUGIN:Available(ctx) return {} end
-function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q, addition={{name="extra", version="1.0.0", url=%q, %s}}} end
+function PLUGIN:PreInstall(ctx)
+	local path = ctx.installPathFor(ctx.version)
+	return {version=ctx.version, url=dir .. "/%s", addition={%s}}
+end
+function PLUGIN:PostInstall(ctx) %s end
 function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
-`, filepath.ToSlash(filepath.Join(local, mainSource)), url, tt.fields))
+`, filepath.ToSlash(local), mainSource, tt.additions, tt.post))
 
 				res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
 				mustContain(t, "install", res.output(), tt.want, "failed to install beta")
@@ -178,8 +186,8 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 					t.Error("a version directory was left behind")
 				}
 				for _, path := range []string{tool, extra} {
-					if !exists(path) {
-						t.Errorf("the failed install removed %s", path)
+					if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, content) {
+						t.Errorf("the failed install did not leave %s as it was: %q, %v", path, got, err)
 					}
 				}
 			})
@@ -187,8 +195,53 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	}
 }
 
-// An addition can be taken out of the main package, which is not in place when the
-// other local sources are checked. It is moved like any other and its checksums hold.
+// What cannot be put back is kept in the version directory, by the next install too.
+func TestInstallKeepsALocalSourceItCannotPutBack(t *testing.T) {
+	tests := []struct {
+		name, post string
+		kept       string // where the source is, below the version directory
+		replaced   bool   // there is another file at its old path
+	}{
+		{name: "another file at the old path", post: `local f = io.open(tool, "w"); f:write("new"); f:close()`, kept: "beta-1.0.0/tool.bin", replaced: true},
+		{name: "renamed by PostInstall", post: `os.rename(ctx.sdkInfo.beta.path .. "/tool.bin", ctx.sdkInfo.beta.path .. "/renamed")`, kept: "beta-1.0.0/renamed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			tool := filepath.Join(f.root, "local", "tool.bin")
+			must(t, os.MkdirAll(filepath.Dir(tool), 0755))
+			must(t, os.WriteFile(tool, []byte("old"), 0644))
+			f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+local tool = %q
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=tool} end
+function PLUGIN:PostInstall(ctx) %s; error("no luck") end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
+`, filepath.ToSlash(tool), tt.post))
+			versionDir := filepath.Join(f.shared, "cache", "beta", "v-1.0.0")
+
+			for _, want := range []string{"no luck", "still holds local files"} {
+				res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+				mustContain(t, "install", res.output(), want, "could not move", filepath.Join(versionDir, "beta-1.0.0", "tool.bin"))
+				if got, err := os.ReadFile(filepath.Join(versionDir, tt.kept)); err != nil || string(got) != "old" {
+					t.Errorf("the source was not kept: %q, %v", got, err)
+				}
+				if got, _ := os.ReadFile(tool); tt.replaced && string(got) != "new" {
+					t.Errorf("the file at the old path was replaced: %q", got)
+				}
+			}
+
+			// With the directory out of the way the version can be tried again.
+			must(t, os.RemoveAll(versionDir))
+			must(t, os.WriteFile(tool, []byte("old"), 0644))
+			res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "install")
+			mustContain(t, "install", res.output(), "no luck")
+		})
+	}
+}
+
+// An addition can be taken out of the main package. It is moved like any other local
+// source and its checksums hold.
 func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 	content := []byte("the bytes of a tool\n")
 	sum := sha256.Sum256(content)
@@ -222,7 +275,6 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 		{name: "directory through a link", url: `linked .. "/extras"`},
 		{name: "file, right sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", goodSha256), receipt: "sha256:" + goodSha256},
 		{name: "file, wrong sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
-		// Found only once the main package is in place, so its local source is lost.
 		{name: "file through a link, wrong sha256", url: `linked .. "/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
 		{name: "missing", url: inside + `"/missing"`, want: "failed to move file"},
 	}
@@ -263,8 +315,10 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 					if exists(versionDir) {
 						t.Error("a version directory was left behind")
 					}
-					if tt.name == "file, wrong sha256" && (!exists(tool) || !exists(other)) {
-						t.Error("the failed install removed a local source")
+					for _, path := range []string{tool, filepath.Join(local, "main", "extras", "extra.bin"), other} {
+						if !exists(path) {
+							t.Errorf("the failed install removed %s", path)
+						}
 					}
 					return
 				}

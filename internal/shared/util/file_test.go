@@ -304,6 +304,29 @@ func TestMoveFilesCopiesReadOnlyDirectories(t *testing.T) {
 	}
 }
 
+func TestMoveFilesRecordedReturnsWhatWasMovedBeforeAnError(t *testing.T) {
+	srcDir, targetDir := t.TempDir(), t.TempDir()
+	mustWrite(t, filepath.Join(srcDir, "a"), "a", 0644)
+	mustWrite(t, filepath.Join(srcDir, "b"), "b", 0644)
+	oldRenamePath := renamePath
+	renamePath = func(oldPath, newPath string) error {
+		if filepath.Base(oldPath) == "b" {
+			return os.ErrPermission
+		}
+		return oldRenamePath(oldPath, newPath)
+	}
+	t.Cleanup(func() { renamePath = oldRenamePath })
+
+	moved, err := MoveFilesRecorded(srcDir, targetDir)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected the error of the rename, got %v", err)
+	}
+	want := Move{Src: filepath.Join(srcDir, "a"), Dst: filepath.Join(targetDir, "a")}
+	if len(moved) != 1 || moved[0] != want {
+		t.Errorf("expected only %v, got %v", want, moved)
+	}
+}
+
 func TestMoveFilesKeepsCopyWhenSourceRemovalFails(t *testing.T) {
 	forceCrossDeviceRename(t)
 
