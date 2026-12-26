@@ -178,9 +178,17 @@ func cdVersion(manager *internal.Manager, name string, s sdk.Sdk) sdk.Version {
 // ones on PATH then, or else installedVersionInEffect.
 func pathCommandVersion(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
 	if selection, ok := env.ExecSelections()[strings.ToLower(s.Metadata().Name)]; ok {
+		if sdk.Version(selection.Version) == sdk.SystemVersion {
+			return "", nil
+		}
 		return sdk.Version(selection.Version), nil
 	}
 	return installedVersionInEffect(manager, s)
+}
+
+func systemVersionError(verb, name string) error {
+	return fmt.Errorf("cannot %s %s@%s: %q is reserved and leaves the SDK to PATH; select it with 'vfox use %s@%s'",
+		verb, name, sdk.SystemVersion, sdk.SystemVersion, name, sdk.SystemVersion)
 }
 
 // installedVersionInEffect is the version of an SDK that a shell in this
