@@ -18,13 +18,16 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 )
 
 // runAtOnce runs one vfox process for each of commands at the same time, and
@@ -33,10 +36,12 @@ func (f *cliFixture) runAtOnce(t *testing.T, commands ...[]string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	exe, err := os.Executable()
+	must(t, err)
 	failures := make([]string, len(commands))
 	var wg sync.WaitGroup
 	for i, args := range commands {
-		cmd := f.command(ctx, os.Args[0], append([]string{"-test.run=^TestCLIProcess$", "--"}, args...)...)
+		cmd := f.command(ctx, exe, append([]string{"-test.run=^TestCLIProcess$", "--"}, args...)...)
 		cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
 		wg.Add(1)
 		go func() {
@@ -103,6 +108,122 @@ func TestUseAndUnuseAtOnceKeepEveryChange(t *testing.T) {
 	}
 }
 
+// start starts `vfox <args>` in a process of its own. wait waits for its end and
+// fails the test when it failed; ended is closed at its end.
+func (f *cliFixture) start(t *testing.T, args ...string) (ended <-chan struct{}, wait func()) {
+	t.Helper()
+	exe, err := os.Executable()
+	must(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cmd := f.command(ctx, exe, append([]string{"-test.run=^TestCLIProcess$", "--"}, args...)...)
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
+	done := make(chan struct{})
+	var out []byte
+	go func() {
+		defer close(done)
+		defer cancel()
+		out, err = cmd.CombinedOutput()
+	}()
+	return done, func() {
+		t.Helper()
+		<-done
+		if err != nil {
+			t.Errorf("vfox %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+}
+
+// The commands that make the global config stop naming a version wait for another
+// command that is changing it, and keep its change. The test is that command: it
+// loads the config, and saves it once the other had the time to do so as well.
+func TestCommandsWaitForAChangeOfTheGlobalConfig(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"use", "-g", "alpha@system"}, "system"},
+		{[]string{"remove", "-y", "alpha"}, ""},
+		{[]string{"uninstall", "alpha@1.0.0"}, ""},
+		{[]string{"uninstall", "alpha@2.0.0"}, "1.0.0"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			if runtime.GOOS != "windows" {
+				t.Parallel() // there they share the registry of the user
+			}
+			f := newCLIFixture(t, false)
+			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			selected := "1.0.0"
+			if tc.want == "1.0.0" {
+				selected = "2.0.0"
+				f.installOnDisk(t, "alpha", selected, "alphatool")
+			}
+			f.runProcess(t, "use", "-g", "alpha@"+selected).mustSucceed(t, "use")
+
+			lock, err := filelock.Acquire(filepath.Join(f.userHome, ".vfox.toml.lock"))
+			must(t, err)
+			config, err := pathmeta.LoadConfig(f.userHome)
+			must(t, err)
+			ended, wait := f.start(t, tc.args...)
+			select {
+			case <-ended:
+				t.Error("the command did not wait for the lock")
+			case <-time.After(time.Second):
+			}
+			config.SetTool("other", "9.9.9")
+			must(t, config.Save())
+			must(t, lock.Close())
+			wait()
+
+			if tools := toolsIn(t, f.userHome); tools["other"] != "9.9.9" || tools["alpha"] != tc.want {
+				t.Errorf("the config asks for %v, want other 9.9.9 and alpha %q", tools, tc.want)
+			}
+		})
+	}
+}
+
+// A version selected while uninstall asks the plugin about a fallback stays
+// selected.
+func TestUninstallKeepsAVersionSelectedMeanwhile(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PreUse(ctx)
+  if ctx.version == "3.0.0" then
+    assert(io.open("asked", "w")):close()
+    local limit = os.time() + 30
+    while os.time() < limit do
+      local f = io.open("answer", "r")
+      if f ~= nil then f:close() break end
+    end
+  end
+  return {version=ctx.version}
+end
+`)
+	for _, version := range []string{"1.0.0", "2.0.0", "3.0.0"} {
+		f.installOnDisk(t, "alpha", version, "alphatool")
+	}
+	f.runProcess(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use")
+
+	ended, wait := f.start(t, "uninstall", "alpha@1.0.0")
+	for !exists(filepath.Join(f.work, "asked")) {
+		select {
+		case <-ended:
+			wait()
+			t.Fatal("uninstall did not ask the plugin about 3.0.0")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	f.runProcess(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use")
+	must(t, os.WriteFile(filepath.Join(f.work, "answer"), nil, 0644))
+	wait()
+
+	if got := toolsIn(t, f.userHome)["alpha"]; got != "2.0.0" {
+		t.Errorf("the global version is %q, want 2.0.0, which was selected meanwhile", got)
+	}
+	if out := f.runProcess(t, "list", "alpha").output(); strings.Contains(out, "1.0.0") {
+		t.Errorf("1.0.0 is still installed: %s", out)
+	}
+}
+
 // Processes that set different keys at the same time all change the same
 // config.yaml, and on a first run each of them may be the one that creates it.
 func TestConfigAtOnceKeepsEveryKey(t *testing.T) {
@@ -142,5 +263,36 @@ func TestUnuseCreatesNothingInAnUnrelatedProject(t *testing.T) {
 	must(t, err)
 	if len(entries) != 0 {
 		t.Errorf("unuse created %v in the project", entries)
+	}
+}
+
+// The lock of a project that has no .vfox directory yet does not show up in the
+// project's git status: unuse has no reason to change its .gitignore.
+func TestUnuseLeavesNothingForGit(t *testing.T) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	f := newCLIFixture(t, false)
+	status := func() string {
+		out, err := exec.Command(git, "-C", f.work, "status", "--porcelain").CombinedOutput()
+		if err != nil {
+			t.Fatalf("git status: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out, err := exec.Command(git, "init", "-q", f.work).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	must(t, os.WriteFile(filepath.Join(f.work, ".gitignore"), []byte("*.log\n.vfox.toml\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	before := status()
+
+	f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse")
+	if tools := toolsIn(t, f.work); len(tools) != 0 {
+		t.Errorf("the project still asks for %v", tools)
+	}
+	if after := status(); after != before {
+		t.Errorf("git status = %q, want %q as before", after, before)
 	}
 }

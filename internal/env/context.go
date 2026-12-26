@@ -90,7 +90,7 @@ func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err
 		}
 	}
 	for _, path := range paths {
-		if err := os.MkdirAll(filepath.Dir(path), pathmeta.ReadWriteAuth); err != nil {
+		if err := m.makeLockDir(filepath.Dir(path)); err != nil {
 			unlock()
 			return nil, fmt.Errorf("cannot lock the version config: %w", err)
 		}
@@ -102,6 +102,19 @@ func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err
 		held = append(held, file)
 	}
 	return unlock, nil
+}
+
+// makeLockDir creates the directory of a lock file if it does not exist. A command
+// that puts links in the .vfox directory of a project also adds the directory to
+// the project's .gitignore. One that only needs the lock leaves that file alone,
+// so the .vfox directory it creates ignores itself.
+func (m *RuntimeEnvContext) makeLockDir(dir string) error {
+	if dir == filepath.Dir(m.PathMeta.Working.ProjectSdkDir) && os.Mkdir(dir, pathmeta.ReadWriteAuth) == nil {
+		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0644); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dir, pathmeta.ReadWriteAuth)
 }
 
 // vfoxTomlLockPath returns the lock file for the config of scope. It is next to

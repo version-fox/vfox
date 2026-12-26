@@ -257,7 +257,8 @@ this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) 
 
 Several `vfox` commands can change the same file at the same time, for example in a script that sets keys or selects
 SDKs in parallel: each waits for the others and keeps their changes. For that `vfox` leaves a lock file behind,
-`config.yaml.lock` and `.vfox.toml.lock` in `$HOME/.vfox`, and `.vfox/.vfox.toml.lock` in a project.
+`config.yaml.lock` and `.vfox.toml.lock` in `$HOME/.vfox`, and `.vfox/.vfox.toml.lock` in a project. A `.vfox` directory
+that is created only for the lock has a `.gitignore` of its own, so Git does not show it.
 
 **Options**
 

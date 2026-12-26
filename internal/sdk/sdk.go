@@ -1435,40 +1435,37 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// Versions linked into the directory of this one break when it goes. The global
 	// version must not.
 	dependents := b.Dependents(version)
-	if globalEntry != nil {
-		if global := Version(globalEntry.Version); slices.Contains(dependents, global) {
-			return fmt.Errorf("the global version %s is linked into the directory of %s, so nothing was removed: switch or unset the global version first (vfox unuse -g %s)", b.Label(global), label, strings.ToLower(b.Name))
+	checkGlobal := func() error {
+		if globalEntry == nil || !slices.Contains(dependents, Version(globalEntry.Version)) {
+			return nil
 		}
+		return fmt.Errorf("the global version %s is linked into the directory of %s, so nothing was removed: switch or unset the global version first (vfox unuse -g %s)", b.Label(Version(globalEntry.Version)), label, strings.ToLower(b.Name))
+	}
+	if err = checkGlobal(); err != nil {
+		return err
 	}
 
 	// If the global scope asks for the version to be uninstalled, it has to stop
 	// doing so. A version only a project or session asks for leaves the global
 	// setting alone.
-	isGlobal := globalEntry != nil && Version(globalEntry.Version) == version
+	isGlobal := false
 	var before globalState
 	var takesOver Version
-	if isGlobal {
-		if before.entries, err = b.globalEntries(); err != nil {
-			return fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
+	for !isGlobal && globalEntry != nil && Version(globalEntry.Version) == version {
+		before, takesOver, err = b.releaseGlobal(version, fallbacks)
+		if err == nil {
+			isGlobal = true
+			continue
 		}
-		if before.links, err = b.linksOfScope(env.Global); err != nil {
-			return fmt.Errorf("could not read the global links, so nothing was removed: %w", err)
-		}
-		if registryEnabled {
-			if before.registry, err = env.ReadRegistry(); err != nil {
-				return fmt.Errorf("could not read the global registry environment, so nothing was removed: %w", err)
-			}
-		}
-		if takesOver, err = b.releaseGlobal(version, fallbacks); err != nil {
+		if !errors.Is(err, errGlobalChanged) {
 			return err
 		}
-		if registryEnabled {
-			// A second reading tells what the release changed, so that a rollback
-			// undoes that and nothing that changed in the registry meanwhile.
-			if before.released, err = env.ReadRegistry(); err != nil {
-				pterm.Warning.Printf("Failed to read the global registry environment: %v\n", err)
-				before.released = nil
-			}
+		// Another process made its own selection meanwhile. That one stays.
+		if globalEntry, err = b.globalEntry(); err != nil {
+			return fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
+		}
+		if err = checkGlobal(); err != nil {
+			return err
 		}
 	}
 	// undo puts the global setting back for a version that stays installed.
@@ -1593,19 +1590,84 @@ func (b *impl) globalEntries() (pathmeta.Tools, error) {
 	return vfoxToml.Tools.Entries(b.Name), nil
 }
 
+// errGlobalChanged says that the global setting no longer names the version that
+// it is about to stop naming.
+var errGlobalChanged = errors.New("another process changed the global version")
+
+// lockGlobalOf locks the global config and returns what the global scope holds,
+// for a caller that is going to replace version there. The setting was read
+// without the lock before, so if it names something else by now, the error is
+// errGlobalChanged. The caller calls unlock, unless there is an error.
+func (b *impl) lockGlobalOf(version Version) (before globalState, unlock func(), err error) {
+	release, err := b.envContext.LockVfoxToml(env.Global)
+	if err != nil {
+		return globalState{}, nil, err
+	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+	entry, err := b.globalEntry()
+	if err != nil {
+		return globalState{}, nil, fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
+	}
+	if entry == nil || Version(entry.Version) != version {
+		return globalState{}, nil, errGlobalChanged
+	}
+	if before.entries, err = b.globalEntries(); err != nil {
+		return globalState{}, nil, fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
+	}
+	if before.links, err = b.linksOfScope(env.Global); err != nil {
+		return globalState{}, nil, fmt.Errorf("could not read the global links, so nothing was removed: %w", err)
+	}
+	if registryEnabled {
+		if before.registry, err = env.ReadRegistry(); err != nil {
+			return globalState{}, nil, fmt.Errorf("could not read the global registry environment, so nothing was removed: %w", err)
+		}
+	}
+	return before, release, nil
+}
+
+// readReleased reads the registry a second time, which tells what the release
+// changed, so that a rollback undoes that and nothing that changed in the registry
+// meanwhile. The caller still holds the lock of the global config.
+func (s *globalState) readReleased() {
+	if !registryEnabled {
+		return
+	}
+	released, err := env.ReadRegistry()
+	if err != nil {
+		pterm.Warning.Printf("Failed to read the global registry environment: %v\n", err)
+		return
+	}
+	s.released = released
+}
+
 // releaseGlobal makes the global setting, which names version, stop doing so: the
 // first of fallbacks that can be used takes over and is returned, or with no
-// fallbacks the setting is removed and "" is returned. If it fails, the global
-// setting is as it was.
-func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, error) {
+// fallbacks the setting is removed and "" is returned. It also returns what the
+// global scope held before, for restoreGlobal. If it fails, the global setting is
+// as it was, or as another process set it (errGlobalChanged).
+func (b *impl) releaseGlobal(version Version, fallbacks []Version) (globalState, Version, error) {
 	if len(fallbacks) > 0 {
 		return b.switchGlobal(version, fallbacks)
 	}
-	unlock, err := b.envContext.LockVfoxToml(env.Global)
+	before, unlock, err := b.lockGlobalOf(version)
 	if err != nil {
-		return "", err
+		return globalState{}, "", err
 	}
 	defer unlock()
+	if err := b.unsetGlobal(version); err != nil {
+		return globalState{}, "", err
+	}
+	before.readReleased()
+	return before, "", nil
+}
+
+// unsetGlobal removes the global setting, which names version, and its registry
+// entries. The caller holds the lock of the global config.
+func (b *impl) unsetGlobal(version Version) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	var registryEnvs, legacyEnvs *env.Envs
 	if err == nil && registryEnabled {
@@ -1627,7 +1689,7 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 		err = vfoxToml.Save()
 	}
 	if err != nil {
-		return "", fmt.Errorf("the global version could not be unset, so nothing was removed: %w", err)
+		return fmt.Errorf("the global version could not be unset, so nothing was removed: %w", err)
 	}
 	// Best effort, as in unuse: the entries are only stale, and the config
 	// decides which version is in use.
@@ -1639,7 +1701,7 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (Version, err
 			pterm.Warning.Printf("Failed to remove the global registry environment of the old links of %s: %v\n", b.Label(version), err)
 		}
 	}
-	return "", nil
+	return nil
 }
 
 // staleLinksInto is staleLinks for the global links into the directory of
@@ -1660,13 +1722,25 @@ func (b *impl) staleLinksInto(version Version, selected *pathmeta.VfoxToml) []st
 // links and the entry become what they were before. As in apply, the order is
 // links, config, registry, and if the links or the config fail, the links go to
 // what the config still asks for. In the registry the change the release made is
-// undone, whatever links made its entries, and changes made since then stay.
+// undone, whatever links made its entries, and changes made since then stay. So
+// does the global version that another process selected since then.
 func (b *impl) restoreGlobal(version, tookOver Version, before globalState) error {
 	unlock, err := b.envContext.LockVfoxToml(env.Global)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	entry, err := b.globalEntry()
+	if err != nil {
+		return err
+	}
+	var current Version
+	if entry != nil {
+		current = Version(entry.Version)
+	}
+	if current != tookOver {
+		return nil
+	}
 	after, err := b.linksOfScope(env.Global)
 	if err != nil {
 		return err
@@ -1781,7 +1855,17 @@ func (b *impl) linksLeft(version Version, entry *pathmeta.ToolConfig) (bool, err
 // removeLinksTo removes the global links that point into the directory of version,
 // which is gone.
 func (b *impl) removeLinksTo(version Version) error {
-	if err := b.removeLinksInto(b.packagePath(version), env.Global); err != nil {
+	path := b.packagePath(version)
+	links, err := b.linksInto(path, env.Global)
+	if err == nil && len(links) > 0 {
+		// Another process may be pointing one of them at another version.
+		var unlock func()
+		if unlock, err = b.envContext.LockVfoxToml(env.Global); err == nil {
+			err = b.removeLinksInto(path, env.Global)
+			unlock()
+		}
+	}
+	if err != nil {
 		label := b.Label(version)
 		return fmt.Errorf("%w %s: %w (uninstall %s again to remove them)", ErrLinksLeft, label, err, label)
 	}
@@ -1815,10 +1899,10 @@ func deletePackage(path string) error {
 }
 
 // switchGlobal makes the first of candidates that can be used the global version,
-// in the place of removed, and returns it. It warns of each one it had to skip. If
-// none can be used, the global version stays as it was, and the error names each
-// candidate.
-func (b *impl) switchGlobal(removed Version, candidates []Version) (Version, error) {
+// in the place of removed, and returns it with what the global scope held before. It
+// warns of each one it had to skip. If none can be used, the global version stays as
+// it was, and the error names each candidate.
+func (b *impl) switchGlobal(removed Version, candidates []Version) (globalState, Version, error) {
 	var errs []error
 	for _, candidate := range candidates {
 		v, err := b.resolveInstalled(candidate, env.Global)
@@ -1828,8 +1912,21 @@ func (b *impl) switchGlobal(removed Version, candidates []Version) (Version, err
 		if err == nil && b.dependsOn(v, removed) {
 			err = fmt.Errorf("it is linked into the directory of %s, which is being removed", b.Label(removed))
 		}
+		var change versionChange
 		if err == nil {
-			_, err = b.apply(v, env.Global, false)
+			change, err = b.prepareChange(v, env.Global)
+		}
+		var before globalState
+		if err == nil {
+			// The hooks above ran without the lock.
+			var unlock func()
+			if before, unlock, err = b.lockGlobalOf(removed); err != nil {
+				return globalState{}, "", err
+			}
+			if _, err = b.applyLocked(change, false); err == nil {
+				before.readReleased()
+			}
+			unlock()
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", b.Label(candidate), err))
@@ -1838,9 +1935,9 @@ func (b *impl) switchGlobal(removed Version, candidates []Version) (Version, err
 		for _, skipped := range errs {
 			pterm.Warning.Printf("Could not switch to %v\n", skipped)
 		}
-		return v, nil
+		return before, v, nil
 	}
-	return "", noSwitchError(errs)
+	return globalState{}, "", noSwitchError(errs)
 }
 
 // Dependents returns the other installed versions that break when the directory of
@@ -2211,25 +2308,10 @@ func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookE
 // what they were. It reports whether the registry was updated,
 // and leaves it to the caller to say what happened.
 func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegistry bool, err error) {
-	runtimePackage, err := b.GetRuntimePackage(version)
+	change, err := b.prepareChange(version, scope)
 	if err != nil {
-		logger.Debugf("Failed to get runtime package for %s: %v\n", b.Label(version), err)
-		return false, ErrRuntimeNotFound
-	}
-
-	// Gather env keys early so we can update the registry if needed
-	envs, err := b.EnvKeysForScope(version, scope)
-	if err != nil {
-		logger.Debugf("Failed to generate env keys for registry update: %v\n", err)
 		return false, err
 	}
-
-	if scope == env.Project {
-		if err := b.ensureProjectDir(); err != nil {
-			return false, err
-		}
-	}
-
 	// From the load of the config to its save, no other process may change it or
 	// the links of the scope, or the one that saves last drops the other's change.
 	unlock, err := b.envContext.LockVfoxToml(scope)
@@ -2237,7 +2319,45 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 		return false, err
 	}
 	defer unlock()
+	return b.applyLocked(change, unlink)
+}
 
+// versionChange is what applyLocked needs to know to make version the one that
+// scope asks for.
+type versionChange struct {
+	version        Version
+	scope          env.UseScope
+	runtimePackage *RuntimePackage
+	envs           *env.Envs
+}
+
+// prepareChange is the part of apply that needs no lock. It runs the EnvKeys hook.
+func (b *impl) prepareChange(version Version, scope env.UseScope) (versionChange, error) {
+	runtimePackage, err := b.GetRuntimePackage(version)
+	if err != nil {
+		logger.Debugf("Failed to get runtime package for %s: %v\n", b.Label(version), err)
+		return versionChange{}, ErrRuntimeNotFound
+	}
+
+	// Gather env keys early so we can update the registry if needed
+	envs, err := b.EnvKeysForScope(version, scope)
+	if err != nil {
+		logger.Debugf("Failed to generate env keys for registry update: %v\n", err)
+		return versionChange{}, err
+	}
+
+	if scope == env.Project {
+		if err := b.ensureProjectDir(); err != nil {
+			return versionChange{}, err
+		}
+	}
+	return versionChange{version: version, scope: scope, runtimePackage: runtimePackage, envs: envs}, nil
+}
+
+// applyLocked is the rest of apply, for a caller that holds the lock of the
+// config of the scope.
+func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, err error) {
+	version, scope := change.version, change.scope
 	// Load config for the specified scope
 	logger.Debugf("Loading config for scope: %v\n", scope)
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(scope)
@@ -2257,7 +2377,7 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 
 	// Create symlinks for the specified scope
 	logger.Debugf("Creating symlinks for scope: %v\n", scope)
-	if err := b.createSymlinksForScope(runtimePackage, scope); err != nil {
+	if err := b.createSymlinksForScope(change.runtimePackage, scope); err != nil {
 		logger.Debugf("Failed to create symlinks: %v\n", err)
 		return false, errors.Join(fmt.Errorf("failed to create symlinks, err:%w", err), b.revertLinks(links, scope))
 	}
@@ -2299,7 +2419,7 @@ func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegist
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
 			}
 		}
-		if err := env.ApplyEnvsToRegistry(envs); err != nil {
+		if err := env.ApplyEnvsToRegistry(change.envs); err != nil {
 			logger.Debugf("Failed to apply registry envs: %v\n", err)
 			pterm.Warning.Printf("Failed to apply global registry environment: %v\n", err)
 		} else {
