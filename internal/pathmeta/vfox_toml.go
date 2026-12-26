@@ -19,10 +19,15 @@
 package pathmeta
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -336,12 +341,160 @@ func (v *VfoxToml) SaveToPath(path string) error {
 		return err
 	}
 
-	if err := os.WriteFile(path, data, 0644); err != nil {
+	if err := writeFileAtomic(path, data); err != nil {
 		return fmt.Errorf("failed to write vfox.toml: %w", err)
 	}
 
 	v.Path = path
 	return nil
+}
+
+// isMountPoint reports whether the file is mounted on its own name. It is
+// a variable so that a test can report a mount without the privileges
+// mounting one needs, as config.yaml does for its rename and chown.
+var isMountPoint = checkMountPoint
+
+// writeFileAtomic replaces the file at path with data. It writes a temporary
+// file next to the file, syncs it and renames it over the file, so a write
+// that fails (a full disk, for example) leaves the old file as it was instead
+// of truncating it first (#1009), as config.yaml already does (#854). A file
+// that does not exist yet is created the same way, so a failed first save
+// leaves no empty or partial file behind, with the mode the umask gives a
+// new file. A symlink at path is kept: the file it points to is the one
+// replaced or created, so a .vfox.toml that lives in a dotfiles repository
+// stays a link. The mode, owner and group of the old file are kept, a
+// read-only file stays unchanged, and a file with several hard links is
+// refused, as config.yaml is, because the rename would leave the old
+// content under the other names. A file that is a mount point, whose owner
+// or group the replacement cannot keep, or in a directory that does not
+// allow creating the temporary file also refuses the save, leaving the
+// file unchanged, rather than falling back to the truncating write.
+func writeFileAtomic(path string, data []byte) error {
+	target, info, err := resolveSaveTarget(path)
+	if err != nil {
+		return err
+	}
+	if info != nil {
+		mount, err := isMountPoint(target, info)
+		if err != nil {
+			return err
+		}
+		if mount {
+			return fmt.Errorf("the file is a mount point, and another file cannot be renamed over it: unmount it, or edit the file mounted there, then save again")
+		}
+		links, err := linkCount(target, info)
+		if err != nil {
+			return err
+		}
+		if links > 1 {
+			return fmt.Errorf("the file has %d links, and replacing it would leave the old content under the other names: remove the other links, then save again", links)
+		}
+		// The rename needs write access to the directory only. Keep the
+		// check that writing the file in place made, so that a
+		// read-only file stays unchanged.
+		probe, err := os.OpenFile(target, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_ = probe.Close() // Opened only to check access; nothing was written.
+	}
+	dir := filepath.Dir(target)
+	tmp, err := createSaveTemp(dir, filepath.Base(target), info == nil)
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("the file is unchanged, because %s does not allow creating the temporary file that the save writes first: %w", dir, err)
+	}
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpName) } // Best effort; the original error is returned.
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close() // Return the write error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close() // Return the sync error.
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if info != nil {
+		// The replacement keeps the old file's owner, group and mode. A
+		// file created here keeps the mode its creation gave it, so the
+		// umask decides, as it did when the file was written in place.
+		if err := keepOwnership(tmpName, info); err != nil {
+			cleanup()
+			return err
+		}
+		if err := os.Chmod(tmpName, info.Mode().Perm()); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+// createSaveTemp creates the temporary file the save writes first, next to
+// the file it will replace. A save that replaces an old file starts from a
+// private file and takes the old mode before the rename, so the content is
+// never readable more widely than the old file was. A save that creates the
+// file asks for 0644 and lets the umask narrow it, as writing the new file
+// in place did, instead of setting 0644 whatever the umask says.
+func createSaveTemp(dir, base string, newFile bool) (*os.File, error) {
+	perm := os.FileMode(0600)
+	if newFile {
+		perm = 0644
+	}
+	for range 10000 {
+		var suffix [6]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, err
+		}
+		name := filepath.Join(dir, "."+base+".tmp-"+hex.EncodeToString(suffix[:]))
+		file, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return file, err
+	}
+	return nil, fmt.Errorf("cannot create a temporary file in %s", dir)
+}
+
+// resolveSaveTarget follows symlinks at path, including a dangling symlink
+// whose target does not exist yet, and returns the file the save replaces
+// or creates. The returned info is nil when that file does not exist yet.
+func resolveSaveTarget(path string) (string, os.FileInfo, error) {
+	target := path
+	for range 40 {
+		info, err := os.Lstat(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			return target, nil, nil
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return target, info, nil
+		}
+		link, err := os.Readlink(target)
+		if err != nil {
+			return "", nil, err
+		}
+		if filepath.IsAbs(link) {
+			target = link
+		} else {
+			target = filepath.Join(filepath.Dir(target), link)
+		}
+	}
+	return "", nil, fmt.Errorf("too many levels of symbolic links: %s", path)
 }
 
 // LoadVfoxToml loads vfox.toml from the specified path
