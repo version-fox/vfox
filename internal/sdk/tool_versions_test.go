@@ -68,7 +68,7 @@ func TestUseAndUnuseNeverWriteToolVersions(t *testing.T) {
 				}
 
 				// Clearing a tool that is not set changes nothing and writes nothing.
-				if err := s.unuse(scope); err != nil {
+				if _, err := s.unuse(scope); err != nil {
 					t.Fatalf("unuse(%s) with no tool set: %v", scope, err)
 				}
 				if got := readToolVersions(); got != content {
@@ -93,7 +93,7 @@ func TestUseAndUnuseNeverWriteToolVersions(t *testing.T) {
 					t.Errorf("version in %s config after use = %q, want 1.0.0", scope, got)
 				}
 
-				if err := s.unuse(scope); err != nil {
+				if _, err := s.unuse(scope); err != nil {
 					t.Fatalf("unuse(%s): %v", scope, err)
 				}
 				if got := readToolVersions(); got != content {
@@ -129,7 +129,7 @@ func TestUnuseMigratesToolVersionsAndKeepsIt(t *testing.T) {
 	if got, err := os.ReadFile(tomlPath); err != nil || string(got) != "[tools]\ntest-sdk = \"1.0.0\"\n" {
 		t.Errorf("migrated .vfox.toml = %q (%v)", got, err)
 	}
-	if err := s.unuse(env.Project); err != nil {
+	if _, err := s.unuse(env.Project); err != nil {
 		t.Fatalf("unuse(project): %v", err)
 	}
 	if got, err := os.ReadFile(toolVersionsPath); err != nil || string(got) != content {

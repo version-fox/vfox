@@ -157,9 +157,9 @@ vfox unuse [options] <sdk-name>
 
 ::: tip Default scope
 
-`Windows`: `Global` scope
+`Session` scope.
 
-`Unix-like`: `Session` scope
+It needs an activated shell (`vfox activate`), as `vfox use` does. Without one, `unuse` refuses on Unix-like systems and switches to the `Global` scope with a warning on `Windows`. `-g` and `-p` work without it.
 :::
 
 ::: warning Effect

@@ -19,6 +19,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -103,4 +104,69 @@ func TestUnuseOfAPluginThatDoesNotLoad(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.userHome, "sdks", "plain")); err != nil {
 		t.Errorf("unuse -g alpha removed the global link of plain: %v", err)
 	}
+}
+
+// Without the hook there is no session scope. `unuse` then does what `use` does:
+// it refuses, and on Windows it goes to the global scope with a warning.
+func TestUnuseWithoutAHook(t *testing.T) {
+	for _, args := range [][]string{{"unuse", "alpha"}, {"unuse", "-s", "alpha"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
+			f.env["__VFOX_SHELL"] = "-"
+
+			res := f.run(t, args...)
+			if runtime.GOOS == "windows" {
+				res.mustSucceed(t, "unuse without a hook")
+				mustContain(t, "unuse", res.output(), "Switching to global scope", "Unset")
+				mustNotContain(t, "global config", readFile(t, globalConfig), "alpha")
+				return
+			}
+			res.mustFail(t, "unuse without a hook")
+			mustContain(t, "unuse", res.output(), "vfox requires hook support")
+			mustNotContain(t, "unuse", res.output(), "Unset")
+			mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
+		})
+	}
+}
+
+// The global and the project scope are files, so they need no hook.
+func TestUnuseOfAFileScopeNeedsNoHook(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	for flag, config := range map[string]string{
+		"-g": filepath.Join(f.userHome, ".vfox.toml"),
+		"-p": filepath.Join(f.work, ".vfox.toml"),
+	} {
+		delete(f.env, "__VFOX_SHELL")
+		f.run(t, "use", flag, "alpha@1.0.0").mustSucceed(t, "use "+flag)
+		f.env["__VFOX_SHELL"] = "-"
+		out := f.run(t, "unuse", flag, "alpha").mustSucceed(t, "unuse "+flag+" without a hook").output()
+		mustContain(t, "unuse "+flag, out, "Unset", "successfully")
+		mustNotContain(t, "config of "+flag, readFile(t, config), "alpha")
+	}
+}
+
+// `unuse` does not claim a change it did not make.
+func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+
+	for scope, args := range map[string][]string{
+		"session": {"unuse", "alpha"},
+		"project": {"unuse", "-p", "alpha"},
+	} {
+		out := f.run(t, args...).mustSucceed(t, strings.Join(args, " ")).output()
+		mustContain(t, "unuse", out, "alpha is not set in the "+scope+" scope.")
+		mustNotContain(t, "unuse", out, "Unset")
+	}
+	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
+
+	out := f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha").output()
+	mustContain(t, "unuse -g", out, "Unset", "successfully")
+	out = f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha again").output()
+	mustContain(t, "unuse -g again", out, "alpha is not set in the global scope.")
 }
