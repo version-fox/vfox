@@ -96,7 +96,7 @@ main() {
 
   # Check if curl or wget is installed
   if command -v curl &>/dev/null; then
-    DOWNLOAD_CMD="curl -LO"
+    DOWNLOAD_CMD="curl -fLO"
     API_CMD="curl --silent"
   elif command -v wget &>/dev/null; then
     DOWNLOAD_CMD="wget"
@@ -144,19 +144,36 @@ main() {
     OS_TYPE="macos"
   fi
 
-  ARCH_TYPE=$(uname -m)
+  # Release assets use the names that .goreleaser.yaml gives them
+  MACHINE=$(uname -m)
+  case "$MACHINE" in
+    arm64) ARCH_TYPE="aarch64" ;;
+    armv7* | armv8l) ARCH_TYPE="armv7" ;; # armv8l: 32-bit userland on a 64-bit CPU
+    i[3-6]86) ARCH_TYPE="i386" ;;
+    loongarch64) ARCH_TYPE="loong64" ;;
+    *) ARCH_TYPE="$MACHINE" ;;
+  esac
 
-  if [ "$ARCH_TYPE" = "arm64" ]; then
-    ARCH_TYPE="aarch64"
-  elif [ "$ARCH_TYPE" = "loongarch64" ]; then
-    ARCH_TYPE="loong64"
-  fi
+  case "${OS_TYPE}_${ARCH_TYPE}" in
+    linux_aarch64 | linux_armv7 | linux_i386 | linux_loong64 | linux_x86_64) ;;
+    macos_aarch64 | macos_x86_64) ;;
+    *)
+      echo "vfox has no prebuilt binary for ${OS_TYPE} on ${MACHINE}."
+      echo "Supported: linux (aarch64, armv7, i386, loong64, x86_64) and macos (aarch64, x86_64)."
+      exit 1
+      ;;
+  esac
 
   FILENAME="vfox_${VERSION}_${OS_TYPE}_${ARCH_TYPE}"
   TAR_FILE="${FILENAME}.tar.gz"
 
-  echo "${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
-  $DOWNLOAD_CMD "${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
+  DOWNLOAD_URL="${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
+
+  echo "$DOWNLOAD_URL"
+  if ! $DOWNLOAD_CMD "$DOWNLOAD_URL"; then
+    echo "Failed to download $DOWNLOAD_URL"
+    exit 1
+  fi
 
   if ! tar -zxvf "$TAR_FILE"; then
     echo "Failed to extract vfox binary. Please check if the downloaded file is a valid tar.gz file."
@@ -200,13 +217,9 @@ main() {
         # shellcheck disable=SC2016
         PATH_EXPORT_CMD='export PATH="$HOME/.local/bin:$PATH"'
 
-        # Detect the current shell more reliably than using $SHELL alone
-        if command -v ps >/dev/null 2>&1; then
-          CURRENT_SHELL=$(ps -p "$$" -o comm= 2>/dev/null | tr -d ' ')
-        fi
-        if [ -z "$CURRENT_SHELL" ] && [ -n "$SHELL" ]; then
-          CURRENT_SHELL=$(basename "$SHELL")
-        fi
+        # The login shell decides which file is read. The process running this
+        # script is always bash, whatever shell started it.
+        CURRENT_SHELL=$(basename "${SHELL:-}")
 
         case "$CURRENT_SHELL" in
           bash)

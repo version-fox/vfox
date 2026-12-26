@@ -14,5 +14,32 @@
 
 package commands
 
+import (
+	"fmt"
+	"strings"
+
+	"github.com/urfave/cli/v3"
+)
+
 const CategorySDK = "SDK"
 const CategoryPlugin = "Plugin"
+
+// forEachArg keeps the original error for a single argument. For a list, try
+// every argument in order and report all failures before returning.
+func forEachArg(cmd *cli.Command, run func(string) error) error {
+	args := cmd.Args()
+	if args.Len() == 1 {
+		return run(args.First())
+	}
+	var failed []string
+	for _, arg := range args.Slice() {
+		if err := run(arg); err != nil {
+			_, _ = fmt.Fprintf(cmd.ErrWriter, "Could not %s %s: %v\n", cmd.Name, arg, err)
+			failed = append(failed, arg)
+		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("failed to %s: %s", cmd.Name, strings.Join(failed, ", "))
+	}
+	return nil
+}

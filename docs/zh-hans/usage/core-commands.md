@@ -131,7 +131,7 @@ vfox u [options] <sdk-name>[@<version>]
 
 :::
 
-版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。
+版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。配置的版本是 `system` 时，`vfox exec` 运行命令时同样不会把该 SDK 的任何目录放到 `PATH` 上。`vfox install <sdk>@system` 和 `vfox exec <sdk>@system` 会失败；请改用 `vfox use <sdk>@system` 选择它。
 
 ```shell
 vfox use -g nodejs@20.0.0
@@ -179,7 +179,7 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK 名
 
-`version`: 具体版本号
+`version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。
 
 如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
 

@@ -75,13 +75,15 @@ hook 名称区分大小写：`Available`、`PreInstall`、`EnvKeys`、`PostInsta
 
 因此 `PreInstall` 和 `PreUse` 只能看到输入中提供的 `installedSdks`，未提供时为空表；而 `vfox use` 和普通的 `vfox install` 会传入已安装的版本（`vfox install --reinstall` 和 `--as` 传入空表）。按已安装版本做映射的 hook，在 `run` 中的结果会与正式命令不同，除非像上面最后一个 `PreInstall` 示例那样在输入中列出它们。
 
+在 `vfox plugin test` 和 `vfox plugin run` 中，可以向 `PreInstall` 传入以**解析后的版本号**为键的 `installPaths` 映射来测试 `ctx.installPathFor`。例如，在 Lua 中调用 `plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})`，或在 `run` 中传入 `--input '{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}'`，此时 `ctx.installPathFor("1.2.3")` 返回 `my sdks/example`，其他版本返回 `nil, message`。省略 `installPaths` 即可测试插件在旧版 vfox 没有这个函数时的处理逻辑。
+
 `run` 默认联网并保留真实环境，`--offline` 拒绝 HTTP 请求。`--json` 的 stdout 只包含强类型结果；无返回值或未提供结果时输出 `null`，协议以外的字段由正式 codec 丢弃。Lua 打印、标准输出写入、下载进度（仅当 stderr 是终端或设置了 `VFOX_PROGRESS` 时显示）和 `os.execute` 输出进入 stderr；错误也写 stderr 并非零退出。不使用 `--json` 时，结果带 hook 名称并缩进显示。
 
 ## 执行边界与 CI
 
 `--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
 
-开发入口将 `os.exit` 转为 Lua 错误。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
+`os.exit` 会转为 Lua 错误，vfox 运行已安装插件的 hook 时也是如此。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
 
 ```lua
 local commands = {}

@@ -86,6 +86,9 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 		if named {
 			return cli.Exit("--as cannot be combined with --all", 1)
 		}
+		if cmd.Args().Len() > 0 {
+			return cli.Exit("usage: vfox install --all [-y]", 1)
+		}
 		return installAll(yes)
 	}
 
@@ -151,6 +154,12 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				name = strings.ToLower(argArr[0])
 			}
 
+			// Refused before the lookup, which adds the plugin when it is missing.
+			if typedVersion == sdk.SystemVersion {
+				errorStore.AddAndShow(name, systemVersionError("install", name))
+				continue
+			}
+
 			sdkSource, err := manager.LookupSdkWithInstall(name, yes)
 
 			if err != nil {
@@ -187,6 +196,12 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				return err
 			}
 			logger.Debugf("resolved version: %s\n", resolvedVersion)
+			// Compared again here so that it covers "vsystem" and a version read from the
+			// project file, not only a typed "system".
+			if resolvedVersion == sdk.SystemVersion {
+				errorStore.AddAndShow(name, systemVersionError("install", name))
+				continue
+			}
 			if resolvedVersion == "" {
 				if useAfterInstall {
 					return cli.Exit(fmt.Sprintf("install --use needs a version for %s, for example %s@latest", name, name), 1)

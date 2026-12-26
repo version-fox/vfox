@@ -536,6 +536,16 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			installErr = errors.Join(installErr, err)
 		}
 	}()
+	// A copy has a fixed destination. Otherwise the path depends on the
+	// version PreInstall will return, not the request it received.
+	installPathFor := func(resolved string) (string, error) {
+		if !named {
+			if err := checkResolvedVersion(resolved); err != nil {
+				return "", err
+			}
+		}
+		return b.mainRuntimePath(cmp.Or(name, Version(resolved))), nil
+	}
 	// Only a plain install is given the installed versions. A reinstall replaces the
 	// version as it was typed, and --as makes a second copy on purpose, so for both
 	// the plugin resolves the version as it would without the list.
@@ -549,8 +559,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			installedSdks, installing = b.preInstallList()
 		}
 		ctx := &plugin.PreInstallHookCtx{
-			Version:       string(version),
-			InstalledSdks: installedSdks,
+			Version:        string(version),
+			InstalledSdks:  installedSdks,
+			InstallPathFor: installPathFor,
 		}
 		logger.Debugf("Calling PreInstall hook for %s\n", label)
 		var err error
@@ -568,22 +579,13 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 
 		mainSdk = installInfo.PreInstallPackageItem
 		mainSdk.Name = b.plugin.Name
-		if mainSdk.Version == "" {
-			// Without a version there is nothing to name the installation after: it
-			// would land in v- and be recorded with an empty version.
-			return "", fmt.Errorf("plugin [PreInstall] method error: no version number provided")
-		}
-
 		if err := checkPreInstallPaths(installInfo); err != nil {
 			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
 		}
 
 		sdkVersion = Version(mainSdk.Version)
 		// The installation is kept under its name, or under the version it resolved to.
-		key = sdkVersion
-		if named {
-			key = name
-		}
+		key = cmp.Or(name, sdkVersion)
 		// A second check is required because the plug-in may change the version number,
 		// for example, latest is resolved to a specific version number.
 		label = b.Label(key)
@@ -1179,7 +1181,7 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 			return err
 		}
 	}
-	decompressor := util.NewDecompressor(filePath)
+	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
 	if decompressor == nil {
 		// If it is not a compressed file, move file to the corresponding sdk directory,
 		// and the rest be handled by the PostInstall function.
@@ -1206,10 +1208,17 @@ func CheckPathElement(what, value string) error {
 	return nil
 }
 
+func checkResolvedVersion(version string) error {
+	if version == "" {
+		return errors.New("no version number provided")
+	}
+	return CheckPathElement("version", version)
+}
+
 // checkPreInstallPaths checks the version PreInstall resolved to and the names and
 // versions of its additions, which name directories of the installation.
 func checkPreInstallPaths(info *plugin.PreInstallHookResult) error {
-	if err := CheckPathElement("version", info.Version); err != nil {
+	if err := checkResolvedVersion(info.Version); err != nil {
 		return err
 	}
 	for _, add := range info.Addition {

@@ -15,9 +15,14 @@
 package archiver
 
 import (
-	lua "github.com/yuin/gopher-lua"
+	"archive/zip"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
+
+	lua "github.com/yuin/gopher-lua"
 )
 
 func TestDecompress(t *testing.T) {
@@ -36,6 +41,40 @@ func TestDecompress(t *testing.T) {
 		_ = os.RemoveAll("testdata/test")
 	}()
 	eval(str, t)
+}
+
+func TestDecompressKeepsArchiveTimes(t *testing.T) {
+	stored := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	dir := t.TempDir()
+	archive, dest := filepath.Join(dir, "sdk.zip"), filepath.Join(dir, "dest")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	if _, err := zw.CreateHeader(&zip.FileHeader{Name: "sdk/tool", Modified: stored}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	eval(fmt.Sprintf(`
+	local archiver = require("vfox.archiver")
+	local err = archiver.decompress(%q, %q)
+	assert(err == nil, err)
+	`, archive, dest), t)
+
+	info, err := os.Stat(filepath.Join(dest, "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(stored) {
+		t.Fatalf("tool has the time %v, want the stored %v", info.ModTime(), stored)
+	}
 }
 
 func eval(str string, t *testing.T) {

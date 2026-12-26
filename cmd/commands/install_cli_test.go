@@ -31,6 +31,50 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+func TestPreInstallPathMatchesPostInstall(t *testing.T) {
+	const plugin = alphaPlugin + `
+local predicted
+function PLUGIN:PreInstall(ctx)
+  local version = "1.2.3"
+  predicted = assert(ctx.installPathFor(version))
+  if ctx.version == "copy-request" then
+    assert(ctx.installPathFor("2.0") == predicted)
+  else
+    for _, name in ipairs({"", ".", "..", "a/b", "a\\b", "a\000b"}) do
+      local path, err = ctx.installPathFor(name)
+      assert(path == nil and type(err) == "string" and err ~= "")
+    end
+    assert(ctx.installPathFor("2.0") ~= predicted)
+  end
+  return {version=version}
+end
+function PLUGIN:PostInstall(ctx)
+  assert(predicted == ctx.sdkInfo.alpha.path, predicted .. " ~= " .. ctx.sdkInfo.alpha.path)
+end
+`
+	for _, setup := range []string{"default", "VFOX_HOME", "storage.sdkPath", "alias", "copy"} {
+		t.Run(setup, func(t *testing.T) {
+			f := newCLIFixture(t, setup == "VFOX_HOME")
+			if setup == "default" {
+				f.env["VFOX_HOME"] = "-"
+			}
+			if setup == "storage.sdkPath" {
+				f.run(t, "config", "storage.sdkPath", filepath.Join(f.root, "my sdks")).mustSucceed(t, "set storage.sdkPath")
+			}
+			name := "alpha"
+			if setup == "alias" {
+				name = "beta"
+			}
+			f.writePlugin(t, name, plugin)
+			if setup == "copy" {
+				f.run(t, "install", "--as", "copy", "alpha@copy-request").mustSucceed(t, "install copy")
+			} else {
+				f.run(t, "install", name+"@1").mustSucceed(t, "install")
+			}
+		})
+	}
+}
+
 // #717: one command that installs and switches, instead of install followed by use.
 func TestInstallCommandUseFlag(t *testing.T) {
 	f := newCLIFixture(t, false)
@@ -742,4 +786,31 @@ func forceInteractiveTerminal(t *testing.T, answer string) {
 		_ = reader.Close()
 		_ = writer.Close()
 	})
+}
+
+// #1097: os.exit in a hook fails that SDK like an error() does, instead of
+// ending vfox. Each run gets a process of its own, which os.exit could end.
+func TestInstallCommandGoesOnAfterOsExitInAHook(t *testing.T) {
+	for _, hook := range []string{"PreInstall", "PostInstall"} {
+		t.Run(hook, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", alphaPlugin+"function PLUGIN:"+hook+"(ctx) os.exit(3) end\n")
+			f.writePlugin(t, "beta", rewritingPlugin)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nbeta = \"2.0.0\"\n"), 0644))
+
+			r := f.runProcess(t, "install", "--all", "-y")
+			if r.code != 1 {
+				t.Errorf("install --all exited with %d, want 1:\n%s", r.code, r.output())
+			}
+			mustContain(t, "install --all", r.output(), "failed to install", "alpha@1.0.0: plugin ["+hook+"] method error", "os.exit(3) called")
+			if _, err := os.Stat(filepath.Join(f.shared, "cache", "beta", "v-2.0.0")); err != nil {
+				t.Errorf("beta was not installed after alpha failed: %v", err)
+			}
+			for _, name := range []string{"v-1.0.0", ".v-1.0.0.installing"} {
+				if _, err := os.Lstat(filepath.Join(f.shared, "cache", "alpha", name)); !os.IsNotExist(err) {
+					t.Errorf("%s was left behind (%v)", name, err)
+				}
+			}
+		})
+	}
 }

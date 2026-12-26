@@ -455,6 +455,9 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 	if err != nil {
 		return nil, "", err
 	}
+	if resolvedVersion == sdk.SystemVersion {
+		return env.NewEnvs(), resolvedVersion, nil
+	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
@@ -480,6 +483,10 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if sdkSpec.Version != "" {
 		source, _ := manager.LookupSdk(sdkSpec.Name)
 		version := manager.ResolveVersionName(sdkSpec.Name, source, sdkSpec.Version)
+		// Compared after a leading "v" is dropped, so "vsystem" is refused too.
+		if version == sdk.SystemVersion {
+			return "", systemVersionError("exec", sdkSpec.Name)
+		}
 		if source == nil || source.CheckRuntimeExist(version) {
 			return version, nil
 		}
@@ -511,6 +518,10 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
 	resolved := sdk.Version(version)
+	// Whichever file names it, legacy ones included, as `vfox env` does.
+	if resolved == sdk.SystemVersion {
+		return resolved, nil
+	}
 	source, _ := manager.LookupSdk(sdkSpec.Name)
 	if source == nil {
 		return resolved, nil

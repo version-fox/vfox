@@ -73,8 +73,18 @@ func (vm *LuaVM) Prepare(options *module.PreloadOptions) error {
 	// is preserved while paths with spaces, quotes, or backslashes survive.
 	// See exec.go for details.
 	installWindowsExecOverrides(vm.Instance)
+	replaceOsExit(vm.Instance)
 
 	return nil
+}
+
+// replaceOsExit makes os.exit raise a Lua error. Lua's own ends the whole vfox
+// process, without an error message or the cleanup of a failed hook.
+func replaceOsExit(L *lua.LState) {
+	L.GetGlobal("os").(*lua.LTable).RawSetString("exit", L.NewFunction(func(L *lua.LState) int {
+		L.RaiseError("os.exit(%d) called", L.OptInt(1, 0))
+		return 0
+	}))
 }
 
 // LimitPackagePath limits where `require` looks for Lua modules to dirs,

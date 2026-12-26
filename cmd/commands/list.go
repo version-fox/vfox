@@ -39,6 +39,9 @@ var List = &cli.Command{
 }
 
 func listCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Args().Len() > 1 {
+		return cli.Exit("usage: vfox list [<sdk>]", 1)
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
