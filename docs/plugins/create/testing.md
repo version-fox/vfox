@@ -73,6 +73,7 @@ assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version
 | Option | Behavior |
 | --- | --- |
 | `os`, `arch` | Override `RUNTIME.osType`/`archType` and `OS_TYPE`/`ARCH_TYPE`; default to the host platform. This does not emulate another operating system. |
+| `envType` | Simulate `"gnu"` or `"musl"` with Linux as the target OS. Omit for `nil`: tests never probe the host libc. |
 | `env` | Values returned by this VM's `os.getenv`. Keys are strings; values are strings or `false` for an absent variable. Unspecified variables are absent. The host environment is unchanged. A `GITHUB_TOKEN` set here is the one that requests to `https://api.github.com` carry; the host's is never used. |
 | `http` | A function receiving `{method, url, headers}` and returning `{status_code, body, headers}` or `nil, error`. `body` and `headers` are optional. |
 
@@ -87,10 +88,13 @@ Both `main.lua` plugins and `metadata.lua` plus `hooks/` plugins are supported. 
 ```shell
 vfox plugin run . PreInstall --input '{"version":"latest"}' --json
 vfox plugin run . EnvKeys --input-file tests/env-keys.json --offline --json
+vfox plugin run . Available --os linux --env-type musl --offline --json
 vfox plugin run . PreInstall --input '{"version":"1.2.3"}' --os windows --arch amd64
 vfox plugin run . ParseLegacyFile --input '{"filename":".example-version","filepath":"tests/fixtures/version","strategy":"latest_installed","installedVersions":["1.2.3"]}' --json
 vfox plugin run . PreInstall --input '{"version":"29.1.2","installedSdks":{"OTP-29.1.2":{"name":"erlang","version":"OTP-29.1.2","path":"/home/me/.vfox/cache/erlang/v-OTP-29.1.2"}}}' --json
 ```
+
+Without `--env-type`, `plugin run` detects the host libc for a Linux target. An explicit override is valid only for Linux.
 
 On shells with different JSON quoting rules, prefer `--input-file`. `--input` and `--input-file` are mutually exclusive; omitted input is `{}`.
 
