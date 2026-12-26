@@ -13,6 +13,7 @@ vfox search <sdk-name>          Search available versions of a SDK
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  删除 vfox 所知范围内没有被选用的已安装版本
+vfox lock                           把 .vfox.toml 中各版本的安装来源记录到 vfox.lock
 vfox link <sdk-name>@<version> <path>  把本机上已有的 SDK 当作一个版本来用（vfox link --detect <sdk-name> 让插件自己去找）
 vfox alias set|list|unset           给已安装的版本起自己的短名字
 vfox doctor [<sdk-name>[@<version>]] 检查 vfox 和已安装的 SDK 有没有问题
