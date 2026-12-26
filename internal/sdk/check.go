@@ -135,6 +135,9 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		f.Fix = []string{"vfox doctor --adopt " + label}
 		findings = append(findings, f)
 	}
+	if !opts.Fast {
+		findings = append(findings, b.unverifiedFindings(version, inst)...)
+	}
 
 	payload, dirs := b.payloadFindings(version, inst)
 	findings = append(findings, payload...)
@@ -143,6 +146,34 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		findings = append(findings, b.shadowFindings(version, dirs)...)
 	}
 	return findings
+}
+
+// unverifiedFindings reports an installed version whose receipt records a
+// source with a URL and no checksum. Versions without a receipt (covered by
+// sdk.no-receipt), linked versions, and sources without a URL are silent.
+func (b *impl) unverifiedFindings(version Version, inst *Installation) []Finding {
+	if inst.Receipt == nil || inst.Origin == OriginLinked || inst.Receipt.Origin == OriginLinked {
+		return nil
+	}
+	var urls []string
+	for _, src := range inst.Receipt.Sources {
+		if src.URL != "" && src.Checksum == "" {
+			urls = append(urls, src.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	label := b.Label(version)
+	var message string
+	if len(urls) == 1 {
+		message = fmt.Sprintf("%s was installed without verifying a checksum (%s).", label, urls[0])
+	} else {
+		message = fmt.Sprintf("%s was installed without verifying a checksum for %d sources.", label, len(urls))
+	}
+	f := b.newFinding(version, FindingUnverified, SeverityInfo, message)
+	f.Detail = map[string]string{"sources": strings.Join(urls, ", ")}
+	return []Finding{f}
 }
 
 // payloadFindings checks that the directories the plugin puts on PATH exist and
