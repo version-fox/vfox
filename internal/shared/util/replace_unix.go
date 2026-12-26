@@ -16,7 +16,7 @@
  *    limitations under the License.
  */
 
-package env
+package util
 
 import "os"
 
@@ -24,6 +24,6 @@ import "os"
 // another process has open, so there is nothing to wait for.
 func renameMayBeBusy(error, string) bool { return false }
 
-// readStateFile reads path. On Unix a rename over the file neither blocks nor
+// ReadReplacedFile reads path. On Unix a rename over the file neither blocks nor
 // is blocked by a reader, so os.ReadFile is enough.
-func readStateFile(path string) ([]byte, error) { return os.ReadFile(path) }
+func ReadReplacedFile(path string) ([]byte, error) { return os.ReadFile(path) }

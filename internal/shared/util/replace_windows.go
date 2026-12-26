@@ -16,7 +16,7 @@
  *    limitations under the License.
  */
 
-package env
+package util
 
 import (
 	"errors"
@@ -37,7 +37,7 @@ import (
 // known to be writable (the temporary file was just created in it), so
 // ACCESS_DENIED is retried only while newPath exists and is not read-only; a
 // read-only attribute is the permanent case that can be detected. A denial by
-// ACL on the file itself still waits out renameRetryTimeout once.
+// ACL on the file itself still waits out RenameRetryTimeout once.
 func renameMayBeBusy(err error, newPath string) bool {
 	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 		return true
@@ -49,16 +49,17 @@ func renameMayBeBusy(err error, newPath string) bool {
 	return false
 }
 
-// readRetryTimeout bounds how long readStateFile waits for a rename over the
-// state file to finish.
+// readRetryTimeout bounds how long ReadReplacedFile waits for a rename over the
+// file to finish.
 const readRetryTimeout = 2 * time.Second
 
-// readStateFile reads path the way os.ReadFile does, with two differences
-// that let the vfox env processes of a session take turns on env-state.json.
+// ReadReplacedFile reads path the way os.ReadFile does, with two differences
+// that let vfox processes take turns on a file that RenameReplace replaces, such
+// as env-state.json and config.yaml.
 //
 // It opens the file with FILE_SHARE_DELETE as well, which os.ReadFile leaves
-// out, so a writer can rename its new state over the file while this process
-// reads it, instead of waiting in renameReplace.
+// out, so a writer can rename its new file over it while this process reads the
+// old one, instead of waiting in RenameReplace.
 //
 // And while a writer's rename is replacing the file, Windows holds the target
 // without sharing for that moment, so the open fails with
@@ -66,7 +67,7 @@ const readRetryTimeout = 2 * time.Second
 // marked for deletion. Both clear as soon as the rename is done, so the open
 // is tried again with a short, jittered pause until readRetryTimeout has
 // passed (#957). A missing file is reported at once.
-func readStateFile(path string) ([]byte, error) {
+func ReadReplacedFile(path string) ([]byte, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -88,7 +89,7 @@ func readStateFile(path string) ([]byte, error) {
 	}
 }
 
-// openMayBeBusy reports whether a failed open of the state file may be because
+// openMayBeBusy reports whether a failed open of the file may be because
 // a rename is replacing it at that moment.
 func openMayBeBusy(err error) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_ACCESS_DENIED)

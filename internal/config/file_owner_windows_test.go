@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -449,4 +450,30 @@ func TestSaveNeedsNoRightToChangeTheListWhenThereIsNothingToCopy(t *testing.T) {
 	}
 
 	saveAndCompare(t, path)
+}
+
+// Another vfox process reads the config while this one saves it. Windows
+// refuses to replace a file that is open without FILE_SHARE_DELETE, so the save
+// has to wait for the reader.
+func TestSaveWaitsForAReaderOfTheConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("path:\n  mode: legacy\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".moved"); err == nil {
+		_ = reader.Close()
+		t.Fatal("set-up: the open config could be renamed")
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = reader.Close()
+		close(released)
+	}()
+	setKey(t, path, "gitignore.enable", "false")
+	<-released
 }

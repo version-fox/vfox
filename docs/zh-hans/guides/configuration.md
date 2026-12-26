@@ -228,6 +228,8 @@ vfox config path.mode legacy
 
 `vfox config <key> <value>` 只修改你自己的 `config.yaml`，并且只改你指定的那一项：文件里的其他配置项和注释保持原样，你没有设置过的配置段也不会被写进去，所以它们会继续沿用默认值和共享配置。列表和表（`path.preserve`、`diagnostics.ignore`、`aliases`）不能用这种方式设置：请直接编辑文件，别名请使用 [`vfox alias`](../usage/core-commands.md#alias)。`legacyVersionFile.strategy` 和 `path.mode` 只接受本页列出的值，其他值会报错。
 
+多个 `vfox` 命令可以同时修改同一个文件，例如在脚本里并行设置配置项或选择 SDK：每个命令都会等待其他命令完成，并保留它们的修改。为此 `vfox` 会留下锁文件：`$HOME/.vfox` 里的 `config.yaml.lock` 和 `.vfox.toml.lock`，以及项目里的 `.vfox/.vfox.toml.lock`。只为锁文件创建的 `.vfox` 目录自带 `.gitignore`，因此 Git 不会显示它。
+
 **选项**
 
 - `-l, --list`：列出所有配置。
