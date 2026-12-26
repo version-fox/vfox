@@ -303,7 +303,7 @@ Always use exact version numbers to ensure project stability and reproducibility
 | Scope | Command | SDK Path | Effective Range |
 |-------|---------|----------|-----------------|
 | **Project** | `vfox use -p` | `$PWD/.vfox/sdks` | Current project directory |
-| **Session** | `vfox use -s` | `~/.vfox/tmp/<pid>/sdks` | Current Shell session |
+| **Session** | `vfox use -s` | `~/.vfox/tmp/<date>-<pid>/<sdk>` | Current Shell session |
 | **Global** | `vfox use -g` | `~/.vfox/sdks` | Global |
 
 In the home directory `$PWD/.vfox/sdks` is the global SDK path, so project links go to the session path there instead and the global links stay as they are.
@@ -316,7 +316,7 @@ vfox creates directory symlinks in different scopes pointing to actual SDK insta
 
 ```bash
 # Project > Session > Global > System
-$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<pid>/sdks/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
+$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<date>-<pid>/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
 ```
 
 :::
