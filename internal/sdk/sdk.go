@@ -2964,6 +2964,11 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 }
 
 func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
+	// A marker that could not be looked at says nothing about the installation:
+	// report the error, not a runtime that is missing.
+	if _, err := os.Lstat(b.installMarkerPath(version)); errors.Is(err, fs.ErrPermission) {
+		return nil, err
+	}
 	if b.hasPendingInstall(version) {
 		return nil, ErrRuntimeNotFound
 	}
@@ -2974,10 +2979,16 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 		return nil, err
 	}
 	recorded := recordedAdditions(versionPath)
+	// The first entry that could not be looked at: the main runtime may be it.
+	var denied error
 	for _, d := range dir {
 		// DirEntry.IsDir() is false for a symlink or junction, which is how a
 		// linked runtime is stored, so ask the file system about the target.
-		if fi, err := os.Stat(filepath.Join(versionPath, d.Name())); err == nil && fi.IsDir() {
+		fi, err := os.Stat(filepath.Join(versionPath, d.Name()))
+		if denied == nil && errors.Is(err, fs.ErrPermission) {
+			denied = err
+		}
+		if err == nil && fi.IsDir() {
 			// An additional runtime is not always named after the installation:
 			// it has a version of its own, or none.
 			if addition, ok := recorded[d.Name()]; ok {
@@ -3003,6 +3014,9 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 	}
 	main, ok := items[b.plugin.Name]
 	if !ok {
+		if denied != nil {
+			return nil, denied
+		}
 		return nil, ErrRuntimeNotFound
 	}
 	delete(items, b.plugin.Name)
