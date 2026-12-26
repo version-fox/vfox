@@ -636,4 +636,75 @@ func TestNewPathMetaLegacyUserDir(t *testing.T) {
 			t.Fatalf("User.Home = %q, want %q", meta.User.Home, legacyDir)
 		}
 	})
+
+	t.Run("ignores .version-fox when it is a self-referencing symlink", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0755); err != nil {
+			t.Fatal(err)
+		}
+		legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.Symlink(legacyDir, legacyDir); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
+
+	t.Run("ignores .version-fox when it is a regular file", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		if err := os.MkdirAll(home, 0755); err != nil {
+			t.Fatal(err)
+		}
+		legacyPath := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.WriteFile(legacyPath, []byte("not a dir"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
+
+	t.Run("follows .version-fox symlink to directory containing entries", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		target := filepath.Join(root, "dotfiles-vfox")
+		if err := os.MkdirAll(home, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(target, pluginDirPrefix), 0755); err != nil {
+			t.Fatal(err)
+		}
+		legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.Symlink(target, legacyDir); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		if meta.User.Home != legacyDir {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, legacyDir)
+		}
+	})
+
+	t.Run("keeps empty .version-fox stable when configured as shared root", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.MkdirAll(legacyDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		first := NewPathMeta(home, legacyDir, root, 1234)
+		second := NewPathMeta(home, legacyDir, root, 1234)
+		if first.User.Home != legacyDir {
+			t.Fatalf("first User.Home = %q, want %q", first.User.Home, legacyDir)
+		}
+		if second.User.Home != first.User.Home {
+			t.Fatalf("second User.Home = %q, want %q", second.User.Home, first.User.Home)
+		}
+	})
 }

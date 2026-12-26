@@ -140,10 +140,7 @@ var legacyUserDirEntries = []string{
 // populated by vfox rather than an empty or unrelated directory.
 func isLegacyUserDir(dir string) bool {
 	info, err := os.Stat(dir)
-	if err != nil {
-		return !errors.Is(err, fs.ErrNotExist)
-	}
-	if !info.IsDir() {
+	if err != nil || !info.IsDir() {
 		return false
 	}
 	for _, name := range legacyUserDirEntries {
@@ -154,13 +151,29 @@ func isLegacyUserDir(dir string) bool {
 	return false
 }
 
+func sameDir(a, b string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	infoA, errA := os.Stat(a)
+	if errA != nil || !infoA.IsDir() {
+		return false
+	}
+	infoB, errB := os.Stat(b)
+	if errB != nil || !infoB.IsDir() {
+		return false
+	}
+	return os.SameFile(infoA, infoB)
+}
+
 // NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
 // If not provide sharedRoot, it will use userHome as sharedRoot.
 func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	vfoxUserHome := filepath.Join(userHome, oldVfoxDirPrefix)
 	// Compatibility check for old directory: only adopt ~/.version-fox if it
-	// contains vfox-managed files/subdirectories.
-	if !isLegacyUserDir(vfoxUserHome) {
+	// contains vfox-managed files/subdirectories, or is explicitly configured
+	// as the shared root (VFOX_HOME).
+	if !isLegacyUserDir(vfoxUserHome) && !sameDir(sharedRoot, vfoxUserHome) {
 		vfoxUserHome = filepath.Join(userHome, vfoxDirPrefix)
 	}
 	// Use userHome as sharedRoot if not provided
