@@ -199,7 +199,7 @@ path:
 
 ## 安全设置
 
-默认情况下，如果插件返回的下载链接或本地文件没有提供校验和，`vfox` 会发出警告并继续安装。如果想拒绝任何来源缺少校验和的安装，可以启用 `security.requireChecksum`：
+默认情况下，如果插件返回的下载链接没有提供校验和，`vfox` 会发出警告并继续安装。如果想拒绝任何来源缺少校验和的安装，可以启用 `security.requireChecksum`：
 
 ```yaml
 security:
@@ -213,6 +213,8 @@ vfox config security.requireChecksum true
 ```
 
 当 `security.requireChecksum` 为 `true` 时，如果主包或任意 `addition` 带有远程 URL 或本地文件路径却没有提供校验和，`vfox install`（包括 `--reinstall`、`--all`、`--as`，以及由 `vfox exec` 和 `vfox search` 触发的安装）会在下载任何文件之前拒绝该版本。没有 `url` 的项和指向目录的路径没有可校验的文件，不在此限制范围内。被拒绝的 `--reinstall` 会原样保留已安装的版本。
+
+例外情况是插件从主包中取出、作为 `addition` 安装的文件。`vfox` 只有在主包解压之后才能检查它，所以没有校验和时，它会在下载之后才被拒绝，而此时 `--reinstall` 已经删除了原有的安装。
 
 共享 `config.yaml` 中的设置对该 `VFOX_HOME` 的所有用户生效，除非用户自己的 `config.yaml` 声明了 `security` 配置段。插件自行发起的下载（例如在 `PreInstall` 中调用 `http` 或在 `PostInstall` 中下载）以及插件自行运行的安装程序不在 `vfox` 的控制范围内，不受此设置约束。
 

@@ -219,8 +219,8 @@ you open a new terminal.
 
 ## Security Settings
 
-By default, if a plugin returns a download or local file without a checksum, `vfox` warns and installs it anyway. To
-refuse installs whose sources are not verified against a checksum, enable `security.requireChecksum`:
+By default, if a plugin returns a download without a checksum, `vfox` warns and installs it anyway. To refuse installs
+whose sources are not verified against a checksum, enable `security.requireChecksum`:
 
 ```yaml
 security:
@@ -237,6 +237,10 @@ When `security.requireChecksum` is `true`, `vfox install` (including `--reinstal
 started by `vfox exec` and `vfox search`) refuses a version before downloading anything if the main package or any
 addition with a remote URL or local file path comes without a checksum. Items without a `url` and paths to directories
 have no file to verify and are not covered. A refused `--reinstall` leaves the existing installation untouched.
+
+The exception is a file that the plugin takes out of the main package as an addition. `vfox` can only check it once the
+main package is unpacked, so without a checksum it is refused after the download, and a `--reinstall` has already
+removed the existing installation by then.
 
 A value in a shared `config.yaml` applies to every user of that `VFOX_HOME` unless a user's own `config.yaml` declares
 a `security` section. Downloads that a plugin performs itself (for example with `http` in `PreInstall` or in

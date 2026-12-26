@@ -1091,7 +1091,8 @@ func (b *impl) requireChecksum() bool {
 		b.envContext.UserConfig.Security.RequireChecksum
 }
 
-// isWithinDir reports whether path is lexically equal to or inside dir.
+// isWithinDir reports whether path is dir or inside it, as written or with the
+// links on both followed. Neither has to exist.
 func isWithinDir(path, dir string) bool {
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -1101,11 +1102,25 @@ func isWithinDir(path, dir string) bool {
 	if err != nil {
 		return false
 	}
-	rel, err := filepath.Rel(absDir, absPath)
-	if err != nil {
-		return false
+	within := func(path, dir string) bool {
+		rel, err := filepath.Rel(dir, path)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return within(absPath, absDir) || within(followLinks(absPath), followLinks(absDir))
+}
+
+// followLinks returns path with the links on it followed. Unlike with
+// filepath.EvalSymlinks, what the links lead to does not have to exist.
+func followLinks(path string) string {
+	for links := 0; links < 255; links++ {
+		link, rest, _ := firstLink(path, nil)
+		next, ok := followLink(link, rest)
+		if !ok {
+			break
+		}
+		path = next
+	}
+	return path
 }
 
 // checkRequiredChecksums refuses an installation when security.requireChecksum
@@ -1943,20 +1958,29 @@ func leadsThrough(path, dir string) bool {
 		if through || link == "" {
 			return through
 		}
-		target, ok := linkTarget(link)
+		next, ok := followLink(link, rest)
 		if !ok {
 			return false
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(link), target)
-		}
-		path = filepath.Join(target, rest)
+		path = next
 	}
 	return false
 }
 
+// followLink returns the path that rest has below the target of link.
+func followLink(link, rest string) (string, bool) {
+	target, ok := linkTarget(link)
+	if !ok {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	return filepath.Join(target, rest), true
+}
+
 // firstLink goes down path until it finds a link, and returns the link and the part
-// of path after it, or until it comes to the directory moved.
+// of path after it, or until it comes to the directory moved, if it is not nil.
 func firstLink(path string, moved os.FileInfo) (link, rest string, through bool) {
 	root := filepath.VolumeName(path) + string(filepath.Separator)
 	names := strings.Split(strings.TrimPrefix(filepath.Clean(path), root), string(filepath.Separator))
