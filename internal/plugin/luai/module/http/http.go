@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -65,6 +66,33 @@ func requestContext(L *lua.LState) context.Context {
 	return context.WithValue(ctx, requestStateKey{}, L)
 }
 
+func setRequestHeaders(req *http.Request, headersTable lua.LValue) error {
+	if headersTable == lua.LNil {
+		return nil
+	}
+	table, ok := headersTable.(*lua.LTable)
+	if !ok {
+		return nil
+	}
+	var hostErr error
+	table.ForEach(func(key lua.LValue, value lua.LValue) {
+		if hostErr != nil {
+			return
+		}
+		k, v := key.String(), value.String()
+		if strings.EqualFold(k, "Host") {
+			if err := util.ValidateHostHeader(v); err != nil {
+				hostErr = err
+				return
+			}
+			req.Host = v
+			return
+		}
+		req.Header.Add(k, v)
+	})
+	return hostErr
+}
+
 // Get performs a http get request
 // @param url string
 // @param headers table
@@ -97,17 +125,14 @@ func (m *Module) Get(L *lua.LState) int {
 		return 2
 	}
 
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LNil)
+		L.Push(lua.LString(err.Error()))
+		return 2
 	}
 	m.ensureUserAgent(L, req)
 
-	resp, err := m.client.Do(req)
+	resp, err := m.do(m.client, req)
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(util.RedactError(err).Error()))
@@ -150,17 +175,14 @@ func (m *Module) Head(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 2
 	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LNil)
+		L.Push(lua.LString(err.Error()))
+		return 2
 	}
 	m.ensureUserAgent(L, req)
 
-	resp, err := m.client.Do(req)
+	resp, err := m.do(m.client, req)
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(util.RedactError(err).Error()))
@@ -210,17 +232,13 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 1
 	}
-	headersTable := param.RawGetString("headers")
-	if headersTable != lua.LNil {
-		if table, ok := headersTable.(*lua.LTable); ok {
-			table.ForEach(func(key lua.LValue, value lua.LValue) {
-				req.Header.Add(key.String(), value.String())
-			})
-		}
+	if err := setRequestHeaders(req, param.RawGetString("headers")); err != nil {
+		L.Push(lua.LString(err.Error()))
+		return 1
 	}
 	m.ensureUserAgent(L, req)
 	util.KeepContentEncoding(req)
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.do(m.downloadClient, req)
 	if err != nil {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 1
@@ -293,6 +311,26 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 		// and response-header deadlines so an unresponsive server fails promptly.
 		downloadClient: &http.Client{Transport: transport, Timeout: downloadTimeout},
 	}
+}
+
+// do preserves *http.Transport as the normal client transport so Go's native
+// timeout/cancellation errors remain unchanged, and only engages the proxy
+// Host-override transport when a proxied plain-HTTP request overrides Host.
+func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, error) {
+	if req.Host != "" && req.URL != nil && req.URL.Scheme == "http" && !strings.EqualFold(req.Host, req.URL.Host) {
+		if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil {
+			if proxyURL, err := tr.Proxy(req); err == nil && proxyURL != nil && (proxyURL.Scheme == "http" || proxyURL.Scheme == "https") {
+				proxyClient := &http.Client{
+					Transport:     util.WithHostOverrideProxyFix(tr),
+					Timeout:       client.Timeout,
+					CheckRedirect: client.CheckRedirect,
+					Jar:           client.Jar,
+				}
+				return proxyClient.Do(req)
+			}
+		}
+	}
+	return client.Do(req)
 }
 
 func createModule(proxy *config.Proxy, settings *config.HTTP, options Options) lua.LGFunction {

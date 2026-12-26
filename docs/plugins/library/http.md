@@ -23,6 +23,8 @@ vfox config plugin.http.downloadTimeout 45m
 
 Values use duration units such as `ms`, `s`, `m`, or `h`. Omitted fields and `0s` inherit the corresponding shared configuration value, falling back to 30 seconds and 30 minutes respectively. Zero does not disable timeout protection. Negative and invalid durations are rejected. `vfox config --unset plugin.http.timeout` restores inheritance for that setting.
 
+Setting a `Host` entry in `headers` (case-insensitive) overrides the request `Host` header for `http.get`, `http.head`, and `http.download_file`; invalid host values return an error.
+
 **Usage**
 
 ```lua
@@ -31,7 +33,7 @@ local http = require("http")
 local resp, err = http.get({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 --- return parameters
@@ -44,7 +46,7 @@ assert(resp.body == 'xxxxx')
 resp, err = http.head({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 assert(err == nil, err)

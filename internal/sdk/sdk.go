@@ -3142,6 +3142,13 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 		return "", util.RedactError(err)
 	}
 	for key, value := range headers {
+		if strings.EqualFold(key, "Host") {
+			if err := util.ValidateHostHeader(value); err != nil {
+				return "", err
+			}
+			req.Host = value
+			continue
+		}
 		req.Header.Add(key, value)
 	}
 	// The archive is asked for with the agent of the plugin's own requests,

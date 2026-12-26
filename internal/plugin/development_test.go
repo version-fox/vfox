@@ -498,3 +498,38 @@ end`)
 		t.Fatalf("normal file IO = %q, %v", content, err)
 	}
 }
+
+func TestDevelopmentHTTPPassesHostHeader(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local http = require("http")
+function PLUGIN:Available(ctx)
+  local override, err = http.get({url="https://origin.example/releases", headers={Host="example.test", ["X-One"]="1"}})
+  assert(err == nil, tostring(err))
+  assert(override.status_code == 200)
+  local fallback, err = http.get({url="https://origin.example/default"})
+  assert(err == nil, tostring(err))
+  assert(fallback.status_code == 200)
+  local bad, err = http.get({url="https://origin.example/bad", headers={Host="a.test\r\nX-Evil: 1"}})
+  assert(bad == nil and err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err))
+  return {{version="1.0.0"}}
+end`)
+	script := `
+local test = require("vfox.test")
+local seen = {}
+local p = test.load({http=function(req)
+  seen[req.url] = req.headers
+  return {status_code=200, body="ok"}
+end})
+local versions = p:Available({})
+assert(versions[1].version == "1.0.0")
+assert(seen["https://origin.example/releases"]["Host"] == "example.test")
+assert(seen["https://origin.example/releases"]["X-One"] == "1")
+assert(seen["https://origin.example/default"]["Host"] == "origin.example")
+assert(seen["https://origin.example/bad"] == nil)
+`
+	file := writePluginFile(t, dir, "tests/host_test.lua", script)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+}
