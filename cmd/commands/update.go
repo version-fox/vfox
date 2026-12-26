@@ -44,6 +44,10 @@ var Update = &cli.Command{
 }
 
 func updateCmd(ctx context.Context, cmd *cli.Command) error {
+	// One plugin or --all: a second name was dropped without a word.
+	if n := cmd.Args().Len(); n > 1 || (n > 0 && cmd.Bool(allFlag)) {
+		return cli.Exit("usage: vfox update <plugin-name> | --all", 1)
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
