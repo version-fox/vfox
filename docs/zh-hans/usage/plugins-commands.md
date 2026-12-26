@@ -30,6 +30,8 @@ vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
 
 插件名一律为小写：名称中的大写字母，无论来自 `plugin-name`、`--alias` 还是插件本身，添加时都会转为小写，例如 `vfox add --alias Node nodejs` 添加的是 `node`。
 
+已添加的插件不能重复添加，除非该插件无法加载（`vfox doctor` 会报告 `plugin.load-failed`）。以相同名称重新添加这样的插件会将其替换，并保留已安装的版本和当前选择的版本，而 `vfox remove` 会将它们删除。目录为链接的插件不会被替换。
+
 **选项**
 
 - `--alias`: 设置插件别名。以别名添加的插件是一个独立的 SDK：它的链接和 `PATH` 条目以别名命名，因此可以与以其他名称添加的同一插件同时使用。主运行时链接为 `sdks/<别名>`，插件安装的每个附加运行时链接为 `sdks/<别名>.<附加运行时名称>`。单纯改名也是如此：执行 `vfox add --alias node nodejs` 后，链接是 `sdks/node`，而不是 `sdks/nodejs`。

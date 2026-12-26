@@ -182,7 +182,7 @@ func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
 	dir := filepath.Join(f.shared, "plugin", "alpha")
 
 	r := f.run(t, "doctor").mustFail(t, "doctor with a plugin that does not load")
-	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "parse error", "delete "+dir)
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "parse error", dir, "vfox add --source <url-or-path> alpha")
 
 	report := parseDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json with a plugin that does not load"))
 	if severity, _ := report.find("plugin.load-failed"); report.OK || severity != "error" {
@@ -203,7 +203,7 @@ func TestDoctorReportsAPluginThatDoesNotLoadInLowerCase(t *testing.T) {
 	dir := filepath.Join(f.shared, "plugin", "Beta")
 
 	r := f.run(t, "doctor").mustFail(t, "doctor with a mixed-case plugin directory")
-	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  beta", "delete "+dir)
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  beta", dir, "vfox add --source <url-or-path> beta")
 	f.run(t, "doctor", "--ignore", "plugin.load-failed:beta").mustSucceed(t, "doctor ignoring the plugin")
 }
 

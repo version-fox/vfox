@@ -200,3 +200,181 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 		}
 	})
 }
+
+func TestAddReplacesPluginThatDoesNotLoad(t *testing.T) {
+	fixed := fmt.Sprintf(fixturePlugin, "demo", "0.0.0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/demo.json":
+			fmt.Fprintf(w, `{"name":"demo","version":"0.0.1","downloadUrl":"http://%s/demo.lua"}`, r.Host)
+		case "/demo.lua":
+			fmt.Fprint(w, fixed)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	source := filepath.Join(t.TempDir(), "demo.lua")
+	if err := os.WriteFile(source, []byte(fixed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for label, c := range map[string]struct{ installed, name, source, alias string }{
+		"source":            {installed: "demo", source: source},
+		"source and name":   {installed: "sample", source: source, name: "sample"},
+		"source and alias":  {installed: "sample", source: source, alias: "Sample"},
+		"from the registry": {installed: "demo", name: "demo"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			f := setupBrokenPlugin(t, c.installed, "demo")
+			f.RuntimeEnvContext.UserConfig = &config.Config{
+				Proxy:    config.EmptyProxy,
+				Registry: &config.Registry{Address: srv.URL},
+			}
+			if _, err := f.Add(c.name, c.source, c.alias); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+
+			s, err := f.LookupSdk(c.installed)
+			if err != nil {
+				t.Fatalf("the plugin does not load after Add: %v", err)
+			}
+			if !s.CheckRuntimeExist("1.0.0") {
+				t.Error("Add lost the installed version")
+			}
+			toml, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version, _ := toml.GetToolVersion(c.installed); version != "1.0.0" {
+				t.Errorf("global version = %q, want 1.0.0", version)
+			}
+			// The new plugin reads no legacy files.
+			record, err := f.loadLegacyFileRecord()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := record.Record[c.installed]; ok {
+				t.Errorf("legacy filename record still lists %s: %v", c.installed, record.Record)
+			}
+			assertOnlyPlugin(t, f, c.installed)
+		})
+	}
+}
+
+func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
+	writeSource := func(t *testing.T, content string) string {
+		t.Helper()
+		source := filepath.Join(t.TempDir(), "demo.lua")
+		if err := os.WriteFile(source, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	fixed := fmt.Sprintf(fixturePlugin, "demo", "0.0.0")
+
+	t.Run("source does not load", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		if _, err := f.Add("demo", writeSource(t, "PLUGIN = {}"), ""); err == nil {
+			t.Fatal("Add accepted a plugin that does not load")
+		}
+		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+		assertOnlyPlugin(t, f, "demo")
+	})
+
+	t.Run("record cannot be read", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		record := filepath.Join(f.meta.User.Home, ".legacy_filenames")
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(record, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Add("demo", writeSource(t, fixed), ""); err == nil {
+			t.Fatal("Add succeeded without the legacy filename record")
+		}
+		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+		assertOnlyPlugin(t, f, "demo")
+	})
+
+	t.Run("plugin loads", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		installed := fixed + "-- installed\n"
+		mainLua := filepath.Join(f.meta.Shared.Plugins, "demo", "main.lua")
+		if err := os.WriteFile(mainLua, []byte(installed), 0644); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"demo", ""} {
+			_, err := f.Add(name, writeSource(t, fixed), "")
+			if err == nil || err.Error() != "plugin named demo already exists" {
+				t.Errorf("Add(%q) error = %v, want plugin named demo already exists", name, err)
+			}
+		}
+		if got := readPlugin(t, f, "demo"); got != installed {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+	})
+
+	t.Run("directory is a link", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		dir := filepath.Join(f.meta.Shared.Plugins, "demo")
+		target := filepath.Join(t.TempDir(), "vfox-demo")
+		if err := os.Rename(dir, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := env.CreateDirSymlink(target, dir); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.Add("demo", writeSource(t, fixed), "")
+		if err == nil || !strings.Contains(err.Error(), "is a link") {
+			t.Fatalf("Add error = %v, want it to say that the directory is a link", err)
+		}
+		if !env.IsDirSymlink(dir) {
+			t.Error("Add replaced the link")
+		}
+	})
+
+	t.Run("directory is no plugin", func(t *testing.T) {
+		f := newManagerFixture(t)
+		file := filepath.Join(f.meta.Shared.Plugins, "demo", "notes.txt")
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Add("demo", writeSource(t, fixed), ""); err == nil {
+			t.Fatal("Add replaced a directory that is no plugin")
+		}
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("Add removed a file that is not its own: %v", err)
+		}
+	})
+}
+
+func readPlugin(t *testing.T, f *managerFixture, name string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(f.meta.Shared.Plugins, name, "main.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+// assertOnlyPlugin fails when anything but the plugin called name is left in
+// the plugin directory, such as a backup.
+func assertOnlyPlugin(t *testing.T, f *managerFixture, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(f.meta.Shared.Plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != name {
+		t.Errorf("plugin directory holds %v, want only %s", entries, name)
+	}
+}
