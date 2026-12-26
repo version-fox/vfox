@@ -31,7 +31,7 @@ features:
     details: "Simple API, making it easy to add support for new tools!"
     icon: 🔌
   - title: "Shells"
-    details: "Supports Powershell, Bash, ZSH, Fish, Clink, and Nushell, with autocomplete feature."
+    details: "Supports PowerShell, Bash, ZSH, Fish, Clink, and Nushell, with completion for all of them except Nushell."
     icon: 🐚
   - title: Backwards Compatible
     details: "Support for existing version files .tool-versions, .nvmrc, .node-version, .sdkmanrc for smooth migration!"

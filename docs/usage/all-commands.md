@@ -16,7 +16,7 @@ vfox prune [<sdk-name>...] [--dry-run] [-y]  Remove the installed versions that 
 vfox link <sdk-name>@<version> <path>  Use an SDK that is already on this machine as a version (vfox link --detect <sdk-name> lets the plugin find them)
 vfox alias set|list|unset           Give installed versions short names of your own
 vfox doctor [<sdk-name>[@<version>]] Check vfox and the installed SDKs for problems
-vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specified version of SDK for different scope
+vfox use [--global --project --session] [--unlink] <sdk-name>[@<version>]   Use the specified version of SDK for different scope
 vfox unuse [--global --project --session] <sdk-name>   Unset the version of SDK from specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK
