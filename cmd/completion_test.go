@@ -115,6 +115,51 @@ func TestGenerateShellCompletionFlagProducesSuggestions(t *testing.T) {
 	}
 }
 
+// TestCompletionAfterSeparatorDoesNotRunTheCommand sends what the Bash, Zsh and
+// PowerShell scripts send when Tab is pressed on a line that holds "--".
+func TestCompletionAfterSeparatorDoesNotRunTheCommand(t *testing.T) {
+	t.Parallel()
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		args []string
+		runs bool
+	}{
+		{name: "the command itself", args: []string{"config", "proxy.enable", "--", "true"}, runs: true},
+		{name: "Tab after the separator", args: []string{"config", "proxy.enable", "true", "--", "--generate-shell-completion"}},
+		{name: "Tab after a word behind the separator", args: []string{"config", "--", "proxy.enable", "true", "--generate-shell-completion"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			command := exec.Command(executable, append([]string{"-test.run=^TestShellCompletionProcess$", "--"}, tt.args...)...)
+			command.Env = append(os.Environ(), "VFOX_COMPLETION_TEST_PROCESS=1", "HOME="+home, "USERPROFILE="+home, "VFOX_HOME="+home)
+			// Not CombinedOutput: under -coverprofile the child may report a failed
+			// write of its coverage data on stderr.
+			output, err := command.Output()
+			if err != nil {
+				t.Fatalf("run vfox: %v\n%s", err, output)
+			}
+			if len(output) != 0 {
+				t.Errorf("output = %q, want none", output)
+			}
+
+			content, err := os.ReadFile(filepath.Join(home, ".vfox", "config.yaml"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if ran := strings.Contains(string(content), "enable: true"); ran != tt.runs {
+				t.Errorf("config was changed: %v, want %v\n%s", ran, tt.runs, content)
+			}
+		})
+	}
+}
+
 // TestShellCompletionProcess runs the real CLI in a separate process so that
 // urfave/cli sees the same os.Args as it would when invoked by a shell.
 func TestShellCompletionProcess(t *testing.T) {
