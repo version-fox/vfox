@@ -66,6 +66,13 @@ func powershellArgs(script string) []string {
 // verbatim so cmd builtins (dir, mklink), switches (/b, /ad), quotes, and
 // operators (&&, |, >) keep their exact cmd meaning, identical to typing the
 // command in a terminal. `/d` skips AutoRun so launches stay hermetic.
+//
+// When the text after /c starts with a quote, cmd.exe usually removes that
+// quote and the last one on the line, which breaks `"C:\R&D\tool.exe" --version`
+// and `"C:\tool.exe" "C:\file"`. Such a command gets a pair of quotes for cmd.exe
+// to remove, and /s, with which it always removes one. A command whose author
+// already added that pair (see startsWithQuotedProgram) is left alone.
+//
 // Kept as a pure cross-platform function so it is unit-testable on any OS;
 // windowsShellCommand (in shell_windows.go) passes its result to the OS via
 // SysProcAttr.CmdLine, bypassing Go's EscapeArg mangling entirely.
@@ -73,7 +80,21 @@ func windowsCmdLine(comSpec, command string) string {
 	if strings.Contains(comSpec, " ") && (!strings.HasPrefix(comSpec, `"`) || !strings.HasSuffix(comSpec, `"`)) {
 		comSpec = `"` + comSpec + `"`
 	}
+	if startsWithQuotedProgram(command) {
+		return comSpec + ` /d /s /c "` + command + `"`
+	}
 	return comSpec + " /d /c " + command
+}
+
+// startsWithQuotedProgram reports whether command starts with a program in
+// quotes and has something after it. Plugins also quote a whole command for
+// cmd.exe to unquote: `""C:\tool.exe" --version"`, `"dir /b "C:\dir""` or
+// `"echo hello"`. There the second quote follows the first one or a space, or
+// ends the command.
+func startsWithQuotedProgram(command string) bool {
+	rest, quoted := strings.CutPrefix(strings.TrimLeft(command, " \t"), `"`)
+	program, args, closed := strings.Cut(rest, `"`)
+	return quoted && closed && program != "" && !strings.HasSuffix(program, " ") && strings.TrimSpace(args) != ""
 }
 
 // PowerShellCommand builds an *exec.Cmd that runs the given PowerShell

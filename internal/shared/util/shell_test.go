@@ -127,7 +127,16 @@ func TestWindowsCmdLine(t *testing.T) {
 		// alias) and paths with spaces, quotes, or backslashes survive.
 		{`C:\Windows\System32\cmd.exe`, `dir /b /ad`, `C:\Windows\System32\cmd.exe /d /c dir /b /ad`},
 		{`C:\Windows\System32\cmd.exe`, `mklink /j "C:\a b" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /c mklink /j "C:\a b" "C:\c d"`},
-		{`C:\Windows\System32\cmd.exe`, `"C:\Program Files\vfox\vfox.exe" --version`, `C:\Windows\System32\cmd.exe /d /c "C:\Program Files\vfox\vfox.exe" --version`},
+		{`C:\Windows\System32\cmd.exe`, `"C:\Program Files\vfox\vfox.exe" --version`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\Program Files\vfox\vfox.exe" --version"`},
+		{`C:\Windows\System32\cmd.exe`, `"C:\R&D\tool.exe" --version`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\R&D\tool.exe" --version"`},
+		{`C:\Windows\System32\cmd.exe`, `"C:\a b\tool.exe" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /s /c ""C:\a b\tool.exe" "C:\c d""`},
+		{`C:\Windows\System32\cmd.exe`, ` "C:\a b\tool.exe" "C:\c d"`, `C:\Windows\System32\cmd.exe /d /s /c " "C:\a b\tool.exe" "C:\c d""`},
+		// A command whose author already added the pair cmd.exe removes stays as
+		// it is, also with a redirection after that pair.
+		{`C:\Windows\System32\cmd.exe`, `""C:\R&D\tool.exe" --version 2>nul"`, `C:\Windows\System32\cmd.exe /d /c ""C:\R&D\tool.exe" --version 2>nul"`},
+		{`C:\Windows\System32\cmd.exe`, `""C:\R&D\tool.exe" "C:\c d"" 2>nul`, `C:\Windows\System32\cmd.exe /d /c ""C:\R&D\tool.exe" "C:\c d"" 2>nul`},
+		{`C:\Windows\System32\cmd.exe`, `"dir /b /ad "C:\a b" 2>nul"`, `C:\Windows\System32\cmd.exe /d /c "dir /b /ad "C:\a b" 2>nul"`},
+		{`C:\Windows\System32\cmd.exe`, `"echo hello"`, `C:\Windows\System32\cmd.exe /d /c "echo hello"`},
 		{`C:\Windows\System32\cmd.exe`, `echo hello`, `C:\Windows\System32\cmd.exe /d /c echo hello`},
 		{`C:\Windows\System32\cmd.exe`, ``, `C:\Windows\System32\cmd.exe /d /c `},
 		// An interpreter path containing spaces is quoted.
