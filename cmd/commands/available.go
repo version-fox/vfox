@@ -19,6 +19,7 @@ package commands
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 
@@ -47,17 +48,17 @@ func availableCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	printAvailable(available, cmd.Bool("long"))
-	return nil
+	return printAvailable(cmd.Writer, available, cmd.Bool("long"))
 }
 
 // printAvailable prints one plugin per line, in a fixed layout: two spaces, the
 // name padded to a common width, a mark telling whether the plugin is official,
 // and the homepage. The Clink completion script, internal/shell/clink_vfox.lua,
 // reads the plugin names from these lines; clink_format_test.go locks the layout.
-func printAvailable(available internal.RegistryIndex, long bool) {
-	pterm.Println(pterm.Bold.Sprint("AVAILABLE PLUGINS"))
-	pterm.Println()
+func printAvailable(w io.Writer, available internal.RegistryIndex, long bool) error {
+	if _, err := fmt.Fprintf(w, "%s\n\n", pterm.Bold.Sprint("AVAILABLE PLUGINS")); err != nil {
+		return err
+	}
 
 	maxNameLen := 0
 	for _, item := range available {
@@ -85,9 +86,12 @@ func printAvailable(available internal.RegistryIndex, long bool) {
 				homepage += "  " + description
 			}
 		}
-		pterm.Printf("  %s %s  %s\n", pterm.FgCyan.Sprint(nameCol), official, homepage)
+		// Write descriptions literally, outside the PTerm formatting calls.
+		if _, err := fmt.Fprintf(w, "  %s %s  %s\n", pterm.FgCyan.Sprint(nameCol), official, homepage); err != nil {
+			return err
+		}
 	}
 
-	pterm.Println()
-	pterm.Printf("  %s\n", pterm.FgGray.Sprint("Use 'vfox add <plugin>' to install"))
+	_, err := fmt.Fprintf(w, "\n  %s\n", pterm.FgGray.Sprint("Use 'vfox add <plugin>' to install"))
+	return err
 }

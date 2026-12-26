@@ -45,18 +45,17 @@ var updateClinkFixtures = flag.Bool("update-clink-fixtures", false,
 var colorSequence = regexp.MustCompile("\x1b\\[\\d+m")
 
 func TestAvailableOutputMatchesClinkFixture(t *testing.T) {
-	out := printed(func() {
-		printAvailable(internal.RegistryIndex{
-			{Name: "nodejs", Homepage: "https://github.com/version-fox/vfox-nodejs", Desc: "Node.js"},
-			{Name: "java", Homepage: "https://github.com/version-fox/vfox-java"},
-			{Name: "golang", Homepage: "https://github.com/version-fox/vfox-golang"},
-			{Name: "python", Homepage: "https://github.com/version-fox/vfox-python"},
-			{Name: "dotnet-core", Homepage: "https://github.com/version-fox/vfox-dotnet"},
-			{Name: "my-plugin", Homepage: "https://example.com/vfox-my-plugin"},
-		}, false)
-	})
+	var out bytes.Buffer
+	must(t, printAvailable(&out, internal.RegistryIndex{
+		{Name: "nodejs", Homepage: "https://github.com/version-fox/vfox-nodejs", Desc: "Node.js"},
+		{Name: "java", Homepage: "https://github.com/version-fox/vfox-java"},
+		{Name: "golang", Homepage: "https://github.com/version-fox/vfox-golang"},
+		{Name: "python", Homepage: "https://github.com/version-fox/vfox-python"},
+		{Name: "dotnet-core", Homepage: "https://github.com/version-fox/vfox-dotnet"},
+		{Name: "my-plugin", Homepage: "https://example.com/vfox-my-plugin"},
+	}, false))
 
-	checkClinkFixture(t, "vfox available", "vfox_available.txt", out)
+	checkClinkFixture(t, "vfox available", "vfox_available.txt", out.String())
 }
 
 func TestInstalledSdksOutputMatchesClinkFixture(t *testing.T) {
