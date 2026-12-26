@@ -23,6 +23,8 @@ vfox config plugin.http.downloadTimeout 45m
 
 Values use duration units such as `ms`, `s`, `m`, or `h`. Omitted fields and `0s` inherit the corresponding shared configuration value, falling back to 30 seconds and 30 minutes respectively. Zero does not disable timeout protection. Negative and invalid durations are rejected. `vfox config --unset plugin.http.timeout` restores inheritance for that setting.
 
+The requests vfox makes itself (the registry, plugin downloads, the archive that `PreInstall` returns and `vfox upgrade`) also use `plugin.http.timeout`: it limits connecting, waiting for the response headers and each wait for more data. They have no total timeout, so a slow download continues as long as data arrives, and `plugin.http.downloadTimeout` does not apply to them.
+
 **Usage**
 
 ```lua
