@@ -138,9 +138,12 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
             vfox_sdk_func,
         })
         :addflags("--dry-run", "--yes", "-y", "--help", "-h")
-    -- The second argument of link is a directory, so it completes files.
-    local vfox_link =
-        clink.argmatcher():addarg(vfox_sdk_func):addflags("--force", "-f", "--detect", "--yes", "-y", "--help", "-h")
+    local vfox_link = clink
+        .argmatcher()
+        :nofiles()
+        :addarg(vfox_sdk_func)
+        :addarg(clink.dirmatches)
+        :addflags("--force", "-f", "--detect", "--yes", "-y", "--help", "-h")
     local vfox_alias = clink
         .argmatcher()
         :nofiles()

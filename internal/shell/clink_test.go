@@ -458,6 +458,28 @@ func TestClinkCompletions(t *testing.T) {
 	}
 }
 
+// Commands that take a directory complete files, and the others do not.
+func TestClinkCompletesFiles(t *testing.T) {
+	for line, want := range map[string]bool{
+		"vfox link nodejs@21.5.1 ":      true,
+		"vfox link nodejs@21.5.1 dir":   true,
+		"vfox ln nodejs@21.5.1 ":        true,
+		"vfox link ":                    false,
+		"vfox link nodejs@21.5.1 dir ":  false,
+		"vfox link nodejs@21.5.1 --for": false,
+		"vfox plugin test ":             true,
+		"vfox plugin run ":              true,
+		"vfox plugin ":                  false,
+		"vfox migrate ":                 true,
+		"vfox doctor ":                  false,
+		"vfox info nodejs ":             false,
+	} {
+		if got := loadedClink(t).callFake("completes_files", lua.LString(line)); got != lua.LBool(want) {
+			t.Errorf("%q completes files: %v, want %v", line, got, want)
+		}
+	}
+}
+
 func TestClinkCommandAliases(t *testing.T) {
 	for alias, command := range map[string]string{
 		"u": "use", "x": "exec", "c": "current", "ls": "list", "un": "uninstall", "i": "install", "ln": "link",
