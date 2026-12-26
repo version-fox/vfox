@@ -499,7 +499,16 @@ func TestDirectoryLink(t *testing.T) {
 		local st = fs.stat("link")
 		assert(st.is_symlink and st.is_dir and not st.is_file and st.link_target == %q)
 		assert(fs.realpath("link") == %q)
-	`, target, resolved))
+		local dir = assert(fs.stat(%q))
+		assert(dir.is_dir and not dir.is_file and not dir.is_symlink and dir.link_target == nil)
+	`, target, resolved, "link"+string(filepath.Separator)))
+}
+
+func TestStatDevice(t *testing.T) {
+	runLua(t, "", fmt.Sprintf(`
+		local device = assert(require("fs").stat(%q))
+		assert(device.is_file == false and device.is_dir == false)
+	`, os.DevNull))
 }
 
 func TestStatMatchesCommands(t *testing.T) {
@@ -661,9 +670,11 @@ func TestDanglingDirectoryLink(t *testing.T) {
 		assert(link.is_symlink and link.link_target == %q)
 		assert(not link.is_dir and not link.is_file and not link.executable)
 		assert(not fs.exists("broken"))
+		local trailing = %q
+		assert(select("#", fs.stat(trailing)) == 1 and fs.stat(trailing) == nil)
 		local resolved, err = fs.realpath("broken")
 		assert(resolved == nil and type(err) == "string")
-	`, target))
+	`, target, "broken"+string(filepath.Separator)))
 }
 
 func TestListWindowsDrivePaths(t *testing.T) {

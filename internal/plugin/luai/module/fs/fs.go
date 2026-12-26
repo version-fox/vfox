@@ -342,10 +342,18 @@ func (f *Operation) stat(L *lua.LState) int {
 	}
 
 	result := L.NewTable()
-	// Windows junctions do not always have ModeSymlink set.
-	link := info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS == "windows" && env.IsDirSymlink(path))
+	link := info.Mode()&os.ModeSymlink != 0
+	// Windows junctions may lack ModeSymlink. With a trailing separator,
+	// Lstat has already followed the link; do not probe the link itself.
+	if !link && runtime.GOOS == "windows" && !os.IsPathSeparator(path[len(path)-1]) {
+		link = env.IsDirSymlink(path)
+	}
 	if link {
 		target, err := env.ReadDirSymlink(path)
+		if missing(err) {
+			L.Push(lua.LNil)
+			return 1
+		}
 		if err != nil {
 			return queryError(L, err)
 		}

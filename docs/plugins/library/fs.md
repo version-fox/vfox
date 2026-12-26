@@ -7,7 +7,7 @@
 - `fs.list(dir)` returns the absolute paths of the immediate entries, sorted by name, including dot files. It does not follow links in the listing. Use `fs.list(".")` for the working directory. An empty path returns `nil, message`, as do other failures.
 - `fs.exists(path)` follows links and returns `false` for missing or inaccessible paths and dangling links. A numeric argument is treated as a path string, so `fs.exists(12)` checks for a file or directory named `12`.
 - `fs.realpath(path)` resolves symbolic links and Windows junctions and returns an absolute path, or `nil, message` on failure.
-- `fs.stat(path)` returns the fields below, `nil` for a missing path, or `nil, message` for other errors such as permission denied.
+- `fs.stat(path)` returns the fields below, `nil` for a missing path, or `nil, message` for other errors such as permission denied. A trailing path separator looks up the target directory rather than the link itself; a dangling link with a trailing separator returns `nil`.
 
 | Field | Meaning |
 | --- | --- |

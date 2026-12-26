@@ -96,6 +96,19 @@ func AbsDirPathText(path string) (string, error) {
 // Cleaning: filepath.Dir would collapse "hop/.." before EvalDirLinks can
 // follow the symlink.
 func splitDirBaseUncleaned(path string) (dir, base string) {
+	if runtime.GOOS == "windows" {
+		// A verbatim UNC share root is its own parent. Splitting off the
+		// share would pass just the server to EvalDirLinks, which cannot
+		// open it as a directory. Preserve the verbatim namespace.
+		const prefix = `\\?\UNC\`
+		root := filepath.FromSlash(strings.TrimRight(path, `/\`))
+		if len(root) > len(prefix) && strings.EqualFold(root[:len(prefix)], prefix) {
+			server, share, ok := strings.Cut(root[len(prefix):], `\`)
+			if ok && server != "" && share != "" && !strings.Contains(share, `\`) {
+				return root, ""
+			}
+		}
+	}
 	vol := filepath.VolumeName(path)
 	s := path[len(vol):]
 	sep := string(filepath.Separator)
