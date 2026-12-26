@@ -185,7 +185,7 @@ func lockTools(old *pathmeta.LockFile, tools []toolToLock, platform pathmeta.Loc
 			entry.Platforms = append(entry.Platforms, platform)
 		}
 		if len(tool.sources) > 0 {
-			entry.Plugin = tool.plugin
+			entry.Platforms[i].Plugin = tool.plugin
 			entry.Platforms[i].Sources = tool.sources
 		}
 		sdks = append(sdks, entry)

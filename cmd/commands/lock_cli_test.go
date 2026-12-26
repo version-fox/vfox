@@ -4,13 +4,14 @@
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//	http://www.apache.org/licenses/LICENSE-2.0
+//   http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 package commands
 
 import (
@@ -32,7 +33,7 @@ import (
 const (
 	lockHeader  = "# Written by `vfox lock`. Commit it next to .vfox.toml, and do not edit it by hand.\nversion = 1\n"
 	lockedHere  = "\n[[sdk.platform]]\nos = \"" + runtime.GOOS + "\"\narch = \"" + runtime.GOARCH + "\"\n"
-	lockedThere = "\n[[sdk.platform]]\nos = \"plan9\"\narch = \"mips\"\n\n[[sdk.platform.source]]\nname = \"alpha\"\nchecksum = \"sha256:there\"\n"
+	lockedThere = "\n[[sdk.platform]]\nos = \"plan9\"\narch = \"mips\"\nplugin = \"alpha@0.0.0\"\n\n[[sdk.platform.source]]\nname = \"alpha\"\nchecksum = \"sha256:there\"\n"
 )
 
 // writeProject writes the .vfox.toml of the project with the given lines of [tools].
@@ -52,14 +53,14 @@ func (f *cliFixture) lock(t *testing.T) (cliResult, string) {
 func (f *cliFixture) writeAlphaReceipt(t *testing.T, version, checksum string) {
 	t.Helper()
 	receipt := fmt.Sprintf(`{"schema": 1, "sdk": "alpha", "version": %q, "origin": "installed", "installedAt": "2026-12-01T00:00:00Z",
-"plugin": {"name": "alpha", "version": "0.0.1"}, "sources": [{"name": "alpha", "version": %q, "checksum": %q}]}`, version, version, checksum)
+"plugin": {"name": "alpha", "version": "0.0.1"}, "sources": [{"name": "alpha", "version": %q, "url": "https://example.com/alpha.tar.gz", "checksum": %q}]}`, version, version, checksum)
 	must(t, os.WriteFile(filepath.Join(f.shared, "cache", "alpha", "v-"+version, ".vfox-receipt.json"), []byte(receipt), 0644))
 }
 
 // alphaLocked is the entry of a version with the receipt of writeAlphaReceipt.
 func alphaLocked(version, checksum string) string {
-	return fmt.Sprintf("\n[[sdk]]\nname = \"alpha\"\nversion = %q\nplugin = \"alpha@0.0.1\"\n", version) + lockedHere +
-		fmt.Sprintf("\n[[sdk.platform.source]]\nname = \"alpha\"\nchecksum = %q\n", checksum)
+	return fmt.Sprintf("\n[[sdk]]\nname = \"alpha\"\nversion = %q\n", version) + lockedHere +
+		fmt.Sprintf("plugin = \"alpha@0.0.1\"\n\n[[sdk.platform.source]]\nname = \"alpha\"\nurl = \"https://example.com/alpha.tar.gz\"\nchecksum = %q\n", checksum)
 }
 
 // lock writes what install recorded. It downloads nothing and calls no hook.
@@ -109,8 +110,8 @@ function PLUGIN:EnvKeys(ctx) called("EnvKeys") return {{key="PATH", value=ctx.pa
 [[sdk]]
 name = "beta"
 version = "1.0.0"
-plugin = "beta@0.0.7"
-` + lockedHere + `
+` + lockedHere + `plugin = "beta@0.0.7"
+
 [[sdk.platform.source]]
 name = "beta"
 url = "` + srv.URL + `/beta.bin"
@@ -148,19 +149,20 @@ func TestLockKeepsOtherPlatformsOfTheSameVersion(t *testing.T) {
 		f.installOnDisk(t, "alpha", version)
 		f.writeAlphaReceipt(t, version, "sha256:here-"+version)
 	}
-	entry := "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\nplugin = \"alpha@0.0.0\"\n"
+	entry := "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n"
+	sameOS := strings.Replace(strings.Replace(lockedThere, "plan9", runtime.GOOS, 1), "mips", "zarch", 1)
 	gone := "\n[[sdk]]\nname = \"gone\"\nversion = \"3\"\n" + lockedThere
-	must(t, os.WriteFile(filepath.Join(f.work, "vfox.lock"), []byte(lockHeader+entry+lockedThere+gone), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, "vfox.lock"), []byte(lockHeader+entry+lockedThere+sameOS+gone), 0644))
 
 	f.writeProject(t, `alpha = "1.0.0"`)
-	both := alphaLocked("1.0.0", "sha256:here-1.0.0")
-	if strings.Compare(runtime.GOOS, "plan9") < 0 {
-		both += lockedThere
+	all := alphaLocked("1.0.0", "sha256:here-1.0.0") + sameOS
+	if runtime.GOOS < "plan9" {
+		all += lockedThere
 	} else {
-		both = strings.Replace(both, lockedHere, lockedThere+lockedHere, 1)
+		all = strings.Replace(all, lockedHere, lockedThere+lockedHere, 1)
 	}
-	if _, got := f.lock(t); got != lockHeader+both {
-		t.Errorf("vfox.lock:\n%s\nwant both platforms and no entry of gone:\n%s", got, lockHeader+both)
+	if _, got := f.lock(t); got != lockHeader+all {
+		t.Errorf("vfox.lock:\n%s\nwant all three platforms and no entry of gone:\n%s", got, lockHeader+all)
 	}
 
 	f.writeProject(t, `alpha = "2.0.0"`)
@@ -196,7 +198,8 @@ func TestLockOfVersionsWithoutSources(t *testing.T) {
 			f.run(t, "link", "alpha@1.0.0", f.external(t, "alphatool")).mustSucceed(t, "link")
 		}, "1.0.0", "Skipped alpha@1.0.0", "", recorded},
 		{"system", func(*testing.T, *cliFixture) {}, "system", "Skipped alpha@system", "", ""},
-		{"blank", func(*testing.T, *cliFixture) {}, "", "", "", ""}, // configures nothing
+		{"empty", func(*testing.T, *cliFixture) {}, "", "", "", ""}, // configures nothing
+		{"blank", func(*testing.T, *cliFixture) {}, " ", "", "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newCLIFixtureWithoutRegistryGuard(t, false)
