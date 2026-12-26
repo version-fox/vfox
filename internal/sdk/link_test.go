@@ -733,3 +733,44 @@ func TestHasVersion(t *testing.T) {
 		t.Errorf("StripVersionPrefix(v1.2.3) = %q, want 1.2.3", got)
 	}
 }
+
+// A plugin may also put a directory of the user's own on PATH, such as the bin
+// of a GOPATH. The commands in it say nothing about the directory being linked.
+func userToolsPlugin(t *testing.T) *testPlugin {
+	t.Helper()
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{
+			{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")},
+			{Key: "PATH", Value: filepath.Join(tools, "bin")},
+		}, nil
+	}}
+}
+
+func TestLinkRejectsADirectoryWhenOnlyAUserDirectoryOnPathHoldsCommands(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	empty := newExternalSDK(t) // no bin directory at all
+
+	err := s.Link("nothing", empty, LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+	if exists(s.packagePath("nothing")) || len(s.InstalledList()) != 0 {
+		t.Error("a refused link must leave nothing behind")
+	}
+}
+
+func TestLinkAcceptsAnSDKNextToAUserDirectoryOnPath(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	mustLink(t, s, "ok", newExternalSDK(t, "tool"))
+}
+
+func TestLinkLooksAtAllDirectoriesWhenNoneIsInsideTheSDK(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	s := newTestSDK(t, &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(tools, "bin")}}, nil
+	}})
+	mustLink(t, s, "outside", newExternalSDK(t))
+}

@@ -203,6 +203,22 @@ func (b *impl) resolveLinkTarget(version Version, target string) (string, error)
 	return abs, b.validateLinkTarget(version, abs)
 }
 
+// pathsInside returns the directories of paths that are inside root, or all of
+// paths when none is. A plugin may also put a directory of the user's own on PATH,
+// such as the bin of a GOPATH, whose commands say nothing about the installation.
+func pathsInside(root string, paths []string) []string {
+	var inside []string
+	for _, path := range paths {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			inside = append(inside, path)
+		}
+	}
+	if len(inside) == 0 {
+		return paths
+	}
+	return inside
+}
+
 // validateLinkTarget asks the plugin whether the directory looks like one of its
 // SDKs: the directories its EnvKeys puts on PATH must hold commands.
 func (b *impl) validateLinkTarget(version Version, target string) error {
@@ -214,7 +230,7 @@ func (b *impl) validateLinkTarget(version Version, target string) error {
 	if err != nil {
 		return fmt.Errorf("%s does not look like a %s installation: %w", target, b.sdkName(), err)
 	}
-	dirs := envs.Paths.Slice()
+	dirs := pathsInside(target, envs.Paths.Slice())
 	if len(dirs) == 0 || len(env.ListExecutables(dirs)) > 0 {
 		return nil // nothing to check, or it checks out
 	}

@@ -484,3 +484,16 @@ func TestShadowChecksNeedWhatTheyLookAt(t *testing.T) {
 		t.Errorf("shadowHints = %v, want none without a plugin", got)
 	}
 }
+
+func TestDiagnoseEmptyPayloadIgnoresCommandsOutsideTheInstallation(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	t.Setenv("PATH", t.TempDir())
+	external := newExternalSDK(t, "tool")
+	mustLink(t, s, "linked", external)
+	if err := os.RemoveAll(filepath.Join(external, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty); f == nil {
+		t.Errorf("no %s finding: the user's own directory made the installation look complete", FindingPayloadEmpty)
+	}
+}
