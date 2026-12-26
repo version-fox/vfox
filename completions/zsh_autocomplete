@@ -29,10 +29,14 @@ _vfox() {
 		opts=("${(@f)$(SHELL=zsh ${words[@]:0:#words[@]-1} --generate-shell-completion)}")
 	fi
 
-	if [[ "${opts[1]}" != "" && ! ( ${#opts[@]} -eq 1 && ( "${opts[1]}" == "help" || "${opts[1]}" == help:* ) ) ]]; then
-		_describe 'values' opts
-	else
+	if [[ "${opts[1]}" == "" ]]; then
 		_files
+	elif [[ ${#opts[@]} -eq 1 && "${opts[1]}" == "help" ]]; then
+		_files
+	elif [[ ${#opts[@]} -eq 1 && "${opts[1]}" == help:* ]]; then
+		_files
+	else
+		_describe 'values' opts
 	fi
 }
 
