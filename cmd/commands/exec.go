@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -469,6 +470,14 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
+		// A version that a version file names is not installed for exec, as a typed
+		// one is: the project asked for it. Name the version and the way out instead
+		// of the directory that is missing. Only the message differs, and only for
+		// a version that is not there: any other failure, such as a directory that
+		// cannot be read, keeps its own error.
+		if sdkSpec.Version == "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, sdk.ErrRuntimeNotFound)) {
+			return nil, "", notInstalledError(sdkSpec.Name, string(resolvedVersion), installedVersionNames(sdkSource))
+		}
 		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
@@ -477,6 +486,28 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 	return envKeys, resolvedVersion, nil
+}
+
+// notInstalledError is what exec says about a version from .vfox.toml that is not
+// installed. The command is named only for text an install can act on, as for a
+// legacy version file (installCommandLeadsOut). An install does not always settle
+// the file: `1` can land as 1.0.0, and a version from .vfox.toml is used as
+// written. So the message carries the other way out too, as the legacy one does.
+func notInstalledError(sdkName, version string, installed []string) error {
+	if installCommandLeadsOut(version) {
+		command := installCommandFor(sdkName, version)
+		if len(installed) > 0 {
+			return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in .vfox.toml instead: %s",
+				sdkName, version, command, strings.Join(installed, ", "))
+		}
+		return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in .vfox.toml",
+			sdkName, version, command)
+	}
+	if len(installed) > 0 {
+		return fmt.Errorf("%s@%s is not installed. Install a version and write it in .vfox.toml instead; installed: %s",
+			sdkName, version, strings.Join(installed, ", "))
+	}
+	return fmt.Errorf("%s@%s is not installed. Install a version and write it in .vfox.toml instead", sdkName, version)
 }
 
 func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
