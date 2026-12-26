@@ -49,6 +49,7 @@ var Plugin = &cli.Command{
 				&cli.StringFlag{Name: "input-file", Usage: "Read hook context from a JSON file"},
 				&cli.BoolFlag{Name: "offline", Usage: "Reject HTTP requests"},
 				&cli.StringFlag{Name: "os", Usage: "Override RUNTIME.osType (e.g. linux, darwin, windows)"},
+				&cli.StringFlag{Name: "env-type", Usage: "Override RUNTIME.envType on Linux (gnu or musl)"},
 				&cli.StringFlag{Name: "arch", Usage: "Override RUNTIME.archType (e.g. amd64, arm64)"},
 				&cli.BoolFlag{Name: "json", Usage: "Write only the typed JSON result to stdout"},
 				&cli.DurationFlag{Name: "timeout", Value: 60 * time.Second, Usage: "Lua and HTTP deadline"},
@@ -78,6 +79,9 @@ func pluginRunCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Duration("timeout") <= 0 {
 		return fmt.Errorf("timeout must be positive")
 	}
+	if cmd.IsSet("env-type") && cmd.String("env-type") == "" {
+		return fmt.Errorf("--env-type must be gnu or musl")
+	}
 	if cmd.IsSet("input") && cmd.IsSet("input-file") {
 		return fmt.Errorf("use either --input or --input-file")
 	}
@@ -91,7 +95,7 @@ func pluginRunCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	hook := cmd.Args().Get(1)
 	result, err := internal.RunPluginHook(ctx, cmd.Args().First(), hook, input, internal.PluginRunOptions{
-		OS: cmd.String("os"), Arch: cmd.String("arch"), Offline: cmd.Bool("offline"),
+		OS: cmd.String("os"), Arch: cmd.String("arch"), EnvType: cmd.String("env-type"), Offline: cmd.Bool("offline"),
 		Timeout: cmd.Duration("timeout"), Diagnostics: cmd.ErrWriter,
 	})
 	if err != nil {

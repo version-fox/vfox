@@ -53,6 +53,11 @@
 `RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
 各钩子特有的值。
 
+在 Linux 上，vfox 根据系统 shell 的 ELF 解释器识别 libc；若 shell 没有解释器，则检查 `/usr/bin/env`。
+识别成功时，`RUNTIME.envType` 为 `"gnu"` 或 `"musl"`；在其他系统、旧版 vfox 或无法识别时为 `nil`。
+请直接读取此字段。vfox 在首次访问时才检测，所以成功读取前，`pairs(RUNTIME)` 不会列出它。
+插件自身的显式配置应优先于检测结果。
+
 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 是用户的
 [`github.baseUrl`](../../guides/configuration.md#插件注册表地址) 所选的 GitHub 网页地址和 API 地址，未设置时分别为
 `https://github.com` 和 `https://api.github.com`（`vfox plugin test` 和 `vfox plugin run` 不读取用户配置，也是这两个值）。

@@ -50,6 +50,7 @@ vfox plugin test . --online --timeout 45s
 | 选项 | 行为 |
 | --- | --- |
 | `os`、`arch` | 覆盖 `RUNTIME.osType`/`archType` 和 `OS_TYPE`/`ARCH_TYPE`，默认使用宿主平台。这些值不会模拟另一个操作系统。 |
+| `envType` | 在 Linux 目标上模拟 `"gnu"` 或 `"musl"`。省略时为 `nil`，测试不会探测主机的 libc。 |
 | `env` | 覆盖该 VM 的 `os.getenv`。键为字符串，值为字符串或表示不存在的 `false`；未指定的变量也不存在，不修改宿主环境。 |
 | `http` | 函数接收 `{method, url, headers}`，返回 `{status_code, body, headers}` 或 `nil, error`；`body`、`headers` 可省略。 |
 
@@ -64,10 +65,13 @@ HTTP 函数负责全部内置 GET、HEAD 和下载请求，包括插件加载期
 ```shell
 vfox plugin run . PreInstall --input '{"version":"latest"}' --json
 vfox plugin run . EnvKeys --input-file tests/env-keys.json --offline --json
+vfox plugin run . Available --os linux --env-type musl --offline --json
 vfox plugin run . PreInstall --input '{"version":"1.2.3"}' --os windows --arch amd64
 vfox plugin run . ParseLegacyFile --input '{"filename":".example-version","filepath":"tests/fixtures/version","strategy":"latest_installed","installedVersions":["1.2.3"]}' --json
 vfox plugin run . PreInstall --input '{"version":"29.1.2","installedSdks":{"OTP-29.1.2":{"name":"erlang","version":"OTP-29.1.2","path":"/home/me/.vfox/cache/erlang/v-OTP-29.1.2"}}}' --json
 ```
+
+未指定 `--env-type` 时，`plugin run` 在 Linux 目标上检测主机 libc。只有 Linux 目标可使用该覆盖选项。
 
 如果 shell 的 JSON 引号规则不同，优先使用 `--input-file`。`--input` 与 `--input-file` 互斥，省略输入时使用 `{}`。
 

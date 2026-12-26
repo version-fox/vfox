@@ -37,10 +37,10 @@ import (
 // DevelopmentOptions affect only the temporary VM, never installed plugins or
 // user/project configuration. The orchestration layer supplies RuntimeVersion.
 type DevelopmentOptions struct {
-	RuntimeVersion string
-	OS, Arch       string
-	Online         bool
-	Output         io.Writer
+	RuntimeVersion    string
+	OS, Arch, EnvType string
+	Online            bool
+	Output            io.Writer
 }
 
 type developmentVM struct {
@@ -49,6 +49,7 @@ type developmentVM struct {
 	cancelHooks   context.CancelFunc
 	transport     *developmentTransport
 	runtime       RuntimeInfo
+	envType       func() string
 	environment   map[string]lua.LValue
 	plugin        *LuaPlugin
 	loadAttempted bool
@@ -72,6 +73,14 @@ func newDevelopmentVM(ctx context.Context, directory string, options Development
 		environment: make(map[string]lua.LValue),
 	}
 	d.vm.Instance.SetContext(ctx)
+	if options.EnvType != "" {
+		if err := d.overrideEnvType(options.EnvType); err != nil {
+			d.close()
+			return nil, err
+		}
+	} else if !testing {
+		d.envType = hostEnvType
+	}
 	if err := d.vm.Prepare(&module.PreloadOptions{
 		Output: options.Output,
 		HTTPTransport: func(fallback http.RoundTripper) http.RoundTripper {
@@ -121,7 +130,7 @@ func (d *developmentVM) load() error {
 		d.vm.Instance = d.hookThread
 	}
 	defer func() { d.vm.Instance = original }()
-	p, metadata, err := loadLuaPlugin(d.vm, d.runtime.PluginDirPath, d.runtime)
+	p, metadata, err := loadLuaPlugin(d.vm, d.runtime.PluginDirPath, d.runtime, d.envType)
 	if err != nil {
 		return err
 	}
@@ -137,12 +146,24 @@ func (d *developmentVM) load() error {
 	return nil
 }
 
+func (d *developmentVM) overrideEnvType(value string) error {
+	if value != "gnu" && value != "musl" {
+		return fmt.Errorf("envType must be gnu or musl")
+	}
+	if d.runtime.OsType != "linux" {
+		return fmt.Errorf("envType requires Linux")
+	}
+	d.envType = func() string { return value }
+	return nil
+}
+
 func (d *developmentVM) loadForTest(L *lua.LState) int {
 	if d.loadAttempted {
 		L.RaiseError("test.load may only be called once per test file")
 	}
 	d.loadAttempted = true
 	options := L.OptTable(1, L.NewTable())
+	var envType lua.LValue
 	options.ForEach(func(key, value lua.LValue) {
 		switch key.String() {
 		case "os", "arch":
@@ -155,6 +176,8 @@ func (d *developmentVM) loadForTest(L *lua.LState) int {
 			} else {
 				d.runtime.ArchType = string(text)
 			}
+		case "envType":
+			envType = value
 		case "env":
 			env, ok := value.(*lua.LTable)
 			if !ok {
@@ -176,6 +199,15 @@ func (d *developmentVM) loadForTest(L *lua.LState) int {
 			L.RaiseError("unknown test.load option %s", key)
 		}
 	})
+	if envType != nil {
+		text, ok := envType.(lua.LString)
+		if !ok {
+			L.RaiseError("test.load envType must be a string")
+		}
+		if err := d.overrideEnvType(string(text)); err != nil {
+			L.RaiseError("test.load: %s", err)
+		}
+	}
 	if err := d.load(); err != nil {
 		L.RaiseError("load plugin: %s", err)
 	}
