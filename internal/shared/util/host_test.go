@@ -16,7 +16,10 @@
 
 package util
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateHostHeader(t *testing.T) {
 	for _, valid := range []string{
@@ -38,12 +41,18 @@ func TestValidateHostHeader(t *testing.T) {
 		"a.test\n",
 		"a.test/path",
 		"user@a.test",
+		"https://user:TOKEN@mirror.corp",
 		"a.test?x=1",
 		"a.test#frag",
 		"exämple.test",
 	} {
-		if err := ValidateHostHeader(invalid); err == nil {
+		err := ValidateHostHeader(invalid)
+		if err == nil {
 			t.Errorf("ValidateHostHeader(%q) = nil, want error", invalid)
+			continue
+		}
+		if strings.Contains(err.Error(), "TOKEN") || strings.Contains(err.Error(), "mirror.corp") || strings.Contains(err.Error(), "X-Evil") {
+			t.Errorf("ValidateHostHeader(%q) leaked value in error: %v", invalid, err)
 		}
 	}
 }

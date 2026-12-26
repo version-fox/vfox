@@ -17,11 +17,14 @@
 package http
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -490,39 +493,116 @@ func TestHostHeaderOverride(t *testing.T) {
 }
 
 func TestHostHeaderOverrideRejectsInvalidValues(t *testing.T) {
-	for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1"} {
-		for _, method := range []string{"get", "head", "download_file"} {
-			t.Run(method+"/"+fmt.Sprintf("%q", host), func(t *testing.T) {
-				called := false
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					called = true
-					w.WriteHeader(http.StatusOK)
-				}))
-				defer server.Close()
+	for _, key := range []string{"Host", "host"} {
+		for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1", "a.test/path", "https://user:TOKEN@mirror.corp"} {
+			for _, method := range []string{"get", "head", "download_file"} {
+				t.Run(key+"/"+method+"/"+fmt.Sprintf("%q", host), func(t *testing.T) {
+					called := false
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						called = true
+						w.WriteHeader(http.StatusOK)
+					}))
+					defer server.Close()
 
-				m := newModule(config.EmptyProxy, nil)
-				ls := lua.NewState()
-				defer ls.Close()
-				ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
-				ls.SetGlobal("url", lua.LString(server.URL))
-				ls.SetGlobal("badHost", lua.LString(host))
-				destination := filepath.Join(t.TempDir(), "download")
-				ls.SetGlobal("destination", lua.LString(destination))
+					m := newModule(config.EmptyProxy, nil)
+					ls := lua.NewState()
+					defer ls.Close()
+					ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+					ls.SetGlobal("url", lua.LString(server.URL))
+					ls.SetGlobal("hostKey", lua.LString(key))
+					ls.SetGlobal("badHost", lua.LString(host))
+					destination := filepath.Join(t.TempDir(), "download")
+					ls.SetGlobal("destination", lua.LString(destination))
 
-				script := fmt.Sprintf(`local resp, err = http.%s({url = url, headers = {Host = badHost}}); assert(resp == nil); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err))`, method)
-				if method == "download_file" {
-					script = `local err = http.download_file({url = url, headers = {Host = badHost}}, destination); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err))`
-				}
-				if err := ls.DoString(script); err != nil {
-					t.Fatal(err)
-				}
-				if called {
-					t.Fatalf("request with invalid Host %q reached server", host)
-				}
-				if method == "download_file" && util.FileExists(destination) {
-					t.Fatalf("download with invalid Host %q created target file", host)
-				}
-			})
+					script := fmt.Sprintf(`local resp, err = http.%s({url = url, headers = {[hostKey] = badHost}}); assert(resp == nil); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err)); assert(string.find(err, "TOKEN", 1, true) == nil, tostring(err))`, method)
+					if method == "download_file" {
+						script = `local err = http.download_file({url = url, headers = {[hostKey] = badHost}}, destination); assert(err ~= nil and string.find(err, "invalid Host header", 1, true) ~= nil, tostring(err)); assert(string.find(err, "TOKEN", 1, true) == nil, tostring(err))`
+					}
+					if err := ls.DoString(script); err != nil {
+						t.Fatal(err)
+					}
+					if called {
+						t.Fatalf("request with invalid %s %q reached server", key, host)
+					}
+					if method == "download_file" && util.FileExists(destination) {
+						t.Fatalf("download with invalid %s %q created target file", key, host)
+					}
+				})
+			}
 		}
+	}
+}
+
+func TestHostHeaderOverrideThroughProxy(t *testing.T) {
+	for _, method := range []string{"get", "head", "download_file"} {
+		t.Run(method, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("listen: %v", err)
+			}
+			defer ln.Close()
+
+			type captured struct {
+				reqLine string
+				host    string
+				auth    string
+			}
+			ch := make(chan captured, 1)
+			go func() {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				tp := textproto.NewReader(bufio.NewReader(conn))
+				line, err := tp.ReadLine()
+				if err != nil {
+					return
+				}
+				hdrs, err := tp.ReadMIMEHeader()
+				if err != nil {
+					return
+				}
+				ch <- captured{
+					reqLine: line,
+					host:    hdrs.Get("Host"),
+					auth:    hdrs.Get("Authorization"),
+				}
+				if strings.HasPrefix(line, "HEAD ") {
+					_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+					return
+				}
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nproxied"))
+			}()
+
+			m := newModule(&config.Proxy{Enable: true, Url: "http://" + ln.Addr().String()}, nil)
+			ls := lua.NewState()
+			defer ls.Close()
+			ls.SetGlobal("http", ls.SetFuncs(ls.NewTable(), m.luaMap()))
+			ls.SetGlobal("destination", lua.LString(filepath.Join(t.TempDir(), "download")))
+
+			script := fmt.Sprintf(`local resp, err = http.%s({url = "http://10.0.0.5/index.json", headers = {Host = "internal.example", Authorization = "Bearer test"}}); assert(err == nil, err); assert(resp.status_code == 200)`, method)
+			if method == "download_file" {
+				script = `local err = http.download_file({url = "http://10.0.0.5/index.json", headers = {Host = "internal.example", Authorization = "Bearer test"}}, destination); assert(err == nil, err)`
+			}
+			if err := ls.DoString(script); err != nil {
+				t.Fatal(err)
+			}
+			got := <-ch
+			wantVerb := "GET"
+			if method == "head" {
+				wantVerb = "HEAD"
+			}
+			wantLine := wantVerb + " http://10.0.0.5/index.json HTTP/1.1"
+			if got.reqLine != wantLine {
+				t.Fatalf("proxy request line = %q, want %q", got.reqLine, wantLine)
+			}
+			if got.host != "internal.example" {
+				t.Fatalf("proxy Host header = %q, want %q", got.host, "internal.example")
+			}
+			if got.auth != "Bearer test" {
+				t.Fatalf("proxy Authorization = %q, want %q", got.auth, "Bearer test")
+			}
+		})
 	}
 }

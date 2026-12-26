@@ -89,7 +89,10 @@ func (m *RuntimeEnvContext) HttpClient() (*http.Client, error) {
 		}
 	}
 	return &http.Client{
-		Transport: util.WithDefaultUserAgent(transport, util.UserAgent(m.RuntimeVersion, "", "")),
+		Transport: util.WithDefaultUserAgent(
+			util.WithHostOverrideProxyFix(transport),
+			util.UserAgent(m.RuntimeVersion, "", ""),
+		),
 	}, nil
 }
 

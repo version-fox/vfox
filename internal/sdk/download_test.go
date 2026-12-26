@@ -18,12 +18,15 @@ package sdk
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -782,7 +785,7 @@ func TestSdk_Download_HostHeaderOverride(t *testing.T) {
 }
 
 func TestSdk_Download_HostHeaderOverrideRejectsInvalidValues(t *testing.T) {
-	for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1"} {
+	for _, host := range []string{"", "  a.test  ", "a.test\r\nX-Evil: 1", "a.test/path", "https://user:TOKEN@mirror.corp"} {
 		t.Run(fmt.Sprintf("%q", host), func(t *testing.T) {
 			called := false
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -800,9 +803,70 @@ func TestSdk_Download_HostHeaderOverrideRejectsInvalidValues(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "invalid Host header") {
 				t.Fatalf("Download() error = %v, want invalid Host header error", err)
 			}
+			if strings.Contains(err.Error(), "TOKEN") || strings.Contains(err.Error(), "mirror.corp") {
+				t.Fatalf("Download() error leaked invalid Host value: %v", err)
+			}
 			if called {
 				t.Fatalf("request with invalid Host %q reached server", host)
 			}
 		})
+	}
+}
+
+func TestSdk_Download_HostHeaderOverrideThroughProxy(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	type captured struct {
+		reqLine string
+		host    string
+		auth    string
+	}
+	ch := make(chan captured, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		tp := textproto.NewReader(bufio.NewReader(conn))
+		line, err := tp.ReadLine()
+		if err != nil {
+			return
+		}
+		hdrs, err := tp.ReadMIMEHeader()
+		if err != nil {
+			return
+		}
+		ch <- captured{
+			reqLine: line,
+			host:    hdrs.Get("Host"),
+			auth:    hdrs.Get("Authorization"),
+		}
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+	}()
+
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.Proxy = &config.Proxy{Enable: true, Url: "http://" + ln.Addr().String()}
+	u, err := url.Parse("http://10.0.0.5/archive.tar.gz")
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	if _, err = sdk.Download(u, map[string]string{"Host": "internal.example", "Authorization": "Bearer test"}); err != nil {
+		t.Fatalf("Download() error = %v", err)
+	}
+	got := <-ch
+	const wantLine = "GET http://10.0.0.5/archive.tar.gz HTTP/1.1"
+	if got.reqLine != wantLine {
+		t.Fatalf("proxy request line = %q, want %q", got.reqLine, wantLine)
+	}
+	if got.host != "internal.example" {
+		t.Fatalf("proxy Host header = %q, want %q", got.host, "internal.example")
+	}
+	if got.auth != "Bearer test" {
+		t.Fatalf("proxy Authorization = %q, want %q", got.auth, "Bearer test")
 	}
 }

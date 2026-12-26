@@ -132,7 +132,7 @@ func (m *Module) Get(L *lua.LState) int {
 	}
 	m.ensureUserAgent(L, req)
 
-	resp, err := m.client.Do(req)
+	resp, err := m.do(m.client, req)
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(util.RedactError(err).Error()))
@@ -182,7 +182,7 @@ func (m *Module) Head(L *lua.LState) int {
 	}
 	m.ensureUserAgent(L, req)
 
-	resp, err := m.client.Do(req)
+	resp, err := m.do(m.client, req)
 	if err != nil {
 		L.Push(lua.LNil)
 		L.Push(lua.LString(util.RedactError(err).Error()))
@@ -238,7 +238,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 	}
 	m.ensureUserAgent(L, req)
 	util.KeepContentEncoding(req)
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.do(m.downloadClient, req)
 	if err != nil {
 		L.Push(lua.LString(util.RedactError(err).Error()))
 		return 1
@@ -311,6 +311,26 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 		// and response-header deadlines so an unresponsive server fails promptly.
 		downloadClient: &http.Client{Transport: transport, Timeout: downloadTimeout},
 	}
+}
+
+// do preserves *http.Transport as the normal client transport so Go's native
+// timeout/cancellation errors remain unchanged, and only engages the proxy
+// Host-override transport when a proxied plain-HTTP request overrides Host.
+func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, error) {
+	if req.Host != "" && req.URL != nil && req.URL.Scheme == "http" {
+		if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil {
+			if proxyURL, err := tr.Proxy(req); err == nil && proxyURL != nil && (proxyURL.Scheme == "http" || proxyURL.Scheme == "https") {
+				proxyClient := &http.Client{
+					Transport:     util.WithHostOverrideProxyFix(tr),
+					Timeout:       client.Timeout,
+					CheckRedirect: client.CheckRedirect,
+					Jar:           client.Jar,
+				}
+				return proxyClient.Do(req)
+			}
+		}
+	}
+	return client.Do(req)
 }
 
 func createModule(proxy *config.Proxy, settings *config.HTTP, options Options) lua.LGFunction {
