@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -375,4 +376,47 @@ func TestExecEndsLikeTheCommand(t *testing.T) {
 	must(t, os.WriteFile(bad, []byte("garbage"), 0755))
 	r = f.run(t, "exec", "alpha@1.0.0", "--", bad).mustFail(t, "exec of a file that is not a program")
 	mustContain(t, "exec of a file that is not a program", r.stderr, "fork/exec "+bad)
+}
+
+// A signal sent to vfox alone reaches the command, and vfox waits for the
+// command's own shutdown before it exits.
+func TestExecForwardsTerminationSignals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix signal forwarding")
+	}
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	logFile := filepath.Join(f.root, "signal.log")
+	script := filepath.Join(f.root, "app.sh")
+	must(t, os.WriteFile(script, []byte("#!/bin/sh\ntrap 'echo got-term; exit 0' TERM\necho started\nwhile :; do sleep 0.1; done\n"), 0755))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := f.command(ctx, os.Args[0], "-test.run=^TestCLIProcess$", "--", "exec", "alpha@1.0.0", "--", script)
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
+	log, err := os.Create(logFile)
+	must(t, err)
+	defer log.Close()
+	cmd.Stdout, cmd.Stderr = log, log
+	must(t, cmd.Start())
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, _ := os.ReadFile(logFile)
+		if strings.Contains(string(data), "started") {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			t.Fatalf("command did not start: %s", data)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	must(t, cmd.Process.Signal(syscall.SIGTERM))
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		t.Fatalf("exec exited with %v, want 0", waitErr)
+	}
+	data, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(data), "got-term") {
+		t.Fatalf("command did not receive SIGTERM: %s", data)
+	}
 }

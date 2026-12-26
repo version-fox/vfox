@@ -753,7 +753,7 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stderr = os.Stderr
 
 	// Start process and wait
-	return commandExit(execCmd.Run())
+	return commandExit(startAndWaitExec(execCmd))
 }
 
 // commandExit makes vfox end the way the command did. How the command failed is
