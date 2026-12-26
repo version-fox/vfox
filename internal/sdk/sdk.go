@@ -3184,6 +3184,9 @@ func (b *impl) Download(u *url.URL, headers map[string]string) (string, error) {
 	fileName := filepath.Base(u.Path)
 	if strings.HasPrefix(u.Fragment, "/") && strings.Contains(u.Fragment, ".") {
 		fileName = strings.Trim(u.Fragment, "/")
+		if err := CheckPathElement("download file name", fileName); err != nil {
+			return "", err
+		}
 	} else if !strings.Contains(fileName, ".") {
 		finalURL, err := url.Parse(resp.Request.URL.String())
 		if err != nil {
