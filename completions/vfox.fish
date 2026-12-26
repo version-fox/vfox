@@ -33,4 +33,20 @@ function __vfox_fish_complete
     command $args --generate-shell-completion 2>/dev/null
 end
 
-complete -c vfox -f -a '(__vfox_fish_complete)'
+# Return 0 when vfox provides candidates other than the default "help" entry
+# that urfave/cli appends to leaf commands, so Fish falls back to file names
+# when no subcommands or flags apply.
+function __vfox_fish_has_candidates
+    set -l candidates (__vfox_fish_complete)
+    if test (count $candidates) -eq 0
+        return 1
+    end
+    if test (count $candidates) -eq 1
+        if test "$candidates[1]" = help
+            return 1
+        end
+    end
+    return 0
+end
+
+complete -c vfox -f -n __vfox_fish_has_candidates -a '(__vfox_fish_complete)'

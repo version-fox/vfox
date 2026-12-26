@@ -209,6 +209,8 @@ func TestFishCompletion(t *testing.T) {
 		{name: "global option before command", line: "vfox --debug use --s", want: "--session"},
 		{name: "flag after SDK argument", line: "vfox use nodejs --p", want: "--project"},
 		{name: "quoted argument", line: "vfox info 'sdk with spaces' --f", want: "--format"},
+		{name: "leaf command file fallback", line: "vfox link demo@x b", want: "bin/"},
+		{name: "empty completion file fallback", line: "vfox add --source b", want: "bin/"},
 		{name: "after separator", line: "vfox exec nodejs -- echo --", noCalls: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -280,12 +282,18 @@ func TestBashZshCompletionShellFormat(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX completion adapters are tested with native Bash and Zsh on Unix")
 	}
+	type completionCase struct {
+		args   []string
+		want   string
+		absent []string
+	}
 	for _, shell := range []struct {
-		name    string
-		parent  string
-		program string
-		command string
-		flag    string
+		name       string
+		parent     string
+		program    string
+		command    string
+		flag       string
+		extraCases []completionCase
 	}{
 		{
 			name: "bash", parent: "/bin/zsh", command: "install", flag: "--global",
@@ -301,11 +309,16 @@ printf '%s\n' "${COMPREPLY[@]}"`,
 			name: "zsh", parent: "/bin/bash", command: "install:Install a version of the target SDK", flag: "--global:Used with the global environment",
 			program: `compdef() { :; }
 _describe() { printf '%s\n' "${opts[@]}"; }
-_files() { :; }
+_files() { printf '__vfox_files__\n'; }
 source "$1"
 shift
 words=(vfox "$@")
 _vfox`,
+			extraCases: []completionCase{
+				{args: []string{"link", "demo@x", ""}, want: "__vfox_files__"},
+				{args: []string{"add", "--source", ""}, want: "__vfox_files__"},
+				{args: []string{"plugin", ""}, want: "test:Run Lua test files (offline by default)", absent: []string{"__vfox_files__"}},
+			},
 		},
 	} {
 		t.Run(shell.name, func(t *testing.T) {
@@ -319,13 +332,11 @@ _vfox`,
 			}
 			dir := installCompletionTestCLI(t)
 			t.Setenv("SHELL", shell.parent)
-			for _, tt := range []struct {
-				args []string
-				want string
-			}{
+			cases := append([]completionCase{
 				{args: []string{""}, want: shell.command},
 				{args: []string{"use", "--g"}, want: shell.flag},
-			} {
+			}, shell.extraCases...)
+			for _, tt := range cases {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				args := append([]string{"-f", "-c", shell.program, "completion-test", script}, tt.args...)
@@ -335,8 +346,14 @@ _vfox`,
 				if err != nil {
 					t.Fatalf("%s completion: %v\n%s", shell.name, err, output)
 				}
-				if !slices.Contains(strings.Split(strings.TrimSpace(string(output)), "\n"), tt.want) {
-					t.Errorf("%s completion under SHELL=%s = %q, want %q", shell.name, shell.parent, output, tt.want)
+				lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+				if !slices.Contains(lines, tt.want) {
+					t.Errorf("%s completion for %q under SHELL=%s = %q, want %q", shell.name, tt.args, shell.parent, output, tt.want)
+				}
+				for _, candidate := range tt.absent {
+					if slices.Contains(lines, candidate) {
+						t.Errorf("%s completion for %q under SHELL=%s unexpectedly returned %q: %q", shell.name, tt.args, shell.parent, candidate, output)
+					}
 				}
 			}
 		})
