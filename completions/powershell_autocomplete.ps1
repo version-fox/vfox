@@ -20,8 +20,9 @@
 # presses Enter. A constant string is passed by its value, so that its quotes do
 # not become part of the argument; anything else, such as $(...) or a variable,
 # is passed as the text that was typed. Only the words that start before the
-# cursor are passed, and only the suggestions that start with the word being
-# completed are offered.
+# cursor are passed. The word being completed is passed only if it is a flag;
+# otherwise it just filters the suggestions. Only the suggestions that start with
+# it are offered.
 # Register for vfox, as the bash, zsh and fish scripts do, whatever this file is
 # called.
 param()
@@ -39,6 +40,11 @@ Register-ArgumentCompleter -Native -CommandName vfox -ScriptBlock {
                 $_.Extent.Text
             }
         })
+    # A partial command such as "un" can already be an alias. Use it only
+    # to filter the suggestions. Flags still need to reach vfox.
+    if ($wordToComplete -and $prefix -notlike '-*') {
+        $words = @($words | Select-Object -SkipLast 1)
+    }
     $program = $words[0]
     $arguments = @($words | Select-Object -Skip 1) + '--generate-shell-completion'
     # vfox switches to the zsh candidate format when SHELL ends with zsh, so
