@@ -139,7 +139,9 @@ func TestCompletionAfterSeparatorDoesNotRunTheCommand(t *testing.T) {
 			home := t.TempDir()
 			command := exec.Command(executable, append([]string{"-test.run=^TestShellCompletionProcess$", "--"}, tt.args...)...)
 			command.Env = append(os.Environ(), "VFOX_COMPLETION_TEST_PROCESS=1", "HOME="+home, "USERPROFILE="+home, "VFOX_HOME="+home)
-			output, err := command.CombinedOutput()
+			// Not CombinedOutput: under -coverprofile the child may report a failed
+			// write of its coverage data on stderr.
+			output, err := command.Output()
 			if err != nil {
 				t.Fatalf("run vfox: %v\n%s", err, output)
 			}
