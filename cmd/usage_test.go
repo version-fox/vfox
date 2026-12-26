@@ -79,6 +79,7 @@ var argumentsOfCommand = map[string]string{
 var commandsWithoutArguments = map[string]bool{
 	"available": true,
 	"env":       true,
+	"lock":      true,
 	"upgrade":   true,
 	"alias":     true,
 	"plugin":    true,

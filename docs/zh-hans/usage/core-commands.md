@@ -236,6 +236,60 @@ Would remove 2 versions (372 MB). Nothing was removed.
 
 如果已知项目的目录或版本文件已经不存在，它就不再保留任何版本。`vfox prune` 会列出这些项目，并在删除版本时把它们从已知项目中移除。如果某个项目位于尚未连接的磁盘上，请先连接该磁盘。
 
+## Lock
+
+把 `.vfox.toml` 中各版本的安装来源记录到 `vfox.lock`：插件、下载 URL 和校验和。
+
+**用法**
+
+```shell
+vfox lock
+```
+
+`.vfox.toml` 只写明版本名。如果发布者之后替换了下载文件，两台机器上同名的版本可能包含不同的文件。`vfox.lock` 会记下锁定时该版本对应的内容。请把它和 `.vfox.toml` 一起提交。
+
+```toml
+# Written by `vfox lock`. Commit it next to .vfox.toml, and do not edit it by hand.
+version = 1
+
+[[sdk]]
+name = "nodejs"
+version = "20.11.0"
+plugin = "nodejs@0.5.6"
+
+[[sdk.platform]]
+os = "linux"
+arch = "amd64"
+
+[[sdk.platform.source]]
+name = "nodejs"
+url = "https://nodejs.org/dist/v20.11.0/node-v20.11.0-linux-x64.tar.gz"
+checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0"
+```
+
+`vfox lock` 读取当前目录中的 `.vfox.toml`（或 `vfox.toml`），以及 `vfox install` 为每个版本留下的回执。它不下载任何内容，也不调用插件的钩子。如果某个版本没有安装，或者 `.vfox.toml` 中只写了 `20` 这样的部分版本号，它不会写入任何内容，并以 `1` 退出。
+
+- `[[sdk]]` 是 `.vfox.toml` 中的一个工具。`plugin` 是最近一次锁定其来源的机器上安装它的插件。
+- `[[sdk.platform]]` 是执行过 `vfox lock` 的一个平台。请在项目使用的每个平台上都执行一次：在 `.vfox.toml` 中的版本改变之前，其他平台的条目会保留。`.vfox.toml` 中已经没有的工具，其条目会被删除。
+- `[[sdk.platform.source]]` 是一个下载来源，SDK 本身有一条，插件为它附加的每个包各有一条。`url` 不含凭据和查询参数；来源是本地路径时不写 `url`。插件没有提供校验和时不写 `checksum`。
+
+有些工具没有可记录的来源，`vfox lock` 会给出提示：
+
+- `system` 和用 [`vfox link`](#link) 登记的版本会被跳过，因为它们不是由 `vfox` 安装的。
+- 没有回执的版本，或者回执由 `vfox doctor --adopt` 补写的版本，其条目不含来源。`vfox install --reinstall <sdk-name>@<version>` 会重新下载并写入完整的回执。
+
+在这两种情况下，其他机器为同一版本锁定的来源会保留在文件中。
+
+::: warning vfox.lock 不做什么
+
+- 它不影响安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`。
+- 它记录插件提供的校验和，无法判断该校验和本身是否正确。
+- 它不反映安装之后被改动的文件。[`vfox doctor`](#doctor) 会检查其中一部分改动。
+- 它不区分使用不同 C 库的 Linux 系统，例如 Debian 和 Alpine。
+- 它只涉及当前目录中的 `.vfox.toml` 和 `vfox.toml`，不涉及全局和会话作用域、上级目录，以及只有 `.tool-versions` 的目录。
+
+:::
+
 ## List
 
 查看当前已安装的所有 SDK 版本。
