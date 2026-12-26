@@ -25,7 +25,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -91,9 +90,6 @@ func execSignalExitCode(waitErr error) int {
 // A signal sent to vfox alone reaches the command, and vfox waits for the
 // command's own shutdown before it exits.
 func TestExecForwardsTerminationSignals(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix signal forwarding")
-	}
 	script := "#!/bin/sh\n" +
 		"trap 'echo got-term; exit 0' TERM\n" +
 		"trap 'echo got-hup; exit 7' HUP\n" +
@@ -130,9 +126,6 @@ func TestExecForwardsTerminationSignals(t *testing.T) {
 // SIGINT and SIGQUIT reach the command from the terminal. A signal sent to
 // vfox alone must not be forwarded to the command, and vfox keeps waiting.
 func TestExecWaitsThroughSIGINTAndSIGQUIT(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix signal forwarding")
-	}
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	script := "#!/bin/sh\n" +
@@ -167,9 +160,6 @@ func TestExecWaitsThroughSIGINTAndSIGQUIT(t *testing.T) {
 
 // A signal that vfox inherited as ignored stays ignored for the command too.
 func TestExecPreservesIgnoredSIGHUP(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix signal forwarding")
-	}
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	script := "#!/bin/sh\n" +
@@ -193,9 +183,6 @@ func TestExecPreservesIgnoredSIGHUP(t *testing.T) {
 // When the command dies from SIGINT, vfox must die from SIGINT too, so a shell
 // loop around it stops instead of seeing a plain exit 130.
 func TestExecEndsWithSIGINTFromCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix signal forwarding")
-	}
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	exe, err := os.Executable()
