@@ -215,7 +215,7 @@ func TestOldPluginWarningGoesToStderr(t *testing.T) {
 	}
 }
 
-// TestUnparseableProjectConfigIsReported covers the three commands that ask
+// TestUnparseableProjectConfigIsReported covers the two commands that ask
 // ResolveVersion for the version a project config selects. A config that does
 // not parse must be the error the command reports, on stderr, not an unrelated
 // "is not installed" message after a log line on stdout.
@@ -226,7 +226,6 @@ func TestUnparseableProjectConfigIsReported(t *testing.T) {
 	}{
 		{"use", []string{"use", "alpha@"}},
 		{"install", []string{"install", "-y", "alpha"}},
-		{"uninstall", []string{"uninstall", "alpha@"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

@@ -63,6 +63,38 @@ func TestUninstallLeavesTheGlobalVersionOfOtherScopes(t *testing.T) {
 	})
 }
 
+// An empty version after the @ is refused like a missing @, whatever the project
+// pins: `vfox uninstall "alpha@$OLD"` with OLD unset must not remove the version the
+// project depends on. No global version is set, so nothing here reaches the Windows
+// registry.
+func TestUninstallRefusesAnEmptyVersion(t *testing.T) {
+	for _, tt := range []struct{ name, file, content string }{
+		{"pinned in .vfox.toml", ".vfox.toml", "[tools]\nalpha = \"1.0.0\"\n"},
+		{"pinned in .tool-versions", ".tool-versions", "alpha 1.0.0\n"},
+		{"project config that does not parse", ".vfox.toml", "[tools\nalpha = "},
+		{"not pinned", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			keepRegistry(t)
+			for _, v := range []string{"1.0.0", "2.0.0"} {
+				f.installOnDisk(t, "alpha", v)
+			}
+			if tt.file != "" {
+				must(t, os.WriteFile(filepath.Join(f.work, tt.file), []byte(tt.content), 0644))
+			}
+
+			out := f.run(t, "uninstall", "alpha@").mustFail(t, "uninstall alpha@").output()
+			mustContain(t, "uninstall alpha@", out, "sdk version is invalid")
+			for _, v := range []string{"1.0.0", "2.0.0"} {
+				if !exists(filepath.Join(f.shared, "cache", "alpha", "v-"+v)) {
+					t.Errorf("alpha@%s was removed", v)
+				}
+			}
+		})
+	}
+}
+
 // Uninstalling the global version in a shell that was not activated still moves
 // the global version to one that is left, and succeeds: the global scope does not
 // need the hook.
