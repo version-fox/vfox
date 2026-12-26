@@ -158,19 +158,20 @@ func (b *impl) payloadFindings(version Version, inst *Installation) ([]Finding, 
 	if len(dirs) == 0 {
 		return nil, nil // the plugin only sets variables
 	}
-	if len(env.ListExecutables(dirs)) > 0 {
+	own := pathsInside(inst.PackagePath, dirs)
+	if len(env.ListExecutables(own)) > 0 {
 		return nil, dirs
 	}
 	severity := SeverityError
-	for _, dir := range dirs {
+	for _, dir := range own {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
 			severity = SeverityWarn // the directory is there, the commands are not
 			break
 		}
 	}
 	f := b.newFinding(version, FindingPayloadEmpty, severity,
-		fmt.Sprintf("%s has no command in %s.", label, strings.Join(dirs, ", ")))
-	f.Detail = map[string]string{"directories": strings.Join(dirs, ", ")}
+		fmt.Sprintf("%s has no command in %s.", label, strings.Join(own, ", ")))
+	f.Detail = map[string]string{"directories": strings.Join(own, ", ")}
 	if inst.Origin == OriginLinked {
 		f.Hints = []string{"Check that the linked directory is a complete installation: " + inst.Target}
 	} else {

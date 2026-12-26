@@ -733,3 +733,93 @@ func TestHasVersion(t *testing.T) {
 		t.Errorf("StripVersionPrefix(v1.2.3) = %q, want 1.2.3", got)
 	}
 }
+
+// A plugin may also put a directory of the user's own on PATH, such as the bin
+// of a GOPATH. The commands in it say nothing about the directory being linked.
+func userToolsPlugin(t *testing.T) *testPlugin {
+	t.Helper()
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{
+			{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")},
+			{Key: "PATH", Value: filepath.Join(tools, "bin")},
+		}, nil
+	}}
+}
+
+func TestLinkRejectsADirectoryWhenOnlyAUserDirectoryOnPathHoldsCommands(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	empty := newExternalSDK(t) // no bin directory at all
+
+	err := s.Link("nothing", empty, LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+	if exists(s.packagePath("nothing")) || len(s.InstalledList()) != 0 {
+		t.Error("a refused link must leave nothing behind")
+	}
+}
+
+func TestLinkAcceptsAnSDKNextToAUserDirectoryOnPath(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	mustLink(t, s, "ok", newExternalSDK(t, "tool"))
+}
+
+func TestLinkLooksAtAllDirectoriesWhenNoneIsInsideTheSDK(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	s := newTestSDK(t, &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(tools, "bin")}}, nil
+	}})
+	mustLink(t, s, "outside", newExternalSDK(t))
+}
+
+// pathPlugin puts the given directories on PATH: ctx.Path joined with each
+// relative one, and each absolute one as it is.
+func pathPlugin(dirs ...string) *testPlugin {
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		var items []*plugin.EnvKeysHookResultItem
+		for _, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(ctx.Path, dir)
+			}
+			items = append(items, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: dir})
+		}
+		return items, nil
+	}}
+}
+
+func TestLinkRefusesWhenNoDirectoryOnPathIsInsideAndNoneHoldsCommands(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	if err := os.MkdirAll(tools, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin(tools))
+	err := s.Link("nothing", newExternalSDK(t), LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+}
+
+func TestLinkRefusesAnSDKDirectoryBesideAToolsDirectory(t *testing.T) {
+	parent := t.TempDir()
+	writeTestCommand(t, filepath.Join(parent, "tools", "bin"), "mytool")
+	sdkDir := filepath.Join(parent, "stub-1.0")
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin("bin", filepath.Join(parent, "tools", "bin")))
+	if err := s.Link("beside", sdkDir, LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: a directory beside the SDK is not inside it", err)
+	}
+}
+
+func TestLinkRefusesAnSDKRootWithoutCommandsWhenThePluginPutsTheRootOnPath(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	writeTestCommand(t, tools, "mytool")
+	s := newTestSDK(t, pathPlugin(".", tools))
+	if err := s.Link("root", newExternalSDK(t), LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: the SDK root itself is inside the SDK", err)
+	}
+}
