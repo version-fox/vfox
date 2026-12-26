@@ -303,7 +303,7 @@ vfox use -g nodejs@latest
 | 作用域         | 命令            | SDK 路径                   | 作用范围        |
 |-------------|---------------|--------------------------|-------------|
 | **Project** | `vfox use -p` | `$PWD/.vfox/sdks`        | 当前项目目录      |
-| **Session** | `vfox use -s` | `~/.vfox/tmp/<pid>/sdks` | 当前 Shell 会话 |
+| **Session** | `vfox use -s` | `~/.vfox/tmp/<date>-<pid>/<sdk>` | 当前 Shell 会话 |
 | **Global**  | `vfox use -g` | `~/.vfox/sdks`           | 全局生效        |
 
 在用户主目录中，`$PWD/.vfox/sdks` 就是全局 SDK 路径，因此 Project 作用域的链接会改为放到 Session 路径下，全局链接保持不变。
@@ -316,7 +316,7 @@ vfox 通过在不同作用域创建目录软链来指向实际 SDK 安装目录�
 
 ```bash
 # Project > Session > Global > System
-$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<pid>/sdks/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
+$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<date>-<pid>/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
 ```
 
 :::
