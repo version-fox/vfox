@@ -220,8 +220,12 @@ func envFlag(cmd *cli.Command) error {
 	projectKey := projectToolsKey(chain, runtimeEnvContext.PathMeta.Working.ProjectSdkDir)
 	installs := scopeToolsDigest(chain) + "\n" + installsStamp(runtimeEnvContext, chain)
 	installRoot := installRootStamp(runtimeEnvContext)
+	// Output that puts variables back must run once and not at every later
+	// prompt, where it would undo what the user sets. It changes the record of
+	// the variables, so with the record in the key it is not used again.
+	sdkVars := sdkVarsStamp()
 	links := linksStamp(runtimeEnvContext, chain) + additionLinksStamp(state.AdditionLinks())
-	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, links, installRoot)) {
+	if state.ResolutionKeyChanged(resolutionKey(projectKey, installs, links, installRoot, sdkVars)) {
 		changed = true
 	}
 
@@ -475,13 +479,14 @@ func envFlag(cmd *cli.Command) error {
 	finalEnvs.Paths = newPaths
 
 	// 9. Export environment variables
-	if len(finalEnvs.Variables) == 0 && len(finalEnvs.Paths.Slice()) == 0 {
-		return nil
-	}
-
 	exportEnvs := make(env.Vars)
 	for k, v := range finalEnvs.Variables {
 		exportEnvs[k] = v
+	}
+	hasUserValues := env.TrackSDKVars(exportEnvs)
+
+	if len(exportEnvs) == 0 && len(finalEnvs.Paths.Slice()) == 0 {
+		return nil
 	}
 
 	// Add PATH with proper priority
@@ -501,9 +506,15 @@ func envFlag(cmd *cli.Command) error {
 		state.SetResolutionKey("")
 	} else {
 		links = linksStamp(runtimeEnvContext, chain) + additionLinksStamp(additionLinks)
-		state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot))
+		state.SetResolutionKey(resolutionKey(projectKey, installs, links, installRoot, sdkVars))
 	}
-	if err := state.UpdateWithMtimes(configPaths, configMtimes, exportStr, shellName); err != nil {
+	// This output changes the record of the variables, so it would not be used
+	// again anyway (see sdkVarsStamp).
+	cachedOutput := exportStr
+	if hasUserValues {
+		cachedOutput = ""
+	}
+	if err := state.UpdateWithMtimes(configPaths, configMtimes, cachedOutput, shellName); err != nil {
 		logger.Debugf("Failed to update state: %v", err)
 	}
 
@@ -530,8 +541,18 @@ func projectToolsKey(chain env.VfoxTomlChain, projectSdkDir string) string {
 }
 
 // resolutionKey joins the parts of the key the cached output is stored under.
-func resolutionKey(projectKey, installs, links, installRoot string) string {
-	return projectKey + "\n--\n" + installs + "\n--\n" + links + "\n--\n" + installRoot
+func resolutionKey(projectKey, installs, links, installRoot, sdkVars string) string {
+	return projectKey + "\n--\n" + installs + "\n--\n" + links + "\n--\n" + installRoot + "\n--\n" + sdkVars
+}
+
+// sdkVarsStamp identifies the record of the variables vfox set in this shell.
+// It is a digest because the record holds values the user gave them before.
+func sdkVarsStamp() string {
+	record := os.Getenv(env.SDKVarsFlag)
+	if record == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(record)))
 }
 
 // installRootStamp names the install root the cached output was resolved

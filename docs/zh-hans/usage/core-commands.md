@@ -164,6 +164,8 @@ vfox unuse [options] <sdk-name>
 
 ::: warning 效果
 使用 `unuse` 后，SDK 将不再在指定作用域中处于活动状态。如果 SDK 在其他作用域中配置，那些将根据 vfox 的作用域层次结构优先生效（Project > Session > Global）。
+
+否则，该 SDK 设置的变量（如 `JAVA_HOME`）会在下一次显示提示符时恢复为 vfox 设置之前的值；如果之前没有设置，则会被取消。离开选定该 SDK 的项目时也是如此。您在此期间自行修改过的变量保持不变。
 :::
 
 ## Uninstall
