@@ -49,4 +49,6 @@ function __vfox_fish_has_candidates
     return 0
 end
 
-complete -c vfox -f -n __vfox_fish_has_candidates -a '(__vfox_fish_complete)'
+complete -c vfox -f
+complete -c vfox -n __vfox_fish_has_candidates -a '(__vfox_fish_complete)'
+complete -c vfox -n 'not __vfox_fish_has_candidates' -F

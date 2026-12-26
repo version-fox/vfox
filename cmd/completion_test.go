@@ -199,7 +199,7 @@ func TestFishCompletion(t *testing.T) {
 		absent  []string
 		noCalls bool
 	}{
-		{name: "commands", line: "vfox ", want: "install", absent: []string{"activate", "completion"}},
+		{name: "commands", line: "vfox ", want: "install", absent: []string{"activate", "completion", "bin/"}},
 		{name: "partial command", line: "vfox unins", want: "uninstall"},
 		{name: "global flag", line: "vfox --de", want: "--debug"},
 		{name: "double dash flag prefix", line: "vfox --", want: "--help"},
