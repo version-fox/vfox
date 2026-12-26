@@ -17,6 +17,8 @@
 package util
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -55,5 +57,53 @@ func TestShellCommandWindowsPathWithSpaces(t *testing.T) {
 	}
 	if !strings.HasSuffix(cmd.SysProcAttr.CmdLine, " /d /c "+script) {
 		t.Errorf("ShellCommand CmdLine = %q, want suffix %q", cmd.SysProcAttr.CmdLine, " /d /c "+script)
+	}
+}
+
+// cmd.exe must run a program by its quoted path whatever its folder is called,
+// also with a quoted argument after it.
+func TestRunShellScriptWindowsQuotedProgram(t *testing.T) {
+	program, err := os.ReadFile(filepath.Join(os.Getenv("SystemRoot"), "System32", "findstr.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"RD", "R D", "R(D)", "R&D", "R^D", "R,D"} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), name)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			exe, data := filepath.Join(dir, "findstr.exe"), filepath.Join(dir, "data.txt")
+			if err := os.WriteFile(exe, program, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(data, []byte("ok line\r\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			batch := filepath.Join(dir, "tool.cmd")
+			if err := os.WriteFile(batch, []byte("@echo ok line\r\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			line := `"` + exe + `" /c:ok "` + data + `"`
+			for _, command := range []string{
+				`"` + exe + `" /c:ok < "` + data + `"`,
+				line,
+				line + " 2>nul",
+				`"` + line + `"`,
+				`"` + line + `" 2>nul`,
+				`"type "` + data + `" 2>nul"`,
+				`"` + batch + `"`,
+				`"` + batch + `" `,
+				`"` + batch + "\"\t",
+				`"` + strings.TrimSuffix(batch, ".cmd") + `" a`,
+				`"findstr /c:"ok" "` + data + `""`,
+				`"echo ok line" 2>nul`,
+			} {
+				output, err := RunShellScript(command)
+				if err != nil || strings.TrimSpace(output) != "ok line" {
+					t.Errorf("RunShellScript(%q) = %q, %v, want %q", command, output, err, "ok line")
+				}
+			}
+		})
 	}
 }
