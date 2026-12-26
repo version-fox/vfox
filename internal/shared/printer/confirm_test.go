@@ -18,6 +18,7 @@ package printer
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -30,16 +31,18 @@ func TestLineConfirmAnswers(t *testing.T) {
 		input        string
 		defaultValue bool
 		want         bool
+		wantErr      error
 	}{
-		{"y", "y\n", false, true},
-		{"yes word", "Yes\n", false, true},
-		{"n", "n\n", true, false},
-		{"no word", "NO\n", true, false},
-		{"enter takes default yes", "\n", true, true},
-		{"enter takes default no", "\n", false, false},
-		{"invalid answer asks again", "maybe\ny\n", false, true},
-		{"end of input is no", "", true, false},
-		{"invalid answer then end of input is no", "maybe", true, false},
+		{"y", "y\n", false, true, nil},
+		{"yes word", "Yes\n", false, true, nil},
+		{"n", "n\n", true, false, nil},
+		{"no word", "NO\n", true, false, nil},
+		{"n without a line end", "n", true, false, nil},
+		{"enter takes default yes", "\n", true, true, nil},
+		{"enter takes default no", "\n", false, false, nil},
+		{"invalid answer asks again", "maybe\ny\n", false, true, nil},
+		{"end of input is no answer", "", true, false, ErrNoAnswer},
+		{"invalid answer then end of input is no answer", "maybe", true, false, ErrNoAnswer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -52,8 +55,8 @@ func TestLineConfirmAnswers(t *testing.T) {
 			}
 			var out bytes.Buffer
 			got, err := lineConfirm(strings.NewReader(tc.input), &out, p, "Install nodejs?")
-			if err != nil {
-				t.Fatalf("lineConfirm() error: %v", err)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("lineConfirm() error = %v, want %v", err, tc.wantErr)
 			}
 			if got != tc.want {
 				t.Errorf("lineConfirm() = %v, want %v", got, tc.want)
@@ -116,22 +119,24 @@ func TestPromptConfirmWithKeys(t *testing.T) {
 		input        string
 		defaultValue bool
 		want         bool
+		wantErr      error
 	}{
-		{"y", "y", false, true},
-		{"Y", "Y", false, true},
-		{"n after a stray key", "xn", true, false},
-		{"enter takes the default", "\r", true, true},
-		{"enter takes the default no", "\r", false, false},
-		{"ctrl-c refuses", "\x03", true, false},
-		{"end of input refuses", "", true, false},
+		{"y", "y", false, true, nil},
+		{"Y", "Y", false, true, nil},
+		{"n after a stray key", "xn", true, false, nil},
+		{"enter takes the default", "\r", true, true, nil},
+		{"enter takes the default no", "\r", false, false, nil},
+		{"ctrl-c is no answer", "\x03", true, false, ErrNoAnswer},
+		{"ctrl-d is no answer", "\x04", true, false, ErrNoAnswer},
+		{"end of input is no answer", "", true, false, ErrNoAnswer},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := pterm.InteractiveConfirmPrinter{DefaultValue: tc.defaultValue, ConfirmText: "Yes", RejectText: "No", Delimiter: ": "}
 			var out bytes.Buffer
 			got, err := Prompt{Input: RawKeys, In: strings.NewReader(tc.input), Out: &out}.Confirm(&p, "Install?")
-			if err != nil {
-				t.Fatalf("Confirm() error: %v", err)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Confirm() error = %v, want %v", err, tc.wantErr)
 			}
 			if got != tc.want {
 				t.Errorf("Confirm() = %v, want %v", got, tc.want)

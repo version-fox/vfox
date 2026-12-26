@@ -89,7 +89,7 @@ func pruneCmd(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit("Nothing was removed. Use the -y flag to automatically confirm the removal in non-interactive environments", 1)
 		}
 		confirmed, err := printer.Confirm(&pterm.DefaultInteractiveConfirm, fmt.Sprintf("Remove %s?", plural(len(candidates), "version")))
-		if err != nil {
+		if err != nil && !errors.Is(err, printer.ErrNoAnswer) {
 			return err
 		}
 		if !confirmed {

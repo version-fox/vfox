@@ -302,6 +302,12 @@ func TestPruneAsksBeforeItRemoves(t *testing.T) {
 	mustContain(t, "prune", out, "not selected by", "Remove 2 versions?", "Nothing was removed.")
 	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
 
+	forceInteractiveTerminal(t, "")
+	endInput(t)
+	out = f.run(t, "prune").mustSucceed(t, "prune, with an input that ends").stdout
+	mustContain(t, "prune", out, "Remove 2 versions?", "Nothing was removed.")
+	mustHave(t, f, "alpha", "1.0.0", "2.0.0")
+
 	forceInteractiveTerminal(t, "y\n")
 	out = f.run(t, "prune").mustSucceed(t, "prune, answered with yes").stdout
 	mustContain(t, "prune", out, "Remove 2 versions?", "Removed 2 versions (")
