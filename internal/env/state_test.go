@@ -567,6 +567,12 @@ func TestConfigStateConcurrentSavesKeepTheFileWhole(t *testing.T) {
 		}
 		// Read as Load does: a real vfox env process is the reader here.
 		data, err := util.ReadReplacedFile(stateFile)
+		if os.IsNotExist(err) {
+			// On Windows the file is missing for a moment while a writer
+			// renames over it, and Load takes that as no state yet. A file
+			// that is gone for good fails the check of the directory above.
+			continue
+		}
 		if err != nil {
 			torn = fmt.Errorf("read %d: %v", reads, err)
 			continue
