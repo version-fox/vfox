@@ -23,11 +23,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 
-	"github.com/version-fox/vfox/internal/shared/util"
 	lua "github.com/yuin/gopher-lua"
+
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 type Operation struct {
@@ -260,12 +264,158 @@ func (f *Operation) symlink(L *lua.LState) int {
 	return returnTrue(L)
 }
 
+// Keep trailing separators and ".." after a link for the OS to resolve.
+// filepath.Join would clean them before the lookup.
+func (f *Operation) rawPath(path string) string {
+	if f.rootPath == "" || filepath.IsAbs(path) || path == "" {
+		return path
+	}
+	return f.rootPath + string(filepath.Separator) + path
+}
+
+func queryError(L *lua.LState, err error) int {
+	L.Push(lua.LNil)
+	L.Push(lua.LString(err.Error()))
+	return 2
+}
+
+// Win32 normalizes the entire path (including junction\..) before
+// traversal. Keep device paths out of ordinary drive resolution.
+func windowsListPath(path string) (string, error) {
+	p := filepath.FromSlash(path)
+	if strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `\\.\`) || strings.HasPrefix(p, `\??\`) {
+		return path, nil
+	}
+	return filepath.Abs(path)
+}
+
+func (f *Operation) list(L *lua.LState) int {
+	raw := f.rawPath(L.CheckString(1))
+	if raw == "" {
+		return queryError(L, errors.New("fs.list: empty path"))
+	}
+	if runtime.GOOS == "windows" {
+		absolute, err := windowsListPath(raw)
+		if err != nil {
+			return queryError(L, err)
+		}
+		raw = absolute
+	}
+	dir, err := env.AbsDirPathText(raw)
+	if err != nil {
+		return queryError(L, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return queryError(L, err)
+	}
+	paths := L.CreateTable(len(entries), 0)
+	for _, entry := range entries {
+		paths.Append(lua.LString(filepath.Join(dir, entry.Name())))
+	}
+	L.Push(paths)
+	return 1
+}
+
+func (f *Operation) exists(L *lua.LState) int {
+	_, err := os.Stat(f.rawPath(L.ToString(1)))
+	L.Push(lua.LBool(err == nil))
+	return 1
+}
+
+func missing(err error) bool {
+	// Windows returns ERROR_DIRECTORY for a trailing separator on a regular file.
+	const windowsErrorDirectory = syscall.Errno(267)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		(runtime.GOOS == "windows" && errors.Is(err, windowsErrorDirectory))
+}
+
+func (f *Operation) stat(L *lua.LState) int {
+	path := f.rawPath(L.CheckString(1))
+	info, err := os.Lstat(path)
+	if missing(err) {
+		L.Push(lua.LNil)
+		return 1
+	}
+	if err != nil {
+		return queryError(L, err)
+	}
+
+	result := L.NewTable()
+	// Windows junctions do not always have ModeSymlink set.
+	link := info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS == "windows" && env.IsDirSymlink(path))
+	if link {
+		target, err := env.ReadDirSymlink(path)
+		if err != nil {
+			return queryError(L, err)
+		}
+		result.RawSetString("link_target", lua.LString(target))
+		info, err = os.Stat(path)
+		if err != nil && !missing(err) {
+			return queryError(L, err)
+		}
+	}
+	result.RawSetString("is_symlink", lua.LBool(link))
+	result.RawSetString("is_dir", lua.LBool(info != nil && info.IsDir()))
+	result.RawSetString("is_file", lua.LBool(info != nil && info.Mode().IsRegular()))
+	result.RawSetString("executable", lua.LBool(info != nil && env.IsExecutable(path, info)))
+	L.Push(result)
+	return 1
+}
+
+func (f *Operation) mkdir(L *lua.LState) int {
+	raiseOnError(L, os.MkdirAll(f.rawPath(L.CheckString(1)), 0777))
+	return returnTrue(L)
+}
+
+func (f *Operation) realpath(L *lua.LState) int {
+	raw := f.rawPath(L.CheckString(1))
+	// EvalSymlinks alone accepts an empty path as the current directory.
+	if _, err := os.Stat(raw); err != nil {
+		return queryError(L, err)
+	}
+	// Resolve links in PWD before ".." in the argument. Abs and Join
+	// would clean the path first. Windows resolves the open handle.
+	if runtime.GOOS != "windows" && !filepath.IsAbs(raw) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return queryError(L, err)
+		}
+		raw = cwd + string(filepath.Separator) + raw
+	}
+	path, err := env.EvalDirLinks(raw)
+	if err != nil {
+		return queryError(L, err)
+	}
+	L.Push(lua.LString(path))
+	return 1
+}
+
+func (f *Operation) chmod(L *lua.LState) int {
+	path := f.rawPath(L.CheckString(1))
+	L.CheckType(2, lua.LTString)
+	mode, err := strconv.ParseUint(L.CheckString(2), 8, 9)
+	if err != nil {
+		L.ArgError(2, "expected octal permissions from 000 to 777")
+	}
+	if runtime.GOOS != "windows" {
+		raiseOnError(L, os.Chmod(path, os.FileMode(mode)))
+	}
+	return returnTrue(L)
+}
+
 func (f *Operation) luaMap() map[string]lua.LGFunction {
 	return map[string]lua.LGFunction{
-		"copy":    f.copy,
-		"remove":  f.remove,
-		"move":    f.move,
-		"symlink": f.symlink,
+		"list":     f.list,
+		"exists":   f.exists,
+		"stat":     f.stat,
+		"mkdir":    f.mkdir,
+		"realpath": f.realpath,
+		"chmod":    f.chmod,
+		"copy":     f.copy,
+		"remove":   f.remove,
+		"move":     f.move,
+		"symlink":  f.symlink,
 	}
 }
 
