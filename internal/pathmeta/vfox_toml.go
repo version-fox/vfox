@@ -342,12 +342,17 @@ func (v *VfoxToml) SaveToPath(path string) error {
 	// If config is empty
 	if v.IsEmpty() {
 		// Check if file exists
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			// File doesn't exist. Removing every tool that .tool-versions
-			// selected still has to leave an empty .vfox.toml: it takes
-			// precedence over the retained .tool-versions, and if it cannot
-			// be written the removal failed instead of being reported done.
-			if !v.fromToolVersions || len(v.saved) == 0 {
+		if _, err := os.Stat(path); err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("failed to inspect %s: %w", path, err)
+			}
+			// File doesn't exist. Normally there is nothing to write, but
+			// removing every tool that .tool-versions selected still has to
+			// leave an empty .vfox.toml: it takes precedence over the retained
+			// .tool-versions, and if it cannot be written the removal failed
+			// instead of being reported done. saved holds the tools that file
+			// read, so len(v.saved) == 0 means none was removed.
+			if len(v.saved) == 0 || !v.fromToolVersions {
 				return nil
 			}
 		}
