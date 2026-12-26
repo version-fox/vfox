@@ -236,6 +236,61 @@ It does not know the projects where neither command ran, versions that are only 
 
 A known project whose directory or version file is gone keeps no version. `vfox prune` lists such projects, and forgets them when it removes versions. If one is on a drive that is not connected, connect the drive first.
 
+## Lock
+
+Record in `vfox.lock` what the versions in `.vfox.toml` were installed from: the plugin, the download URLs and the checksums.
+
+**Usage**
+
+```shell
+vfox lock
+```
+
+`.vfox.toml` names a version. If its publisher replaces the download later, two machines can have different files under that name. `vfox.lock` keeps what the version stood for when it was locked. Commit it next to `.vfox.toml`.
+
+```toml
+# Written by `vfox lock`. Commit it next to .vfox.toml, and do not edit it by hand.
+version = 1
+
+[[sdk]]
+name = "nodejs"
+version = "20.11.0"
+
+[[sdk.platform]]
+os = "linux"
+arch = "amd64"
+plugin = "nodejs@0.5.6"
+
+[[sdk.platform.source]]
+name = "nodejs"
+url = "https://nodejs.org/dist/v20.11.0/node-v20.11.0-linux-x64.tar.gz"
+checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0"
+```
+
+`vfox lock` reads `.vfox.toml` (or `vfox.toml`) in the current directory, and the receipt that `vfox install` left with each version. It downloads nothing and calls no plugin hook. If a version is not installed, or `.vfox.toml` only has part of its name such as `20`, it writes nothing and exits with `1`.
+
+- `[[sdk]]` is a tool of `.vfox.toml`.
+- `[[sdk.platform]]` is a platform that ran `vfox lock`. `plugin` is the plugin that installed the version there. Run it on each platform the project uses: the entries of the other platforms stay until the version in `.vfox.toml` changes. Entries of tools that `.vfox.toml` no longer has are removed.
+- `[[sdk.platform.source]]` is a download, with one entry for the SDK and one for each package the plugin adds to it. `url` has no credentials and no query, and is left out for a local path. `checksum` is left out if the plugin gave none.
+
+Some tools have no sources to record, and `vfox lock` says so:
+
+- `system` and [linked](#link) versions are skipped, because `vfox` did not install them.
+- A version without a receipt, or with one that `vfox doctor --adopt` wrote, gets an entry without sources. `vfox install --reinstall <sdk-name>@<version>` downloads it again and writes a full receipt.
+
+In both cases, sources that another machine locked for the same version stay in the file.
+
+::: warning What the lock does not do
+
+- It changes no installation. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`.
+- It records the checksum the plugin gave, and cannot tell whether that one was right.
+- `plugin` is the name and the version that the plugin gives itself, such as `nodejs@0.5.6`. A changed copy of the plugin that keeps both looks the same, because `vfox` records no checksum of the files of a plugin.
+- It says nothing about files that changed after the installation. [`vfox doctor`](#doctor) looks for some of these changes.
+- It does not tell Linux systems with different C libraries apart, such as Debian and Alpine.
+- It covers `.vfox.toml` and `vfox.toml` in the current directory only, not the global or session scope, a parent directory, or a directory that only has a `.tool-versions`.
+
+:::
+
 ## List
 
 View all installed sdks.

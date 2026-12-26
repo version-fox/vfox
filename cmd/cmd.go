@@ -110,6 +110,7 @@ func newCmd() *cmd {
 		commands.List,
 		commands.Uninstall,
 		commands.Prune,
+		commands.Lock,
 		commands.Link,
 		commands.Alias,
 		commands.Doctor,

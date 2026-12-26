@@ -40,6 +40,7 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		{[]string{"info", "alpha", "plain"}, "usage: vfox info", nil},
 		{[]string{"doctor", "alpha", "plain", "nosuchsdk"}, "usage: vfox doctor", nil},
 		{[]string{"doctor", "--adopt", "alpha", "plain"}, "usage: vfox doctor", nil},
+		{[]string{"lock", "alpha"}, "usage: vfox lock", nil},
 		{[]string{"install", "-y", "--all", "plain@2.0.0"}, "usage: vfox install --all", nil},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
