@@ -19,6 +19,7 @@ package commands
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"crypto/md5"
 	"crypto/sha256"
@@ -329,6 +330,7 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 	}
 	must(t, tw.Close())
 	must(t, gz.Close())
+	archiveSum := sha256.Sum256(archive.Bytes())
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(archive.Bytes())
 	}))
@@ -336,11 +338,12 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 
 	const inside = `ctx.installPathFor(ctx.version) .. `
 	additions := []struct {
-		name    string
-		url     string // a Lua expression; linked is a link to the main package's folder
-		fields  string
-		want    string // what a refused install prints
-		receipt string // the checksum the receipt records
+		name     string
+		url      string // a Lua expression; linked is a link to the main package's folder
+		fields   string
+		want     string // what a refused install prints
+		required string // the same with security.requireChecksum on, where it differs
+		receipt  string // the checksum the receipt records
 	}{
 		{name: "directory", url: inside + `"/extras"`},
 		{name: "directory, checksum ignored", url: inside + `"/extras"`, fields: fmt.Sprintf("sha256=%q", badSha256)},
@@ -348,11 +351,22 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 		{name: "file, right sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", goodSha256), receipt: "sha256:" + goodSha256},
 		{name: "file, wrong sha256", url: inside + `"/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
 		{name: "file through a link, wrong sha256", url: `linked .. "/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
+		// Only the check after the unpack can tell that this is a file.
+		{name: "file, no checksum", url: inside + `"/extras/extra.bin"`, required: "extra@1.0.0 comes without a checksum and security.requireChecksum is true"},
 		{name: "missing", url: inside + `"/missing"`, want: "failed to move file"},
+		{name: "missing, next to the version", url: inside + `"/../../v-1.0.0-other/extra.bin"`, want: "failed to move file", required: "(addition extra@1.0.0) comes without a checksum and security.requireChecksum is true: nothing was downloaded"},
 	}
-	for _, mainSource := range []string{"local directory", "archive"} {
+	type run struct {
+		mainSource string
+		required   bool
+	}
+	for _, r := range []run{{"local directory", false}, {"archive", false}, {"local directory", true}, {"archive", true}} {
 		for _, tt := range additions {
-			t.Run(mainSource+", addition "+tt.name, func(t *testing.T) {
+			name := r.mainSource + ", addition " + tt.name
+			if r.required {
+				name += ", checksums required"
+			}
+			t.Run(name, func(t *testing.T) {
 				f := newCLIFixtureWithoutRegistryGuard(t, false)
 				local := filepath.Join(f.root, "local")
 				tool, other := filepath.Join(local, "main", "tool.bin"), filepath.Join(local, "other.bin")
@@ -360,9 +374,20 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 				must(t, os.WriteFile(tool, content, 0644))
 				must(t, os.WriteFile(filepath.Join(local, "main", "extras", "extra.bin"), content, 0644))
 				must(t, os.WriteFile(other, content, 0644))
-				source := srv.URL + "/main.tar.gz"
-				if mainSource == "local directory" {
+				source, sourceFields, otherFields, checksums := srv.URL+"/main.tar.gz", "", "", 0
+				if r.mainSource == "local directory" {
 					source = filepath.ToSlash(filepath.Join(local, "main"))
+				}
+				want := tt.want
+				if r.required {
+					f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+					want = cmp.Or(tt.required, tt.want)
+					otherFields = fmt.Sprintf("sha256=%q", goodSha256)
+					checksums++
+					if r.mainSource == "archive" {
+						sourceFields = fmt.Sprintf("sha256=%q,", hex.EncodeToString(archiveSum[:]))
+						checksums++
+					}
 				}
 				versionDir := filepath.Join(f.shared, "cache", "beta", "v-1.0.0")
 				linked := filepath.Join(f.root, "linked")
@@ -376,14 +401,14 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 				f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
 local linked = %q
 function PLUGIN:Available(ctx) return {} end
-function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q, addition={{name="other", version="1.0.0", url=%q}, {name="extra", version="1.0.0", url=%s, %s}}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q, %s addition={{name="other", version="1.0.0", url=%q, %s}, {name="extra", version="1.0.0", url=%s, %s}}} end
 function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
-`, filepath.ToSlash(linked), source, filepath.ToSlash(other), tt.url, tt.fields))
+`, filepath.ToSlash(linked), source, sourceFields, filepath.ToSlash(other), otherFields, tt.url, tt.fields))
 
 				res := f.run(t, "install", "-y", "beta@1.0.0")
-				if tt.want != "" {
+				if want != "" {
 					res.mustFail(t, "install")
-					mustContain(t, "install", res.output(), tt.want, "failed to install beta")
+					mustContain(t, "install", res.output(), want, "failed to install beta")
 					if exists(versionDir) {
 						t.Error("a version directory was left behind")
 					}
@@ -407,8 +432,10 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 				must(t, err)
 				if tt.receipt != "" {
 					mustContain(t, "receipt", string(receipt), fmt.Sprintf("%q: %q", "checksum", tt.receipt))
-				} else if strings.Contains(string(receipt), `"checksum"`) {
-					t.Errorf("the receipt names a checksum that was not compared:\n%s", receipt)
+					checksums++
+				}
+				if got := strings.Count(string(receipt), `"checksum"`); got != checksums {
+					t.Errorf("the receipt names %d checksums, but %d were compared:\n%s", got, checksums, receipt)
 				}
 			})
 		}
@@ -476,7 +503,7 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 	t.Run("reinstall leaves existing installation intact when refused", func(t *testing.T) {
 		requests.Store(0)
 		f := newCLIFixtureWithoutRegistryGuard(t, false)
-		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, srv.URL+"/tool.bin"))
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version == "lts" and "1.0.0" or ctx.version, url=%q}`, srv.URL+"/tool.bin"))
 		f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "initial install")
 		requests.Store(0)
 
@@ -494,9 +521,34 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 			t.Error("an installation marker was left behind")
 		}
 
-		// Plain install resolving to an already-installed version still reports it installed.
-		again := f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "already installed")
+		// A plain install that PreInstall resolves to the installed version still reports it installed.
+		again := f.run(t, "install", "-y", "beta@lts").mustSucceed(t, "already installed")
 		mustContain(t, "already installed", again.output(), "beta@1.0.0 is already installed")
+		if requests.Load() != 0 {
+			t.Errorf("server saw %d requests, want 0", requests.Load())
+		}
+	})
+
+	// The file is not there before the main package is, so this is what
+	// docs/guides/configuration.md calls the exception.
+	t.Run("reinstall with a file out of the main package is refused after the download", func(t *testing.T) {
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q, sha256=%q, addition={{name="extra", version="1.0.0", url=ctx.installPathFor(ctx.version) .. "/tool.bin"}}}`, srv.URL+"/tool.bin", goodSha256))
+		f.run(t, "install", "-y", "beta@1.0.0").mustSucceed(t, "initial install")
+		requests.Store(0)
+
+		f.run(t, "config", "security.requireChecksum", "true").mustSucceed(t, "config")
+		res := f.run(t, "install", "-y", "--reinstall", "beta@1.0.0").mustFail(t, "reinstall")
+		mustContain(t, "reinstall", res.output(), "extra@1.0.0 comes without a checksum and security.requireChecksum is true", "failed to install beta")
+		mustNotContain(t, "reinstall", res.output(), "nothing was downloaded")
+		if requests.Load() != 1 {
+			t.Errorf("server saw %d requests, want 1", requests.Load())
+		}
+		for _, name := range []string{"v-1.0.0", ".v-1.0.0.installing"} {
+			if exists(filepath.Join(f.shared, "cache", "beta", name)) {
+				t.Errorf("the refused reinstall left %s", name)
+			}
+		}
 	})
 
 	t.Run("addition without checksum refuses before downloading main", func(t *testing.T) {
@@ -526,7 +578,7 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 		writeBeta(t, f, fmt.Sprintf(`return {version=ctx.version, url=%q}`, filepath.ToSlash(localFile)))
 
 		res := f.run(t, "install", "-y", "beta@1.0.0").mustFail(t, "local file without checksum")
-		mustContain(t, "install", res.output(), "comes without a checksum", "failed to install beta")
+		mustContain(t, "install", res.output(), "comes without a checksum", "nothing was downloaded", "failed to install beta")
 		if !exists(localFile) {
 			t.Error("the local file was moved despite refusal")
 		}
