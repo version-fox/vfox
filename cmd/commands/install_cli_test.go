@@ -743,3 +743,30 @@ func forceInteractiveTerminal(t *testing.T, answer string) {
 		_ = writer.Close()
 	})
 }
+
+// #1097: os.exit in a hook fails that SDK like an error() does, instead of
+// ending vfox. Each run gets a process of its own, which os.exit could end.
+func TestInstallCommandGoesOnAfterOsExitInAHook(t *testing.T) {
+	for _, hook := range []string{"PreInstall", "PostInstall"} {
+		t.Run(hook, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", alphaPlugin+"function PLUGIN:"+hook+"(ctx) os.exit(3) end\n")
+			f.writePlugin(t, "beta", rewritingPlugin)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nbeta = \"2.0.0\"\n"), 0644))
+
+			r := f.runProcess(t, "install", "--all", "-y")
+			if r.code != 1 {
+				t.Errorf("install --all exited with %d, want 1:\n%s", r.code, r.output())
+			}
+			mustContain(t, "install --all", r.output(), "failed to install", "alpha@1.0.0: plugin ["+hook+"] method error", "os.exit(3) called")
+			if _, err := os.Stat(filepath.Join(f.shared, "cache", "beta", "v-2.0.0")); err != nil {
+				t.Errorf("beta was not installed after alpha failed: %v", err)
+			}
+			for _, name := range []string{"v-1.0.0", ".v-1.0.0.installing"} {
+				if _, err := os.Lstat(filepath.Join(f.shared, "cache", "alpha", name)); !os.IsNotExist(err) {
+					t.Errorf("%s was left behind (%v)", name, err)
+				}
+			}
+		})
+	}
+}

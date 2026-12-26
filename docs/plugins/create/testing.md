@@ -81,7 +81,7 @@ Hook names are case-sensitive: `Available`, `PreInstall`, `EnvKeys`, `PostInstal
 
 `--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
 
-`os.exit` becomes a Lua error. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
+`os.exit` becomes a Lua error, as it does when vfox runs the hooks of an installed plugin. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
 
 ```lua
 local commands = {}
