@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -274,22 +275,17 @@ func TestPowerShellEscapeEvaluatesToTheValueInPowerShell(t *testing.T) {
 	}
 }
 
-// TestPwshPromptKeepsStatusOfLastCommand draws the prompt that the hook wraps
-// after commands that end in different ways, in each PowerShell on this machine.
-// A prompt theme reads $? and $LASTEXITCODE first, so the vfox that the hook
-// runs before it must not change them. The hook is loaded in both documented
-// ways: "$(...)" joins its lines with spaces, Out-String keeps them.
-func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
-	shells := powerShells(t)
-
-	// A stand-in for vfox: a native command that succeeds and prints an export.
+// pwshHookForms returns the commands that activate vfox in PowerShell in both
+// documented ways: "$(...)" joins the lines of the hook with spaces, Out-String
+// keeps them. The hook runs a stand-in for vfox, a native command that succeeds
+// and prints an export which counts its runs in $env:HOOK_RUNS.
+func pwshHookForms(t *testing.T) map[string]string {
+	t.Helper()
 	self := filepath.Join(t.TempDir(), "vfox")
 	stub := "#!/bin/sh\necho \"\\$env:HOOK_RUNS=1+\\$env:HOOK_RUNS;\"\n"
-	exit := "& sh -c 'exit %CODE%'"
 	if runtime.GOOS == "windows" {
 		self += ".cmd"
 		stub = "@echo $env:HOOK_RUNS=1+$env:HOOK_RUNS;\r\n"
-		exit = "& cmd /c 'exit %CODE%'"
 	}
 	if err := os.WriteFile(self, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
@@ -304,9 +300,37 @@ func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	readHook := "Get-Content -Encoding UTF8 -LiteralPath " + PowerShellEscape(hookFile)
-	forms := map[string]string{
+	return map[string]string{
 		"quoted":     "Invoke-Expression \"$(" + readHook + ")\"",
 		"Out-String": readHook + " | Out-String | Invoke-Expression",
+	}
+}
+
+// runPwshSession runs script in shell and returns what it printed.
+func runPwshSession(t *testing.T, shell, script string) (stdout, stderr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(script))
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, errOut.String())
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), errOut.String()
+}
+
+// TestPwshPromptKeepsStatusOfLastCommand draws the prompt that the hook wraps
+// after commands that end in different ways, in each PowerShell on this machine.
+// A prompt theme reads $? and $LASTEXITCODE first, so the vfox that the hook
+// runs before it must not change them.
+func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
+	shells := powerShells(t)
+
+	exit := "& sh -c 'exit %CODE%'"
+	if runtime.GOOS == "windows" {
+		exit = "& cmd /c 'exit %CODE%'"
 	}
 	script := strings.Join([]string{
 		"$ErrorActionPreference = 'Stop';",
@@ -330,22 +354,69 @@ func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 		"runs=3 errors=1", // the error of Get-Item, none from the hook
 	}, "\n")
 
+	forms := pwshHookForms(t)
 	for _, shell := range shells {
 		for form, load := range forms {
 			t.Run(filepath.Base(shell)+"/"+form, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				defer cancel()
-				cmd := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(strings.Replace(script, "%ACTIVATE%", load, 1)))
-				var stderr bytes.Buffer
-				cmd.Stderr = &stderr
-				out, err := cmd.Output()
-				if err != nil {
-					t.Fatalf("%s: %v\nstdout: %s\nstderr: %s", shell, err, out, stderr.String())
-				}
-				if got := strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")); got != want {
-					t.Errorf("the prompt under the hook in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr.String())
+				got, stderr := runPwshSession(t, shell, strings.Replace(script, "%ACTIVATE%", load, 1))
+				if got != want {
+					t.Errorf("the prompt under the hook in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr)
 				}
 			})
+		}
+	}
+}
+
+// TestPwshHookAfterProfileReload activates vfox again in a session whose prompt
+// has changed, as `. $PROFILE` does when the profile defines a prompt or another
+// tool has put its own on top. The hook has to come back, vfox has to run once
+// for each prompt, however many hooks are below it, and the cleanup must be
+// registered once.
+func TestPwshHookAfterProfileReload(t *testing.T) {
+	const (
+		// What Activate.ps1 of a Python virtualenv and the shell integration of an
+		// editor do: both prompts call the one they replaced.
+		virtualenv = "Copy-Item function:prompt function:_OLD_VIRTUAL_PROMPT; function prompt { '(venv) ' + (_OLD_VIRTUAL_PROMPT) }"
+		deactivate = "Copy-Item function:_OLD_VIRTUAL_PROMPT function:prompt"
+		editor     = "$Global:__EditorOriginalPrompt = $function:prompt; function prompt { '[editor] ' + (& $Global:__EditorOriginalPrompt) }"
+		draw       = "$env:HOOK_RUNS = 0; $drawn = prompt; \"$drawn runs=$env:HOOK_RUNS\""
+	)
+	sessions := map[string]struct{ steps, want []string }{
+		"prompt replaced": {
+			[]string{"function prompt { 'first>' }", "%ACTIVATE%", draw, "function prompt { 'second>' }", "%ACTIVATE%", draw, "%ACTIVATE%", draw},
+			[]string{"first> runs=1", "second> runs=1", "second> runs=1"},
+		},
+		"prompt wrapped twice": {
+			[]string{
+				"function prompt { 'PS>' }", "%ACTIVATE%", draw,
+				virtualenv, draw, "%ACTIVATE%", draw, "%ACTIVATE%", draw,
+				editor, draw, "%ACTIVATE%", draw,
+				deactivate, draw,
+			},
+			[]string{
+				"PS> runs=1",
+				"(venv) PS> runs=1", "(venv) PS> runs=1", "(venv) PS> runs=1",
+				"[editor] (venv) PS> runs=1", "[editor] (venv) PS> runs=1",
+				"PS> runs=1",
+			},
+		},
+	}
+
+	shells := powerShells(t)
+	forms := pwshHookForms(t)
+	for _, shell := range shells {
+		for form, load := range forms {
+			for name, session := range sessions {
+				t.Run(filepath.Base(shell)+"/"+form+"/"+name, func(t *testing.T) {
+					steps := append([]string{"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; $env:__VFOX_INITIALIZED = $null"}, session.steps...)
+					steps = append(steps, "\"cleanups=$(@(Get-EventSubscriber).Count)\"")
+					want := strings.Join(append(slices.Clone(session.want), "cleanups=1"), "\n")
+					got, stderr := runPwshSession(t, shell, strings.ReplaceAll(strings.Join(steps, "\n"), "%ACTIVATE%", load))
+					if got != want {
+						t.Errorf("the session in %s printed\n%s\nwant\n%s\nstderr: %s", shell, got, want, stderr)
+					}
+				})
+			}
 		}
 	}
 }
