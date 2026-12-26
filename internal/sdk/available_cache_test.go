@@ -469,6 +469,48 @@ function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end
 	}
 }
 
+// Two channels can list the same versions but disagree on which are releases.
+// Switching back must reuse the first channel's marks, not just its names.
+func TestLatestAvailableKeepsCachedPreReleaseMarksByChannel(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "p")
+	writePlugin(t, pluginDir, `
+PLUGIN = {name = "p", version = "0.0.1"}
+local seen = {}
+function PLUGIN:Available(ctx)
+  local channel = os.getenv("VFOX_TEST_CHANNEL")
+  assert(not seen[channel], "unexpected cache miss for " .. channel)
+  seen[channel] = true
+  if channel == "empty" then return {} end
+  return {
+    {version = "21.0.9", prerelease = true},
+    {version = "21.0.8+9-tem", prerelease = channel == "preview"}
+  }
+end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	sdk := openAvailableSDK(t, pluginDir, cache.Duration(time.Hour))
+	for _, tc := range []struct {
+		channel string
+		want    Version
+		ok      bool
+	}{
+		{"empty", "", false},
+		{"stable", "21.0.8+9-tem", true},
+		{"preview", "21.0.9", true},
+		{"stable", "21.0.8+9-tem", true},
+	} {
+		t.Setenv("VFOX_TEST_CHANNEL", tc.channel)
+		versions, err := sdk.Available(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := LatestAvailable(versions); got != tc.want || ok != tc.ok {
+			t.Fatalf("%s: latest = %q, %t; want %q, %t", tc.channel, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestAvailableCacheDoesNotStoreEmptyList(t *testing.T) {
 	pluginDir := filepath.Join(t.TempDir(), "p")
 	writePlugin(t, pluginDir, `
