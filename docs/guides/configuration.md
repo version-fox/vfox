@@ -102,7 +102,7 @@ registry:
 - <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
-Set the registry for plugin manifests and the GitHub mirror for upgrades and GitHub archives listed in those manifests.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -113,10 +113,12 @@ Only `https://github.com` and `http://github.com`, and path-proxy bases ending i
 
 Plugins can read the same two bases from `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` (`https://github.com` and `https://api.github.com` when `github.baseUrl` is unset), so a plugin that builds its own GitHub requests can follow the mirror. vfox does not rewrite the URLs of a plugin's own requests.
 
+When `PreInstall` returns a `url` that begins with `https://github.com/`, for the SDK itself or for an addition, `vfox install` downloads it from the mirror. Any other URL is used as it is. The checksums that the plugin returns still have to match, `Authorization`, `Proxy-Authorization` and `Cookie` headers from the plugin are not sent to the mirror, and the install receipt keeps the original URL. If the mirror does not have an archive, the error names the URL that was requested; unset `github.baseUrl` to download from GitHub again.
+
 If sudo uses root’s home, set root’s mirror with `sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`.
 
 ::: warning
-`github.baseUrl` decides where `vfox upgrade` downloads the new binary and plugins from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the same release and stops if they differ, if the mirror does not serve `checksums.txt`, or if that file has no line for the archive. That file comes from the same mirror and its signature is not verified, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
+`github.baseUrl` decides where `vfox upgrade` downloads the new binary from, and where plugins and their SDK archives on GitHub come from. The zip of a plugin is checked against the `sha256` in the registry's manifest, when the manifest has one. `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the same release and stops if they differ, if the mirror does not serve `checksums.txt`, or if that file has no line for the archive. That file comes from the same mirror and its signature is not verified, and both `http://` and `https://` are accepted, so only set it to a mirror you trust. An SDK archive is not verified when its plugin returns no checksum. A value in a shared `config.yaml` applies to every user of that `VFOX_HOME`.
 :::
 
 ## Cache Settings
