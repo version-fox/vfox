@@ -99,7 +99,7 @@ in advance. If the file is a `.tar.gz`, `.tgz`, `.tar.xz`, `.tar.bz2`, `.tar.zst
 decompresses it directly. The extension must be in lower case. Any other file, including a plain `.tar`, is moved into
 the install directory as it is, and `PostInstall` can handle it.
 
-A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is: it is neither checked nor unpacked. `file://` URLs are not supported.
+A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is, without being unpacked. Its checksums are checked just before it is moved. If the install fails later, in `PostInstall` too, local files that were already moved are moved back. If one cannot be moved back, for example because another file is at its old path, the files are kept in a `kept-` directory next to the versions, and the error says where. A checksum given with a directory is ignored. `file://` URLs are not supported.
 
 By default, `vfox` reads the file name from the URL. If the last item in the URL is not a valid file name, you should
 specify the file name by appending a fragment at the end, so that `vfox` can identify the file format and decompress it.
@@ -156,7 +156,7 @@ end
 
 A URL fragment that sets the file name must start with `/` and contain a `.`: `#filename.zip` is ignored. Without such a fragment, if the last item of the URL path has no `.`, `vfox` takes the name from the URL it was redirected to. A file whose name is not recognised as an archive is not unpacked, and the install is still reported as successful.
 
-A checksum is the bare hexadecimal digest of the downloaded file. A trailing newline or space, a whole line from `sha256sum`, or a `sha256:` prefix makes the install fail with `checksum error`. Write the digest in lower case: `vfox` 1.1.1 and earlier do not accept upper case. `vfox` uses the first of `sha256`, `md5`, `sha1` and `sha512`, in that order, that is not empty. If all are empty, the file is not checked.
+A checksum is the bare hexadecimal digest of the downloaded file. A trailing newline or space, a whole line from `sha256sum`, or a `sha256:` prefix makes the install fail with `checksum error`. Write the digest in lower case: `vfox` 1.1.1 and earlier do not accept upper case. Every one of `sha256`, `md5`, `sha1` and `sha512` that is not empty must match; `vfox` 1.1.1 and earlier check only the first, in that order, and do not check local files. If all are empty, the file is not checked.
 
 ### Available
 

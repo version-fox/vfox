@@ -85,39 +85,88 @@ func MovePath(src, dst string) error {
 	return copyThenRemove([]string{src}, []string{dst})
 }
 
+// A Move is an entry that goes from Src to Dst.
+type Move struct {
+	Src, Dst string
+}
+
 // MoveFiles Move a folder or file to a specified directory
 func MoveFiles(src, targetDir string) error {
+	_, err := MoveFilesRecorded(src, targetDir)
+	return err
+}
+
+// MoveFilesRecorded is MoveFiles that also returns the entries it took from the source,
+// those moved before an error included. An entry that was copied but could not be
+// removed from the source is not one of them.
+func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
 	info, err := os.Stat(src)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !info.IsDir() {
-		return MovePath(src, filepath.Join(targetDir, filepath.Base(src)))
+		moved, err := MoveAll([]Move{{Src: src, Dst: filepath.Join(targetDir, filepath.Base(src))}})
+		return taken(moved), err
 	}
 	files, err := os.ReadDir(src)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for i, file := range files {
-		oldPath := filepath.Join(src, file.Name())
-		newPath := filepath.Join(targetDir, file.Name())
-		err := renamePath(oldPath, newPath)
+	var moves []Move
+	for _, file := range files {
+		moves = append(moves, Move{Src: filepath.Join(src, file.Name()), Dst: filepath.Join(targetDir, file.Name())})
+	}
+	moved, err := MoveAll(moves)
+	return taken(moved), err
+}
+
+// taken returns the moves whose source is gone. Of a directory that could be removed
+// only in part, it returns the entries that are gone.
+func taken(moves []Move) []Move {
+	var gone []Move
+	for _, move := range moves {
+		source, err := os.Lstat(move.Src)
+		if err != nil {
+			gone = append(gone, move)
+			continue
+		}
+		if !source.IsDir() {
+			continue
+		}
+		entries, _ := os.ReadDir(move.Dst)
+		var children []Move
+		for _, entry := range entries {
+			children = append(children, Move{Src: filepath.Join(move.Src, entry.Name()), Dst: filepath.Join(move.Dst, entry.Name())})
+		}
+		gone = append(gone, taken(children)...)
+	}
+	return gone
+}
+
+// MoveAll moves entries of one directory to another and returns those it moved, which
+// are the first ones when there is an error.
+func MoveAll(moves []Move) ([]Move, error) {
+	for i, move := range moves {
+		err := renamePath(move.Src, move.Dst)
 		if err == nil {
 			continue
 		}
 		if !isCrossDeviceRenameError(err) {
-			return err
+			return moves[:i], err
 		}
 		// The rest live on the same file system, so copy them as one payload:
 		// a link may point at a sibling that must not be gone yet.
 		var srcs, dsts []string
-		for _, rest := range files[i:] {
-			srcs = append(srcs, filepath.Join(src, rest.Name()))
-			dsts = append(dsts, filepath.Join(targetDir, rest.Name()))
+		for _, rest := range moves[i:] {
+			srcs = append(srcs, rest.Src)
+			dsts = append(dsts, rest.Dst)
 		}
-		return copyThenRemove(srcs, dsts)
+		if err := copyThenRemove(srcs, dsts); err != nil {
+			return moves[:i], err
+		}
+		break
 	}
-	return nil
+	return moves, nil
 }
 
 const copyModeMask = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky

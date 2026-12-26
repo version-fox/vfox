@@ -669,7 +669,7 @@ func TestSdk_MoveLocalFileRedactsURL(t *testing.T) {
 	pterm.SetDefaultOutput(&out)
 	defer pterm.SetDefaultOutput(os.Stdout)
 
-	err := sdk.moveLocalFile(&plugin.PreInstallPackageItem{Path: source}, t.TempDir())
+	err := sdk.moveLocalFile(&plugin.PreInstallPackageItem{Path: source}, t.TempDir(), new(localMoves))
 	if err == nil {
 		t.Fatal("moveLocalFile() error = nil, want the missing source file reported")
 	}
