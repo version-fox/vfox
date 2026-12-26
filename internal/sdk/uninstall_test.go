@@ -1077,6 +1077,27 @@ func TestUninstallRefusesAVersionThatIsBeingInstalled(t *testing.T) {
 	}
 }
 
+// An installed version has no marker, so its uninstall takes no version lock and
+// is not refused when someone else holds it.
+func TestUninstallOfAnInstalledVersionTakesNoVersionLock(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	lock, err := AcquireInstallLock(s.versionLockPath("2.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	if err := s.Uninstall("2.0.0", "1.0.0"); err != nil {
+		t.Fatalf("Uninstall(2.0.0): %v", err)
+	}
+	if exists(s.packagePath("2.0.0")) {
+		t.Error("the directory of the version was left")
+	}
+}
+
 // Without the lock of the version nothing says that no installation is running.
 func TestUninstallKeepsAnInterruptedInstallationItCannotLock(t *testing.T) {
 	s := installedSDK(t)

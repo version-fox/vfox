@@ -785,39 +785,58 @@ func TestUninstallKeepsAnInterruptedInstallation(t *testing.T) {
 	mustContain(t, "doctor", out, "sdk.install-interrupted  alpha@3.0.0")
 }
 
-// An interrupted installation is discarded by its own uninstall, and the directory
-// of the SDK goes with it only when nothing else is installed there.
+// An interrupted installation is discarded by its own uninstall, whether it left
+// its directory or only the marker. A global version and an alias that name it
+// are handled as for an installed version, and the directory of the SDK goes only
+// when nothing else is installed there.
 func TestUninstallDiscardsAnInterruptedInstallation(t *testing.T) {
-	for _, other := range []bool{true, false} {
-		t.Run(fmt.Sprintf("another version installed=%v", other), func(t *testing.T) {
+	for _, tc := range []struct {
+		directory, other bool
+	}{
+		{directory: true, other: true},
+		{directory: true, other: false},
+		{directory: false, other: true},
+		{directory: false, other: false},
+	} {
+		t.Run(fmt.Sprintf("directory=%v other version=%v", tc.directory, tc.other), func(t *testing.T) {
 			f := newCLIFixture(t, false)
 			keepRegistry(t)
 			root := filepath.Join(f.shared, "cache", "alpha")
+			discarded := filepath.Join(root, "v-2.0.0")
 			f.installOnDisk(t, "alpha", "2.0.0", "alpha")
-			must(t, os.WriteFile(filepath.Join(root, ".v-2.0.0.installing"), nil, 0600))
-			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
-			if other {
+			if tc.other {
 				f.installOnDisk(t, "alpha", "1.0.0", "alpha")
-				f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
-				f.run(t, "alias", "set", "alpha", "mine", "1.0.0").mustSucceed(t, "alias set")
+				f.run(t, "alias", "set", "alpha", "kept", "1.0.0").mustSucceed(t, "alias set kept")
+			}
+			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
+			f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
+			f.run(t, "alias", "set", "alpha", "mine", "2.0.0").mustSucceed(t, "alias set mine")
+			must(t, os.WriteFile(filepath.Join(root, ".v-2.0.0.installing"), nil, 0600))
+			if !tc.directory {
+				must(t, os.RemoveAll(discarded))
 			}
 			out := f.run(t, "doctor", "alpha").output()
 			mustContain(t, "doctor", out, "sdk.install-interrupted  alpha@2.0.0",
 				"fix: vfox install alpha@2.0.0", "fix: vfox uninstall alpha@2.0.0")
 
 			out = f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall alpha@2.0.0").output()
-			mustContain(t, "uninstall", out, "Uninstalled alpha@2.0.0 successfully!")
-			mustNotContain(t, "uninstall", out, "Auto switch", "Removed the alias(es)")
+			mustContain(t, "uninstall", out, "Uninstalled alpha@2.0.0 successfully!", "Removed the alias(es) mine")
 			mustNotContain(t, "doctor", f.run(t, "doctor", "alpha").output(), "sdk.install-interrupted")
-			if got := exists(root); got != other {
-				t.Errorf("the directory of alpha exists = %v, want %v", got, other)
+			mustNotContain(t, "global config", readFile(t, globalConfig), "2.0.0")
+			mustNotContain(t, "aliases", f.run(t, "alias", "ls").output(), "mine")
+			if exists(discarded) {
+				t.Errorf("%s was left", discarded)
 			}
-			if other {
+			if got := exists(root); got != tc.other {
+				t.Errorf("the directory of alpha exists = %v, want %v", got, tc.other)
+			}
+			if tc.other {
+				mustContain(t, "uninstall", out, "Auto switch")
+				mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
+				mustContain(t, "aliases", f.run(t, "alias", "ls").output(), "kept")
 				if !exists(filepath.Join(root, "v-1.0.0")) {
 					t.Error("alpha@1.0.0 was removed")
 				}
-				mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
-				mustContain(t, "aliases", f.run(t, "alias", "ls").output(), "mine")
 			}
 		})
 	}
