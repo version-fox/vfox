@@ -32,15 +32,15 @@ import (
 var Uninstall = &cli.Command{
 	Name:      "uninstall",
 	Aliases:   []string{"un"},
-	Usage:     "Uninstall a version of the target SDK",
-	ArgsUsage: "<sdk-name>@<version>",
+	Usage:     "Uninstall one or more SDK versions",
+	ArgsUsage: "<sdk>@<version>...",
 	Action:    uninstallCmd,
 	Category:  CategorySDK,
 }
 
 func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkArg := cmd.Args().First()
-	if sdkArg == "" {
+	args := cmd.Args()
+	if args.Len() <= 1 && args.First() == "" {
 		return cli.Exit("sdk name is required", 1)
 	}
 	manager, err := internal.NewSdkManager()
@@ -48,6 +48,13 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
+
+	return forEachArg(cmd, func(sdkArg string) error {
+		return uninstallVersion(manager, sdkArg)
+	})
+}
+
+func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 	argArr := strings.Split(sdkArg, "@")
 	argsLen := len(argArr)
 	if argsLen != 2 {

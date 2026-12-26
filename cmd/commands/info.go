@@ -33,7 +33,7 @@ import (
 var Info = &cli.Command{
 	Name:      "info",
 	Usage:     "Show plugin info or SDK path",
-	ArgsUsage: "[<sdk> | <sdk>@<version>]",
+	ArgsUsage: "<sdk>[@<version>]",
 	Action:    infoCmd,
 	Category:  CategoryPlugin,
 	Flags: []cli.Flag{
@@ -110,6 +110,10 @@ type envJSON struct {
 }
 
 func infoCmd(ctx context.Context, cmd *cli.Command) error {
+	args := cmd.Args().First()
+	if cmd.Args().Len() != 1 || args == "" {
+		return cli.Exit("usage: vfox info <sdk>[@<version>]", 1)
+	}
 	if cmd.Bool("json") {
 		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
 		// to stderr.
@@ -121,10 +125,6 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	args := cmd.Args().First()
-	if args == "" {
-		return cli.Exit("invalid arguments", 1)
-	}
 	if cmd.Bool("json") && cmd.IsSet("format") {
 		return cli.Exit("use either --format or --json", 1)
 	}
