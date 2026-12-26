@@ -413,6 +413,56 @@ func TestDevelopmentLuaTimeouts(t *testing.T) {
 	}
 }
 
+// os.sleep needs no stub in a plugin test, stops at the deadline of both
+// commands, and can be replaced as os.execute can.
+func TestDevelopmentSleep(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PostInstall(ctx) os.sleep(tonumber(ctx.rootPath)) end`)
+	short := writePluginFile(t, dir, "tests/short_test.lua", `require("vfox.test").load():PostInstall({rootPath="0.01"})`)
+	long := writePluginFile(t, dir, "tests/long_test.lua", `require("vfox.test").load():PostInstall({rootPath="60"})`)
+	stub := writePluginFile(t, dir, "tests/stub_test.lua", `
+local waits = {}
+os.sleep = function(seconds) waits[#waits+1] = seconds end
+require("vfox.test").load():PostInstall({rootPath="60"})
+assert(#waits == 1 and waits[1] == 60)`)
+	testFile := func(file string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		run     func(context.Context) error
+		want    string
+	}{
+		{"short", 30 * time.Second, testFile(short), ""},
+		{"stub", 30 * time.Second, testFile(stub), ""},
+		{"test deadline", 100 * time.Millisecond, testFile(long), "deadline exceeded"},
+		{"run deadline", 100 * time.Millisecond, func(ctx context.Context) error {
+			_, err := RunDevelopmentHook(ctx, dir, "PostInstall", []byte(`{"rootPath":"60"}`), developmentOptions())
+			return err
+		}, "deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			start := time.Now()
+			err := tc.run(ctx)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("took %s, so os.sleep(60) was not cut short", elapsed)
+			}
+		})
+	}
+}
+
 func TestDevelopmentHTTPDeadline(t *testing.T) {
 	for _, method := range []string{"get", "head", "download_file"} {
 		for _, stallBody := range []bool{false, true} {

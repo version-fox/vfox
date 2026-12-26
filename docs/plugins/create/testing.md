@@ -81,7 +81,7 @@ In both `vfox plugin test` and `vfox plugin run`, give `PreInstall` an `installP
 
 ## Execution boundaries and CI
 
-`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
+`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution, `os.sleep` and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
 
 `os.exit` becomes a Lua error, as it does when vfox runs the hooks of an installed plugin. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
 
@@ -97,6 +97,8 @@ assert(#commands == 1)
 ```
 
 Use that stub with a plugin whose `PostInstall` invokes one external command. `run` permits external commands for debugging trusted hooks.
+
+`os.sleep` works in tests and really waits. Replace it in the same way, for example with `os.sleep = function(seconds) end`, to test a hook without the wait.
 
 These commands are not a filesystem sandbox. Plugin code, fixture IO, downloads and hooks may write to supplied paths. A simulated `os`/`arch` changes runtime values only. Run installation scripts and real SDK smoke tests in disposable CI runners or VMs, using the actual target OS. Setting `VFOX_HOME` alone does not isolate every normal vfox operation.
 

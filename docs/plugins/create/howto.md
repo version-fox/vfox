@@ -493,6 +493,19 @@ PLUGIN.shadowHints = {
 
 Detecting the shadowing itself is done by `vfox` for every plugin; there is no need to scan `PATH` in `PreUse`.
 
+## Wait in a hook
+
+`os.sleep(seconds)` waits, for example before a hook asks a busy server again. It works the same on every platform, so a plugin does not have to run `sleep` or `ping` through `os.execute`.
+
+```lua
+os.sleep(5)
+os.sleep(0.5)
+```
+
+`seconds` may have a fraction. A missing or negative value, NaN, infinity, a number of seconds beyond about 292 years, or a value that is not a number raises a Lua error. Under `vfox plugin test` and `vfox plugin run`, the wait also ends with a Lua error when `--timeout` expires.
+
+`os.sleep` is not in vfox 1.1.1 and earlier. A plugin that needs it sets `minRuntimeVersion` in `metadata.lua` to the first vfox release that has it, so that an older vfox refuses the plugin. A plugin that also has to work on an older vfox can check `if os.sleep then` and keep its own way to wait.
+
 ## Test Plugin
 
 Run Lua assertions against your local plugin without installing it:

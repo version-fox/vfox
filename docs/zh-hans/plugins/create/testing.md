@@ -81,7 +81,7 @@ hook 名称区分大小写：`Available`、`PreInstall`、`EnvKeys`、`PostInsta
 
 ## 执行边界与 CI
 
-`--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
+`--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua、`os.sleep` 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
 
 `os.exit` 会转为 Lua 错误，vfox 运行已安装插件的 hook 时也是如此。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
 
@@ -97,6 +97,8 @@ assert(#commands == 1)
 ```
 
 这段 stub 适用于 `PostInstall` 会调用一次外部命令的插件。`run` 允许执行外部命令，用于调试可信 hook。
+
+`os.sleep` 在测试中可用，并且会真正等待。如需跳过等待，可用同样的方式替换，例如 `os.sleep = function(seconds) end`。
 
 这些命令不提供文件系统沙箱。插件代码、fixture IO、下载及 hook 仍可向提供的路径写文件。`os`/`arch` 模拟只改变运行时变量；安装脚本和真实 SDK 冒烟测试应在目标操作系统的一次性 CI runner 或 VM 中执行。仅设置 `VFOX_HOME` 不能隔离所有常规 vfox 操作。
 
