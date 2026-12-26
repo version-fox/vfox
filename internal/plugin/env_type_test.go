@@ -23,8 +23,11 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
@@ -108,6 +111,110 @@ func TestEnvTypeIsLazy(t *testing.T) {
 	}
 }
 
+func writeELFFixture(t *testing.T, progs []elf.Prog64, payload []byte) string {
+	t.Helper()
+	h := elf.Header64{
+		Version:   1,
+		Machine:   uint16(elf.EM_X86_64),
+		Ehsize:    64,
+		Phoff:     64,
+		Phentsize: 56,
+		Phnum:     uint16(len(progs)),
+		Shentsize: 64,
+	}
+	copy(h.Ident[:], []byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)})
+	var b bytes.Buffer
+	if err := binary.Write(&b, binary.LittleEndian, h); err != nil {
+		t.Fatal(err)
+	}
+	for _, pg := range progs {
+		if err := binary.Write(&b, binary.LittleEndian, pg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Write(payload)
+	f := filepath.Join(t.TempDir(), "fixture")
+	if err := os.WriteFile(f, b.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestEnvTypeInterpreterEdgeCases(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	nonELF := filepath.Join(t.TempDir(), "script.sh")
+	if err := os.WriteFile(nonELF, []byte("#!/bin/sh\necho hi\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gnu := elfFixture(t, "/lib/ld-linux.so.2")
+
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{"missing file", []string{missing}, ""},
+		{"non-ELF file", []string{nonELF}, ""},
+		{"missing and non-ELF fall back", []string{missing, nonELF, gnu}, "gnu"},
+		{
+			name: "skips non-PT_INTERP header",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_LOAD)},
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 2*56, Filesz: uint64(len("/lib/ld-musl-x86_64.so.1\x00"))},
+			}, []byte("/lib/ld-musl-x86_64.so.1\x00"))},
+			want: "musl",
+		},
+		{
+			name: "PT_INTERP too short",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: 1},
+			}, []byte{0})},
+			want: "",
+		},
+		{
+			name: "PT_INTERP too large",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: 4097},
+			}, nil)},
+			want: "",
+		},
+		{
+			name: "PT_INTERP truncated payload",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: 32},
+			}, []byte("/lib/ld-linux.so.2\x00"))},
+			want: "",
+		},
+		{
+			name: "PT_INTERP missing NUL terminator",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: uint64(len("/lib/ld-linux.so.2"))},
+			}, []byte("/lib/ld-linux.so.2"))},
+			want: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectEnvType(tc.paths...); got != tc.want {
+				t.Errorf("detectEnvType() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHostEnvTypeDefault(t *testing.T) {
+	want := "unknown"
+	if runtime.GOOS == "linux" {
+		if detected := detectEnvType("/bin/sh", "/usr/bin/env"); detected != "" {
+			want = detected
+		}
+	}
+	p := newTestPlugin(t, `function PLUGIN:Available(ctx) return {{version=RUNTIME.envType or "unknown"}} end`)
+	got, err := p.Available(&AvailableHookCtx{})
+	if err != nil || len(got) != 1 || got[0].Version != want {
+		t.Fatalf("host envType = %v, %v; want %q", got, err, want)
+	}
+}
+
 // Set the expected value only when the userland is known (the Alpine CI step).
 func TestHostEnvType(t *testing.T) {
 	want := os.Getenv("VFOX_TEST_EXPECT_ENV_TYPE")
@@ -134,6 +241,49 @@ func TestDevelopmentEnvType(t *testing.T) {
 		writePluginFile(t, d, "case.lua", fmt.Sprintf(`local p=require("vfox.test").load(%s); assert(p:Available({})[1].version==%q)`, tc.opts, tc.want))
 		if err := TestDevelopmentFile(t.Context(), d, filepath.Join(d, "case.lua"), developmentOptions()); err != nil {
 			t.Errorf("%s: %v", tc.opts, err)
+		}
+	}
+
+	for _, tc := range []struct{ opts, wantErr string }{
+		{`{os="linux", envType=123}`, "test.load envType must be a string"},
+		{`{os="linux", envType="bsd"}`, "envType must be gnu or musl"},
+		{`{os="windows", envType="musl"}`, "envType requires Linux"},
+	} {
+		writePluginFile(t, d, "err_case.lua", fmt.Sprintf(`require("vfox.test").load(%s)`, tc.opts))
+		err := TestDevelopmentFile(t.Context(), d, filepath.Join(d, "err_case.lua"), developmentOptions())
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("TestDevelopmentFile(%s): err = %v, want substring %q", tc.opts, err, tc.wantErr)
+		}
+	}
+
+	for _, tc := range []struct {
+		os, envType string
+		want        string
+		wantErr     string
+	}{
+		{os: "linux", envType: "musl", want: "musl"},
+		{os: "linux", envType: "gnu", want: "gnu"},
+		{os: "linux", envType: "bsd", wantErr: "envType must be gnu or musl"},
+		{os: "darwin", envType: "musl", wantErr: "envType requires Linux"},
+	} {
+		res, err := RunDevelopmentHook(t.Context(), d, "Available", nil, DevelopmentOptions{
+			RuntimeVersion: "1.0.12",
+			OS:             tc.os,
+			EnvType:        tc.envType,
+			Output:         io.Discard,
+		})
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("RunDevelopmentHook(os=%q, envType=%q): err = %v, want substring %q", tc.os, tc.envType, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("RunDevelopmentHook(os=%q, envType=%q): %v", tc.os, tc.envType, err)
+		}
+		items := res.([]*AvailableHookResultItem)
+		if len(items) != 1 || items[0].Version != tc.want {
+			t.Errorf("RunDevelopmentHook(os=%q, envType=%q) = %v, want %q", tc.os, tc.envType, items, tc.want)
 		}
 	}
 }
