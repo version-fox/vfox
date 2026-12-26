@@ -199,6 +199,22 @@ func TestPluginTestCLI(t *testing.T) {
 	}
 }
 
+// A sleep that ignored --timeout would run into the limit of runPluginCLI.
+func TestPluginSleepTimeoutCLI(t *testing.T) {
+	root := t.TempDir()
+	writeCLIPluginFile(t, root, "plugin/main.lua", cliTestPlugin+`function PLUGIN:Available(ctx) os.sleep(60) end`)
+	writeCLIPluginFile(t, root, "plugin/tests/sleep_test.lua", `require("vfox.test").load():Available({})`)
+	for _, args := range [][]string{
+		{"plugin", "run", "plugin", "Available", "--timeout", "1s", "--json"},
+		{"plugin", "test", "plugin", "--timeout", "1s"},
+	} {
+		_, stderr, code := runPluginCLI(t, root, args...)
+		if code != 1 || !strings.Contains(stderr, "deadline exceeded") {
+			t.Errorf("%v: %q, %d", args, stderr, code)
+		}
+	}
+}
+
 func TestPluginExampleCLI(t *testing.T) {
 	example, err := filepath.Abs(filepath.Join("..", "examples", "plugins", "sample"))
 	if err != nil {

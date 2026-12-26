@@ -469,6 +469,19 @@ PLUGIN.shadowHints = {
 
 检测“被遮蔽”本身由 `vfox` 对所有插件统一完成，不需要再在 `PreUse` 里扫描 `PATH`。
 
+## 在钩子中等待
+
+`os.sleep(seconds)` 用于等待一段时间，例如在钩子再次请求繁忙的服务器之前。它在所有平台上行为一致，插件不必再通过 `os.execute` 运行 `sleep` 或 `ping`。
+
+```lua
+os.sleep(5)
+os.sleep(0.5)
+```
+
+`seconds` 的单位为秒，可以是小数。缺少参数、负数、NaN、无穷大、超过约 292 年的秒数或非数字的值都会抛出 Lua 错误。在 `vfox plugin test` 和 `vfox plugin run` 下，`--timeout` 到期时等待也会以 Lua 错误结束。
+
+vfox 1.1.1 及更早版本没有 `os.sleep`。依赖它的插件应在 `metadata.lua` 中将 `minRuntimeVersion` 设为首个包含它的 vfox 版本，这样旧版 vfox 会拒绝该插件。如果插件还需要支持旧版 vfox，可以用 `if os.sleep then` 判断，并保留自己的等待方式。
+
 ## 测试插件
 
 直接对本地插件运行 Lua 断言，无需安装插件：

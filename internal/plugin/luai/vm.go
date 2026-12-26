@@ -74,6 +74,7 @@ func (vm *LuaVM) Prepare(options *module.PreloadOptions) error {
 	// See exec.go for details.
 	installWindowsExecOverrides(vm.Instance)
 	replaceOsExit(vm.Instance)
+	installSleep(vm.Instance)
 
 	return nil
 }
