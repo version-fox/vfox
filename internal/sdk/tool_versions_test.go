@@ -27,9 +27,9 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 )
 
-// Setting or clearing a version in a project or in the home directory reads
-// .tool-versions only as a source: the change goes to .vfox.toml and the shared
-// asdf/mise file keeps its bytes (#992).
+// Setting or clearing a version in a project or in the user root (--global)
+// reads .tool-versions only as a source: the change goes to .vfox.toml and the
+// shared asdf/mise file keeps its bytes (#992).
 func TestUseAndUnuseNeverWriteToolVersions(t *testing.T) {
 	for name, content := range map[string]string{
 		"asdf fallback only": "python 3.12.0 3.11.0\n",
@@ -48,6 +48,9 @@ func TestUseAndUnuseNeverWriteToolVersions(t *testing.T) {
 
 				dir := s.envContext.PathMeta.Working.Directory
 				if scope == env.Global {
+					// The global scope reads the user root (~/.version-fox or
+					// ~/.vfox), not the home directory: a .tool-versions there
+					// is the project scope when vfox runs in the home directory.
 					dir = s.envContext.PathMeta.User.Home
 				}
 				toolVersionsPath := filepath.Join(dir, ".tool-versions")
