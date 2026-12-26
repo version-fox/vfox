@@ -63,10 +63,13 @@ func startAndWaitExec(execCmd *exec.Cmd) error {
 }
 
 func shouldMirrorExecSignal(sig syscall.Signal) bool {
-	return sig == syscall.SIGINT || sig == syscall.SIGQUIT
+	return sig == syscall.SIGINT
 }
 
 func reRaiseExecSignal(sig syscall.Signal) bool {
+	if os.Getpid() == 1 || signal.Ignored(sig) {
+		return false
+	}
 	signal.Reset(sig)
 	if err := syscall.Kill(os.Getpid(), sig); err != nil {
 		return false

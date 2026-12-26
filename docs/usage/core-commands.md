@@ -615,7 +615,7 @@ The `exec` command allows you to temporarily execute commands in a specified SDK
 - **Script Execution**: Use specific SDK versions in CI/CD or build scripts
 - **Temporary Testing**: Test code with different SDK versions
 
-On Unix, `exec` forwards `SIGTERM` and `SIGHUP` to the command. It does not forward `SIGINT` or `SIGQUIT`, because the terminal sends those to the command and to vfox; vfox keeps waiting so the command's Ctrl+C cleanup finishes before the prompt returns. If the command dies from `SIGINT` or `SIGQUIT`, vfox ends with the same signal so a shell loop or script around it stops. Signals that vfox inherited as ignored stay ignored, as under `nohup` or for a background job. When the command exits, `exec` returns its exit status, using 128+N when a signal killed the command. On Windows, `exec` handles `os.Interrupt` and waits for the command to finish.
+On Unix, `exec` forwards `SIGTERM` and `SIGHUP` to the command. It does not forward `SIGINT` or `SIGQUIT`, because the terminal sends those to the command and to vfox; vfox keeps waiting so the command's Ctrl+C cleanup finishes before the prompt returns. If the command dies from `SIGINT`, vfox ends with the same signal so a shell loop or script around it stops. `SIGHUP` and `SIGINT` that vfox inherited as ignored stay ignored, as under `nohup` or for a background job. When the command exits, `exec` returns its exit status, using 128+N when a signal killed the command. On Windows, `exec` handles `os.Interrupt` and waits for the command to finish.
 
 ::: tip Non-Interactive Environments
 

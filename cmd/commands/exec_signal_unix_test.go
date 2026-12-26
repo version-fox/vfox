@@ -106,6 +106,9 @@ func TestExecForwardsTerminationSignals(t *testing.T) {
 		{name: "SIGHUP", sig: syscall.SIGHUP, wantCode: 7, wantLog: "got-hup", notInLog: "got-term"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			if signal.Ignored(tt.sig) {
+				t.Skipf("%s ignored in parent", tt.name)
+			}
 			f := newCLIFixture(t, false)
 			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 			cmd, logFile := startExecSignalScript(t, f, script)
@@ -167,7 +170,10 @@ func TestExecPreservesIgnoredSIGHUP(t *testing.T) {
 		"echo started\n" +
 		"while :; do /bin/sleep 0.05; done\n"
 	signal.Ignore(syscall.SIGHUP)
-	defer signal.Reset(syscall.SIGHUP)
+	defer func() {
+		signal.Ignore(syscall.SIGHUP)
+		signal.Reset(syscall.SIGHUP)
+	}()
 	cmd, logFile := startExecSignalScript(t, f, script)
 	signal.Reset(syscall.SIGHUP)
 	waitExecSignalLog(t, logFile, "started")
@@ -183,6 +189,9 @@ func TestExecPreservesIgnoredSIGHUP(t *testing.T) {
 // When the command dies from SIGINT, vfox must die from SIGINT too, so a shell
 // loop around it stops instead of seeing a plain exit 130.
 func TestExecEndsWithSIGINTFromCommand(t *testing.T) {
+	if signal.Ignored(syscall.SIGINT) {
+		t.Skip("SIGINT ignored in parent")
+	}
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	exe, err := os.Executable()
