@@ -123,7 +123,7 @@ function PLUGIN:PreInstall(ctx)
         headers = {
             ["xxx"] = "xxx",
         },
-        --- 备注信息 [可选]
+        --- 备注信息 [可选]，会原样传给 PostInstall 的 sdkInfo.note
         note = "xxx",
         --- SHA256 checksum [optional]
         sha256 = "xxx",
@@ -235,16 +235,18 @@ function PLUGIN:PostInstall(ctx)
     --- ctx.rootPath SDK 安装目录
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
-    --- 根据PreInstall返回的name获取
     local sdkInfo = ctx.sdkInfo['sdk-name']
     --- 文件存放路径
     local path = sdkInfo.path
+    --- 版本号；用 `vfox install --as` 安装的副本则是副本的名字
     local version = sdkInfo.version
     local name = sdkInfo.name
+    --- PreInstall 返回的 note，原样传入 [可选]
+    local note = sdkInfo.note
 end
 ```
 
-用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。
+普通安装时，`sdkInfo.version` 是 `PreInstall` 返回的版本号。用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。这个版本不会通过其他字段传给 `PostInstall`：插件如果需要在 `PostInstall` 里用到它，就让 `PreInstall` 把它作为 `note` 返回，再读取 `sdkInfo.note`，这个值会原样传入。
 
 ### PreUse
 
