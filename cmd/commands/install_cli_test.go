@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pterm/pterm"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -754,6 +756,28 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		}
 		assertNothingAdded(t, f)
 	})
+
+	// A Windows console with stderr redirected returns the answer and an error.
+	for _, answer := range []bool{true, false} {
+		t.Run(fmt.Sprintf("in a terminal the answer %v counts when the prompt also fails", answer), func(t *testing.T) {
+			f := newFixture(t, "alpha = \"1.0.0\"\ndemo = \"1.0.0\"\n")
+			forceInteractiveTerminal(t, "")
+			origConfirm := confirmPlugins
+			confirmPlugins = func(*pterm.InteractiveConfirmPrinter, string) (bool, error) {
+				return answer, errors.New("failed to reset console")
+			}
+			t.Cleanup(func() { confirmPlugins = origConfirm })
+			f.run(t, "install", "--all").mustSucceed(t, "install --all with an answer and an error")
+			if !exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")) {
+				t.Error("expected alpha@1.0.0, the SDK of an added plugin, to be installed")
+			}
+			if !answer {
+				assertNothingAdded(t, f)
+			} else if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+				t.Error("expected demo plugin and demo@1.0.0 after the answer yes")
+			}
+		})
+	}
 
 	t.Run("in a terminal No with nothing else to install says what was left out", func(t *testing.T) {
 		f := newFixture(t, "demo = \"1.0.0\"\n")
