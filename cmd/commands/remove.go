@@ -18,12 +18,14 @@ package commands
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
@@ -55,6 +57,15 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
+
+	if args.Len() == 1 {
+		pluginName := args.First()
+		normalizedName := strings.ToLower(pluginName)
+		if plugin.IsValidName(normalizedName) && !util.FileExists(plugin.DirPath(manager.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)) {
+			return internal.NotFoundError{Msg: fmt.Sprintf("%s not installed", pluginName)}
+		}
+	}
+
 	pterm.Printf("Removing the following plugins will also remove their installed SDKs: %s\n", strings.Join(args.Slice(), ", "))
 
 	if !yes {
