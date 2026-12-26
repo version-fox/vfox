@@ -17,6 +17,8 @@
 package internal
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -25,12 +27,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pterm/pterm"
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // setupBrokenPlugin installs name from a plugin that calls itself pluginName,
 // selects it globally, and then damages the plugin so that it no longer loads.
+// A name with capital letters is how an older vfox kept it: the plugin directory
+// and the legacy filename record have it, the SDK is lower case.
 func setupBrokenPlugin(t *testing.T, name, pluginName string) *managerFixture {
 	t.Helper()
 	stubRegistryForManagerTests(t)
@@ -43,7 +49,8 @@ func setupBrokenPlugin(t *testing.T, name, pluginName string) *managerFixture {
 	if err := os.WriteFile(mainLua, fmt.Appendf(nil, fixturePlugin, pluginName, "0.0.1"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	runtimeDir := filepath.Join(f.meta.Shared.Installs, name, "v-1.0.0", pluginName+"-1.0.0")
+	sdkName := strings.ToLower(name)
+	runtimeDir := filepath.Join(f.meta.Shared.Installs, sdkName, "v-1.0.0", pluginName+"-1.0.0")
 	if err := os.MkdirAll(runtimeDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +65,7 @@ func setupBrokenPlugin(t *testing.T, name, pluginName string) *managerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	toml.SetTool(name, "1.0.0")
+	toml.SetTool(sdkName, "1.0.0")
 	if err := toml.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +79,7 @@ func setupBrokenPlugin(t *testing.T, name, pluginName string) *managerFixture {
 	}
 
 	s.Close()
-	delete(f.openSdks, name)
+	delete(f.openSdks, sdkName)
 	if err := os.WriteFile(mainLua, []byte("PLUGIN = {"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +162,10 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 			fmt.Fprintf(w, `{"name":"demo","version":"0.0.0","downloadUrl":"http://%s/demo.lua"}`, r.Host)
 		case "/demo.lua":
 			fmt.Fprint(w, fixed)
+		case "/legacy.json":
+			fmt.Fprintf(w, `{"name":"legacy","version":"0.0.0","downloadUrl":"http://%s/legacy.lua"}`, r.Host)
+		case "/legacy.lua":
+			fmt.Fprint(w, fixed+"PLUGIN.legacyFilenames = {\".demo-version\"}\n")
 		default:
 			http.NotFound(w, r)
 		}
@@ -184,13 +195,39 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 		f := setupBrokenPlugin(t, "sample", "demo")
 		f.RuntimeEnvContext.UserConfig = userConfig
 		_, loadErr := f.LookupSdk("sample")
-		err := f.Update("sample")
+		err := f.Update("Sample")
 		if err == nil || !strings.Contains(err.Error(), loadErr.Error()) {
 			t.Fatalf("Update error = %v, want it to say why the plugin does not load: %v", err, loadErr)
+		}
+		if want := "`vfox add --source <url-or-path> sample`"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Update error = %v, want it to name %s", err, want)
 		}
 		if _, err := os.Stat(filepath.Join(f.meta.Shared.Plugins, "sample", "main.lua")); err != nil {
 			t.Errorf("failed Update removed the plugin: %v", err)
 		}
+	})
+
+	t.Run("not in the registry and a link", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "sample", "demo")
+		f.RuntimeEnvContext.UserConfig = userConfig
+		dir := linkPluginDir(t, f, "sample")
+		err := f.Update("sample")
+		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") || strings.Contains(err.Error(), "vfox add") {
+			t.Errorf("Update error = %v, want it to name the link and not vfox add, which refuses it", err)
+		}
+	})
+
+	t.Run("record cannot be read", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "legacy", "demo")
+		f.RuntimeEnvContext.UserConfig = userConfig
+		breakLegacyRecord(t, f)
+		if err := f.Update("legacy"); err == nil {
+			t.Fatal("Update succeeded without the legacy filename record")
+		}
+		if got := readPlugin(t, f, "legacy"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+		assertOnlyPlugin(t, f, "legacy")
 	})
 
 	t.Run("not installed", func(t *testing.T) {
@@ -199,4 +236,257 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 			t.Fatalf("Update error = %v, want demo plugin not installed", err)
 		}
 	})
+}
+
+func TestAddReplacesPluginThatDoesNotLoad(t *testing.T) {
+	fixed := fmt.Sprintf(fixturePlugin, "demo", "0.0.0")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/demo.json":
+			fmt.Fprintf(w, `{"name":"demo","version":"0.0.1","downloadUrl":"http://%s/demo.lua"}`, r.Host)
+		case "/demo.lua":
+			fmt.Fprint(w, fixed)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	source := filepath.Join(t.TempDir(), "demo.lua")
+	if err := os.WriteFile(source, []byte(fixed), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for label, c := range map[string]struct{ installed, name, source, alias string }{
+		"source":            {installed: "demo", source: source},
+		"source and name":   {installed: "sample", source: source, name: "sample"},
+		"source and alias":  {installed: "sample", source: source, alias: "Sample"},
+		"from the registry": {installed: "demo", name: "demo"},
+		// An older vfox kept the spelling it was given.
+		"mixed case": {installed: "Sample", source: source, name: "sample"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			var out bytes.Buffer
+			pterm.SetDefaultOutput(&out)
+			defer pterm.SetDefaultOutput(os.Stdout)
+			f := setupBrokenPlugin(t, c.installed, "demo")
+			f.RuntimeEnvContext.UserConfig = &config.Config{
+				Proxy:    config.EmptyProxy,
+				Registry: &config.Registry{Address: srv.URL},
+			}
+			if _, err := f.Add(c.name, c.source, c.alias); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+			want := "The installed " + strings.ToLower(c.installed) + " plugin does not load, replacing it."
+			if got := pterm.RemoveColorFromString(out.String()); !strings.Contains(got, want) {
+				t.Errorf("Add printed\n%s\nwant it to say %q", got, want)
+			}
+
+			s, err := f.LookupSdk(c.installed)
+			if err != nil {
+				t.Fatalf("the plugin does not load after Add: %v", err)
+			}
+			if !s.CheckRuntimeExist("1.0.0") {
+				t.Error("Add lost the installed version")
+			}
+			toml, err := f.RuntimeEnvContext.LoadVfoxTomlByScope(env.Global)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version, _ := toml.GetToolVersion(strings.ToLower(c.installed)); version != "1.0.0" {
+				t.Errorf("global version = %q, want 1.0.0", version)
+			}
+			// The new plugin reads no legacy files.
+			record, err := f.loadLegacyFileRecord()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(record.Record) > 0 {
+				t.Errorf("legacy filename record still lists %s: %v", c.installed, record.Record)
+			}
+			assertOnlyPlugin(t, f, c.installed)
+		})
+	}
+}
+
+func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
+	writeSource := func(t *testing.T, content string) string {
+		t.Helper()
+		source := filepath.Join(t.TempDir(), "demo.lua")
+		if err := os.WriteFile(source, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	fixed := fmt.Sprintf(fixturePlugin, "demo", "0.0.0")
+
+	t.Run("source does not load", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		if _, err := f.Add("demo", writeSource(t, "PLUGIN = {}"), ""); err == nil {
+			t.Fatal("Add accepted a plugin that does not load")
+		}
+		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+		assertOnlyPlugin(t, f, "demo")
+	})
+
+	t.Run("record cannot be read", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		breakLegacyRecord(t, f)
+		if _, err := f.Add("demo", writeSource(t, fixed), ""); err == nil {
+			t.Fatal("Add succeeded without the legacy filename record")
+		}
+		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+		assertOnlyPlugin(t, f, "demo")
+	})
+
+	t.Run("plugin loads", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		installed := fixed + "-- installed\n"
+		mainLua := filepath.Join(f.meta.Shared.Plugins, "demo", "main.lua")
+		if err := os.WriteFile(mainLua, []byte(installed), 0644); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"demo", ""} {
+			_, err := f.Add(name, writeSource(t, fixed), "")
+			if err == nil || err.Error() != "plugin named demo already exists" {
+				t.Errorf("Add(%q) error = %v, want plugin named demo already exists", name, err)
+			}
+		}
+		if got := readPlugin(t, f, "demo"); got != installed {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+	})
+
+	t.Run("directory is a link", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		dir := linkPluginDir(t, f, "demo")
+		_, err := f.Add("demo", writeSource(t, fixed), "")
+		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") {
+			t.Fatalf("Add error = %v, want it to say that the directory is a link", err)
+		}
+		if !env.IsDirSymlink(dir) {
+			t.Error("Add replaced the link")
+		}
+	})
+
+	t.Run("an old backup is in the way", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		backup := filepath.Join(f.meta.Shared.Plugins, "demo-bak")
+		if err := os.MkdirAll(filepath.Join(backup, "hooks"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := f.Add("demo", writeSource(t, fixed), "")
+		if err == nil || !strings.Contains(err.Error(), backup+" is in the way") {
+			t.Fatalf("Add error = %v, want it to name %s", err, backup)
+		}
+		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
+			t.Errorf("plugin = %q, want the one that was there", got)
+		}
+	})
+
+	t.Run("directory is no plugin", func(t *testing.T) {
+		f := newManagerFixture(t)
+		file := filepath.Join(f.meta.Shared.Plugins, "demo", "notes.txt")
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Add("demo", writeSource(t, fixed), ""); err == nil {
+			t.Fatal("Add replaced a directory that is no plugin")
+		}
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("Add removed a file that is not its own: %v", err)
+		}
+	})
+}
+
+// TestBackupPluginDirReportsWhatIsLeft makes the last step of a replacement
+// fail: the user has to learn which directory to delete or to move back.
+func TestBackupPluginDirReportsWhatIsLeft(t *testing.T) {
+	removeTree := util.RemoveTree
+	defer func() { util.RemoveTree = removeTree }()
+	util.RemoveTree = func(string) error { return errors.New("permission denied") }
+
+	for label, c := range map[string]struct {
+		success bool
+		want    string
+	}{
+		"replaced": {true, "Failed to delete the old plugin, delete %[1]s-bak by hand: permission denied"},
+		"failed":   {false, "Failed to put the old plugin back, move %[1]s-bak to %[1]s by hand: permission denied"},
+	} {
+		t.Run(label, func(t *testing.T) {
+			var out bytes.Buffer
+			pterm.SetDefaultOutput(&out)
+			defer pterm.SetDefaultOutput(os.Stdout)
+			dir := filepath.Join(t.TempDir(), "demo")
+			if err := os.Mkdir(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			finish, err := backupPluginDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finish(c.success)
+			want := fmt.Sprintf(c.want, dir)
+			if got := pterm.RemoveColorFromString(out.String()); !strings.Contains(got, want) {
+				t.Errorf("printed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// breakLegacyRecord makes the last step that can fail in Add and Update fail,
+// after the new plugin is in place.
+func breakLegacyRecord(t *testing.T, f *managerFixture) {
+	t.Helper()
+	record := filepath.Join(f.meta.User.Home, ".legacy_filenames")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(record, 0755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// linkPluginDir moves the plugin called name elsewhere and leaves a link to it.
+func linkPluginDir(t *testing.T, f *managerFixture, name string) string {
+	t.Helper()
+	dir := filepath.Join(f.meta.Shared.Plugins, name)
+	target := filepath.Join(t.TempDir(), "vfox-"+name)
+	if err := os.Rename(dir, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(target, dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func readPlugin(t *testing.T, f *managerFixture, name string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(f.meta.Shared.Plugins, name, "main.lua"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+// assertOnlyPlugin fails when anything but the plugin called name is left in
+// the plugin directory, such as a backup.
+// The name is compared in any case: a volume that ignores case finds Sample
+// under the name sample, so the plugin that replaces it is stored as sample.
+func assertOnlyPlugin(t *testing.T, f *managerFixture, name string) {
+	t.Helper()
+	entries, err := os.ReadDir(f.meta.Shared.Plugins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || !strings.EqualFold(entries[0].Name(), name) {
+		t.Errorf("plugin directory holds %v, want only %s", entries, name)
+	}
 }

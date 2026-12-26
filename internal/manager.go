@@ -410,7 +410,7 @@ func (m *Manager) Update(pluginName string) error {
 		registryManifest, err := m.fetchPluginManifest(address)
 		if errors.Is(err, ErrManifestNotFound) {
 			if loadErr != nil {
-				return fmt.Errorf("%s plugin does not load and is not in the registry, remove it and add it again: %w", pluginName, loadErr)
+				return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
 			}
 			if pluginMetadata.ManifestUrl == "" {
 				return fmt.Errorf("%s plugin not support update", pluginName)
@@ -446,20 +446,11 @@ func (m *Manager) Update(pluginName string) error {
 		return nil
 	}
 	success := false
-	backupPath := sdkMetadata.PluginInstalledPath + "-bak"
-	logger.Debugf("Backup %s plugin to %s \n", sdkMetadata.PluginInstalledPath, backupPath)
-	if err = os.Rename(sdkMetadata.PluginInstalledPath, backupPath); err != nil {
-		return fmt.Errorf("backup %s plugin failed, err: %w", sdkMetadata.PluginInstalledPath, err)
+	finish, err := backupPluginDir(sdkMetadata.PluginInstalledPath)
+	if err != nil {
+		return err
 	}
-	defer func() {
-		if success {
-			logger.Debugf("Removing backup: %s\n", backupPath)
-			_ = os.RemoveAll(backupPath)
-		} else {
-			logger.Debugf("Restoring from backup: %s\n", backupPath)
-			_ = os.Rename(backupPath, sdkMetadata.PluginInstalledPath)
-		}
-	}()
+	defer func() { finish(success) }()
 	logger.Debugf("Moving updated plugin from %s to %s\n", tempPlugin.InstalledPath, sdkMetadata.PluginInstalledPath)
 	if err = util.MovePath(tempPlugin.InstalledPath, sdkMetadata.PluginInstalledPath); err != nil {
 		return fmt.Errorf("update %s plugin failed, err: %w", pluginName, err)
@@ -492,6 +483,37 @@ func (m *Manager) Update(pluginName string) error {
 	}
 
 	return nil
+}
+
+// backupPluginDir moves the directory of an installed plugin aside for the one
+// that replaces it. finish ends the replacement: it deletes the old directory,
+// or puts it back if the replacement failed.
+func backupPluginDir(installedPath string) (finish func(success bool), err error) {
+	backupPath := installedPath + "-bak"
+	logger.Debugf("Backup %s plugin to %s \n", installedPath, backupPath)
+	if err := os.Rename(installedPath, backupPath); err != nil {
+		if util.FileExists(backupPath) {
+			return nil, fmt.Errorf("backup %s plugin failed, %s is in the way, delete it if an earlier replacement left it there: %w", installedPath, backupPath, err)
+		}
+		return nil, fmt.Errorf("backup %s plugin failed, err: %w", installedPath, err)
+	}
+	return func(success bool) {
+		if success {
+			logger.Debugf("Removing backup: %s\n", backupPath)
+			if err := util.RemoveTree(backupPath); err != nil {
+				pterm.Warning.Printf("Failed to delete the old plugin, delete %s by hand: %v\n", backupPath, err)
+			}
+			return
+		}
+		logger.Debugf("Restoring from backup: %s\n", backupPath)
+		err := util.RemoveTree(installedPath)
+		if err == nil {
+			err = os.Rename(backupPath, installedPath)
+		}
+		if err != nil {
+			pterm.Warning.Printf("Failed to put the old plugin back, move %s to %s by hand: %v\n", backupPath, installedPath, err)
+		}
+	}, nil
 }
 
 // PluginManifest returns the registry manifest of a plugin that is not added
@@ -812,6 +834,9 @@ func (m *Manager) matchPluginsDirMode(path string) {
 //	vfox add --alias node nodejs
 //	vfox add --source /path/to/plugin.zip
 //	vfox add --source /path/to/plugin.zip --alias node [nodejs]
+//
+// A plugin that is installed but does not load is replaced: its installed
+// versions stay, which Remove would delete.
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
 	return m.add(pluginName, url, alias, nil)
 }
@@ -854,12 +879,16 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	// writability before downloading. Unnamed sources download into User.Temp first
 	// so existing-plugin errors take precedence over read-only plugin/ probes.
 	dirChecked := false
+	replace := false
 	if pname != "" {
 		pname = strings.ToLower(pname)
 		installPath = plugin.DirPath(pluginsDir, pname)
 		if util.FileExists(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
-			return "", fmt.Errorf("plugin named %s already exists", pname)
+			if err := m.checkReplaceable(pname, installPath); err != nil {
+				return "", err
+			}
+			replace = true
 		}
 		if err := ensureManageableDir(pluginsDir); err != nil {
 			return "", preparePluginDirError(pluginsDir, err)
@@ -896,13 +925,25 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		installPath = plugin.DirPath(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
 		if util.FileExists(installPath) {
-			return "", fmt.Errorf("plugin named %s already exists", pname)
+			if err := m.checkReplaceable(pname, installPath); err != nil {
+				return "", err
+			}
+			replace = true
 		}
 	}
 	if !dirChecked {
 		if err := ensureManageableDir(pluginsDir); err != nil {
 			return "", preparePluginDirError(pluginsDir, err)
 		}
+	}
+	success := false
+	if replace {
+		pterm.Printf("The installed %s plugin does not load, replacing it. The installed versions are kept.\n", pterm.LightGreen(pname))
+		finish, err := backupPluginDir(installPath)
+		if err != nil {
+			return "", err
+		}
+		defer func() { finish(success) }()
 	}
 	logger.Debugf("Moving plugin from %s to %s\n", tempPlugin.InstalledPath, installPath)
 	if err = util.MovePath(tempPlugin.InstalledPath, installPath); err != nil {
@@ -912,17 +953,23 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	m.matchPluginsDirMode(installPath)
 
 	// set legacy filenames
-	if len(tempPlugin.LegacyFilenames) > 0 {
+	if replace || len(tempPlugin.LegacyFilenames) > 0 {
 		logger.Debugf("Add legacy filenames for %s plugin, %+v \n", pname, tempPlugin.LegacyFilenames)
 		lfr, err := m.loadLegacyFileRecord()
 		if err != nil {
 			return "", err
 		}
-		lfr.Record[pname] = "true"
+		if replace {
+			deleteLegacyRecord(lfr, pname)
+		}
+		if len(tempPlugin.LegacyFilenames) > 0 {
+			lfr.Record[pname] = "true"
+		}
 		if err = lfr.Save(); err != nil {
 			return "", fmt.Errorf("add legacy filenames failed: %w", err)
 		}
 	}
+	success = true
 
 	pterm.Println("Plugin info:")
 	pterm.Println("Name    ", "->", pterm.LightBlue(tempPlugin.Name))
@@ -935,6 +982,32 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	pterm.Printf("Add %s plugin successfully! \n", pterm.LightGreen(pname))
 	logger.Debugf("Plugin %s added successfully\n", pname)
 	return pname, nil
+}
+
+// checkReplaceable returns nil if Add may replace the plugin installed as name
+// at installPath, which is so only when it does not load.
+func (m *Manager) checkReplaceable(name, installPath string) error {
+	_, loadErr, err := m.lookupRemovable(name)
+	if err != nil {
+		return err
+	}
+	if loadErr == nil || !m.isAddedPlugin(name, installPath) {
+		return fmt.Errorf("plugin named %s already exists", name)
+	}
+	// Replacing would put a copy in the place of the link.
+	if env.IsDirSymlink(installPath) {
+		return fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
+	}
+	return nil
+}
+
+// pluginRepair says how to repair the plugin called name in the directory path
+// when it does not load. Add refuses to replace a link, see checkReplaceable.
+func pluginRepair(name, path string) string {
+	if env.IsDirSymlink(path) {
+		return fmt.Sprintf("correct the plugin that the link %s leads to", path)
+	}
+	return fmt.Sprintf("correct the plugin in %s, or add it again with `vfox add --source <url-or-path> %s`", path, name)
 }
 
 // installPluginToTemp install plugin from path that can be a local or remote file to temp dir.

@@ -30,6 +30,8 @@ vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
 
 Plugin names are lower case: a name with capital letters, whether given as `plugin-name`, with `--alias` or in the plugin itself, is added in lower case, so `vfox add --alias Node nodejs` adds `node`.
 
+A plugin that is already added is refused, unless it does not load (`vfox doctor` reports it as `plugin.load-failed`). Adding such a plugin again under the same name replaces it and keeps the installed versions and the selected version, while `vfox remove` deletes them. A plugin whose directory is a link is not replaced.
+
 **Options**
 
 - `--alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name. The main runtime is linked as `sdks/<alias>`, and each additional runtime the plugin installs as `sdks/<alias>.<addition>`. This also applies to a plain rename: after `vfox add --alias node nodejs`, the link is `sdks/node`, not `sdks/nodejs`.

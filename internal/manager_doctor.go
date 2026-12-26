@@ -241,7 +241,7 @@ func hasInstalledVersions(dir string) bool {
 
 // pluginLoadFinding reports a plugin that is added but does not load, so that
 // the commands that go through all SDKs leave its SDK out. There is no fix to
-// run: update and remove load the plugin first, and fail as well.
+// run as it is: where the plugin came from is not known.
 func pluginLoadFinding(name, path string, err error) sdk.Finding {
 	return sdk.Finding{
 		ID:       sdk.FindingPluginLoadFailed,
@@ -250,7 +250,7 @@ func pluginLoadFinding(name, path string, err error) sdk.Finding {
 		Message:  fmt.Sprintf("The %s plugin does not load, so vfox leaves %s out: %s", name, name, strings.TrimSpace(err.Error())),
 		Detail:   map[string]string{"path": path},
 		Hints: []string{
-			fmt.Sprintf("Correct the plugin, or delete %s and add the plugin again. The installed versions are kept.", path),
+			"To repair it, " + pluginRepair(name, path) + ". The installed versions are kept.",
 		},
 	}
 }
