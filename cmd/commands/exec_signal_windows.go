@@ -18,8 +18,24 @@
 
 package commands
 
-import "os/exec"
+import (
+	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+)
 
 func startAndWaitExec(execCmd *exec.Cmd) error {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt)
+	defer signal.Stop(signals)
 	return execCmd.Run()
+}
+
+func shouldMirrorExecSignal(syscall.Signal) bool {
+	return false
+}
+
+func reRaiseExecSignal(syscall.Signal) bool {
+	return false
 }

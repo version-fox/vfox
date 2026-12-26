@@ -23,15 +23,24 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 )
 
 // startAndWaitExec starts the command and forwards termination signals to it.
 // SIGINT and SIGQUIT already reach the command when the terminal sends them to
 // the foreground process group, so vfox only keeps waiting for those.
 func startAndWaitExec(execCmd *exec.Cmd) error {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
-	defer signal.Stop(signals)
+	var watched []os.Signal
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+		if !signal.Ignored(sig) {
+			watched = append(watched, sig)
+		}
+	}
+	signals := make(chan os.Signal, len(watched))
+	if len(watched) > 0 {
+		signal.Notify(signals, watched...)
+		defer signal.Stop(signals)
+	}
 
 	if err := execCmd.Start(); err != nil {
 		return err
@@ -51,4 +60,17 @@ func startAndWaitExec(execCmd *exec.Cmd) error {
 		}
 	}()
 	return execCmd.Wait()
+}
+
+func shouldMirrorExecSignal(sig syscall.Signal) bool {
+	return sig == syscall.SIGINT || sig == syscall.SIGQUIT
+}
+
+func reRaiseExecSignal(sig syscall.Signal) bool {
+	signal.Reset(sig)
+	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+		return false
+	}
+	time.Sleep(time.Second)
+	return true
 }
