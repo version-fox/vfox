@@ -40,6 +40,7 @@ import (
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/logger"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 type execSDKSpec struct {
@@ -830,7 +831,7 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	if err != nil {
 		return &execCommandNotFoundError{command: command, err: err}
 	}
-	execCmd, err := prepareExecCommand(execPath, args)
+	execCmd, err := util.ProgramCommand(execPath, args)
 	if err != nil {
 		return err
 	}
@@ -858,122 +859,25 @@ func commandExit(err error) error {
 	return cli.Exit("", code)
 }
 
+// lookPathInEnvWithExt is util.LookPathInEnv with a fallback: a command that is
+// not on pathEnv is looked for on the PATH of vfox itself.
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
 	if pathEnv == "" {
 		return exec.LookPath(command)
 	}
-
-	if runtime.GOOS != "windows" {
-		// Preserve Unix lookup paths (including '.' entries formatted as './<command>').
-		if strings.Contains(command, "/") || strings.Contains(command, "\\") {
-			return exec.LookPath(command)
-		}
-		var permissionErr error
-		for _, dir := range strings.Split(pathEnv, string(os.PathListSeparator)) {
-			if dir == "" {
-				continue
-			}
-			fullPath := dir + string(os.PathSeparator) + command
-			// LookPath checks whether the current user can execute this candidate,
-			// including filesystem permissions, without searching PATH again.
-			if _, err := exec.LookPath(fullPath); err == nil {
-				return fullPath, nil
-			} else if permissionErr == nil && errors.Is(err, os.ErrPermission) {
-				permissionErr = err
-			}
-		}
-		found, err := exec.LookPath(command)
-		if err != nil && permissionErr != nil {
-			return "", permissionErr
-		}
+	found, err := util.LookPathInEnv(command, pathEnv, pathExtEnv)
+	if err == nil || strings.ContainsAny(command, `/\`) {
 		return found, err
 	}
-
-	// If command contains path separator, check directly.
-	if strings.Contains(command, "/") || strings.Contains(command, "\\") {
-		return exec.LookPath(filepath.FromSlash(command))
+	if runtime.GOOS == "windows" {
+		// The same rules, so that an entry exec.LookPath would accept but
+		// CreateProcess cannot start (a .ps1 or .js that comes first on PATH)
+		// does not win over a later .cmd or .exe.
+		return util.LookPathInEnv(command, os.Getenv("PATH"), os.Getenv("PATHEXT"))
 	}
-
-	// Search in PATH with PATHEXT on Windows.
-	if found, ok := findInWindowsPath(command, pathEnv, pathExtEnv); ok {
-		return found, nil
+	fallback, fallbackErr := exec.LookPath(command)
+	if fallbackErr != nil && errors.Is(err, os.ErrPermission) {
+		return "", err
 	}
-
-	// If not found in the custom PATH, fall back to the process's own PATH
-	// with the same rules, so that an entry exec.LookPath would accept but
-	// CreateProcess cannot start (a .ps1 or .js that comes first on PATH)
-	// does not win over a later .cmd or .exe.
-	if found, ok := findInWindowsPath(command, os.Getenv("PATH"), os.Getenv("PATHEXT")); ok {
-		return found, nil
-	}
-	return "", &exec.Error{Name: command, Err: exec.ErrNotFound}
-}
-
-// findInWindowsPath walks pathEnv in order and returns the first file that
-// command stands for under windowsPathExts(pathExtEnv).
-func findInWindowsPath(command, pathEnv, pathExtEnv string) (string, bool) {
-	exts := windowsPathExts(pathExtEnv)
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			continue
-		}
-		if found, ok := findWindowsExecutable(dir, command, exts); ok {
-			return found, true
-		}
-	}
-	return "", false
-}
-
-// processExts are the PATHEXT entries CreateProcess can start directly. The
-// others (.PS1, .VBS, .JS, .WSF, .MSC and so on) need a host program, so a
-// bare command name never stands for one of them.
-var processExts = []string{".COM", ".EXE", ".BAT", ".CMD"}
-
-// windowsPathExts returns the extensions a bare command name may stand for:
-// the PATHEXT entries, in PATHEXT order, spelled as given, kept only when
-// CreateProcess can start them. Without a usable PATHEXT it is processExts.
-func windowsPathExts(pathExtEnv string) []string {
-	var exts []string
-	for _, ext := range strings.Split(pathExtEnv, ";") {
-		if ext == "" {
-			continue
-		}
-		if ext[0] != '.' {
-			ext = "." + ext
-		}
-		for _, allowed := range processExts {
-			if strings.EqualFold(ext, allowed) {
-				exts = append(exts, ext)
-				break
-			}
-		}
-	}
-	if len(exts) == 0 {
-		return append([]string(nil), processExts...)
-	}
-	return exts
-}
-
-func joinRelativeExecutable(dir, name string) string {
-	fullPath := filepath.Join(dir, name)
-	if !filepath.IsAbs(fullPath) && !strings.ContainsAny(fullPath, `/\`) {
-		return "." + string(filepath.Separator) + fullPath
-	}
-	return fullPath
-}
-
-func findWindowsExecutable(dir, command string, exts []string) (string, bool) {
-	if filepath.Ext(command) != "" {
-		fullPath := joinRelativeExecutable(dir, command)
-		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-			return fullPath, true
-		}
-	}
-	for _, ext := range exts {
-		fullPath := joinRelativeExecutable(dir, command+ext)
-		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-			return fullPath, true
-		}
-	}
-	return "", false
+	return fallback, fallbackErr
 }
