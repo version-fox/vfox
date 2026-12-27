@@ -238,6 +238,9 @@ func TestConfigRefusesWhatItCannotSet(t *testing.T) {
 		"a duration that is none":   {[]string{"plugin.http.timeout", "soon"}, "plugin.http.timeout: time: invalid duration"},
 		"a list":                    {[]string{"path.preserve", "/a"}, "path.preserve holds a list or a table"},
 		"the aliases":               {[]string{"aliases", "x"}, "aliases holds a list or a table"},
+		"a value too many":          {[]string{"plugin.http.timeout", "40s", "50s"}, "usage: vfox config"},
+		"a key too many to unset":   {[]string{"--unset", "proxy.enable", "proxy.url"}, "usage: vfox config"},
+		"an argument for the list":  {[]string{"--list", "proxy"}, "usage: vfox config"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := f.run(t, append([]string{"config"}, c.args...)...).mustFail(t, "config "+strings.Join(c.args, " "))
@@ -288,4 +291,33 @@ func TestConfigRefusesUnknownKeysOnRead(t *testing.T) {
 	if got := f.run(t, "config", "proxy.enable").mustSucceed(t, "get proxy.enable").stdout; strings.TrimSpace(got) != "true" {
 		t.Errorf("proxy.enable = %q, want true", got)
 	}
+}
+
+// The refusal of surplus arguments must leave every form of vfox config as it
+// was: no argument, --list, a key to read, a key and a value, and --unset with a key.
+func TestConfigStillTakesItsForms(t *testing.T) {
+	f := newCLIFixture(t, false)
+	userConfig := filepath.Join(f.userHome, "config.yaml")
+	f.writeUserConfig(t, "# keep\nproxy:\n    enable: true\n")
+
+	mustContain(t, "config without arguments", f.run(t, "config").mustSucceed(t, "config").output(), "config")
+
+	list := f.run(t, "config", "--list").mustSucceed(t, "config --list").stdout
+	mustContain(t, "config --list", list, "proxy.enable = true", "plugin.http.timeout = ")
+	if short := f.run(t, "config", "-l").mustSucceed(t, "config -l").stdout; short != list {
+		t.Errorf("config -l printed something else than config --list:\n%s", short)
+	}
+
+	f.run(t, "config", "plugin.http.timeout", "45s").mustSucceed(t, "config plugin.http.timeout 45s")
+	if got := f.run(t, "config", "plugin.http.timeout").mustSucceed(t, "config plugin.http.timeout").stdout; strings.TrimSpace(got) != "45s" {
+		t.Errorf("config plugin.http.timeout printed %q, want 45s", got)
+	}
+	mustContain(t, "user config", readFile(t, userConfig), "# keep", "enable: true", "timeout: 45s")
+
+	f.run(t, "config", "--unset", "plugin.http.timeout").mustSucceed(t, "config --unset plugin.http.timeout")
+	if got := f.run(t, "config", "plugin.http.timeout").mustSucceed(t, "config plugin.http.timeout").stdout; strings.TrimSpace(got) == "45s" {
+		t.Errorf("config --unset plugin.http.timeout left the value %q", got)
+	}
+	mustNotContain(t, "user config", readFile(t, userConfig), "timeout: 45s")
+	mustContain(t, "user config", readFile(t, userConfig), "# keep", "enable: true")
 }

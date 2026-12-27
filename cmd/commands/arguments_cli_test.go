@@ -41,6 +41,9 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		{[]string{"doctor", "alpha", "plain", "nosuchsdk"}, "usage: vfox doctor", nil},
 		{[]string{"doctor", "--adopt", "alpha", "plain"}, "usage: vfox doctor", nil},
 		{[]string{"install", "-y", "--all", "plain@2.0.0"}, "usage: vfox install --all", nil},
+		{[]string{"config", "plugin.http.timeout", "40s", "50s"}, "usage: vfox config", nil},
+		{[]string{"update", "alpha", "plain"}, "usage: vfox update", nil},
+		{[]string{"update", "--all", "alpha"}, "usage: vfox update", nil},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			f := newCLIFixture(t, false)
@@ -201,4 +204,30 @@ func TestUnuseMultipleSDKsPreservesOtherSelections(t *testing.T) {
 			t.Errorf("project link for %s still exists", name)
 		}
 	}
+}
+
+// upgrade takes no argument: the name of a plugin or of an SDK must not start an
+// upgrade of vfox itself. The GitHub address that is refused makes a run that
+// does start it fail at once.
+func TestUpgradeRejectsArguments(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "github:\n  baseUrl: http://127.0.0.1:1\n")
+	r := f.run(t, "upgrade", "alpha").mustFail(t, "upgrade alpha")
+	mustContain(t, "stderr", r.stderr, "usage: vfox upgrade")
+	mustNotContain(t, "output", r.stdout+r.stderr, "Current version", "Failed to fetch")
+}
+
+// The checks refuse surplus arguments only. A plain upgrade still starts, and
+// stops at the GitHub address that is refused. One plugin name still reaches
+// the update, which reports that the plugin is not installed.
+func TestUpgradeAndUpdateStillTakeTheirForms(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "github:\n  baseUrl: http://127.0.0.1:1\n")
+	r := f.run(t, "upgrade").mustFail(t, "upgrade")
+	mustContain(t, "output", r.stdout+r.stderr, "Failed to fetch")
+	mustNotContain(t, "output", r.stdout+r.stderr, "usage: vfox upgrade")
+
+	r = f.run(t, "update", "nosuchplugin").mustFail(t, "update nosuchplugin")
+	mustContain(t, "stderr", r.stderr, "nosuchplugin plugin not installed")
+	mustNotContain(t, "output", r.stdout+r.stderr, "usage: vfox update")
 }

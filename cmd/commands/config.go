@@ -49,6 +49,10 @@ func configCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
 	key := args.First()
 	unset := cmd.Bool("unset")
+	// A key to read, a key and a value, --unset and a key, or --list: nothing more.
+	if n := args.Len(); (cmd.Bool("list") && n > 0) || (unset && n > 1) || n > 2 {
+		return cli.Exit("usage: vfox config [<key> [<value>]] | --list | --unset <key>", 1)
+	}
 	editing := !cmd.Bool("list") && args.Len() > 0 && (unset || args.Len() > 1)
 
 	manager, err := internal.NewSdkManager()
