@@ -255,6 +255,10 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
+// confirmPlugins asks whether to add plugins. It is a variable so that a test can
+// give an answer together with an error, as a Windows console does.
+var confirmPlugins = printer.Confirm
+
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
@@ -295,10 +299,22 @@ func installAll(autoConfirm bool) error {
 		}
 		plugins = nil
 	} else if len(plugins) > 0 {
-		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
+		result, err := confirmPlugins(pterm.DefaultInteractiveConfirm.
 			WithDefaultValue(false), "Do you want to add these plugins and run their code?")
-		if !result {
+		if errors.Is(err, printer.ErrNoAnswer) {
+			// Ctrl-D or a closed input is not a No: nothing is installed. Another
+			// error can come with an answer: a Windows console whose stderr is
+			// redirected fails to reset after the key press.
 			return nil
+		}
+		if !result {
+			// No is about the plugins. As with -y, they and their SDKs are left
+			// out and the SDKs of the plugins that are already added install.
+			fmt.Printf("Not added: %s. To add one later, run vfox add <name>.\n", strings.Join(plugins, ", "))
+			for _, plugin := range plugins {
+				delete(sdks, plugin)
+			}
+			plugins = nil
 		}
 	} else if !autoConfirm {
 		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
