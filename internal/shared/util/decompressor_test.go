@@ -19,11 +19,14 @@ package util
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
+	"compress/bzip2"
 	"compress/gzip"
 	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -881,6 +884,69 @@ func TestTarDecompressorsLetShorterLaterFilesReplaceEarlierOnes(t *testing.T) {
 			}
 			if string(content) != "new" {
 				t.Errorf("tool: expected %q, got %q", "new", string(content))
+			}
+		})
+	}
+}
+
+// sparseTarBz2 is a root/tool of "head", a 65532-byte hole and "tail", written
+// by GNU tar with -cSjf, since archive/tar does not write sparse files.
+const sparseTarBz2 = "QlpoOTFBWSZTWdTdaTkAAMB7gPnFAQBAAP+ACIhmZJ8ABAggAIAkkTCh6jTJpkMjRo9QxhMTQYIxDIwmVLpeuWOHMkJLNgjuECvY" +
+	"SRhjR9LTgNyg6ZB7giIQwkwUPY42LBIgMhBlQ8Zu7zEfmjJw2gzZDx+lyvIw7tFTOBdItJqLEcJlkCTw1vWvvV22zQ7Diw+VqWH2" +
+	"p+qWiQfxdyRThQkNTdaTkA=="
+
+func TestTarDecompressorsExtractGNUSparseFiles(t *testing.T) {
+	bz2Archive, err := base64.StdEncoding.DecodeString(sparseTarBz2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTar, err := io.ReadAll(bzip2.NewReader(bytes.NewReader(bz2Archive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	archives := map[string][]byte{"test.tar.bz2": bz2Archive}
+	for _, format := range tarFormats {
+		var buf bytes.Buffer
+		cw, err := format.compress(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cw.Write(rawTar); err != nil {
+			t.Fatal(err)
+		}
+		if err := cw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		archives[format.archive] = buf.Bytes()
+	}
+
+	want := "head" + strings.Repeat("\x00", 65532) + "tail"
+	for name, archive := range archives {
+		t.Run(name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, name)
+			dest := filepath.Join(tempDir, "dest")
+			if err := os.WriteFile(archivePath, archive, 0644); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			tool := filepath.Join(dest, "tool")
+			content, err := os.ReadFile(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(content) != want {
+				t.Errorf("tool: got %d bytes that differ from the %d archived ones", len(content), len(want))
+			}
+			info, err := os.Stat(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm()&0100 == 0 {
+				t.Errorf("tool: expected an executable, got mode %v", info.Mode())
 			}
 		})
 	}
