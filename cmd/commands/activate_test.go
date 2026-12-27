@@ -197,11 +197,19 @@ func TestActivateKeepsBackslashInExecutablePath(t *testing.T) {
 		t.Skip("Windows separates directories with a backslash")
 	}
 	const self = `/opt/back\slash/vfox`
-	for name, call := range map[string]string{"pwsh": "& '", "nushell": "^'"} {
+	for name, wants := range map[string][]string{
+		"pwsh": {
+			`Set-Variable -Name "__VFOX_SELF_$__vfoxPromptId" -Value '` + self + `' -Scope Global;`,
+			`& $global:__VFOX_SELF_@@ID@@ env -s pwsh;`,
+		},
+		"nushell": {`^'` + self + `' env -s nushell`},
+	} {
 		t.Run(name, func(t *testing.T) {
 			got := activateWithExecutable(t, name, self)
-			if want := call + self + "' env -s " + name; !strings.Contains(got, want) {
-				t.Fatalf("activate does not run %s:\n%s", want, got)
+			for _, want := range wants {
+				if !strings.Contains(got, want) {
+					t.Fatalf("activate does not contain %s:\n%s", want, got)
+				}
 			}
 		})
 	}
