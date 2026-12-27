@@ -293,9 +293,9 @@ vfox use -g nodejs@latest
 **Project > Session > Global > System**
 
 ::: info 📌 默认行为
-**在 Unix-like 系统上，vfox 默认是 Session 级别**。如果不指定 `-p`（项目级）或 `-g`（全局）标志，直接使用 `vfox use` 命令等同于 `vfox use -s`。关闭 Shell 会话时，Session 级别的配置会自动清理销毁。
+**vfox 默认是 Session 级别**。如果不指定 `-p`（项目级）或 `-g`（全局）标志，直接使用 `vfox use` 命令等同于 `vfox use -s`。关闭 Shell 会话时，Session 级别的配置会自动清理销毁。
 
-**在 Windows 上，vfox 默认是 Global 级别**，因为其 Shell hook 支持方式不同，所以未显式指定作用域时，`vfox use` 的行为等同于 `vfox use -g`。
+**`vfox use` 需要已激活的 Shell**（`vfox activate`）。在未激活的 Shell 中，它在 Unix-like 系统上会拒绝执行，在 Windows 上会给出警告并切换到 Global 级别。
 :::
 
 ### 作用域概览

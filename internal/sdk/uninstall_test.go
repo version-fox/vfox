@@ -83,21 +83,33 @@ func mustMakeGlobal(t *testing.T, s *impl, version Version) {
 }
 
 // use -g in a Windows shell without the hook still hands off to a new shell, so
-// that the user gets the new version right away.
+// that the user gets the new version right away. It warns of a switch to the
+// global scope only when another scope was asked for.
 func TestUseWithoutTheHookOpensAShellOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("only Windows falls back to the global scope without the hook")
 	}
-	s := installedSDK(t)
-	opened := stubShellAndRegistry(t)
-	t.Setenv(env.HookFlag, "")
-	capturePterm(t)
+	for _, scope := range []env.UseScope{env.Global, env.Session} {
+		t.Run(scope.String(), func(t *testing.T) {
+			s := installedSDK(t)
+			opened := stubShellAndRegistry(t)
+			t.Setenv(env.HookFlag, "")
+			out := capturePterm(t)
 
-	if err := s.UseWithConfig("1.0.0", env.Global, false); err != nil {
-		t.Fatalf("UseWithConfig(1.0.0, global): %v", err)
-	}
-	if *opened != 1 {
-		t.Errorf("opened %d shells, want 1", *opened)
+			if err := s.UseWithConfig("1.0.0", scope, false); err != nil {
+				t.Fatalf("UseWithConfig(1.0.0, %s): %v", scope, err)
+			}
+			if *opened != 1 {
+				t.Errorf("opened %d shells, want 1", *opened)
+			}
+			if got := s.globalVersion(); got != "1.0.0" {
+				t.Errorf("global version = %q, want 1.0.0", got)
+			}
+			warned := strings.Contains(out.String(), "Switching to global scope")
+			if want := scope != env.Global; warned != want {
+				t.Errorf("warned of a switch to the global scope = %v, want %v\n%s", warned, want, out.String())
+			}
+		})
 	}
 }
 

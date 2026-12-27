@@ -61,7 +61,10 @@ func TestUseSystemInTheSessionKeepsTheGlobalVersionOffPath(t *testing.T) {
 		SDK: "alpha", Required: stringPointer("system"), Scope: stringPointer("session"),
 	})
 
-	f.run(t, "unuse", "-s", "alpha").mustSucceed(t, "unuse -s alpha")
+	out = f.run(t, "unuse", "-s", "alpha").mustSucceed(t, "unuse -s alpha").output()
+	mustContain(t, "unuse -s alpha", out, "Unset")
+	mustNotContain(t, "unuse -s alpha", out, "is not set")
+	mustNotContain(t, "session config", readFile(t, filepath.Join(f.userHome, "tmp", "test-session", ".vfox.toml")), "alpha")
 	if path := pathOf(t, f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash")); !slices.Contains(path, globalBin) {
 		t.Errorf("after unuse -s alpha, env -s bash puts %v on PATH, want %s", strings.Join(path, ":"), globalBin)
 	}
