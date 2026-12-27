@@ -121,12 +121,59 @@ func newTempPath(pid int) string {
 	return name
 }
 
+// legacyUserDirEntries are the entries that vfox itself creates or stores in
+// its user directory: plugin and temp in vfox 0.x, tmp and sdks in vfox 1.x,
+// and user settings/version files.
+var legacyUserDirEntries = []string{
+	pluginDirPrefix,
+	"temp",
+	tmpDirPrefix,
+	symlinkSdkDirPrefix,
+	configFilePrefix,
+	projectsFilePrefix,
+	".vfox.toml",
+	"vfox.toml",
+	".tool-versions",
+}
+
+// isLegacyUserDir reports whether dir is a legacy ~/.version-fox directory
+// populated by vfox rather than an empty or unrelated directory.
+func isLegacyUserDir(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for _, name := range legacyUserDirEntries {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil || !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameDir(a, b string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	infoA, errA := os.Stat(a)
+	if errA != nil || !infoA.IsDir() {
+		return false
+	}
+	infoB, errB := os.Stat(b)
+	if errB != nil || !infoB.IsDir() {
+		return false
+	}
+	return os.SameFile(infoA, infoB)
+}
+
 // NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
 // If not provide sharedRoot, it will use userHome as sharedRoot.
 func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	vfoxUserHome := filepath.Join(userHome, oldVfoxDirPrefix)
-	// Compatibility check for old directory
-	if !util.FileExists(vfoxUserHome) {
+	// Compatibility check for old directory: only adopt ~/.version-fox if it
+	// contains vfox-managed files/subdirectories, or is explicitly configured
+	// as the shared root (VFOX_HOME).
+	if !isLegacyUserDir(vfoxUserHome) && !sameDir(sharedRoot, vfoxUserHome) {
 		vfoxUserHome = filepath.Join(userHome, vfoxDirPrefix)
 	}
 	// Use userHome as sharedRoot if not provided
