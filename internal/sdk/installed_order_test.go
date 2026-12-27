@@ -17,11 +17,13 @@
 package sdk
 
 import (
-	"cmp"
 	"slices"
 	"testing"
 
+	lua "github.com/yuin/gopher-lua"
+
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/plugin/luai/module/version"
 )
 
 func TestInstalledListIsNewestFirst(t *testing.T) {
@@ -36,24 +38,6 @@ func TestInstalledListIsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestCompareInstalledTreatsMissingPartsAsZero(t *testing.T) {
-	if c := compareInstalled("1.0", "1.0.0"); c != 0 {
-		t.Errorf("compareInstalled(1.0, 1.0.0) = %d, want 0", c)
-	}
-}
-
-func TestCompareInstalledOrdersSuffixes(t *testing.T) {
-	// Each name comes before the ones after it.
-	ascending := []string{"2.0.0-beta", "2.0.0-beta.2", "2.0.0-rc", "2.0.0-rc9", "2.0.0-rc10", "2.0.0-rc10.1", "2.0.0", "2.0.1-rc1"}
-	for i, a := range ascending {
-		for j, b := range ascending {
-			if got := compareInstalled(a, b); got != cmp.Compare(i, j) {
-				t.Errorf("compareInstalled(%s, %s) = %d, want %d", a, b, got, cmp.Compare(i, j))
-			}
-		}
-	}
-}
-
 func TestInstalledListComparesTheNumbersInASuffix(t *testing.T) {
 	s := newTestSDK(t, &testPlugin{})
 	capturePterm(t)
@@ -64,6 +48,68 @@ func TestInstalledListComparesTheNumbersInASuffix(t *testing.T) {
 	if got := s.InstalledList(); !slices.Equal(got, want) {
 		t.Errorf("InstalledList() = %v, want %v", got, want)
 	}
+}
+
+// compare of the Lua module vfox.version is documented as the order of
+// `vfox list`, so both are checked on the same pairs.
+func TestLuaVersionCompareIsTheOrderOfInstalledList(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want int
+	}{
+		{"3.14.0", "3.9.4", 1},
+		{"v2.0.0", "1.5.0", 1},
+		{"1.0", "1.0.0", 0},
+		{"23.0.1.2", "23.0.1", 1},
+		{"2.0.0-rc1", "2.0.0", -1},
+		{"4.5.0-rc3", "4.5.0", -1},
+		{"0.18.0-dev.1260+833623422", "0.18.0", -1},
+		{"0.18.0-dev.1260+833623422", "0.17.1", 1},
+		{"1.0.0-rc.2", "1.0.0-rc.10", -1},
+		{"dev", "1.0.0", -1},
+		{"nightly", "dev", 0},
+		// util.CompareVersion orders these four in another way.
+		{"1.0.0-rc9", "1.0.0-rc10", -1},
+		{"4.0.0-alpha-2", "4.0.0-alpha-13", -1},
+		{"21.0.8+9-tem", "21.0.8+10-tem", -1},
+		{"21.0.8+9-tem", "21.0.8+9-amzn", 1},
+	} {
+		t.Run(tc.a+" and "+tc.b, func(t *testing.T) {
+			if got := luaCompare(t, tc.a, tc.b); got != tc.want {
+				t.Errorf("compare(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+			}
+			if got := luaCompare(t, tc.b, tc.a); got != -tc.want {
+				t.Errorf("compare(%q, %q) = %d, want %d", tc.b, tc.a, got, -tc.want)
+			}
+
+			s := newTestSDK(t, &testPlugin{})
+			capturePterm(t)
+			mustInstall(t, s, Version(tc.a))
+			mustInstall(t, s, Version(tc.b))
+			// Names with the same place in the order are listed by name.
+			aFirst := tc.want > 0 || tc.want == 0 && tc.a > tc.b
+			want := []Version{Version(tc.b), Version(tc.a)}
+			if aFirst {
+				want = []Version{Version(tc.a), Version(tc.b)}
+			}
+			if got := s.InstalledList(); !slices.Equal(got, want) {
+				t.Errorf("InstalledList() = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func luaCompare(t *testing.T, a, b string) int {
+	t.Helper()
+	L := lua.NewState()
+	defer L.Close()
+	version.Preload(L)
+	L.SetGlobal("a", lua.LString(a))
+	L.SetGlobal("b", lua.LString(b))
+	if err := L.DoString(`return require("vfox.version").compare(a, b)`); err != nil {
+		t.Fatal(err)
+	}
+	return L.CheckInt(-1)
 }
 
 // A partial version stands for the newest installed version that extends it,
