@@ -17,7 +17,9 @@ package util
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode/utf16"
@@ -66,14 +68,56 @@ func powershellArgs(script string) []string {
 // verbatim so cmd builtins (dir, mklink), switches (/b, /ad), quotes, and
 // operators (&&, |, >) keep their exact cmd meaning, identical to typing the
 // command in a terminal. `/d` skips AutoRun so launches stay hermetic.
+//
+// When the text after /c starts with a quote, cmd.exe usually removes that
+// quote and the last one on the line, which breaks `"C:\R&D\tool.exe" --version`
+// and `"C:\tool.exe" "C:\file"`. Such a command gets a pair of quotes for cmd.exe
+// to remove, and /s, with which it always removes one. isProgram reports whether
+// a text names a program (see needsOuterQuotes).
+//
 // Kept as a pure cross-platform function so it is unit-testable on any OS;
 // windowsShellCommand (in shell_windows.go) passes its result to the OS via
 // SysProcAttr.CmdLine, bypassing Go's EscapeArg mangling entirely.
-func windowsCmdLine(comSpec, command string) string {
+func windowsCmdLine(comSpec, command string, isProgram func(string) bool) string {
 	if strings.Contains(comSpec, " ") && (!strings.HasPrefix(comSpec, `"`) || !strings.HasSuffix(comSpec, `"`)) {
 		comSpec = `"` + comSpec + `"`
 	}
+	if needsOuterQuotes(command, isProgram) {
+		return comSpec + ` /d /s /c "` + command + `"`
+	}
 	return comSpec + " /d /c " + command
+}
+
+var windowsVariable = regexp.MustCompile(`%[^%]+%`)
+
+// needsOuterQuotes reports whether command starts with a program in quotes that
+// cmd.exe would not run once it removed the first and the last quote.
+//
+// Plugins also quote a whole command for cmd.exe to unquote, such as
+// `"where git.exe" 2>nul` or `"C:\tool a & b\c.exe"`. The text alone does not
+// tell it from a path, and a ^ in it may be part of a name or escape the next
+// character. So the quoted text, with its %variables% replaced, has to name an
+// existing program as it stands, which then wins over any other reading. Every
+// other command stays as it is.
+func needsOuterQuotes(command string, isProgram func(string) bool) bool {
+	rest, quoted := strings.CutPrefix(strings.TrimLeft(command, " \t"), `"`)
+	text, after, closed := strings.Cut(rest, `"`)
+	if !quoted || !closed || strings.HasPrefix(after, `"`) {
+		return false
+	}
+	program := windowsVariable.ReplaceAllStringFunc(text, func(name string) string {
+		if value, ok := os.LookupEnv(strings.Trim(name, "%")); ok {
+			return value
+		}
+		return name
+	})
+	// Without another quote cmd.exe runs the program itself, unless its path
+	// holds one of these characters, or a space together with an @ or a variable.
+	if !strings.Contains(after, `"`) && !strings.ContainsAny(program, "&(^,;=") &&
+		(!strings.Contains(program, " ") || !strings.ContainsAny(text, "@%")) {
+		return false
+	}
+	return isProgram(program)
 }
 
 // PowerShellCommand builds an *exec.Cmd that runs the given PowerShell
