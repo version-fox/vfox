@@ -56,6 +56,10 @@ type (
 		// ShadowHints explain, per shadowing executable, how to get the SDK's
 		// commands back in front of PATH. Optional.
 		ShadowHints []ShadowHint `json:"shadowHints"`
+		// Depends names the plugins whose SDKs this one needs at run time, in
+		// lower case. It is read by dependsOf, which skips what is not usable: the
+		// decoder would refuse the whole plugin. Optional.
+		Depends []string `json:"-"`
 	}
 
 	// Plugin is the interface that all plugins must implement.

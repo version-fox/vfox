@@ -75,6 +75,8 @@ const (
 	FindingPluginIncompatible = "plugin.incompatible"
 	FindingPluginLoadFailed   = "plugin.load-failed"
 	FindingAliasDangling      = "alias.dangling"
+
+	FindingDependencyUnselected = "sdk.dependency-unselected"
 )
 
 // LegacyFileError says why a legacy version file that exists gave no version.

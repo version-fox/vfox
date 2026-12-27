@@ -21,7 +21,9 @@ package plugin
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
 
@@ -499,6 +501,7 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	if err = codec.Unmarshal(PLUGIN, pluginInfo); err != nil {
 		return nil, nil, err
 	}
+	pluginInfo.Depends = dependsOf(PLUGIN, pluginInfo.Name)
 
 	navigator, err := codec.Marshal(vm.Instance, codec.Navigator{
 		UserAgent: luai.ComputeUserAgent(runtime.Version, pluginInfo.Name, pluginInfo.Version),
@@ -511,4 +514,24 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	source.pluginObj = PLUGIN
 
 	return source, pluginInfo, nil
+}
+
+// dependsOf returns the plugin names in PLUGIN.depends of the plugin called name,
+// in lower case. Whatever is not the name of another plugin is left out.
+func dependsOf(pluginObj *lua.LTable, name string) []string {
+	list, ok := pluginObj.RawGetString("depends").(*lua.LTable)
+	if !ok {
+		return nil
+	}
+	var depends []string
+	for i := 1; i <= list.Len(); i++ {
+		entry, ok := list.RawGetInt(i).(lua.LString)
+		if !ok || !IsValidName(string(entry)) || strings.EqualFold(string(entry), name) {
+			continue
+		}
+		if dependency := strings.ToLower(string(entry)); !slices.Contains(depends, dependency) {
+			depends = append(depends, dependency)
+		}
+	}
+	return depends
 }
