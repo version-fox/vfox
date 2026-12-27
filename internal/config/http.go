@@ -26,11 +26,14 @@ type Plugin struct {
 	HTTP *HTTP `yaml:"http"`
 }
 
-// HTTP configures the Lua HTTP module. Zero inherits the shared setting, or
-// uses the built-in default when no shared setting is provided.
+// HTTP configures the Lua HTTP module. Retries and RetryWait also apply to the
+// archives vfox downloads for a plugin. Zero inherits the shared setting, or uses
+// the built-in default when no shared setting is provided.
 type HTTP struct {
 	Timeout         time.Duration `yaml:"timeout"`
 	DownloadTimeout time.Duration `yaml:"downloadTimeout"`
+	Retries         int           `yaml:"retries"`
+	RetryWait       time.Duration `yaml:"retryWait"`
 }
 
 func (h *HTTP) Validate() error {
@@ -42,6 +45,12 @@ func (h *HTTP) Validate() error {
 	}
 	if h.DownloadTimeout < 0 {
 		return fmt.Errorf("plugin.http.downloadTimeout must not be negative")
+	}
+	if h.Retries < 0 {
+		return fmt.Errorf("plugin.http.retries must not be negative")
+	}
+	if h.RetryWait < 0 {
+		return fmt.Errorf("plugin.http.retryWait must not be negative")
 	}
 	return nil
 }
@@ -61,6 +70,19 @@ func (h *HTTP) Timeouts() (request, download time.Duration) {
 	return
 }
 
+// Retry resolves defaults as Timeouts does. retries applies to the archives
+// vfox downloads; a call in a plugin is only repeated if it asks for it.
+func (h *HTTP) Retry() (retries int, wait time.Duration) {
+	wait = time.Second
+	if h != nil {
+		retries = h.Retries
+		if h.RetryWait > 0 {
+			wait = h.RetryWait
+		}
+	}
+	return
+}
+
 func mergeHTTP(shared, user *HTTP) *HTTP {
 	result := &HTTP{}
 	if shared != nil {
@@ -72,6 +94,12 @@ func mergeHTTP(shared, user *HTTP) *HTTP {
 		}
 		if user.DownloadTimeout != 0 {
 			result.DownloadTimeout = user.DownloadTimeout
+		}
+		if user.Retries != 0 {
+			result.Retries = user.Retries
+		}
+		if user.RetryWait != 0 {
+			result.RetryWait = user.RetryWait
 		}
 	}
 	return result

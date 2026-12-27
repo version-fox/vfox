@@ -94,6 +94,8 @@ print(wrong(), right()) --- false true
 
 `vfox`默认从下载链接中获取文件名，如果下载链接最后一项不是有效的文件名，可以通过在链接末尾附加 Fragment 来指定文件名，以便于`vfox`识别文件格式并解压。 如：`https://example.com/1234567890#/filename.zip`
 
+插件不需要自己编写重试循环：用户可以用 `plugin.http.retries` 为这里的下载开启重试，`http` 模块的函数也支持 `retries`。参见 [Http 标准库](../library/http.md)。
+
 如果版本的返回值为空，表示未找到版本，`vfox`会询问用户是否进行搜索操作。
 
 返回的版本，以及 `addition` 中每一项的 `name` 和 `version`，都会成为文件夹名的一部分，所以不能是 `.` 或 `..`，也不能包含 `/` 或 `\`。对这样的结果，`vfox` 会在写入任何内容之前拒绝，并报错，例如 `plugin [PreInstall] method error: invalid version "x/.."`（`addition` 中的项则为 `invalid addition name` 或 `invalid addition version`）。请求的版本可以包含斜杠（例如 `lts/*`），只要 `PreInstall` 把它解析成不含斜杠的版本即可。

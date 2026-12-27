@@ -166,18 +166,24 @@ func (m *RuntimeEnvContext) LoadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxT
 // Its requests carry the vfox User-Agent unless they set one themselves.
 // It returns an error when the proxy is enabled and its URL does not parse.
 func (m *RuntimeEnvContext) HttpClient() (*http.Client, error) {
-	transport := http.DefaultTransport
+	base := http.DefaultTransport
 	if m.UserConfig.Proxy.Enable {
 		uri, err := url.Parse(m.UserConfig.Proxy.Url)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy url: %w", util.RedactError(err))
 		}
-		transport = &http.Transport{
+		base = &http.Transport{
 			Proxy: http.ProxyURL(uri),
 		}
 	}
+	// The default transport can use a proxy too, from the environment.
+	if transport, ok := base.(*http.Transport); ok {
+		transport = transport.Clone()
+		util.KeepProxyStatus(transport)
+		base = transport
+	}
 	return &http.Client{
-		Transport: util.WithDefaultUserAgent(transport, util.UserAgent(m.RuntimeVersion, "", "")),
+		Transport: util.WithDefaultUserAgent(base, util.UserAgent(m.RuntimeVersion, "", "")),
 	}, nil
 }
 
