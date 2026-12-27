@@ -15,6 +15,8 @@
 package pathmeta
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -88,6 +90,22 @@ func updateLock(t *testing.T, file string, update func(old *LockFile) []LockedSD
 	t.Helper()
 	if err := UpdateLockFile(file, update); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// withTimeout runs fn and fails the test if it does not return, as it would when
+// the file behind a link is a FIFO with no writer, or when a call never gives up
+// waiting for its turn. fn may still run then, so it must not use t.
+func withTimeout(t *testing.T, fn func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call did not return within 5 s")
+		return nil
 	}
 }
 
@@ -286,12 +304,61 @@ func TestUpdateLockFileKeepsWhatOthersAddAtTheSameTime(t *testing.T) {
 	}
 }
 
+// A call waits while the held file of another one is there, and then finds what
+// that one wrote.
+func TestUpdateLockFileWaitsForItsTurn(t *testing.T) {
+	file := filepath.Join(t.TempDir(), LockFileName)
+	held := filepath.Join(filepath.Dir(file), ".vfox.lock.held")
+	if err := os.WriteFile(held, nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() {
+		// The call below misses the entry, or times out, when one of these fails.
+		_ = os.WriteFile(file, []byte("version = 1\n[[sdk]]\nname = \"other\"\nversion = \"1\"\n"), 0644)
+		_ = os.Remove(held)
+	})
+	var found [][]LockedSDK
+	if err := withTimeout(t, func() error {
+		return UpdateLockFile(file, func(old *LockFile) []LockedSDK {
+			found = append(found, old.SDKs)
+			return append(old.SDKs, LockedSDK{Name: "alpha", Version: "2"})
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 1 || len(found[0]) != 1 || found[0][0].Name != "other" {
+		t.Errorf("the entries were made of %v, want once, of the one the other call wrote", found)
+	}
+	lock, err := parseLockFile([]byte(readText(t, file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alpha", "other"} {
+		if _, ok := lock.SDK(name); !ok {
+			t.Errorf("the entry of %s is lost", name)
+		}
+	}
+}
+
 // shortenLockFileWait makes calls that wait for their turn give up soon.
 func shortenLockFileWait(t *testing.T, turn, denied time.Duration) {
 	t.Helper()
 	oldTurn, oldDenied := lockFileWait, lockFileDeniedWait
 	t.Cleanup(func() { lockFileWait, lockFileDeniedWait = oldTurn, oldDenied })
 	lockFileWait, lockFileDeniedWait = turn, denied
+}
+
+// A call waits for another one only. When the held file cannot be made at all, it
+// goes on at once, and the write reports the cause.
+func TestUpdateLockFileDoesNotWaitWithoutAHeldFile(t *testing.T) {
+	shortenLockFileWait(t, time.Minute, 0)
+	dir := filepath.Join(t.TempDir(), "missing")
+	err := withTimeout(t, func() error {
+		return UpdateLockFile(filepath.Join(dir, LockFileName), func(*LockFile) []LockedSDK { return lockedSDKs })
+	})
+	if !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), dir) {
+		t.Errorf("error = %v, want one that says the directory does not exist", err)
+	}
 }
 
 // A run that hangs or was killed does not make the others hang.
@@ -301,10 +368,16 @@ func TestUpdateLockFileGivesUpWaiting(t *testing.T) {
 	held := filepath.Join(filepath.Dir(file), ".vfox.lock.held")
 	refused := func() {
 		t.Helper()
-		err := UpdateLockFile(file, func(*LockFile) []LockedSDK {
-			t.Error("a second call did not wait")
-			return nil
+		waited := true
+		err := withTimeout(t, func() error {
+			return UpdateLockFile(file, func(*LockFile) []LockedSDK {
+				waited = false
+				return nil
+			})
 		})
+		if !waited {
+			t.Error("a second call did not wait")
+		}
 		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+file) || !strings.Contains(err.Error(), "delete "+held) {
 			t.Errorf("error = %v, want one that names both files", err)
 		}
@@ -346,7 +419,9 @@ func TestUpdateLockFileTakesTurnsAcrossLinks(t *testing.T) {
 		}
 	}
 	updateLock(t, files[0], func(*LockFile) []LockedSDK {
-		err := UpdateLockFile(files[1], func(*LockFile) []LockedSDK { return nil })
+		err := withTimeout(t, func() error {
+			return UpdateLockFile(files[1], func(*LockFile) []LockedSDK { return nil })
+		})
 		if err == nil || !strings.Contains(err.Error(), "another vfox has been working on "+files[1]) {
 			t.Errorf("error through the other link = %v, want one that says the file is held", err)
 		}

@@ -22,23 +22,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
-
-// withTimeout runs fn and fails the test if it does not return, as it would when
-// the file behind a link is a FIFO with no writer.
-func withTimeout(t *testing.T, fn func() error) error {
-	t.Helper()
-	done := make(chan error, 1)
-	go func() { done <- fn() }()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(5 * time.Second):
-		t.Fatal("the file was opened instead of refused, and the read did not return")
-		return nil
-	}
-}
 
 func linkToFIFO(t *testing.T, link string) {
 	t.Helper()
