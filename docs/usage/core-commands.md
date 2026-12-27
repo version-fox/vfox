@@ -305,7 +305,7 @@ vfox uninstall java@17-system
 ```
 
 ::: tip The plugin has a say
-`vfox link` asks the plugin whether the directory looks like one of its SDKs: the directories the plugin puts on `PATH` must exist and hold commands. Otherwise the link is refused and says why.
+`vfox link` asks the plugin whether the directory looks like one of its SDKs: the directories the plugin puts on `PATH` inside the SDK must exist and hold commands. If none of them is inside the SDK, any directory on `PATH` that holds commands is accepted. Otherwise the link is refused and says why.
 :::
 
 ## Alias
@@ -361,7 +361,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.drift`               | warn (info for a linked version) | The SDK was modified in place since it was installed (for example `flutter upgrade`). Fix: `vfox install --reinstall <sdk>@<version>` |
 | `sdk.fingerprint-failed`  | warn    | The plugin's `Fingerprint` hook failed, so the version could not be compared with the facts recorded when it was installed (see `sdk.drift`) |
 | `sdk.link-dangling`       | error   | The directory a linked version points to is gone                                                                         |
-| `sdk.payload-empty`       | error (warn if the directory exists but holds no command) | The directories the plugin puts on `PATH` do not exist or hold no command                                                |
+| `sdk.payload-empty`       | error (warn if the directory exists but holds no command) | The directories the plugin puts on `PATH` inside the SDK do not exist or hold no command; directories you added yourself, such as the `bin` of a GOPATH, count only when none is inside the SDK                                               |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
 | `sdk.legacy-parse-failed` | warn    | The plugin could not parse a legacy project version file, such as `.nvmrc`, or the file is not a regular file. The message names the file and the first line of the error; `vfox --debug doctor` shows the full plugin error. |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
