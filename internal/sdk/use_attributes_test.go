@@ -159,3 +159,24 @@ func TestUseSystemKeepsTheAttributesOfAnEntry(t *testing.T) {
 		t.Errorf(".vfox.toml after use -p test-sdk@system = %q, want %q", got, want)
 	}
 }
+
+func TestUseProjectUnlinkUsesSessionLink(t *testing.T) {
+	s := installedProjectUseSDK(t)
+	gitignore := filepath.Join(s.envContext.PathMeta.Working.Directory, ".gitignore")
+	if err := os.WriteFile(gitignore, []byte("*.log\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	projectLink := filepath.Join(s.envContext.PathMeta.Working.ProjectSdkDir, "test-sdk")
+	sessionLink := filepath.Join(s.envContext.PathMeta.Working.SessionSdkDir, "test-sdk")
+	for i, unlink := range []bool{true, false, true} {
+		if err := s.UseWithConfig("1.0.0", env.Project, unlink); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(projectLink); unlink && (!os.IsNotExist(err) || !env.IsDirSymlink(sessionLink)) {
+			t.Errorf("step %d: project=%v session=%v", i, err, env.IsDirSymlink(sessionLink))
+		}
+		if got, _ := os.ReadFile(gitignore); i == 0 && string(got) != "*.log\n" {
+			t.Errorf(".gitignore = %q, want unchanged", got)
+		}
+	}
+}
