@@ -388,7 +388,7 @@ function PLUGIN:Fingerprint(ctx)
     --- main runtime directory
     local path = ctx.path
     local version = ctx.version
-    --- other SDK information, same as in PostInstall
+    --- Main SDK entry, same table as in PostInstall; note is set only on the first call
     local sdkInfo = ctx.sdkInfo['sdk-name']
 
     --- A flat table of facts. Values are compared as text.

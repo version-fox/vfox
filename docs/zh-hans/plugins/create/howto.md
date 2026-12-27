@@ -370,7 +370,7 @@ function PLUGIN:Fingerprint(ctx)
     --- 主运行时目录
     local path = ctx.path
     local version = ctx.version
-    --- 其他 SDK 信息，与 PostInstall 中相同
+    --- 主 SDK 条目，与 PostInstall 中是同一张表；note 只在安装后的第一次调用中带有值
     local sdkInfo = ctx.sdkInfo['sdk-name']
 
     --- 一个扁平的事实表，值按文本比较。
