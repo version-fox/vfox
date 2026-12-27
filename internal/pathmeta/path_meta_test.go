@@ -707,4 +707,38 @@ func TestNewPathMetaLegacyUserDir(t *testing.T) {
 			t.Fatalf("second User.Home = %q, want %q", second.User.Home, first.User.Home)
 		}
 	})
+
+	t.Run("ignores .version-fox whose only entry is a link to nothing", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		legacyDir := filepath.Join(home, oldVfoxDirPrefix)
+		if err := os.MkdirAll(legacyDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "missing"), filepath.Join(legacyDir, symlinkSdkDirPrefix)); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		meta := NewPathMeta(home, "", root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
+
+	t.Run("ignores an empty .version-fox when the shared root is another directory", func(t *testing.T) {
+		root := t.TempDir()
+		home := filepath.Join(root, "home")
+		shared := filepath.Join(root, "shared")
+		if err := os.MkdirAll(filepath.Join(home, oldVfoxDirPrefix), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(shared, 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta := NewPathMeta(home, shared, root, 1234)
+		want := filepath.Join(home, vfoxDirPrefix)
+		if meta.User.Home != want {
+			t.Fatalf("User.Home = %q, want %q", meta.User.Home, want)
+		}
+	})
 }
