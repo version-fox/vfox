@@ -60,6 +60,7 @@ const (
 	FindingPathShadowed       = "path.shadowed"
 	FindingPathNotActivated   = "path.not-activated"
 	FindingPathUnusable       = "path.unusable"
+	FindingScopeShadowed      = "scope.shadowed"
 	FindingDrift              = "sdk.drift"
 	FindingFingerprintFailed  = "sdk.fingerprint-failed"
 	FindingLinkDangling       = "sdk.link-dangling"

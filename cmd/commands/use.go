@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -123,7 +124,66 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	if scope == env.Project && env.IsHookEnv() {
 		recordProject(manager)
 	}
+	warnScopeShadowed(manager, sdkSource, scope)
 	return nil
+}
+
+// warnScopeShadowed says so when the version just written to scope is not the one
+// the shell runs in this directory, because a closer scope selects another one.
+func warnScopeShadowed(manager *internal.Manager, s sdk.Sdk, scope env.UseScope) {
+	// Without the hook nothing runs `vfox env`, so no scope takes precedence.
+	if scope == env.Project || !env.IsHookEnv() || !manager.DiagnosticsOnUse() {
+		return
+	}
+	name := s.Metadata().Name
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot tell which version of %s is in effect: %v\n", name, err)
+		return
+	}
+	written, ok := chain.GetTomlByScope(scope)
+	if !ok {
+		return
+	}
+	// Not the version that was asked for: the PreUse hook may have chosen another.
+	selected, _ := written.GetToolVersion(name)
+	winner, ok := effectiveToolConfig(chain, s, name)
+	if !ok || winner.Config.Version == selected {
+		return
+	}
+
+	where, flag, source := "globally", "-p", "a legacy version file"
+	if scope == env.Session {
+		where = "for this shell session"
+	}
+	if winner.Scope == env.Session {
+		flag, source = "-s", "this shell session"
+	} else if project, err := manager.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project); err == nil {
+		// The chain holds the versions of the legacy files too, the file does not.
+		if _, ok := project.GetToolVersion(name); ok {
+			source = project.Path
+			// Where vfox may not create it, the versions come from .tool-versions.
+			if !util.FileExists(source) {
+				source = filepath.Join(filepath.Dir(source), ".tool-versions")
+			}
+		}
+	}
+	// Not that it runs: vfox may be unable to create the links of the project.
+	picks := fmt.Sprintf("picks %s@%s", name, winner.Config.Version)
+	if winner.Config.Version == string(sdk.SystemVersion) {
+		picks = fmt.Sprintf("leaves %s to PATH", name)
+	}
+	findings := []sdk.Finding{{
+		ID:       sdk.FindingScopeShadowed,
+		Severity: sdk.SeverityWarn,
+		SDK:      name,
+		Version:  selected,
+		Message: fmt.Sprintf("%s@%s is selected %s, but %s selects %s@%s and the %s scope comes first, so vfox %s in this directory.",
+			name, selected, where, source, name, winner.Config.Version, winner.Scope, picks),
+		Fix: []string{fmt.Sprintf("vfox use %s %s@%s", flag, name, selected)},
+	}}
+	sdk.ApplyIgnore(findings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+	sdk.PrintFindings(findings, sdk.SeverityWarn)
 }
 
 // parseSdkArg parses the SDK argument in format "name@version". The version is
