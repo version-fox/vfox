@@ -22,6 +22,8 @@ vfox config plugin.http.downloadTimeout 45m
 
 时长支持 `ms`、`s`、`m`、`h` 等单位。未设置的字段或 `0s` 会继承共享配置的对应值，再分别回退到 30 秒和 30 分钟；零值不会禁用超时保护。负数和无效时长会报错。使用 `vfox config --unset plugin.http.timeout` 可恢复该字段的继承行为。
 
+在 `headers` 中设置 `Host`（不区分大小写）会覆盖 `http.get`、`http.head` 和 `http.download_file` 请求的 `Host` 请求头；无效值会返回错误。
+
 **重试** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 默认情况下每个请求只发送一次。网络不稳定时，用户可以让 `vfox` 重试 `PreInstall` 返回的压缩包的下载：
@@ -56,6 +58,7 @@ local resp, err = http.get({
 
 - 令牌只会发送到 `https://api.github.com`，不会发送到镜像、`github.com` 或 GitHub 重定向到的其他主机。
 - 如果调用自己设置了 `Authorization` 请求头，则使用该请求头，不会添加令牌。
+- 如果调用设置了与 URL 主机不同的 `Host` 请求头（包括 `api.github.com:443`），则不会添加令牌。
 - 如果 GitHub 对令牌返回 401，请求会去掉令牌再发送一次。`resp.attempts` 不计入这一次。
 
 **使用**
@@ -66,7 +69,7 @@ local http = require("http")
 local resp, err = http.get({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 --- 返回参数
@@ -79,7 +82,7 @@ assert(resp.body == 'xxxxxxxx')
 resp, err = http.head({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 assert(err == nil, err)

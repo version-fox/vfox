@@ -18,12 +18,16 @@ package sdk
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"fmt"
+	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -929,5 +933,77 @@ func TestSdk_Download_SaysThatItRetries(t *testing.T) {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("stderr = %q, want %q", got, want)
 		}
+	}
+}
+
+func TestSdk_Download_HostHeaderOverrideAndRejection(t *testing.T) {
+	var gotHost, gotControl string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotControl = r.Header.Get("X-One")
+		_, _ = w.Write([]byte("archive-bytes"))
+	}))
+	defer srv.Close()
+
+	sdk := newDownloadTestSDK(t)
+	u, err := url.Parse(srv.URL + "/pkg.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"Host", "host"} {
+		gotHost, gotControl = "", ""
+		path, err := sdk.Download("pkg@1.0.0", u, map[string]string{key: "mirror.internal", "X-One": "yes"})
+		if err != nil {
+			t.Fatalf("Download(%s): %v", key, err)
+		}
+		_ = os.Remove(path)
+		if gotHost != "mirror.internal" || gotControl != "yes" {
+			t.Fatalf("key %s: got Host=%q X-One=%q", key, gotHost, gotControl)
+		}
+	}
+	if _, err := sdk.Download("pkg@1.0.0", u, map[string]string{"Host": "https://user:TOKEN@mirror.corp"}); err == nil {
+		t.Fatal("expected invalid Host header to fail")
+	} else if strings.Contains(err.Error(), "TOKEN") {
+		t.Fatalf("error leaked secret: %v", err)
+	}
+}
+
+func TestSdk_Download_HostHeaderOverrideThroughProxy(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan [2]string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		tp := textproto.NewReader(bufio.NewReader(conn))
+		reqLine, err := tp.ReadLine()
+		if err == nil {
+			if hdrs, err := tp.ReadMIMEHeader(); err == nil {
+				got <- [2]string{reqLine, hdrs.Get("Host")}
+			}
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\narchive-bytes")
+	}()
+
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.Proxy = &config.Proxy{Enable: true, Url: "http://" + ln.Addr().String()}
+	u, err := url.Parse("http://10.0.0.5/pkg.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := sdk.Download("pkg@1.0.0", u, map[string]string{"Host": "mirror.internal"})
+	if err != nil {
+		t.Fatalf("Download via proxy: %v", err)
+	}
+	defer os.Remove(path)
+	pair := <-got
+	if pair[0] != "GET http://10.0.0.5/pkg.tar.gz HTTP/1.1" || pair[1] != "mirror.internal" {
+		t.Fatalf("proxy saw line=%q host=%q", pair[0], pair[1])
 	}
 }

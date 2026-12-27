@@ -23,6 +23,8 @@ vfox config plugin.http.downloadTimeout 45m
 
 Values use duration units such as `ms`, `s`, `m`, or `h`. Omitted fields and `0s` inherit the corresponding shared configuration value, falling back to 30 seconds and 30 minutes respectively. Zero does not disable timeout protection. Negative and invalid durations are rejected. `vfox config --unset plugin.http.timeout` restores inheritance for that setting.
 
+Setting a `Host` entry in `headers` (case-insensitive) overrides the request `Host` header for `http.get`, `http.head`, and `http.download_file`; invalid host values return an error.
+
 **Retries** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 By default every request is made once. A user on an unreliable connection can let `vfox` repeat the download of the archive that `PreInstall` returns:
@@ -57,6 +59,7 @@ GitHub limits requests to `https://api.github.com` without a token to 60 an hour
 
 - The token goes to `https://api.github.com` only, never to a mirror, to `github.com` or to a host that GitHub redirects to.
 - A call that sets an `Authorization` header keeps its own and gets no token.
+- A call that sets a `Host` header different from the URL host (including `api.github.com:443`) gets no token.
 - If GitHub answers 401 to the token, the request is repeated once without it. `resp.attempts` does not count this.
 
 **Usage**
@@ -67,7 +70,7 @@ local http = require("http")
 local resp, err = http.get({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 --- return parameters
@@ -80,7 +83,7 @@ assert(resp.body == 'xxxxx')
 resp, err = http.head({
     url = "https://httpbin.org/json",
     headers = {
-      ['Host'] = "localhost"
+      ['Accept'] = "application/json"
     }
 })
 assert(err == nil, err)
