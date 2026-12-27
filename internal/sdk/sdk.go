@@ -3470,7 +3470,8 @@ type PreparedUnuse struct {
 	ClearConfig   func() error
 	RestoreConfig func() error
 	CleanLinks    func()
-	// HadEntry tells whether any of the scopes had the SDK set.
+	// HadEntry tells whether ClearConfig removed an entry of the SDK, whatever its
+	// version is and whether or not the plugin loads.
 	HadEntry bool
 }
 
@@ -3508,7 +3509,6 @@ func (b *impl) PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 // scopes, also while it runs the steps.
 func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 	pending := make([]pendingUnuseScope, 0, len(scopes))
-	hadEntry := false
 	for _, scope := range scopes {
 		vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
 		if err != nil {
@@ -3517,7 +3517,6 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 		var entry pendingUnuseScope
 		// Check if the SDK is currently set in this scope
 		if toolCfg, ok := vfoxtoml.GetToolConfig(b.Name); ok {
-			hadEntry = true
 			if Version(toolCfg.Version) == SystemVersion {
 				// The system version has no links and no registry entries.
 				pending = append(pending, entry)
@@ -3561,8 +3560,8 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 
 	// removed holds what ClearConfig took out of the config of each scope.
 	removed := make(map[env.UseScope]pathmeta.Tools, len(scopes))
-	return &PreparedUnuse{
-		HadEntry: hadEntry,
+	var prepared *PreparedUnuse
+	prepared = &PreparedUnuse{
 		ClearConfig: func() error {
 			for _, scope := range scopes {
 				vfoxtoml, err := b.envContext.LoadVfoxTomlByScope(scope)
@@ -3578,6 +3577,7 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 					return fmt.Errorf("failed to save configs: %w", err)
 				}
 				removed[scope] = entries
+				prepared.HadEntry = true
 			}
 			return nil
 		},
@@ -3622,7 +3622,8 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				}
 			}
 		},
-	}, nil
+	}
+	return prepared, nil
 }
 
 // unuse is Unuse without the message. It tells whether any scope had the SDK set.
