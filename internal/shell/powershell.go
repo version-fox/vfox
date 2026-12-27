@@ -48,28 +48,56 @@ $env:__VFOX_SHELL = 'pwsh';
 
 $OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
 
-<# A PowerShell started from this one inherits the flag, but it needs its own hook. #>
+<#
+Set while a hook draws the prompt it wraps. The prompt of a virtualenv, of conda or of an editor calls the one it
+replaced, so an older hook can be below: the outer one has asked vfox already, and the older one only passes on.
+#>
+$env:__VFOX_IN_PROMPT = $null;
+
+<#
+A profile that is read again can define its own prompt again, which drops the hook: look at the prompt, not at the flag.
+The session draws the global prompt. A function that reads the profile runs this in its own scope, which ends with it.
+#>
+if ("$function:global:prompt" -notmatch 'vfoxPromptHook') {
+	$function:global:prompt = & {
+		$originalPrompt = $function:global:prompt;
+		function prompt {
+			<# vfoxPromptHook #>
+			[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
+			param()
+			<# The original prompt may show the status of the last command, which the commands below overwrite. #>
+			$previousSuccess = $?;
+			$previousExitCode = $global:LASTEXITCODE;
+			$inPrompt = $env:__VFOX_IN_PROMPT;
+			if (-not $inPrompt) {
+				$export = & {{.SelfPath}} env -s pwsh;
+				if ($export) {
+					Invoke-Expression -Command $export;
+				}
+				$global:LASTEXITCODE = $previousExitCode;
+			}
+			try {
+				$env:__VFOX_IN_PROMPT = 1;
+				<# $? cannot be assigned: a failure that is not reported sets it to False. #>
+				if (-not $previousSuccess) {
+					Write-Error 'status' -ErrorAction Ignore;
+				}
+				&$originalPrompt;
+			} finally {
+				$env:__VFOX_IN_PROMPT = $inPrompt;
+			}
+		}
+		<#
+		Each hook keeps the prompt it wraps. A prompt that calls the one it replaced, as that of a virtualenv does,
+		has an older hook below it, which would otherwise call the newest prompt again, without end.
+		#>
+		$function:prompt.GetNewClosure();
+	};
+}
+
+<# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>
 if ($env:__VFOX_INITIALIZED -ne $pid) {
 	$env:__VFOX_INITIALIZED = $pid;
-	$originalPrompt = $function:prompt;
-	function prompt {
-		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
-		param()
-		<# The original prompt may show the status of the last command, which the commands below overwrite. #>
-		$previousSuccess = $?;
-		$previousExitCode = $global:LASTEXITCODE;
-		$export = & {{.SelfPath}} env -s pwsh;
-		if ($export) {
-			Invoke-Expression -Command $export;
-		}
-		$global:LASTEXITCODE = $previousExitCode;
-		<# $? cannot be assigned: a failure that is not reported sets it to False. #>
-		if (-not $previousSuccess) {
-			Write-Error 'status' -ErrorAction Ignore;
-		}
-		&$originalPrompt;	
-	}
-		
 	Register-EngineEvent -SourceIdentifier VfoxCleanup -Action {
         & {{.SelfPath}} env --cleanup
     } | Out-Null;
