@@ -244,3 +244,70 @@ func TestExecEndsWithStatus131FromCommandKilledBySIGQUIT(t *testing.T) {
 		t.Fatalf("exec of a command killed by SIGQUIT wrote a signal report: %.200s", stderr.String())
 	}
 }
+
+func TestReRaiseExecSignalSkipsPID1(t *testing.T) {
+	origPID, origKill := execProcessID, execKill
+	t.Cleanup(func() { execProcessID, execKill = origPID, origKill })
+	execProcessID = func() int { return 1 }
+	killed := false
+	execKill = func(int, syscall.Signal) error { killed = true; return nil }
+	if reRaiseExecSignal(syscall.SIGINT) {
+		t.Fatal("reRaiseExecSignal returned true as PID 1")
+	}
+	if killed {
+		t.Fatal("reRaiseExecSignal sent a signal as PID 1")
+	}
+}
+
+func TestReRaiseExecSignalSkipsIgnoredSignal(t *testing.T) {
+	origPID, origIgnored, origKill := execProcessID, execSignalIgnored, execKill
+	t.Cleanup(func() { execProcessID, execSignalIgnored, execKill = origPID, origIgnored, origKill })
+	execProcessID = func() int { return 1234 }
+	execSignalIgnored = func(os.Signal) bool { return true }
+	killed := false
+	execKill = func(int, syscall.Signal) error { killed = true; return nil }
+	if reRaiseExecSignal(syscall.SIGINT) {
+		t.Fatal("reRaiseExecSignal returned true for an ignored signal")
+	}
+	if killed {
+		t.Fatal("reRaiseExecSignal sent an ignored signal")
+	}
+}
+
+// A signal that ends vfox is sent to vfox itself, not to the command.
+func TestReRaiseExecSignalSendsSignalToSelf(t *testing.T) {
+	origPID, origIgnored, origKill, origDelay := execProcessID, execSignalIgnored, execKill, execReRaiseDelay
+	t.Cleanup(func() {
+		execProcessID, execSignalIgnored, execKill, execReRaiseDelay = origPID, origIgnored, origKill, origDelay
+	})
+	execProcessID = func() int { return 4321 }
+	execSignalIgnored = func(os.Signal) bool { return false }
+	execReRaiseDelay = func(time.Duration) {}
+	var gotPID int
+	var gotSig syscall.Signal
+	execKill = func(pid int, sig syscall.Signal) error { gotPID, gotSig = pid, sig; return nil }
+	if !reRaiseExecSignal(syscall.SIGUSR1) {
+		t.Fatal("reRaiseExecSignal returned false for a normal signal")
+	}
+	if gotPID != 4321 || gotSig != syscall.SIGUSR1 {
+		t.Fatalf("reRaiseExecSignal sent signal %v to pid %d, want SIGUSR1 to 4321", gotSig, gotPID)
+	}
+}
+
+func TestReRaiseExecSignalReportsKillFailure(t *testing.T) {
+	origPID, origIgnored, origKill := execProcessID, execSignalIgnored, execKill
+	t.Cleanup(func() { execProcessID, execSignalIgnored, execKill = origPID, origIgnored, origKill })
+	execProcessID = func() int { return 4321 }
+	execSignalIgnored = func(os.Signal) bool { return false }
+	execKill = func(int, syscall.Signal) error { return syscall.ESRCH }
+	if reRaiseExecSignal(syscall.SIGUSR1) {
+		t.Fatal("reRaiseExecSignal returned true when the signal could not be sent")
+	}
+}
+
+func TestSignaledExecExitReportsItsCode(t *testing.T) {
+	err := &signaledExecExit{signal: syscall.SIGINT, code: 130}
+	if got := err.ExitCode(); got != 130 {
+		t.Fatalf("signaledExecExit.ExitCode() = %d, want 130", got)
+	}
+}

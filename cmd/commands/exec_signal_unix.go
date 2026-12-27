@@ -66,14 +66,23 @@ func shouldMirrorExecSignal(sig syscall.Signal) bool {
 	return sig == syscall.SIGINT
 }
 
+// Replaced in tests so the branches that cannot end vfox can be exercised.
+var (
+	execProcessID     = os.Getpid
+	execSignalIgnored = signal.Ignored
+	execKill          = syscall.Kill
+	execReRaiseDelay  = time.Sleep
+)
+
 func reRaiseExecSignal(sig syscall.Signal) bool {
-	if os.Getpid() == 1 || signal.Ignored(sig) {
+	pid := execProcessID()
+	if pid == 1 || execSignalIgnored(sig) {
 		return false
 	}
 	signal.Reset(sig)
-	if err := syscall.Kill(os.Getpid(), sig); err != nil {
+	if err := execKill(pid, sig); err != nil {
 		return false
 	}
-	time.Sleep(time.Second)
+	execReRaiseDelay(time.Second)
 	return true
 }
