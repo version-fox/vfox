@@ -400,6 +400,25 @@ func TestPwshHookAfterProfileReload(t *testing.T) {
 				"PS> runs=1",
 			},
 		},
+		// Ctrl+C ends a prompt early too. The next one has to ask vfox again.
+		"prompt throws once": {
+			[]string{
+				"$global:broken = $true; function prompt { if ($global:broken) { $global:broken = $false; throw 'broken theme' }; 'PS>' }", "%ACTIVATE%",
+				"try { " + draw + " } catch { \"$_\" }", draw,
+			},
+			[]string{"broken theme", "PS> runs=1"},
+		},
+		// A function that reads the profile has a scope of its own, which ends with
+		// it. The session draws the global prompt, so that one needs the hook.
+		"activated in a function": {
+			[]string{
+				"function prompt { 'first>' }",
+				"function load { function prompt { 'local>' }; %ACTIVATE% }; load", draw,
+				"$hook = $function:prompt; load; \"same hook: $($hook -eq $function:prompt)\"",
+				"function reload { function global:prompt { 'second>' }; %ACTIVATE% }; reload", draw, "reload", draw,
+			},
+			[]string{"first> runs=1", "same hook: True", "second> runs=1", "second> runs=1"},
+		},
 	}
 
 	shells := powerShells(t)
@@ -408,7 +427,8 @@ func TestPwshHookAfterProfileReload(t *testing.T) {
 		for form, load := range forms {
 			for name, session := range sessions {
 				t.Run(filepath.Base(shell)+"/"+form+"/"+name, func(t *testing.T) {
-					steps := append([]string{"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; $env:__VFOX_INITIALIZED = $null"}, session.steps...)
+					// A PowerShell that a prompt starts inherits __VFOX_IN_PROMPT.
+					steps := append([]string{"$ErrorActionPreference = 'Stop'; Set-StrictMode -Version Latest; $env:__VFOX_INITIALIZED = $null; $env:__VFOX_IN_PROMPT = 1"}, session.steps...)
 					steps = append(steps, "\"cleanups=$(@(Get-EventSubscriber).Count)\"")
 					want := strings.Join(append(slices.Clone(session.want), "cleanups=1"), "\n")
 					got, stderr := runPwshSession(t, shell, strings.ReplaceAll(strings.Join(steps, "\n"), "%ACTIVATE%", load))

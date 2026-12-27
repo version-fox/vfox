@@ -132,9 +132,9 @@ func TestPowerShellHookInNestedSession(t *testing.T) {
 	const probe = `
 $activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
 Invoke-Expression $activation
+$first = $function:prompt
 Invoke-Expression $activation
-$hook = 'env -s pwsh'
-Write-Output ('hooked=' + ($function:prompt -match $hook) + ' twice=' + ($originalPrompt -match $hook))
+Write-Output ('hooked=' + ($function:prompt -match 'env -s pwsh') + ' twice=' + ($function:prompt -ne $first))
 `
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	f.env["VFOX_TEST_VFOX"] = buildVfox(t)

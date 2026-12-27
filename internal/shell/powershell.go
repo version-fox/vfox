@@ -54,43 +54,45 @@ replaced, so an older hook can be below: the outer one has asked vfox already, a
 #>
 $env:__VFOX_IN_PROMPT = $null;
 
-<# A profile that is read again can define its own prompt again, which drops the hook: look at the prompt, not at the flag. #>
-if ("$function:prompt" -notmatch 'vfoxPromptHook') {
-	$originalPrompt = $function:prompt;
-	function prompt {
-		<# vfoxPromptHook #>
-		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
-		param()
-		<# The original prompt may show the status of the last command, which the commands below overwrite. #>
-		$previousSuccess = $?;
-		$previousExitCode = $global:LASTEXITCODE;
-		$inPrompt = $env:__VFOX_IN_PROMPT;
-		if (-not $inPrompt) {
-			$export = & {{.SelfPath}} env -s pwsh;
-			if ($export) {
-				Invoke-Expression -Command $export;
+<#
+A profile that is read again can define its own prompt again, which drops the hook: look at the prompt, not at the flag.
+The session draws the global prompt. A function that reads the profile runs this in its own scope, which ends with it.
+#>
+if ("$function:global:prompt" -notmatch 'vfoxPromptHook') {
+	$function:global:prompt = & {
+		$originalPrompt = $function:global:prompt;
+		function prompt {
+			<# vfoxPromptHook #>
+			[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
+			param()
+			<# The original prompt may show the status of the last command, which the commands below overwrite. #>
+			$previousSuccess = $?;
+			$previousExitCode = $global:LASTEXITCODE;
+			$inPrompt = $env:__VFOX_IN_PROMPT;
+			if (-not $inPrompt) {
+				$export = & {{.SelfPath}} env -s pwsh;
+				if ($export) {
+					Invoke-Expression -Command $export;
+				}
+				$global:LASTEXITCODE = $previousExitCode;
 			}
-			$global:LASTEXITCODE = $previousExitCode;
-		}
-		try {
-			$env:__VFOX_IN_PROMPT = 1;
-			<# $? cannot be assigned: a failure that is not reported sets it to False. #>
-			if (-not $previousSuccess) {
-				Write-Error 'status' -ErrorAction Ignore;
+			try {
+				$env:__VFOX_IN_PROMPT = 1;
+				<# $? cannot be assigned: a failure that is not reported sets it to False. #>
+				if (-not $previousSuccess) {
+					Write-Error 'status' -ErrorAction Ignore;
+				}
+				&$originalPrompt;
+			} finally {
+				$env:__VFOX_IN_PROMPT = $inPrompt;
 			}
-			&$originalPrompt;
-		} finally {
-			$env:__VFOX_IN_PROMPT = $inPrompt;
 		}
-	}
-	<#
-	Each hook keeps the prompt it wraps. A prompt that calls the one it replaced, as that of a virtualenv does,
-	has an older hook below it, which would otherwise call the newest prompt again, without end.
-	#>
-	$function:prompt = & {
-		Set-Variable -Name originalPrompt -Value $args[0];
-		$function:prompt.GetNewClosure()
-	} $originalPrompt;
+		<#
+		Each hook keeps the prompt it wraps. A prompt that calls the one it replaced, as that of a virtualenv does,
+		has an older hook below it, which would otherwise call the newest prompt again, without end.
+		#>
+		$function:prompt.GetNewClosure();
+	};
 }
 
 <# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>
