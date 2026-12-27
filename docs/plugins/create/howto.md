@@ -115,6 +115,17 @@ To check a build path before downloading, pass the version you will **return** t
 
 `ctx.installedSdks` lists the installed versions, keyed by version string, in the same shape as in `PreUse` (a copy made with `vfox install --as` is left out). It also lists a version that another `vfox` is installing or reinstalling at that moment; if the version returned is one of those, `vfox` waits for that installation to finish and then calls `PreInstall` again. It also calls it again if another installation changed the list while `PreInstall` ran, so `PreInstall` can be called more than once for one install. Keep it free of steps that must not repeat, such as downloads or questions to the user: `vfox` downloads what it returns. A `PostInstall` cannot install a version that its plugin's `PreInstall` maps onto the version being installed: that install would wait for the installation that runs it, so it fails at once and says so. In a plain `vfox install`, if the version returned is already installed, `vfox` reports it as installed and downloads nothing. A plugin that renamed its versions can use this to return the name an existing installation has, so the same release is not installed twice under two names. For `vfox install --as` and `vfox install --reinstall` the table is empty, so the version is resolved as it was typed and the copy or the reinstalled version gets its payload from what `PreInstall` returns for it, as without this table. The name of a copy cannot be returned: `vfox` refuses it, also while `vfox install --as` is still making the copy.
 
+`ctx.options` holds the [attributes](../../guides/quick-start.md#tool-attributes) that the tool has in `.vfox.toml`, when `vfox install --all` installs it. For `alpha = { version = "1.0.0", flavor = "zts" }`, `ctx.options.flavor` is `"zts"`. `PostInstall` receives the same table.
+
+- Every value is a string: `static = true` arrives as `"true"`, and `static = false` as `"false"`, which is true in a Lua condition. Compare it: `ctx.options.static == "true"`.
+- `version` and `unlink` are not in the table.
+- The table is empty for a tool without attributes and for an install that was not started by `--all`, such as `vfox install alpha@1.0.0` or `--reinstall`. On older vfox versions it is absent, so read it with `local options = ctx.options or {}`.
+- Options do not change the name a version is installed under, and `vfox` does not record them.
+
+::: warning
+Options come from a file in a project that the user may have just cloned. Check a value before you use it in a path or a URL, and never put one into a shell command.
+:::
+
 ```lua
 function PLUGIN:PreInstall(ctx)
     --- input parameters
@@ -125,6 +136,8 @@ function PLUGIN:PreInstall(ctx)
     --- For example, if "OTP-29.1.2" is installed:
     --- local sdkInfo = ctx.installedSdks['OTP-29.1.2']
     local installedSdks = ctx.installedSdks
+    --- attributes of the tool in .vfox.toml, as strings
+    local options = ctx.options or {}
     return {
         --- sdk version
         version = "xxx",
@@ -260,6 +273,8 @@ function PLUGIN:PostInstall(ctx)
     local name = sdkInfo.name
     --- Resolved release, when PreInstall returns it as note
     local resolvedVersion = sdkInfo.note
+    --- Attributes of the tool in .vfox.toml, as in PreInstall
+    local options = ctx.options or {}
 end
 ```
 

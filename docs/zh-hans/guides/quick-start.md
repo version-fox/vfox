@@ -385,6 +385,18 @@ vfox use -p --unlink nodejs@20.9.0
 **注意**：使用 `--unlink` 后，Project 作用域会降级为 Session 作用域（配置记录在 .vfox.toml 但不创建软链），**强烈建议保持默认行为**（创建软链）。
 :::
 
+#### 工具属性 {#tool-attributes}
+
+`.vfox.toml` 中的工具也可以写成表，包含版本以及传给插件的属性：
+
+```toml
+[tools]
+nodejs = "20.9.0"
+alpha = { version = "1.0.0", flavor = "zts" }
+```
+
+`vfox install --all` 安装该版本时会把这些属性传给插件。哪些属性有效取决于插件，请查看插件的文档。如果多个作用域都设置了该工具，只使用提供版本的那一项的属性。
+
 ---
 
 ### Session（会话作用域）

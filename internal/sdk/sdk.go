@@ -60,6 +60,8 @@ const (
 type InstallOptions struct {
 	Reinstall   bool
 	NoClipboard bool
+	// ToolOptions is what PreInstall and PostInstall receive as ctx.options.
+	ToolOptions map[string]string
 }
 
 // Sdk interface defines the methods for managing software development kits (SDKs).
@@ -423,7 +425,7 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // looked at either: the hook is also called for a version that is installed. The request
 // is passed on as it is, so for a copy give the version it was made from, not its name.
 func (b *impl) ResolveRequest(request Version) (Version, error) {
-	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{})
+	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -434,10 +436,11 @@ func (b *impl) ResolveRequest(request Version) (Version, error) {
 // returns. The name is that of the copy install is making, or empty; label is what the
 // debug log calls the request. It writes nothing, but the plugin can do anything, so call
 // it without a lock.
-func (b *impl) callPreInstall(version, name Version, label string, installedSdks map[string]*plugin.InstalledPackageItem) (*plugin.PreInstallHookResult, error) {
+func (b *impl) callPreInstall(version, name Version, label string, installedSdks map[string]*plugin.InstalledPackageItem, options map[string]string) (*plugin.PreInstallHookResult, error) {
 	ctx := &plugin.PreInstallHookCtx{
 		Version:       string(version),
 		InstalledSdks: installedSdks,
+		Options:       options,
 		// A copy has a fixed destination. Otherwise the path depends on the
 		// version PreInstall will return, not the request it received.
 		InstallPathFor: func(resolved string) (string, error) {
@@ -608,7 +611,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			installedSdks, installing = b.preInstallList()
 		}
 		var err error
-		installInfo, err = b.callPreInstall(version, name, label, installedSdks)
+		installInfo, err = b.callPreInstall(version, name, label, installedSdks, opts.ToolOptions)
 		if err != nil {
 			return "", err
 		}
@@ -866,6 +869,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
+		Options:  opts.ToolOptions,
 	}
 	if b.plugin.HasFunction("PostInstall") {
 		logger.Debugf("Running post-installation steps...\n")

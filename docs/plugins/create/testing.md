@@ -88,6 +88,7 @@ Both `main.lua` plugins and `metadata.lua` plus `hooks/` plugins are supported. 
 vfox plugin run . PreInstall --input '{"version":"latest"}' --json
 vfox plugin run . EnvKeys --input-file tests/env-keys.json --offline --json
 vfox plugin run . PreInstall --input '{"version":"1.2.3"}' --os windows --arch amd64
+vfox plugin run . PreInstall --input '{"version":"1.2.3","options":{"flavor":"zts"}}' --json
 vfox plugin run . ParseLegacyFile --input '{"filename":".example-version","filepath":"tests/fixtures/version","strategy":"latest_installed","installedVersions":["1.2.3"]}' --json
 vfox plugin run . PreInstall --input '{"version":"29.1.2","installedSdks":{"OTP-29.1.2":{"name":"erlang","version":"OTP-29.1.2","path":"/home/me/.vfox/cache/erlang/v-OTP-29.1.2"}}}' --json
 ```

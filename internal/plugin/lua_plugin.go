@@ -203,9 +203,14 @@ func (l *LuaPlugin) PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, e
 	if err != nil {
 		return nil, err
 	}
+	options, err := codec.Marshal(L, ctx.Options)
+	if err != nil {
+		return nil, err
+	}
 	ctxTable := L.NewTable()
 	ctxTable.RawSetString("version", lua.LString(ctx.Version))
 	ctxTable.RawSetString("installedSdks", installed)
+	ctxTable.RawSetString("options", options)
 	if pathFor := ctx.InstallPathFor; pathFor != nil {
 		ctxTable.RawSetString("installPathFor", L.NewFunction(func(L *lua.LState) int {
 			path, err := pathFor(L.CheckString(1))
