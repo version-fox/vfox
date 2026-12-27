@@ -36,6 +36,7 @@ type PreloadOptions struct {
 	Config        *config.Config
 	HTTPTransport func(nethttp.RoundTripper) nethttp.RoundTripper
 	Output        io.Writer
+	HTTPGetenv    http.Getenv
 }
 
 func Preload(L *lua.LState, options *PreloadOptions) {
@@ -46,6 +47,7 @@ func Preload(L *lua.LState, options *PreloadOptions) {
 	http.PreloadWithOptions(L, cfg.Proxy, cfg.Plugin.HTTP, http.Options{
 		WrapTransport: options.HTTPTransport,
 		Output:        options.Output,
+		Getenv:        options.HTTPGetenv,
 	})
 	json.Preload(L)
 	html.Preload(L)

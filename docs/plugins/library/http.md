@@ -51,6 +51,16 @@ local resp, err = http.get({
 
 `http.head` and `http.download_file` take the same two fields; `http.download_file` returns no `attempts`. Nothing is printed. The timeouts apply to each request on its own, so a call with retries can take several times as long. Do not use them in hooks that must be fast, such as `EnvKeys`. `vfox` 1.1.1 and earlier ignore the fields and do not set `attempts`.
 
+**GitHub API**
+
+GitHub limits requests to `https://api.github.com` without a token to 60 an hour. If the user has set the environment variable `GITHUB_TOKEN`, `http.get`, `http.head` and `http.download_file` send it to that address as `Authorization: Bearer <token>`, which raises the limit. The plugin does nothing for it.
+
+- The token goes to `https://api.github.com` only, never to a mirror, to `github.com` or to a host that GitHub redirects to.
+- A call that sets an `Authorization` header keeps its own and gets no token.
+- If GitHub answers 401 to the token, the request is repeated once without it. `resp.attempts` does not count this.
+
+`vfox` 1.1.1 and earlier send no token.
+
 **Usage**
 
 ```lua

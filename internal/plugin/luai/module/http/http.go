@@ -29,6 +29,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	lua "github.com/yuin/gopher-lua"
@@ -38,6 +39,11 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+const (
+	githubAPIHost = "api.github.com"
+	githubToken   = "GITHUB_TOKEN"
+)
+
 type Module struct {
 	proxy          *config.Proxy
 	client         *http.Client
@@ -45,6 +51,7 @@ type Module struct {
 	output         io.Writer
 	// retryWait is the first pause of a call that sets retries and no retry_wait.
 	retryWait time.Duration
+	getenv    Getenv
 }
 
 // Options customize a single VM's HTTP module without replacing its Lua API.
@@ -52,7 +59,11 @@ type Options struct {
 	// WrapTransport runs synchronously on the invoking Lua thread.
 	WrapTransport func(http.RoundTripper) http.RoundTripper
 	Output        io.Writer
+	Getenv        Getenv
 }
+
+// Getenv replaces os.Getenv, which GITHUB_TOKEN is read with.
+type Getenv func(string) string
 
 type requestStateKey struct{}
 
@@ -119,7 +130,7 @@ func (m *Module) request(L *lua.LState, method string) int {
 	var resp *http.Response
 	var body []byte
 	attempts, gaveUp := retry.Do(req.Context(), func() *util.TransientFailure {
-		if resp, err = m.client.Do(req); err != nil {
+		if resp, err = m.do(m.client, req); err != nil {
 			failure := util.TransientError(err)
 			err = util.RedactError(err)
 			return failure
@@ -162,6 +173,32 @@ func (m *Module) request(L *lua.LState, method string) int {
 	L.SetField(result, "attempts", lua.LNumber(attempts))
 	L.Push(result)
 	return 1
+}
+
+// do sends req. A request to the GitHub API gets the user's GITHUB_TOKEN, and is
+// repeated once without it if GitHub does not accept the token.
+func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, error) {
+	token := strings.TrimSpace(m.getenv(githubToken))
+	_, authorized := req.Header["Authorization"]
+	if token == "" || authorized || !isGitHubAPI(req.URL) {
+		return client.Do(req)
+	}
+	withToken := req.Clone(req.Context())
+	withToken.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(withToken)
+	// After a redirect to another host the token is gone from the request, and
+	// the status is not GitHub's answer to it.
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || !isGitHubAPI(resp.Request.URL) {
+		return resp, err
+	}
+	_ = resp.Body.Close() // Only the answer to the second request is used.
+	return client.Do(req)
+}
+
+// isGitHubAPI reports whether a request for u goes to GitHub itself, encrypted.
+// A mirror, also one that has the API in its path, must never get the token.
+func isGitHubAPI(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil && (u.Host == githubAPIHost || u.Host == githubAPIHost+":443")
 }
 
 // newRequest builds the request that the table of a call describes.
@@ -251,7 +288,7 @@ func (m *Module) DownloadFile(L *lua.LState) int {
 // downloadOnce makes one request and writes the body to the file fp. The
 // failure is set if another one may succeed.
 func (m *Module) downloadOnce(req *http.Request, sourceURL, fp string) (*util.TransientFailure, error) {
-	resp, err := m.downloadClient.Do(req)
+	resp, err := m.do(m.downloadClient, req)
 	if err != nil {
 		return util.TransientError(err), util.RedactError(err)
 	}
@@ -310,6 +347,7 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 	}
 	return &Module{
 		output:    os.Stderr,
+		getenv:    os.Getenv,
 		proxy:     proxy,
 		retryWait: retryWait,
 		client:    &http.Client{Transport: transport, Timeout: requestTimeout},
@@ -329,6 +367,9 @@ func createModule(proxy *config.Proxy, settings *config.HTTP, options Options) l
 		}
 		if options.Output != nil {
 			m.output = options.Output
+		}
+		if options.Getenv != nil {
+			m.getenv = options.Getenv
 		}
 		t := L.NewTable()
 		L.SetFuncs(t, m.luaMap())

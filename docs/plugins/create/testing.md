@@ -73,7 +73,7 @@ assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version
 | Option | Behavior |
 | --- | --- |
 | `os`, `arch` | Override `RUNTIME.osType`/`archType` and `OS_TYPE`/`ARCH_TYPE`; default to the host platform. This does not emulate another operating system. |
-| `env` | Values returned by this VM's `os.getenv`. Keys are strings; values are strings or `false` for an absent variable. Unspecified variables are absent. The host environment is unchanged. |
+| `env` | Values returned by this VM's `os.getenv`. Keys are strings; values are strings or `false` for an absent variable. Unspecified variables are absent. The host environment is unchanged. A `GITHUB_TOKEN` set here is the one that requests to `https://api.github.com` carry; the host's is never used. |
 | `http` | A function receiving `{method, url, headers}` and returning `{status_code, body, headers}` or `nil, error`. `body` and `headers` are optional. |
 
 The HTTP function handles every built-in GET, HEAD and download request, including requests made during plugin loading. It receives the constructed request headers, including User-Agent once plugin initialization has finished. Header names use HTTP canonical casing (for example `User-Agent`). A response still goes through the normal HTTP response conversion and real HTML/JSON parsing. Assertions inside the handler fail the calling operation; returning `nil, error` simulates a transport failure.
