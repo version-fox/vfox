@@ -55,6 +55,8 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		// The baseline belongs to the shell that recorded it, not to its children.
 		_ = os.Unsetenv(env.OrigPathFlag)
 	}
+	// Read before HookFlag names the shell that is being activated.
+	sharesParentSession := env.SharesParentSession()
 	// The shell evaluates everything on stdout, so it gets the script only, which
 	// goes to cmd.Writer: what plugins print as they load and run goes to stderr.
 	restore := redirectStdoutToStderr()
@@ -207,7 +209,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	// Only Windows separates directories with a backslash; elsewhere it is part of a name.
 	vfoxPath := filepath.ToSlash(runtimeEnvContext.PathMeta.Executable)
 
-	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment())
+	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment(), sharesParentSession)
 	if err != nil {
 		return err
 	}
@@ -215,7 +217,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	return err
 }
 
-func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck bool) (string, error) {
+func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck, sharesParentSession bool) (string, error) {
 	s := shell.NewShell(name)
 	if s == nil {
 		return "", fmt.Errorf("unknown target shell %s", name)
@@ -269,13 +271,15 @@ func renderActivateScript(name, selfPath string, args []string, exportEnvs env.V
 		return "", err
 	}
 	tmpCtx := struct {
-		SelfPath       string
-		EnvContent     string
-		EnablePidCheck bool
+		SelfPath            string
+		EnvContent          string
+		EnablePidCheck      bool
+		SharesParentSession bool
 	}{
-		SelfPath:       selfPath,
-		EnvContent:     exportStr,
-		EnablePidCheck: enablePidCheck,
+		SelfPath:            selfPath,
+		EnvContent:          exportStr,
+		EnablePidCheck:      enablePidCheck,
+		SharesParentSession: sharesParentSession,
 	}
 	var buf bytes.Buffer
 	if err := hookTemplate.Execute(&buf, tmpCtx); err != nil {

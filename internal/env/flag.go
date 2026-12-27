@@ -19,6 +19,8 @@ package env
 import (
 	"os"
 	"strconv"
+
+	"github.com/shirou/gopsutil/v4/process"
 )
 
 const (
@@ -83,6 +85,23 @@ func GetPid() int {
 	}
 
 	return os.Getppid()
+}
+
+// SharesParentSession reports whether GetPid is the PID of a running Windows
+// shell from which this one inherited it. The session directory named after that
+// PID is safe from the cleanup while the parent runs. The PID that Bash, Zsh and
+// Fish export is not a Windows PID on Windows, where all three run on MSYS2 or Cygwin.
+func SharesParentSession() bool {
+	switch os.Getenv(HookFlag) {
+	case "", "bash", "zsh", "fish":
+		return false
+	}
+	pid, err := strconv.ParseInt(os.Getenv(PidFlag), 10, 32)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	running, err := process.PidExists(int32(pid))
+	return err == nil && running
 }
 
 func GetVfoxHome() string {
