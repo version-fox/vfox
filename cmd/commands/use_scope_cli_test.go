@@ -102,14 +102,16 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 		mustContain(t, "use -s", useOutput(t, f, "-s", "legacy@2.0.0"),
 			"but a legacy version file selects legacy@1.0.0 and the project scope comes first")
 	})
-	t.Run("a .tool-versions in a directory vfox cannot write to", func(t *testing.T) {
-		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
-		}
+	t.Run("a .tool-versions vfox cannot migrate", func(t *testing.T) {
 		f := newScopeFixture(t, "")
 		must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
-		must(t, os.Chmod(f.work, 0555))
-		t.Cleanup(func() { _ = os.Chmod(f.work, 0755) })
+		// A link into a missing directory blocks the write on every system, for root too.
+		if err := os.Symlink(filepath.Join("missing", "vfox.toml"), filepath.Join(f.work, ".vfox.toml")); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlinks not available: %v", err)
+			}
+			t.Fatal(err)
+		}
 		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@2.0.0"),
 			filepath.Join(filepath.Dir(printedProjectConfig(t, f)), ".tool-versions")+" selects alpha@1.0.0 and the project scope comes first")
 	})
