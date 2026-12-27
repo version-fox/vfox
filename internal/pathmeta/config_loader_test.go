@@ -19,6 +19,7 @@
 package pathmeta
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -415,6 +416,69 @@ func TestLoadConfigMigratesAndKeepsToolVersions(t *testing.T) {
 	}
 	if got, err := os.ReadFile(toolVersionsPath); err != nil || string(got) != content {
 		t.Errorf(".tool-versions after Save = %q (%v), want %q", got, err, content)
+	}
+}
+
+// Another command can read the same .tool-versions, and save a selection to the
+// .vfox.toml before this one writes the file it made from the .tool-versions.
+// LoadConfig then keeps that file and reads it.
+func TestLoadConfigKeepsAConfigSavedDuringTheMigration(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	saved := "[tools]\nalpha = \"1.0.0\"\ngamma = \"1.0.0\"\n"
+	t.Cleanup(func() { renameNew = util.RenameNew })
+	renameNew = func(oldPath, newPath string) error {
+		if err := os.WriteFile(tomlPath, []byte(saved), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return util.RenameNew(oldPath, newPath)
+	}
+
+	config, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if got, err := os.ReadFile(tomlPath); err != nil || string(got) != saved {
+		t.Errorf(".vfox.toml = %q (%v), want it as the other command saved it: %q", got, err, saved)
+	}
+	if version, ok := config.GetToolVersion("gamma"); !ok || version != "1.0.0" {
+		t.Errorf("gamma = %q (%t), want the 1.0.0 that the other command saved", version, ok)
+	}
+	if config.Path != tomlPath {
+		t.Errorf("Path = %q, want %q", config.Path, tomlPath)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 2 {
+		t.Errorf("the directory holds %v (%v), want only the two version files", entries, err)
+	}
+}
+
+// Where the filesystem cannot create the file without the risk of replacing
+// another, LoadConfig does not write it. The config still saves to .vfox.toml.
+func TestLoadConfigWithoutASafeMigration(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, ".vfox.toml")
+	if err := os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { renameNew = util.RenameNew })
+	renameNew = func(string, string) error { return errors.ErrUnsupported }
+
+	config, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Errorf("the directory holds %v (%v), want only the .tool-versions", entries, err)
+	}
+	config.SetTool("beta", "2.0.0")
+	if err := config.Save(); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	if got, err := os.ReadFile(tomlPath); err != nil || string(got) != "[tools]\nalpha = \"1.0.0\"\nbeta = \"2.0.0\"\n" {
+		t.Errorf(".vfox.toml after Save = %q (%v), want alpha and beta", got, err)
 	}
 }
 

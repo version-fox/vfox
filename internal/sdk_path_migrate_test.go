@@ -3159,3 +3159,51 @@ func TestFormatMigrateValidateError(t *testing.T) {
 		})
 	}
 }
+
+// The last step of migrate waits for a command that is changing config.yaml,
+// such as `vfox config`, and keeps its change. The test is that command: it loads
+// the file, and saves it once migrate had the time to do so as well.
+func TestCommitSdkPathWaitsForAChangeOfTheConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	dest := t.TempDir()
+	lock, err := config.LockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	committed := make(chan error, 1)
+	go func() { committed <- commitSdkPath(path, dest) }()
+	select {
+	case err := <-committed:
+		t.Errorf("commitSdkPath returned (%v) while another command was changing the config", err)
+		committed <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	if err := file.Set("path.mode", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	saved, err := config.LoadConfigWithFallback(path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Storage.SdkPath != dest {
+		t.Errorf("storage.sdkPath = %q, want %q", saved.Storage.SdkPath, dest)
+	}
+	if saved.Path == nil || saved.Path.Mode != "legacy" {
+		t.Errorf("path = %+v, want the mode that the other command set", saved.Path)
+	}
+}

@@ -255,6 +255,13 @@ defaults and the shared configuration. Lists and tables (`path.preserve`, `diagn
 this way: edit the file, or use [`vfox alias`](../usage/core-commands.md#alias) for aliases.
 `legacyVersionFile.strategy` and `path.mode` accept only the values listed on this page; any other value is an error.
 
+Several `vfox` commands can change the same file at the same time, for example in a script that sets keys or selects
+SDKs in parallel: each waits for the others and keeps their changes. For that `vfox` leaves a lock file behind,
+`config.yaml.lock` and `.vfox.toml.lock` in `$HOME/.vfox`, and `.vfox/.vfox.toml.lock` in a project. A `.vfox` directory
+that is created only for the lock has a `.gitignore` of its own, so Git does not show it. A command that has waited 30
+seconds fails and names the lock file. On Windows, a command that replaces or removes the global version of an SDK runs
+the `EnvKeys` hook of the old version while the others wait, so a plugin whose hook is slow holds them up.
+
 **Options**
 
 - `-l, --list`: list all config.

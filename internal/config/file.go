@@ -20,12 +20,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/version-fox/vfox/internal/shared/filelock"
+	"github.com/version-fox/vfox/internal/shared/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -45,11 +48,23 @@ type File struct {
 	comments []byte
 }
 
+// LockFile keeps other processes from changing the config file at path until the
+// returned lock is closed. Take it before a LoadFile or LoadAliasFile whose
+// result is going to be saved: without it, two processes load the same file, and
+// the one that saves last drops the change of the other. It is not reentrant.
+func LockFile(path string) (io.Closer, error) {
+	lock, err := filelock.Acquire(path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("cannot lock the config: %w", err)
+	}
+	return lock, nil
+}
+
 // LoadFile reads the config file at path. A file that does not exist is an
 // empty one, and Save creates it.
 func LoadFile(path string) (*File, error) {
 	f := &File{path: path}
-	content, err := os.ReadFile(path)
+	content, err := util.ReadReplacedFile(path)
 	switch {
 	case err == nil:
 		if err := yaml.Unmarshal(content, &f.doc); err != nil {
@@ -154,7 +169,7 @@ func (f *File) Save() error {
 
 // renameConfigFile moves the written temporary file over the config file.
 // Tests replace it to make the rename fail.
-var renameConfigFile = os.Rename
+var renameConfigFile = util.RenameReplace
 
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write that

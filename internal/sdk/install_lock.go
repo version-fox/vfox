@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/version-fox/vfox/internal/shared/filelock"
 )
 
 // AcquireInstallLock takes a non-blocking exclusive lock on path.
@@ -43,31 +45,28 @@ func AcquireInstallLockShared(path string) (*os.File, error) {
 // IsInstallLockHeld reports whether an error from AcquireInstallLock means
 // another descriptor or handle currently holds the lock.
 func IsInstallLockHeld(err error) bool {
-	return installLockHeld(err)
+	return filelock.IsHeld(err)
 }
-
-// installLockMode says which holders of a lock file keep each other out.
-type installLockMode int
 
 const (
 	// exclusiveLock keeps every other holder out: the lock of a version, of
 	// an SDK directory, and of the installation root while it is migrated.
-	exclusiveLock installLockMode = iota
+	exclusiveLock = filelock.Exclusive
 	// sharedLock keeps out only an exclusive holder. The installation and the
 	// uninstallation take the lock of the installation root shared, so they
 	// exclude a migration of the root and not each other.
-	sharedLock
+	sharedLock = filelock.Shared
 )
 
 // acquireInstallLock serializes attempts across SDK instances and processes.
 // The file is kept after Close: unlinking it could let another process lock a
 // different inode. Closing the descriptor (including process exit) releases it.
-func acquireInstallLock(path string, mode installLockMode) (*os.File, error) {
+func acquireInstallLock(path string, mode filelock.Mode) (*os.File, error) {
 	file, err := openInstallLock(path)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockInstallFile(file, mode); err != nil {
+	if err := filelock.TryLock(file, mode); err != nil {
 		_ = file.Close() // No lock was acquired; preserve the locking error.
 		return nil, fmt.Errorf("installation is in progress or cannot be locked: %w", err)
 	}
@@ -78,19 +77,7 @@ func openInstallLock(path string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		return nil, fmt.Errorf("create installation root: %w", err)
 	}
-	// The file is created writable by the group as far as the umask allows, so that
-	// members of a group sharing VFOX_HOME can open it. One that this user cannot
-	// write, as another user may have created it, is opened for reading: flock and
-	// LockFileEx lock a descriptor that is open for reading too, and nothing is
-	// written to the file.
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0666)
-	if isReadOnlyOpenError(err) {
-		// If that fails too, the first error is the one to report: a file that
-		// could not be created is merely missing for the second attempt.
-		if readOnly, openErr := os.Open(path); openErr == nil {
-			file, err = readOnly, nil
-		}
-	}
+	file, err := filelock.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open installation lock: %w", err)
 	}
@@ -119,11 +106,11 @@ func waitForInstallLock(path string, waiting func()) (*os.File, error) {
 	}
 	deadline := time.Now().Add(installLockWait)
 	for {
-		err := lockInstallFile(file, exclusiveLock)
+		err := filelock.TryLock(file, exclusiveLock)
 		if err == nil {
 			return file, nil
 		}
-		if !installLockHeld(err) {
+		if !filelock.IsHeld(err) {
 			_ = file.Close() // No lock was acquired; preserve the locking error.
 			return nil, fmt.Errorf("lock installation: %w", err)
 		}
@@ -342,7 +329,7 @@ func (b *impl) claimExistingRootLock() (*os.File, error) {
 	root := b.envContext.PathMeta.Shared.Installs
 	file, err := openRootLockForCheck(b.rootLockPath())
 	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) && !isReadOnlyOpenError(err) {
+		if !errors.Is(err, fs.ErrNotExist) && !filelock.IsReadOnlyOpenError(err) {
 			return nil, fmt.Errorf("open installation root lock: %w", err)
 		}
 		if err := checkMigratedSdkRoot(root); err != nil {
@@ -353,7 +340,7 @@ func (b *impl) claimExistingRootLock() (*os.File, error) {
 		}
 		return nil, nil
 	}
-	if lockErr := lockInstallFile(file, sharedLock); lockErr != nil {
+	if lockErr := filelock.TryLock(file, sharedLock); lockErr != nil {
 		_ = file.Close() // No lock was acquired; preserve the locking error.
 		if IsInstallLockHeld(lockErr) {
 			return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", lockErr)

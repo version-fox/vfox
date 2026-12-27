@@ -34,6 +34,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // Attr is a type alias for map[string]string, used for tool attributes
@@ -359,12 +360,18 @@ func (v *VfoxToml) SaveToPath(path string) error {
 		// File exists, need to update it with empty config
 	}
 
+	return v.write(path, false)
+}
+
+// write writes the config to path. With onlyNew it leaves a file that is already
+// there as it is, and the error is fs.ErrExist.
+func (v *VfoxToml) write(path string, onlyNew bool) error {
 	data, err := v.MarshalTOML()
 	if err != nil {
 		return err
 	}
 
-	if err := writeFileAtomic(path, data); err != nil {
+	if err := writeFileAtomic(path, data, onlyNew); err != nil {
 		return fmt.Errorf("failed to write vfox.toml: %w", err)
 	}
 
@@ -376,6 +383,10 @@ func (v *VfoxToml) SaveToPath(path string) error {
 // a variable so that a test can report a mount without the privileges
 // mounting one needs, as config.yaml does for its rename and chown.
 var isMountPoint = checkMountPoint
+
+// renameNew is a variable so that a test can let another process create the
+// file just before the rename.
+var renameNew = util.RenameNew
 
 // writeFileAtomic replaces the file at path with data. It writes a temporary
 // file next to the file, syncs it and renames it over the file, so a write
@@ -391,11 +402,16 @@ var isMountPoint = checkMountPoint
 // content under the other names. A file that is a mount point, whose owner
 // or group the replacement cannot keep, or in a directory that does not
 // allow creating the temporary file also refuses the save, leaving the
-// file unchanged, rather than falling back to the truncating write.
-func writeFileAtomic(path string, data []byte) error {
+// file unchanged, rather than falling back to the truncating write. With
+// onlyNew a file that exists, even since a moment ago, is not replaced either,
+// and the error is fs.ErrExist.
+func writeFileAtomic(path string, data []byte, onlyNew bool) error {
 	target, info, err := resolveSaveTarget(path)
 	if err != nil {
 		return err
+	}
+	if onlyNew && info != nil {
+		return &fs.PathError{Op: "create", Path: target, Err: fs.ErrExist}
 	}
 	if info != nil {
 		mount, err := isMountPoint(target, info)
@@ -458,7 +474,11 @@ func writeFileAtomic(path string, data []byte) error {
 			return err
 		}
 	}
-	if err := os.Rename(tmpName, target); err != nil {
+	rename := util.RenameReplace
+	if onlyNew {
+		rename = renameNew
+	}
+	if err := rename(tmpName, target); err != nil {
 		cleanup()
 		return err
 	}
