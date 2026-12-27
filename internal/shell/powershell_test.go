@@ -367,6 +367,40 @@ func TestPwshPromptKeepsStatusOfLastCommand(t *testing.T) {
 	}
 }
 
+// TestPwshHookInConstrainedLanguageMode activates vfox in a language-mode
+// constrained session: locking down Windows with AppLocker or WDAC still allows
+// PowerShell scripts, and the prompt hook must install and run vfox without
+// errors there. The session sets LanguageMode itself, as issue #1222's repro
+// does; a system policy would set it before the profile runs. The hook keeps the
+// wrapped prompt in a global variable instead of GetNewClosure(), and skips
+// console property setters that CLM refuses.
+func TestPwshHookInConstrainedLanguageMode(t *testing.T) {
+	shells := powerShells(t)
+	forms := pwshHookForms(t)
+	script := strings.Join([]string{
+		"$Error.Clear();",
+		"$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage';",
+		"function prompt { 'CLM>' }",
+		"%ACTIVATE%",
+		"$installed = \"$function:prompt\" -match 'vfoxPromptHook';",
+		"$activationErrors = @($Error).Count;",
+		"$env:HOOK_RUNS = 0;",
+		"$drawn = prompt;",
+		"\"installed=$installed activationErrors=$activationErrors drawn=$drawn runs=$env:HOOK_RUNS promptErrors=$(@($Error).Count)\"",
+	}, "\n")
+	want := "installed=True activationErrors=0 drawn=CLM> runs=1 promptErrors=0"
+	for _, shell := range shells {
+		for form, load := range forms {
+			t.Run(filepath.Base(shell)+"/"+form, func(t *testing.T) {
+				got, stderr := runPwshSession(t, shell, strings.Replace(script, "%ACTIVATE%", load, 1))
+				if got != want {
+					t.Errorf("ConstrainedLanguage prompt in %s printed %q, want %q\nstderr: %s", shell, got, want, stderr)
+				}
+			})
+		}
+	}
+}
+
 // TestPwshHookAfterProfileReload activates vfox again in a session whose prompt
 // has changed, as `. $PROFILE` does when the profile defines a prompt or another
 // tool has put its own on top. The hook has to come back, vfox has to run once

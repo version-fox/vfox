@@ -124,6 +124,46 @@ func TestPowerShellSessionKeepsNonASCIIPath(t *testing.T) {
 	}
 }
 
+// TestPowerShellHookInConstrainedLanguageModeChangesProjectEnvironment checks
+// that in a ConstrainedLanguage session the prompt hook installs and that a cd
+// into a project that pins a version changes the environment on the next prompt.
+func TestPowerShellHookInConstrainedLanguageModeChangesProjectEnvironment(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.writePlugin(t, "alpha", strings.Replace(alphaPlugin,
+		`function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end`,
+		`function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}, {key="ALPHA_VERSION", value=ctx.main.version}} end`, 1))
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	project := filepath.Join(f.root, "project-alpha")
+	must(t, os.MkdirAll(project, 0755))
+	must(t, os.WriteFile(filepath.Join(project, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+	f.env["VFOX_TEST_PROJECT"] = project
+
+	const probe = `
+$Error.Clear()
+$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
+function prompt { 'CLM' }
+Invoke-Expression "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+$null = prompt
+$before = "$env:ALPHA_VERSION"
+Set-Location $env:VFOX_TEST_PROJECT
+$null = prompt
+$errors = @($Error).Count
+Write-Output ('before=' + $before + ' after=' + $env:ALPHA_VERSION + ' errors=' + $errors)
+`
+	want := "before= after=2.0.0 errors=0"
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got := strings.TrimSpace(r.stdout); got != want {
+				t.Errorf("the constrained session reported %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
+
 // TestPowerShellHookInNestedSession activates vfox in a PowerShell that was
 // started from an activated one, so that it inherits that session's variables,
 // and checks that it gets its own prompt hook. Activating a second time in the
