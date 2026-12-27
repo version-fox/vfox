@@ -192,6 +192,63 @@ func TestSdk_Download_SavesSuccessfulResponse(t *testing.T) {
 	}
 }
 
+func TestSdk_Download_FragmentNamesTheFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	for _, tt := range []struct {
+		fragment string
+		want     string // empty when the name must be refused
+	}{
+		{fragment: "/name.tar.gz", want: "name.tar.gz"},
+		{fragment: "/name.tar.gz/", want: "name.tar.gz"},
+		{fragment: "/.."},
+		{fragment: "/."},
+		{fragment: "/../../outside.zip"},
+		{fragment: "/../outside.zip"},
+		{fragment: "/dir/name.zip"},
+		{fragment: `/..\outside.zip`},
+	} {
+		t.Run(tt.fragment, func(t *testing.T) {
+			sdk := newDownloadTestSDK(t)
+			// Two levels down, so that a name with ".." stays in the test's directory.
+			root := sdk.InstallPath
+			sdk.InstallPath = filepath.Join(root, "cache", "test-sdk")
+			u, err := url.Parse(srv.URL + "/download")
+			if err != nil {
+				t.Fatalf("parse url: %v", err)
+			}
+			u.Fragment = tt.fragment
+
+			path, err := sdk.Download(u, nil)
+			if tt.want != "" {
+				if err != nil {
+					t.Fatalf("Download() error = %v", err)
+				}
+				if filepath.Base(path) != tt.want {
+					t.Errorf("Download() path = %q, want %s", path, tt.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("Download() = %q, want an error", path)
+			} else if !strings.Contains(err.Error(), "invalid download file name") {
+				t.Errorf("Download() error = %v, want an invalid file name", err)
+			}
+			if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					t.Errorf("a refused download left %s", path)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 // The bar goes to stderr: nothing of it when that is a file, unless
 // VFOX_PROGRESS asks for the percentage.
 func TestSdk_Download_ProgressGoesToStderr(t *testing.T) {
