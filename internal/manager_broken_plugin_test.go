@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -199,10 +200,11 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), loadErr.Error()) {
 			t.Fatalf("Update error = %v, want it to say why the plugin does not load: %v", err, loadErr)
 		}
-		if want := "`vfox add --source <url-or-path> sample`"; !strings.Contains(err.Error(), want) {
-			t.Errorf("Update error = %v, want it to name %s", err, want)
+		dir := filepath.Join(f.meta.Shared.Plugins, "sample")
+		if want := "correct the plugin in " + dir + ", or add it again with `vfox add --source <url-or-path> sample`"; !strings.Contains(err.Error(), want) {
+			t.Errorf("Update error = %v, want it to say %s", err, want)
 		}
-		if _, err := os.Stat(filepath.Join(f.meta.Shared.Plugins, "sample", "main.lua")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "main.lua")); err != nil {
 			t.Errorf("failed Update removed the plugin: %v", err)
 		}
 	})
@@ -255,14 +257,22 @@ func TestAddReplacesPluginThatDoesNotLoad(t *testing.T) {
 	if err := os.WriteFile(source, []byte(fixed), 0644); err != nil {
 		t.Fatal(err)
 	}
+	legacySource := filepath.Join(t.TempDir(), "legacy.lua")
+	if err := os.WriteFile(legacySource, []byte(fixed+"PLUGIN.legacyFilenames = {\".demo-version\"}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
-	for label, c := range map[string]struct{ installed, name, source, alias string }{
+	for label, c := range map[string]struct {
+		installed, name, source, alias string
+		record                         map[string]string // the legacy filename record afterwards
+	}{
 		"source":            {installed: "demo", source: source},
 		"source and name":   {installed: "sample", source: source, name: "sample"},
 		"source and alias":  {installed: "sample", source: source, alias: "Sample"},
 		"from the registry": {installed: "demo", name: "demo"},
 		// An older vfox kept the spelling it was given.
-		"mixed case": {installed: "Sample", source: source, name: "sample"},
+		"mixed case":         {installed: "Sample", source: source, name: "sample"},
+		"reads legacy files": {installed: "Sample", source: legacySource, name: "sample", record: map[string]string{"sample": "true"}},
 	} {
 		t.Run(label, func(t *testing.T) {
 			var out bytes.Buffer
@@ -295,13 +305,13 @@ func TestAddReplacesPluginThatDoesNotLoad(t *testing.T) {
 			if version, _ := toml.GetToolVersion(strings.ToLower(c.installed)); version != "1.0.0" {
 				t.Errorf("global version = %q, want 1.0.0", version)
 			}
-			// The new plugin reads no legacy files.
+			// The plugin that does not load is in the record, see setupBrokenPlugin.
 			record, err := f.loadLegacyFileRecord()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(record.Record) > 0 {
-				t.Errorf("legacy filename record still lists %s: %v", c.installed, record.Record)
+			if !maps.Equal(record.Record, c.record) {
+				t.Errorf("legacy filename record = %v, want %v", record.Record, c.record)
 			}
 			assertOnlyPlugin(t, f, c.installed)
 		})
@@ -363,9 +373,13 @@ func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
 	t.Run("directory is a link", func(t *testing.T) {
 		f := setupBrokenPlugin(t, "demo", "demo")
 		dir := linkPluginDir(t, f, "demo")
+		_, loadErr := f.LookupSdk("demo")
 		_, err := f.Add("demo", writeSource(t, fixed), "")
 		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") {
 			t.Fatalf("Add error = %v, want it to say that the directory is a link", err)
+		}
+		if !strings.Contains(err.Error(), loadErr.Error()) {
+			t.Errorf("Add error = %v, want it to say why the plugin does not load: %v", err, loadErr)
 		}
 		if !env.IsDirSymlink(dir) {
 			t.Error("Add replaced the link")
@@ -381,6 +395,9 @@ func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
 		_, err := f.Add("demo", writeSource(t, fixed), "")
 		if err == nil || !strings.Contains(err.Error(), backup+" is in the way") {
 			t.Fatalf("Add error = %v, want it to name %s", err, backup)
+		}
+		if renameErr := (*os.LinkError)(nil); !errors.As(err, &renameErr) {
+			t.Errorf("Add error = %v, want it to hold the error of the rename", err)
 		}
 		if got := readPlugin(t, f, "demo"); got != "PLUGIN = {" {
 			t.Errorf("plugin = %q, want the one that was there", got)
@@ -410,16 +427,20 @@ func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
 func TestBackupPluginDirReportsWhatIsLeft(t *testing.T) {
 	removeTree := util.RemoveTree
 	defer func() { util.RemoveTree = removeTree }()
-	util.RemoveTree = func(string) error { return errors.New("permission denied") }
+	deny := func(string) error { return errors.New("permission denied") }
 
 	for label, c := range map[string]struct {
-		success bool
-		want    string
+		success    bool
+		removeTree func(string) error
+		backupGone bool
+		want       string
 	}{
-		"replaced": {true, "Failed to delete the old plugin, delete %[1]s-bak by hand: permission denied"},
-		"failed":   {false, "Failed to put the old plugin back, move %[1]s-bak to %[1]s by hand: permission denied"},
+		"old plugin cannot be deleted":    {success: true, removeTree: deny, want: "Failed to delete the old plugin, delete %[1]s-bak by hand: permission denied"},
+		"new plugin cannot be deleted":    {removeTree: deny, want: "Failed to put the old plugin back, move %[1]s-bak to %[1]s by hand: permission denied"},
+		"old plugin cannot be moved back": {removeTree: removeTree, backupGone: true, want: "Failed to put the old plugin back, move %[1]s-bak to %[1]s by hand: "},
 	} {
 		t.Run(label, func(t *testing.T) {
+			util.RemoveTree = c.removeTree
 			var out bytes.Buffer
 			pterm.SetDefaultOutput(&out)
 			defer pterm.SetDefaultOutput(os.Stdout)
@@ -431,6 +452,11 @@ func TestBackupPluginDirReportsWhatIsLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if c.backupGone {
+				if err := os.Remove(dir + "-bak"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			finish(c.success)
 			want := fmt.Sprintf(c.want, dir)
 			if got := pterm.RemoveColorFromString(out.String()); !strings.Contains(got, want) {
@@ -438,6 +464,13 @@ func TestBackupPluginDirReportsWhatIsLeft(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("no backup is in the way", func(t *testing.T) {
+		_, err := backupPluginDir(filepath.Join(t.TempDir(), "demo"))
+		if !errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "is in the way") {
+			t.Errorf("error for a plugin that is not there = %v", err)
+		}
+	})
 }
 
 // breakLegacyRecord makes the last step that can fail in Add and Update fail,
