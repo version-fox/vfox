@@ -84,6 +84,39 @@ print(wrong(), right()) --- false true
 
 :::
 
+## 报告失败
+
+有些失败不是插件的 bug，而是给用户的答复：某个版本没有适用于这台机器的构建，或者安装路径含有编译不接受的字符。
+要只用一条消息来拒绝，请抛出一个带有字符串 `message` 的表：
+
+```lua
+error({ message = "alpha does not publish 1.2.3 for linux/arm64" })
+```
+
+| 钩子抛出                                 | `vfox` 打印                                          |
+| :--------------------------------------- | :--------------------------------------------------- |
+| `error({ message = "..." })`             | 只有这条消息。使用 `--debug` 时还有堆栈回溯。        |
+| `error("...")`、运行时错误或任何其他值   | 错误和 Lua 堆栈回溯，多数钩子前面还有钩子名称。      |
+
+两者都会以同样的方式让命令失败：`PreInstall` 或 `PostInstall` 失败后，不会留下已安装的版本。
+`vfox env` 和 `vfox activate` 两者都不打印，只是不包含该 SDK；`vfox doctor` 会显示这条消息。
+表中的其他字段会被忽略；`message` 为空白或不是字符串的表，按其他错误处理。
+
+- `PostInstall` 的返回值会被忽略，因此在那里返回一个值不会中止安装。请抛出错误。
+- 不要在钩子中调用 `os.exit`。它会抛出一个带有回溯的普通错误。
+
+vfox 1.1.1 及更早版本会把这样的表打印成 `table: 0x...`。需要支持这些版本的插件可以检查 `RUNTIME.version`：
+
+```lua
+-- at_least 是插件自己的版本比较函数。
+local function refuse(message)
+    if at_least(RUNTIME.version, "1.1.2") then
+        error({ message = message })
+    end
+    error(message, 0)
+end
+```
+
 ## 必须实现的钩子函数
 
 ### PreInstall

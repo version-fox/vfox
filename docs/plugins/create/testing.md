@@ -41,6 +41,8 @@ vfox plugin test . --online --timeout 45s
 
 The runner discovers `tests/**/*_test.lua` in path order. Each file has fresh Lua globals, loaded modules, environment overrides, and HTTP state. Call `test.load()` once per file; its returned object invokes the real typed hook methods. Assertions stop the current file on the first uncaught failure; other files still run. The command reports `PASS`/`FAIL` and error locations, and exits nonzero if any file fails or no test files exist. A file that never calls `test.load()` fails.
 
+When a hook [refuses with a message](./howto.md#reporting-a-failure), `pcall` returns a string that ends with the hook name and the message, such as `PreInstall: no build for linux/arm64`, not the table the hook raised.
+
 `--file` is relative to the plugin directory, or may be an absolute file path. Commands retain the current working directory. For fixtures that must work from any directory, read `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"` with ordinary `io.open`, and close the file after reading it. See the sample's complete fixture and error-response tests.
 
 If `tests/fixtures` contains the directories `1.0.0` and `2.0.0` and a notes file, the plugin's `Available` hook can list just the directories. The `fs` module uses the host filesystem even when `test.load` overrides the OS.

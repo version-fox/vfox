@@ -184,7 +184,7 @@ func (b *impl) invokeAvailable(args []string) ([]*AvailableRuntimePackage, error
 		return nil, fmt.Errorf("plugin [Available] method error: no available version provided")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [Available] method error: %w", err)
+		return nil, plugin.HookError("plugin [Available] method error: ", err)
 	}
 	return convertAvailableHookResultItem2AvailableRuntimePackage(b.Name, available), nil
 }
@@ -456,7 +456,7 @@ func (b *impl) callPreInstall(version, name Version, label string, installedSdks
 	}
 	if err != nil {
 		logger.Debugf("PreInstall hook failed for %s: %v\n", label, err)
-		return nil, fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		return nil, plugin.HookError("plugin [PreInstall] method error: ", err)
 	}
 	if info == nil || info.PreInstallPackageItem == nil {
 		return nil, fmt.Errorf("no information about the current version")
@@ -873,7 +873,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return b.plugin.PostInstall(postCtx)
 		})
 		if err != nil {
-			return "", fmt.Errorf("plugin [PostInstall] method error: %w", err)
+			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
 	// The receipt goes in before the marker comes off, so a finished
@@ -2173,7 +2173,7 @@ func (b *impl) EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error) {
 		return nil, fmt.Errorf("no environment variables provided")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [EnvKeys] error: err:%w", err)
+		return nil, plugin.HookError("plugin [EnvKeys] error: err:", err)
 	}
 
 	envKeys := &env.Envs{
@@ -2262,7 +2262,7 @@ func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
 		if b.plugin.IsNoResultProvided(err) {
 			// No result provided, continue with fuzzy matching
 		} else if err != nil {
-			return "", fmt.Errorf("plugin [preUse] error: err:%w", err)
+			return "", plugin.HookError("plugin [preUse] error: err:", err)
 		} else {
 			newVersion = preUseResult.Version
 		}
