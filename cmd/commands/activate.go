@@ -21,6 +21,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"text/template"
@@ -37,10 +38,11 @@ import (
 )
 
 var Activate = &cli.Command{
-	Name:     "activate",
-	Hidden:   true,
-	Action:   activateCmd,
-	Category: CategorySDK,
+	Name:      "activate",
+	ArgsUsage: "<shell> [<config-dir>]",
+	Hidden:    true,
+	Action:    activateCmd,
+	Category:  CategorySDK,
 }
 
 func activateCmd(ctx context.Context, cmd *cli.Command) error {
@@ -53,6 +55,10 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		// The baseline belongs to the shell that recorded it, not to its children.
 		_ = os.Unsetenv(env.OrigPathFlag)
 	}
+	// The shell evaluates everything on stdout, so it gets the script only, which
+	// goes to cmd.Writer: what plugins print as they load and run goes to stderr.
+	restore := redirectStdoutToStderr()
+	defer restore()
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -198,8 +204,8 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 
 	logger.Debugf("Export envs: %+v", exportEnvs)
 
-	vfoxPath := runtimeEnvContext.PathMeta.Executable
-	vfoxPath = strings.ReplaceAll(vfoxPath, "\\", "/")
+	// Only Windows separates directories with a backslash; elsewhere it is part of a name.
+	vfoxPath := filepath.ToSlash(runtimeEnvContext.PathMeta.Executable)
 
 	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment())
 	if err != nil {
@@ -232,9 +238,8 @@ func renderActivateScript(name, selfPath string, args []string, exportEnvs env.V
 		// vfox was already activated, those vars leak through the captured
 		// environment into every integrated terminal, causing them to reuse
 		// the parent shell's session directory and cached state and breaking
-		// per-project version activation. __VFOX_INITIALIZED has the same
-		// problem for PowerShell: if it leaks through, integrated terminals
-		// skip prompt-hook registration entirely.
+		// per-project version activation. __VFOX_INITIALIZED is the PowerShell
+		// hook's own mark for the session it was set in.
 		exportOnly[env.HookFlag] = nil
 		exportOnly[env.PidFlag] = nil
 		exportOnly[env.InitializedFlag] = nil

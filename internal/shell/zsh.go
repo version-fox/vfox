@@ -44,7 +44,7 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
       export __VFOX_PID=$$;
     fi
     {{end}}
-    eval "$("{{.SelfPath}}" env -s zsh)";
+    eval "$({{.SelfPath}} env -s zsh)";
     trap - SIGINT;
   }
   typeset -ag precmd_functions;
@@ -57,14 +57,17 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
   fi
 
   _vfox_cleanup() {
-    "{{.SelfPath}}" env --cleanup;
+    {{.SelfPath}} env --cleanup;
   }
-  trap -- '_vfox_cleanup' EXIT
+  typeset -ag zshexit_functions;
+  if [[ -z "${zshexit_functions[(r)_vfox_cleanup]+1}" ]]; then
+    zshexit_functions=( _vfox_cleanup ${zshexit_functions[@]} )
+  fi
 fi
 `
 
 func (z zsh) Activate(config ActivateConfig) (string, error) {
-	return zshHook, nil
+	return withSelfPath(zshHook, `"`+doubleQuoted.Replace(config.SelfPath)+`"`), nil
 }
 
 func (z zsh) Export(envs env.Vars) (out string) {

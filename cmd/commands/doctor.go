@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -52,6 +53,15 @@ var Doctor = &cli.Command{
 }
 
 func doctorCmd(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Args().Len() > 1 {
+		return cli.Exit("usage: vfox doctor [<sdk>[@<version>]]", 1)
+	}
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
+		// to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -72,9 +82,40 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return doctorAdopt(cmd, manager, name, version)
 	}
 
-	findings, err := manager.Diagnose(name, version, versionInEffect(manager), versionRequired(manager))
+	inEffect := versionInEffect(manager)
+	var legacyFindings []sdk.Finding
+	required := versionRequired(manager, func(sdkName string, err error) {
+		if version != "" || (name != "" && !strings.EqualFold(name, sdkName)) {
+			return
+		}
+		var failure *sdk.LegacyFileError
+		if !errors.As(err, &failure) {
+			failure = &sdk.LegacyFileError{Filename: sdkName, Err: err}
+		}
+		finding := sdk.Finding{
+			ID: sdk.FindingLegacyParseFailed, Severity: sdk.SeverityWarn, SDK: sdkName,
+			Message: fmt.Sprintf("The plugin could not parse the project version file %q.", failure.Filename),
+			Hints:   []string{"Fix the file's contents, or run vfox --debug doctor to see the plugin error."},
+		}
+		if reason := failure.Reason(); reason != "" {
+			finding.Message = fmt.Sprintf("The plugin could not parse the project version file %q: %s.", failure.Filename, reason)
+		}
+		// The plugin is never asked to read a file that is not an ordinary one,
+		// and a directory has no contents to fix.
+		if errors.Is(err, sdk.ErrNotRegularFile) {
+			finding.Message = fmt.Sprintf("The project version file %q is not an ordinary file, so the plugin cannot read it.", failure.Filename)
+			finding.Hints = []string{"Replace it with an ordinary file, or remove it."}
+		}
+		legacyFindings = append(legacyFindings, finding)
+	})
+	findings, err := manager.Diagnose(name, version, inEffect, required)
 	if err != nil {
 		return err
+	}
+	if len(legacyFindings) > 0 {
+		sdk.ApplyIgnore(legacyFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+		findings = append(findings, legacyFindings...)
+		sdk.SortFindings(findings)
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
 	sdk.ApplyIgnore(findings, ignore.Ignores)

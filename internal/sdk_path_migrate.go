@@ -389,11 +389,11 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 				return err
 			}
 		}
-		if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
+		if err := validateMigrateDir(dest, dest); err != nil {
 			return err
 		}
 	} else if destAncestor != "" {
-		if err := (&config.Storage{SdkPath: destAncestor}).Validate(); err != nil {
+		if err := validateMigrateDir(dest, destAncestor); err != nil {
 			return err
 		}
 	}
@@ -455,7 +455,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 			removeCreatedDirs(createdDirs)
 			return err
 		}
-		if err := (&config.Storage{SdkPath: dest}).Validate(); err != nil {
+		if err := validateMigrateDir(dest, dest); err != nil {
 			removeCreatedDirs(createdDirs)
 			return err
 		}
@@ -600,14 +600,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := ctx.Err(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
-	file, err := config.LoadFile(meta.User.Config)
-	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
-	}
-	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
-	}
-	if err := saveConfigFile(file); err != nil {
+	if err := commitSdkPath(meta.User.Config, dest); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 
@@ -2516,4 +2509,46 @@ func swapPathRoot(path, oldRoot, newRoot string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func validateMigrateDir(dest, probeDir string) error {
+	return formatMigrateValidateError(dest, probeDir, (&config.Storage{SdkPath: probeDir}).Validate())
+}
+
+func formatMigrateValidateError(dest, probeDir string, err error) error {
+	if err == nil {
+		return nil
+	}
+	reason := unwrapPathError(err)
+	if probeDir != dest {
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Errorf("cannot create %s: %s is not writable (%w)", dest, probeDir, reason)
+		}
+		return fmt.Errorf("cannot create %s: %w", dest, reason)
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return fmt.Errorf("%s is not writable (%w)", dest, reason)
+	}
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("%s: %w", dest, reason)
+	}
+	return err
+}
+
+// commitSdkPath sets storage.sdkPath to dest in the user config at path.
+func commitSdkPath(path, dest string) error {
+	lock, err := config.LockFile(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	file, err := config.LoadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := file.Set("storage.sdkPath", dest); err != nil {
+		return err
+	}
+	return saveConfigFile(file)
 }

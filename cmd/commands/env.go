@@ -67,9 +67,9 @@ var Env = &cli.Command{
 }
 
 func envCmd(ctx context.Context, cmd *cli.Command) error {
-	if cmd.IsSet("json") {
+	if cmd.Bool("json") {
 		return outputJSON()
-	} else if cmd.IsSet("cleanup") {
+	} else if cmd.Bool("cleanup") {
 		return cleanTmp()
 	} else {
 		return envFlag(cmd)
@@ -77,6 +77,12 @@ func envCmd(ctx context.Context, cmd *cli.Command) error {
 }
 
 func outputJSON() error {
+	// The JSON is all that stdout gets: what plugins print as they load and run
+	// goes to stderr.
+	stdout := os.Stdout
+	restore := redirectStdoutToStderr()
+	defer restore()
+
 	type SDKs map[string]map[string]*string
 	data := struct {
 		IsHookEnv bool     `json:"is_hook_env"`
@@ -122,8 +128,8 @@ func outputJSON() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(string(jsonData))
-	return nil
+	_, err = fmt.Fprintln(stdout, string(jsonData))
+	return err
 }
 
 func cleanTmp() error {
@@ -145,6 +151,12 @@ func envFlag(cmd *cli.Command) error {
 	if s == nil {
 		return fmt.Errorf("unknown target shell %s", shellName)
 	}
+
+	// The shell evaluates everything on stdout, so it gets the generated code
+	// only: what plugins print as they load and run goes to stderr.
+	stdout := os.Stdout
+	restore := redirectStdoutToStderr()
+	defer restore()
 
 	// Create manager
 	manager, err := internal.NewSdkManager()
@@ -220,8 +232,8 @@ func envFlag(cmd *cli.Command) error {
 		cachedOutput := state.GetCachedOutput(shellName)
 		if cachedOutput != "" {
 			logger.Debugf("Using cached output")
-			fmt.Print(cachedOutput)
-			return nil
+			_, err := fmt.Fprint(stdout, cachedOutput)
+			return err
 		}
 	}
 
@@ -495,8 +507,8 @@ func envFlag(cmd *cli.Command) error {
 		logger.Debugf("Failed to update state: %v", err)
 	}
 
-	fmt.Print(exportStr)
-	return nil
+	_, err = fmt.Fprint(stdout, exportStr)
+	return err
 }
 
 // projectToolsKey describes the tools of the project scope, including those

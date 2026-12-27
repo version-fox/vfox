@@ -43,6 +43,29 @@ The runner discovers `tests/**/*_test.lua` in path order. Each file has fresh Lu
 
 `--file` is relative to the plugin directory, or may be an absolute file path. Commands retain the current working directory. For fixtures that must work from any directory, read `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"` with ordinary `io.open`, and close the file after reading it. See the sample's complete fixture and error-response tests.
 
+If `tests/fixtures` contains the directories `1.0.0` and `2.0.0` and a notes file, the plugin's `Available` hook can list just the directories. The `fs` module uses the host filesystem even when `test.load` overrides the OS.
+
+```lua
+function PLUGIN:Available(ctx)
+    local fs = require("fs")
+    local versions = {}
+    for _, path in ipairs(assert(fs.list(RUNTIME.pluginDirPath .. "/tests/fixtures"))) do
+        if fs.stat(path).is_dir then
+            table.insert(versions, {version = path:match("([^/\\]+)$")})
+        end
+    end
+    return versions
+end
+```
+
+Check the result in `tests/available_test.lua`.
+
+```lua
+local plugin = require("vfox.test").load()
+local versions = plugin:Available({})
+assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version == "2.0.0")
+```
+
 ## Configure the test VM
 
 `test.load({ ... })` accepts:
@@ -75,13 +98,15 @@ Hook names are case-sensitive: `Available`, `PreInstall`, `EnvKeys`, `PostInstal
 
 `PreInstall` and `PreUse` therefore see only the `installedSdks` the input supplies, and an empty table when it is left out, while `vfox use` and a plain `vfox install` pass the installed versions (`vfox install --reinstall` and `--as` pass an empty table). A hook that maps a version to an installed one answers differently in `run` unless the input lists them, as in the last `PreInstall` example above.
 
-`run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress and `os.execute` output go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
+In both `vfox plugin test` and `vfox plugin run`, give `PreInstall` an `installPaths` map keyed by **resolved** version to test `ctx.installPathFor`. For example, `plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})` in Lua or `--input '{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}'` in `run` makes `ctx.installPathFor("1.2.3")` return `my sdks/example`. Other versions return `nil, message`. Omit `installPaths` to test a plugin's fallback on older vfox versions where the function is absent.
+
+`run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress (drawn only when stderr is a terminal or `VFOX_PROGRESS` is set) and `os.execute` output go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
 
 ## Execution boundaries and CI
 
-`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
+`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution, `os.sleep` and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
 
-`os.exit` becomes a Lua error. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
+`os.exit` becomes a Lua error, as it does when vfox runs the hooks of an installed plugin. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
 
 ```lua
 local commands = {}
@@ -95,6 +120,8 @@ assert(#commands == 1)
 ```
 
 Use that stub with a plugin whose `PostInstall` invokes one external command. `run` permits external commands for debugging trusted hooks.
+
+`os.sleep` works in tests and really waits. Replace it in the same way, for example with `os.sleep = function(seconds) end`, to test a hook without the wait.
 
 These commands are not a filesystem sandbox. Plugin code, fixture IO, downloads and hooks may write to supplied paths. A simulated `os`/`arch` changes runtime values only. Run installation scripts and real SDK smoke tests in disposable CI runners or VMs, using the actual target OS. Setting `VFOX_HOME` alone does not isolate every normal vfox operation.
 

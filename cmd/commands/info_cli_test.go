@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/pterm/pterm"
 )
 
 type infoJSON struct {
@@ -84,6 +86,113 @@ func TestInfoJSONOfAPlugin(t *testing.T) {
 	}
 	if plugin.Name != "alpha" || plugin.Version != "0.0.1" || plugin.Description != "test" {
 		t.Errorf("plugin = %+v", plugin)
+	}
+}
+
+const fullPlugin = `PLUGIN = {name="full", version="0.0.1", description="test", license="MIT", minRuntimeVersion="0.1.0"}
+PLUGIN.legacyFilenames = {".fullrc", ".full-version"}
+PLUGIN.notes = {"Needs alpha"}
+PLUGIN.shadowHints = {{match="pnpm", message="pnpm comes first.", url="https://example.com/pnpm"}}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:Paths(ctx) return {} end
+function PLUGIN:Detect(ctx) return {} end
+function PLUGIN:Fingerprint(ctx) return {facts={}} end
+function PLUGIN:PreUninstall(ctx) end
+function PLUGIN:ParseLegacyFile(ctx) return {} end
+function PLUGIN:PreUse(ctx) return {} end
+function PLUGIN:PostInstall(ctx) end
+`
+
+const allOptionalHooks = "PostInstall PreUse ParseLegacyFile PreUninstall Fingerprint Detect Paths"
+
+func TestInfoShowsWhatAPluginDeclares(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "full", fullPlugin)
+
+	text := pterm.RemoveColorFromString(f.run(t, "info", "full").mustSucceed(t, "info full").stdout)
+	for _, line := range []string{
+		"License  -> MIT",
+		"Min vfox -> 0.1.0",
+		"Legacy   -> .fullrc .full-version",
+		"Hooks    -> " + allOptionalHooks,
+		"Needs alpha",
+	} {
+		if !strings.Contains(text, line) {
+			t.Errorf("info full lacks %q:\n%s", line, text)
+		}
+	}
+
+	var info pluginData
+	r := f.run(t, "info", "--json", "full").mustSucceed(t, "info --json full")
+	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil {
+		t.Fatalf("%q: %v", r.stdout, err)
+	}
+	if info.License != "MIT" || info.MinRuntimeVersion != "0.1.0" ||
+		strings.Join(info.LegacyFilenames, " ") != ".fullrc .full-version" ||
+		strings.Join(info.Notes, " ") != "Needs alpha" ||
+		len(info.ShadowHints) != 1 || info.ShadowHints[0].Match != "pnpm" ||
+		strings.Join(info.Hooks, " ") != allOptionalHooks {
+		t.Errorf("plugin = %+v", info)
+	}
+
+	format := "{{.License}}|{{.MinRuntimeVersion}}|{{.LegacyFilenames}}|{{.Notes}}|{{len .ShadowHints}}|{{.Hooks}}"
+	out := f.run(t, "info", "--format", format, "full").mustSucceed(t, "info --format").stdout
+	if want := "MIT|0.1.0|[.fullrc .full-version]|[Needs alpha]|1|[" + allOptionalHooks + "]"; out != want {
+		t.Errorf("info --format = %q, want %q", out, want)
+	}
+}
+
+// A plugin with only the required hooks and no optional metadata adds no lines,
+// and its lists are empty in JSON rather than null.
+func TestInfoOfAPluginThatDeclaresLittle(t *testing.T) {
+	f := newCLIFixture(t, false)
+
+	text := pterm.RemoveColorFromString(f.run(t, "info", "plain").mustSucceed(t, "info plain").stdout)
+	for _, label := range []string{"License", "Legacy", "Hooks", "Notes"} {
+		if strings.Contains(text, label) {
+			t.Errorf("info plain has a %s line:\n%s", label, text)
+		}
+	}
+
+	out := f.run(t, "info", "--json", "plain").mustSucceed(t, "info --json plain").stdout
+	for _, field := range []string{`"legacyFilenames": []`, `"notes": []`, `"shadowHints": []`, `"hooks": []`} {
+		if !strings.Contains(out, field) {
+			t.Errorf("info --json plain lacks %s:\n%s", field, out)
+		}
+	}
+}
+
+// Loading a plugin and looking for its Paths hook run plugin code; what that
+// code prints or writes must not end up in the JSON. It runs in a process of its
+// own, where io.write goes to the stdout that is checked.
+func TestInfoKeepsPluginOutputOutOfJSON(t *testing.T) {
+	f := newCLIFixture(t, false)
+	dir := filepath.Join(f.shared, "plugin", "noisy")
+	must(t, os.MkdirAll(filepath.Join(dir, "hooks"), 0755))
+	for name, source := range map[string]string{
+		"metadata.lua":          "io.write('loading plugin\\n')\nPLUGIN = {name=\"noisy\", version=\"0.0.1\"}",
+		"hooks/available.lua":   `function PLUGIN:Available(ctx) return {} end`,
+		"hooks/pre_install.lua": `function PLUGIN:PreInstall(ctx) return {version=ctx.version} end`,
+		"hooks/env_keys.lua":    `function PLUGIN:EnvKeys(ctx) return {} end`,
+		"hooks/paths.lua":       "print('loading paths')\nio.write('written\\n')\nfunction PLUGIN:Paths(ctx) return {} end",
+	} {
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte(source), 0644))
+	}
+
+	r := f.runProcess(t, "info", "--json", "noisy").mustSucceed(t, "info --json noisy")
+	var info pluginData
+	if err := json.Unmarshal([]byte(r.stdout), &info); err != nil {
+		t.Fatalf("%q: %v", r.stdout, err)
+	}
+	if strings.Join(info.Hooks, " ") != "Paths" {
+		t.Errorf("hooks = %v, want Paths", info.Hooks)
+	}
+	for _, output := range []string{"loading plugin", "loading paths", "written"} {
+		if !strings.Contains(r.stderr, output) {
+			t.Errorf("stderr lacks %q: %q", output, r.stderr)
+		}
 	}
 }
 

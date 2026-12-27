@@ -181,14 +181,186 @@ func TestLinkDetect(t *testing.T) {
 	t.Run("what cannot be linked is reported", func(t *testing.T) {
 		f2 := newCLIFixture(t, false)
 		f2.env["ALPHA_DETECT_DIR"] = f2.external(t) // not an SDK
-		r := f2.run(t, "link", "--detect", "-y", "alpha").mustFail(t, "link --detect of a directory that is not an SDK")
-		mustContain(t, "output", r.output(), "Could not link alpha@found-1", "does not look like")
+		out := f2.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect of a directory that is not an SDK").output()
+		mustContain(t, "output", out, "Skipping found-1", "does not look like", "No new alpha installations found.")
+		mustNotContain(t, "output", out, "Could not link")
 	})
 	t.Run("a plugin that finds nothing", func(t *testing.T) {
 		f3 := newCLIFixture(t, false)
 		out := f3.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect with nothing to find").output()
 		mustContain(t, "output", out, "No new alpha installations found.")
 	})
+}
+
+func TestLinkDetectSkipsVfoxDirectories(t *testing.T) {
+	expectSkipped := func(t *testing.T, f *cliFixture, path, reason string) {
+		t.Helper()
+		f.env["ALPHA_DETECT_DIR"] = path
+		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+		mustContain(t, "output", out, "Skipping found-1: "+path+" is inside vfox's own "+reason, "No new alpha installations found.")
+		f.env["ALPHA_DETECT_DIR"] = ""
+		if list := f.run(t, "list", "alpha").output(); strings.Contains(list, "found-1") {
+			t.Errorf("%s was linked:\n%s", path, list)
+		}
+	}
+
+	t.Run("an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		expectSkipped(t, f, f.installOnDisk(t, "alpha", "1.0.0", "alphatool"), "install directory")
+	})
+	t.Run("an installed version under storage.sdkPath", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		storage := filepath.Join(f.root, "storage")
+		main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		must(t, os.Rename(filepath.Join(f.shared, "cache"), storage))
+		f.writeUserConfig(t, "storage:\n  sdkPath: '"+storage+"'\n")
+		rel, err := filepath.Rel(filepath.Join(f.shared, "cache"), main)
+		must(t, err)
+		expectSkipped(t, f, filepath.Join(storage, rel), "install directory")
+	})
+	t.Run("an installed version reached through a link", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		link := filepath.Join(f.root, "elsewhere")
+		linkDirectory(t, f.installOnDisk(t, "alpha", "1.0.0", "alphatool"), link)
+		expectSkipped(t, f, link, "install directory")
+	})
+	t.Run("the global link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g")
+		expectSkipped(t, f, filepath.Join(f.userHome, "sdks", "alpha"), "global link directory")
+	})
+	t.Run("the global link of a linked version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.run(t, "link", "alpha@sys", f.external(t, "alphatool")).mustSucceed(t, "link")
+		f.run(t, "use", "-g", "alpha@sys").mustSucceed(t, "use -g")
+		expectSkipped(t, f, filepath.Join(f.userHome, "sdks", "alpha"), "global link directory")
+	})
+	t.Run("the project link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-p", "alpha@1.0.0").mustSucceed(t, "use -p")
+		expectSkipped(t, f, filepath.Join(f.work, ".vfox", "sdks", "alpha"), "project link directory")
+	})
+	t.Run("the session link of an installed version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-s", "alpha@1.0.0").mustSucceed(t, "use -s")
+		expectSkipped(t, f, filepath.Join(f.userHome, "tmp", "test-session", "sdks", "alpha"), "session link directory")
+	})
+	t.Run("the directory of a plugin", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		expectSkipped(t, f, filepath.Join(f.shared, "plugin", "alpha"), "plugin directory")
+	})
+	t.Run("a directory whose name only starts like the install directory", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		sibling := filepath.Join(f.shared, "cache-of-mine")
+		must(t, os.Rename(f.external(t, "alphatool"), sibling))
+		f.env["ALPHA_DETECT_DIR"] = sibling
+		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+		mustContain(t, "output", out, "Linked", "alpha@found-1")
+	})
+}
+
+func TestLinkDetectSkipsCandidatesThatWouldFailValidation(t *testing.T) {
+	f := newCLIFixture(t, false)
+	good := f.external(t, "alphatool")
+	bad := f.external(t) // bin dir exists but has no command
+
+	f.writePlugin(t, "mixed", `PLUGIN = {name="mixed", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:Detect(ctx)
+  return {
+    {version="good-1", path="`+filepath.ToSlash(good)+`", note="ok"},
+    {version="bad-empty", path="`+filepath.ToSlash(bad)+`", note="empty bin"},
+  }
+end
+`)
+
+	out := f.run(t, "link", "--detect", "-y", "mixed").mustSucceed(t, "link --detect -y").output()
+	mustContain(t, "output", out, "Found:", "good-1")
+	mustContain(t, "output", out, "Skipping bad-empty", "does not look like")
+	mustContain(t, "output", out, "Linked", "mixed@good-1")
+	mustNotContain(t, "output", out, "Could not link", "failed to link")
+
+	list := f.run(t, "list", "mixed").mustSucceed(t, "list").output()
+	mustContain(t, "list", list, "good-1 (linked → "+good+")")
+}
+
+func TestLinkDetectSkipsAFileAndAMissingPath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	good := f.external(t, "alphatool")
+	file := filepath.Join(f.root, "a-file")
+	must(t, os.WriteFile(file, nil, 0o644))
+	missing := filepath.Join(f.root, "missing")
+
+	// PATH does not depend on ctx.path, so it holds a command whatever the candidate is.
+	f.writePlugin(t, "fixed", `PLUGIN = {name="fixed", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value="`+filepath.ToSlash(good)+`/bin"}} end
+function PLUGIN:Detect(ctx)
+  return {
+    {version="file-1", path="`+filepath.ToSlash(file)+`"},
+    {version="missing-1", path="`+filepath.ToSlash(missing)+`"},
+    {version="good-1", path="`+filepath.ToSlash(good)+`"},
+  }
+end
+`)
+	out := f.run(t, "link", "--detect", "-y", "fixed").mustSucceed(t, "link --detect -y").output()
+	mustContain(t, "output", out, "Skipping file-1", "is not a directory", "Skipping missing-1", "Linked", "fixed@good-1")
+	mustNotContain(t, "output", out, "fixed@file-1  ", "fixed@missing-1  ", "Could not link", "failed to link")
+}
+
+func TestLinkDetectSkipsANameThatIsTakenButUnusable(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, f *cliFixture, versions string){
+		"a link whose target is gone": func(t *testing.T, f *cliFixture, _ string) {
+			target := f.external(t, "alphatool")
+			f.run(t, "link", "alpha@found-1", target).mustSucceed(t, "link")
+			must(t, os.RemoveAll(target))
+		},
+		"an interrupted installation": func(t *testing.T, _ *cliFixture, versions string) {
+			must(t, os.MkdirAll(filepath.Join(versions, "v-found-1"), 0o755))
+			must(t, os.WriteFile(filepath.Join(versions, ".v-found-1.installing"), nil, 0o644))
+		},
+		"a version directory without a runtime": func(t *testing.T, _ *cliFixture, versions string) {
+			must(t, os.MkdirAll(filepath.Join(versions, "v-found-1"), 0o755))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			prepare(t, f, filepath.Join(f.shared, "cache", "alpha"))
+			f.env["ALPHA_DETECT_DIR"] = f.external(t, "alphatool")
+			out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+			mustContain(t, "output", out, "Skipping found-1: a version of that name exists but cannot be used; uninstall it first", "No new alpha installations found.")
+			mustNotContain(t, "output", out, "Could not link")
+		})
+	}
+}
+
+func TestLinkDetectReportsUnusableDetectedNames(t *testing.T) {
+	f := newCLIFixture(t, false)
+	good := f.external(t, "alphatool")
+	f.writePlugin(t, "odd", `PLUGIN = {name="odd", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:Detect(ctx)
+  return {
+    {version="good-1", path="`+filepath.ToSlash(good)+`"},
+    {version="system", path="`+filepath.ToSlash(good)+`"},
+    {version="latest", path="`+filepath.ToSlash(good)+`"},
+    {version="has space", path="`+filepath.ToSlash(good)+`"},
+    {version="nope", path=""},
+  }
+end
+`)
+	out := f.run(t, "link", "--detect", "-y", "odd").mustSucceed(t, "link --detect -y").output()
+	mustContain(t, "output", out, "Linked", "odd@good-1")
+	mustContain(t, "output", out, `Skipping "system"`, `Skipping "latest"`, `Skipping "has space"`, "Skipping nope")
+	mustNotContain(t, "output", out, "No new odd installations found.")
 }
 
 func TestLinkedVersionCanBeSelected(t *testing.T) {

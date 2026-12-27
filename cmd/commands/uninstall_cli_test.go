@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // keepRegistry keeps the commands the test runs in this process from writing
@@ -60,6 +61,38 @@ func TestUninstallLeavesTheGlobalVersionOfOtherScopes(t *testing.T) {
 		mustContain(t, "uninstall", out, "Auto switch")
 		mustContain(t, "global config", readFile(t, globalConfig), `alpha = "1.0.0"`)
 	})
+}
+
+// An empty version after the @ is refused like a missing @, whatever the project
+// pins: `vfox uninstall "alpha@$OLD"` with OLD unset must not remove the version the
+// project depends on. No global version is set, so nothing here reaches the Windows
+// registry.
+func TestUninstallRefusesAnEmptyVersion(t *testing.T) {
+	for _, tt := range []struct{ name, file, content string }{
+		{"pinned in .vfox.toml", ".vfox.toml", "[tools]\nalpha = \"1.0.0\"\n"},
+		{"pinned in .tool-versions", ".tool-versions", "alpha 1.0.0\n"},
+		{"project config that does not parse", ".vfox.toml", "[tools\nalpha = "},
+		{"not pinned", "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			keepRegistry(t)
+			for _, v := range []string{"1.0.0", "2.0.0"} {
+				f.installOnDisk(t, "alpha", v)
+			}
+			if tt.file != "" {
+				must(t, os.WriteFile(filepath.Join(f.work, tt.file), []byte(tt.content), 0644))
+			}
+
+			out := f.run(t, "uninstall", "alpha@").mustFail(t, "uninstall alpha@").output()
+			mustContain(t, "uninstall alpha@", out, "sdk version is invalid")
+			for _, v := range []string{"1.0.0", "2.0.0"} {
+				if !exists(filepath.Join(f.shared, "cache", "alpha", "v-"+v)) {
+					t.Errorf("alpha@%s was removed", v)
+				}
+			}
+		})
+	}
 }
 
 // Uninstalling the global version in a shell that was not activated still moves
@@ -121,6 +154,22 @@ func lock(t *testing.T, path string) (unlock func()) {
 	unlock = func() { _ = os.Chmod(path, info.Mode().Perm()) }
 	t.Cleanup(unlock)
 	return unlock
+}
+
+// keepFiles makes the deletion of path, or of a directory it is in, fail and returns a function that lets it
+// succeed again.
+func keepFiles(t *testing.T, path string) (release func()) {
+	t.Helper()
+	removeTree := util.RemoveTree
+	release = func() { util.RemoveTree = removeTree }
+	t.Cleanup(release)
+	util.RemoveTree = func(p string) error {
+		if p == path || strings.HasPrefix(path, p+string(filepath.Separator)) {
+			return &os.PathError{Op: "unlinkat", Path: p, Err: os.ErrPermission}
+		}
+		return removeTree(p)
+	}
+	return release
 }
 
 // A version that cannot be removed at all stays installed, and the config and the
@@ -191,17 +240,15 @@ func TestUninstallThatLeavesFilesIsFinishedByARetry(t *testing.T) {
 				f.installOnDisk(t, "alpha", v)
 			}
 			installs := filepath.Join(f.shared, "cache", "alpha")
-			inside := filepath.Join(installs, "v-2.0.0", "extra-2.0.0", "locked")
+			inside := filepath.Join(installs, "v-2.0.0", "extra-2.0.0")
 			must(t, os.MkdirAll(inside, 0755))
 			must(t, os.WriteFile(filepath.Join(inside, "file"), nil, 0644))
 			globalConfig := filepath.Join(f.userHome, ".vfox.toml")
 			keepRegistry(t)
 			f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
 			f.run(t, "alias", "set", "alpha", "mine", "2.0.0").mustSucceed(t, "alias set")
-			must(t, os.Chmod(inside, 0555))
 			left := filepath.Join(installs, ".v-2.0.0.removing")
-			unlock := func() { _ = os.Chmod(filepath.Join(left, "extra-2.0.0", "locked"), 0755) }
-			t.Cleanup(unlock)
+			release := keepFiles(t, left)
 
 			out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
 			mustContain(t, "uninstall", out, "no longer installed", tc.says, "could not delete all files of alpha@2.0.0", left, "Removed the alias(es) mine")
@@ -217,7 +264,7 @@ func TestUninstallThatLeavesFilesIsFinishedByARetry(t *testing.T) {
 			out = f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0 again").output()
 			mustContain(t, "uninstall again", out, "could not delete all files of alpha@2.0.0")
 
-			unlock()
+			release()
 			f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "the last uninstall alpha@2.0.0")
 			if _, err := os.Lstat(left); !os.IsNotExist(err) {
 				t.Errorf("%s is still there: %v", left, err)
@@ -306,8 +353,7 @@ func TestUninstallReportsTheFilesOfAnEarlierOne(t *testing.T) {
 	left := filepath.Join(installs, ".v-2.0.0.removing")
 	must(t, os.MkdirAll(left, 0755))
 	must(t, os.WriteFile(filepath.Join(left, "file"), nil, 0644))
-	must(t, os.Chmod(left, 0555))
-	t.Cleanup(func() { _ = os.Chmod(left, 0755) })
+	release := keepFiles(t, left)
 
 	out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
 	mustContain(t, "uninstall", out, "alpha@2.0.0 is no longer installed", "could not delete all files of alpha@2.0.0", left)
@@ -318,7 +364,7 @@ func TestUninstallReportsTheFilesOfAnEarlierOne(t *testing.T) {
 		}
 	}
 
-	must(t, os.Chmod(left, 0755))
+	release()
 	out = f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall alpha@2.0.0 again").output()
 	mustContain(t, "uninstall again", out, "Removed what was left of alpha@2.0.0")
 	if _, err := os.Lstat(left); !os.IsNotExist(err) {

@@ -96,13 +96,25 @@ main() {
 
   # Check if curl or wget is installed
   if command -v curl &>/dev/null; then
-    DOWNLOAD_CMD="curl -LO"
+    DOWNLOAD_CMD="curl -fLO"
     API_CMD="curl --silent"
+    CHECKSUMS_CMD="curl -fsSL"
   elif command -v wget &>/dev/null; then
     DOWNLOAD_CMD="wget"
     API_CMD="wget -qO-"
+    CHECKSUMS_CMD="wget -qO-"
   else
     echo "Neither curl nor wget was found. Please install one of them and try again."
+    exit 1
+  fi
+
+  # Check if sha256sum or shasum is installed
+  if command -v sha256sum &>/dev/null; then
+    SHA256_CMD="sha256sum"
+  elif command -v shasum &>/dev/null; then
+    SHA256_CMD="shasum -a 256"
+  else
+    echo "Neither sha256sum nor shasum was found. One of them is needed to verify the download. Please install one of them and try again."
     exit 1
   fi
 
@@ -144,19 +156,73 @@ main() {
     OS_TYPE="macos"
   fi
 
-  ARCH_TYPE=$(uname -m)
+  # Release assets use the names that .goreleaser.yaml gives them
+  MACHINE=$(uname -m)
+  case "$MACHINE" in
+    arm64) ARCH_TYPE="aarch64" ;;
+    armv7* | armv8l) ARCH_TYPE="armv7" ;; # armv8l: 32-bit userland on a 64-bit CPU
+    i[3-6]86) ARCH_TYPE="i386" ;;
+    loongarch64) ARCH_TYPE="loong64" ;;
+    *) ARCH_TYPE="$MACHINE" ;;
+  esac
 
-  if [ "$ARCH_TYPE" = "arm64" ]; then
-    ARCH_TYPE="aarch64"
-  elif [ "$ARCH_TYPE" = "loongarch64" ]; then
-    ARCH_TYPE="loong64"
+  # A 32-bit ARM userland on a 64-bit Linux kernel (e.g. 32-bit Raspberry Pi OS)
+  # reports aarch64 from uname -m; install armv7 when getconf reports 32-bit.
+  if [ "$OS_TYPE" = "linux" ] && [ "$ARCH_TYPE" = "aarch64" ] && command -v getconf >/dev/null 2>&1; then
+    if [ "$(getconf LONG_BIT 2>/dev/null || true)" = "32" ]; then
+      ARCH_TYPE="armv7"
+    fi
   fi
+
+  case "${OS_TYPE}_${ARCH_TYPE}" in
+    linux_aarch64 | linux_armv7 | linux_i386 | linux_loong64 | linux_x86_64) ;;
+    macos_aarch64 | macos_x86_64) ;;
+    *)
+      echo "vfox has no prebuilt binary for ${OS_TYPE} on ${MACHINE}."
+      echo "Supported: linux (aarch64, armv7, i386, loong64, x86_64) and macos (aarch64, x86_64)."
+      exit 1
+      ;;
+  esac
 
   FILENAME="vfox_${VERSION}_${OS_TYPE}_${ARCH_TYPE}"
   TAR_FILE="${FILENAME}.tar.gz"
 
-  echo "${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
-  $DOWNLOAD_CMD "${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
+  # Find the SHA-256 that the release publishes for the archive
+  CHECKSUMS_URL="${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/checksums.txt"
+  if ! CHECKSUMS=$($CHECKSUMS_CMD "$CHECKSUMS_URL"); then
+    echo "Failed to download ${CHECKSUMS_URL}, which is needed to verify the vfox archive."
+    exit 1
+  fi
+  EXPECTED_SHA256=""
+  while read -r SHA256 NAME; do
+    # Accept CRLF line endings, the "*" of sha256sum -b and an upper case digest
+    NAME="${NAME%$'\r'}"
+    if [ "${NAME#\*}" = "$TAR_FILE" ]; then
+      EXPECTED_SHA256=$(echo "$SHA256" | tr '[:upper:]' '[:lower:]')
+      break
+    fi
+  done <<<"$CHECKSUMS"
+  if [ -z "$EXPECTED_SHA256" ]; then
+    echo "No checksum for $TAR_FILE in ${CHECKSUMS_URL}."
+    exit 1
+  fi
+
+  DOWNLOAD_URL="${GITHUB_BASE_URL}/version-fox/vfox/releases/download/v${VERSION}/${TAR_FILE}"
+
+  echo "$DOWNLOAD_URL"
+  if ! $DOWNLOAD_CMD "$DOWNLOAD_URL"; then
+    echo "Failed to download $DOWNLOAD_URL"
+    exit 1
+  fi
+
+  ACTUAL_SHA256=$($SHA256_CMD "$TAR_FILE" | cut -d ' ' -f 1)
+  if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+    echo "$TAR_FILE does not match its checksum in ${CHECKSUMS_URL}."
+    echo "Expected SHA-256: $EXPECTED_SHA256"
+    echo "Actual SHA-256:   $ACTUAL_SHA256"
+    rm -f "$TAR_FILE"
+    exit 1
+  fi
 
   if ! tar -zxvf "$TAR_FILE"; then
     echo "Failed to extract vfox binary. Please check if the downloaded file is a valid tar.gz file."
@@ -200,13 +266,9 @@ main() {
         # shellcheck disable=SC2016
         PATH_EXPORT_CMD='export PATH="$HOME/.local/bin:$PATH"'
 
-        # Detect the current shell more reliably than using $SHELL alone
-        if command -v ps >/dev/null 2>&1; then
-          CURRENT_SHELL=$(ps -p "$$" -o comm= 2>/dev/null | tr -d ' ')
-        fi
-        if [ -z "$CURRENT_SHELL" ] && [ -n "$SHELL" ]; then
-          CURRENT_SHELL=$(basename "$SHELL")
-        fi
+        # The login shell decides which file is read. The process running this
+        # script is always bash, whatever shell started it.
+        CURRENT_SHELL=$(basename "${SHELL:-}")
 
         case "$CURRENT_SHELL" in
           bash)

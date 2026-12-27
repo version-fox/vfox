@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -110,7 +113,7 @@ func linkDetected(cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w (add its plugin first: vfox add %s)", name, err, name)
 	}
-	found, err := source.Detect()
+	found, unusable, err := source.Detect()
 	if errors.Is(err, sdk.ErrDetectNotSupported) {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -118,7 +121,8 @@ func linkDetected(cmd *cli.Command) error {
 		return err
 	}
 
-	candidates, skipped := detectCandidates(source, found, manager.AliasesFor(name))
+	candidates, skipped := detectCandidates(source, found, manager.AliasesFor(name), vfoxDirectories(manager.RuntimeEnvContext.PathMeta))
+	skipped = append(unusable, skipped...)
 	for _, line := range skipped {
 		pterm.Println(pterm.LightYellow("Skipping " + line))
 	}
@@ -159,10 +163,62 @@ func linkDetected(cmd *cli.Command) error {
 	return nil
 }
 
+// vfoxDirectory is a directory that vfox manages, with the name a user reads.
+type vfoxDirectory struct {
+	path string
+	name string
+}
+
+func vfoxDirectories(meta *pathmeta.PathMeta) []vfoxDirectory {
+	return []vfoxDirectory{
+		{meta.Shared.Installs, "install directory"},
+		{meta.Working.GlobalSdkDir, "global link directory"},
+		{meta.Working.ProjectSdkDir, "project link directory"},
+		{meta.Working.SessionSdkDir, "session link directory"},
+		{meta.Shared.Plugins, "plugin directory"},
+	}
+}
+
+// directoryAbove returns the directory of dirs that is path or one of its
+// parents. It compares the directories themselves rather than their names, so a
+// link in the spelling of either does not hide the match.
+func directoryAbove(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return vfoxDirectory{}, false
+	}
+	for current := abs; ; current = filepath.Dir(current) {
+		if info, err := os.Stat(current); err == nil {
+			for _, dir := range dirs {
+				if owned, err := os.Stat(dir.path); err == nil && os.SameFile(info, owned) {
+					return dir, true
+				}
+			}
+		}
+		if current == filepath.Dir(current) {
+			return vfoxDirectory{}, false
+		}
+	}
+}
+
+// managedBy returns the directory of vfox that holds path, either where path is
+// written (a link in sdks) or where its links lead (a version vfox installed).
+func managedBy(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
+	if dir, ok := directoryAbove(path, dirs); ok {
+		return dir, true
+	}
+	resolved, err := env.EvalDirLinks(path)
+	if err != nil {
+		return vfoxDirectory{}, false
+	}
+	return directoryAbove(resolved, dirs)
+}
+
 // detectCandidates drops what is already registered: a name that is taken, a name
-// that is an alias of the SDK, or a directory some version already links to. It
+// that is an alias of the SDK, a directory some version already links to, or a
+// directory inside one of managed, which vfox changes or removes itself. It
 // explains each omission. aliases maps the SDK's aliases to the versions they name.
-func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string]string) (candidates []sdk.DetectedRuntime, skipped []string) {
+func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string]string, managed []vfoxDirectory) (candidates []sdk.DetectedRuntime, skipped []string) {
 	linkedTargets := make(map[string]sdk.Version)
 	for _, version := range s.InstalledList() {
 		if installation, err := s.Installation(version); err == nil && installation.Target != "" {
@@ -174,12 +230,24 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 			skipped = append(skipped, fmt.Sprintf("%s: a version of that name is already installed", candidate.Version))
 			continue
 		}
+		if s.HasVersion(candidate.Version) {
+			skipped = append(skipped, fmt.Sprintf("%s: a version of that name exists but cannot be used; uninstall it first", candidate.Version))
+			continue
+		}
 		if target, isAlias := aliases[string(candidate.Version)]; isAlias {
 			skipped = append(skipped, fmt.Sprintf("%s: an alias of that name already points to %s", candidate.Version, target))
 			continue
 		}
 		if version, linked := linkedTargets[filepath.Clean(candidate.Path)]; linked {
 			skipped = append(skipped, fmt.Sprintf("%s: %s is already linked as %s", candidate.Version, candidate.Path, version))
+			continue
+		}
+		if dir, ok := managedBy(candidate.Path, managed); ok {
+			skipped = append(skipped, fmt.Sprintf("%s: %s is inside vfox's own %s", candidate.Version, candidate.Path, dir.name))
+			continue
+		}
+		if err := s.CheckLinkTarget(candidate.Version, candidate.Path); err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
 			continue
 		}
 		candidates = append(candidates, candidate)

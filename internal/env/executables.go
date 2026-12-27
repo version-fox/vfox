@@ -45,7 +45,7 @@ func ListExecutables(dirs []string) []Executable {
 		for _, entry := range entries {
 			path := filepath.Join(dir, entry.Name())
 			info, err := os.Stat(path) // follow links: SDK bin directories are full of them
-			if err != nil || info.IsDir() {
+			if err != nil {
 				continue
 			}
 			name, ok := commandName(entry.Name(), info, exts)
@@ -66,8 +66,18 @@ func ListExecutables(dirs []string) []Executable {
 	return found
 }
 
+// IsExecutable reports whether ListExecutables would accept this file.
+// Pass the result of os.Stat so links use the target's mode.
+func IsExecutable(path string, info os.FileInfo) bool {
+	_, ok := commandName(filepath.Base(path), info, pathExts())
+	return ok
+}
+
 // commandName returns the name a shell uses to run the file.
 func commandName(file string, info os.FileInfo, exts []string) (string, bool) {
+	if info.IsDir() {
+		return "", false
+	}
 	if runtime.GOOS == "windows" {
 		return windowsCommandName(file, exts)
 	}

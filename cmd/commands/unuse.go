@@ -26,8 +26,9 @@ import (
 )
 
 var Unuse = &cli.Command{
-	Name:  "unuse",
-	Usage: "Unset a version of the target SDK",
+	Name:      "unuse",
+	Usage:     "Unset the versions of one or more SDKs",
+	ArgsUsage: "<sdk>...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -50,15 +51,15 @@ var Unuse = &cli.Command{
 }
 
 func unuseCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkName := cmd.Args().First()
-	if len(sdkName) == 0 {
+	args := cmd.Args()
+	if args.Len() <= 1 && args.First() == "" {
 		return fmt.Errorf("invalid parameter. format: <sdk-name>")
 	}
 
 	scope := env.Session
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		scope = env.Global
-	} else if cmd.IsSet("project") {
+	} else if cmd.Bool("project") {
 		scope = env.Project
 	}
 
@@ -68,10 +69,11 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 
-	source, err := manager.LookupSdk(sdkName)
-	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
-	}
-
-	return source.Unuse(scope)
+	return forEachArg(cmd, func(sdkName string) error {
+		source, err := manager.LookupRemovable(sdkName)
+		if err != nil {
+			return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+		}
+		return source.Unuse(scope)
+	})
 }

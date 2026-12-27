@@ -131,7 +131,7 @@ If GitHub access is slow or restricted, you can use a proxy/mirror to download b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`).
+Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and the script needs `sha256sum` or `shasum` to check the archive against it.
 
 Set the registry for plugin manifests and the GitHub mirror for upgrades and GitHub archives listed in those manifests.
 
@@ -188,6 +188,12 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 ```
 
 Type `Y` and press Enter to confirm.
+
+vfox can also complete its commands and flags in PowerShell. The release archive contains `completions/powershell_autocomplete.ps1`; the Homebrew, DEB, and RPM packages do not install it. For archive or source installations, add a line to your `$PROFILE` that dot-sources the script from the extracted archive or repository checkout:
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
 
 </TabItem>
 <TabItem label="Clink & Cmder">
@@ -297,7 +303,7 @@ Always use exact version numbers to ensure project stability and reproducibility
 | Scope | Command | SDK Path | Effective Range |
 |-------|---------|----------|-----------------|
 | **Project** | `vfox use -p` | `$PWD/.vfox/sdks` | Current project directory |
-| **Session** | `vfox use -s` | `~/.vfox/tmp/<pid>/sdks` | Current Shell session |
+| **Session** | `vfox use -s` | `~/.vfox/tmp/<yyyymmdd>-<pid>` | Current Shell session |
 | **Global** | `vfox use -g` | `~/.vfox/sdks` | Global |
 
 In the home directory `$PWD/.vfox/sdks` is the global SDK path, so project links go to the session path there instead and the global links stay as they are.
@@ -310,7 +316,7 @@ vfox creates directory symlinks in different scopes pointing to actual SDK insta
 
 ```bash
 # Project > Session > Global > System
-$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<pid>/sdks/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
+$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<yyyymmdd>-<pid>/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
 ```
 
 :::

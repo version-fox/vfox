@@ -23,13 +23,15 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
 )
 
 const allFlag = "all"
 
 var Update = &cli.Command{
-	Name:  "update",
-	Usage: "Update specified plugin, use --all/-a to update all installed plugins",
+	Name:      "update",
+	Usage:     "Update specified plugin, use --all/-a to update all installed plugins",
+	ArgsUsage: "[<plugin-name>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    allFlag,
@@ -42,6 +44,10 @@ var Update = &cli.Command{
 }
 
 func updateCmd(ctx context.Context, cmd *cli.Command) error {
+	// One plugin or --all: a second name was dropped without a word.
+	if n := cmd.Args().Len(); n > 1 || (n > 0 && cmd.Bool(allFlag)) {
+		return cli.Exit("usage: vfox update <plugin-name> | --all", 1)
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -56,6 +62,11 @@ func updateCmd(ctx context.Context, cmd *cli.Command) error {
 			for _, s := range sdks {
 				sdkName := s.Metadata().Name
 				index++
+				// Updating would replace the link with the registry copy.
+				if env.IsDirSymlink(s.Metadata().PluginInstalledPath) {
+					pterm.Printf("[%s/%d]: Skipped %s plugin, its directory is a link\n", pterm.Green(index), total, pterm.Green(sdkName))
+					continue
+				}
 				pterm.Printf("[%s/%d]: Updating %s plugin...\n", pterm.Green(index), total, pterm.Green(sdkName))
 				if err = manager.Update(sdkName); err != nil {
 					pterm.Println(fmt.Sprintf("Update plugin(%s) failed, %s", sdkName, err.Error()))

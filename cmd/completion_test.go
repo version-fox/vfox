@@ -115,6 +115,51 @@ func TestGenerateShellCompletionFlagProducesSuggestions(t *testing.T) {
 	}
 }
 
+// TestCompletionAfterSeparatorDoesNotRunTheCommand sends what the Bash, Zsh and
+// PowerShell scripts send when Tab is pressed on a line that holds "--".
+func TestCompletionAfterSeparatorDoesNotRunTheCommand(t *testing.T) {
+	t.Parallel()
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		args []string
+		runs bool
+	}{
+		{name: "the command itself", args: []string{"config", "proxy.enable", "--", "true"}, runs: true},
+		{name: "Tab after the separator", args: []string{"config", "proxy.enable", "true", "--", "--generate-shell-completion"}},
+		{name: "Tab after a word behind the separator", args: []string{"config", "--", "proxy.enable", "true", "--generate-shell-completion"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			home := t.TempDir()
+			command := exec.Command(executable, append([]string{"-test.run=^TestShellCompletionProcess$", "--"}, tt.args...)...)
+			command.Env = append(os.Environ(), "VFOX_COMPLETION_TEST_PROCESS=1", "HOME="+home, "USERPROFILE="+home, "VFOX_HOME="+home)
+			// Not CombinedOutput: under -coverprofile the child may report a failed
+			// write of its coverage data on stderr.
+			output, err := command.Output()
+			if err != nil {
+				t.Fatalf("run vfox: %v\n%s", err, output)
+			}
+			if len(output) != 0 {
+				t.Errorf("output = %q, want none", output)
+			}
+
+			content, err := os.ReadFile(filepath.Join(home, ".vfox", "config.yaml"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if ran := strings.Contains(string(content), "enable: true"); ran != tt.runs {
+				t.Errorf("config was changed: %v, want %v\n%s", ran, tt.runs, content)
+			}
+		})
+	}
+}
+
 // TestShellCompletionProcess runs the real CLI in a separate process so that
 // urfave/cli sees the same os.Args as it would when invoked by a shell.
 func TestShellCompletionProcess(t *testing.T) {
@@ -154,7 +199,7 @@ func TestFishCompletion(t *testing.T) {
 		absent  []string
 		noCalls bool
 	}{
-		{name: "commands", line: "vfox ", want: "install", absent: []string{"activate", "completion"}},
+		{name: "commands", line: "vfox ", want: "install", absent: []string{"activate", "completion", "bin/"}},
 		{name: "partial command", line: "vfox unins", want: "uninstall"},
 		{name: "global flag", line: "vfox --de", want: "--debug"},
 		{name: "double dash flag prefix", line: "vfox --", want: "--help"},
@@ -164,6 +209,9 @@ func TestFishCompletion(t *testing.T) {
 		{name: "global option before command", line: "vfox --debug use --s", want: "--session"},
 		{name: "flag after SDK argument", line: "vfox use nodejs --p", want: "--project"},
 		{name: "quoted argument", line: "vfox info 'sdk with spaces' --f", want: "--format"},
+		{name: "leaf command file fallback", line: "vfox link demo@x b", want: "bin/"},
+		{name: "empty completion file fallback", line: "vfox add --source b", want: "bin/"},
+		{name: "leaf command offers no help candidate", line: "vfox link demo@x ", want: "bin/", absent: []string{"help"}},
 		{name: "after separator", line: "vfox exec nodejs -- echo --", noCalls: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -235,12 +283,18 @@ func TestBashZshCompletionShellFormat(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX completion adapters are tested with native Bash and Zsh on Unix")
 	}
+	type completionCase struct {
+		args   []string
+		want   string
+		absent []string
+	}
 	for _, shell := range []struct {
-		name    string
-		parent  string
-		program string
-		command string
-		flag    string
+		name       string
+		parent     string
+		program    string
+		command    string
+		flag       string
+		extraCases []completionCase
 	}{
 		{
 			name: "bash", parent: "/bin/zsh", command: "install", flag: "--global",
@@ -256,11 +310,16 @@ printf '%s\n' "${COMPREPLY[@]}"`,
 			name: "zsh", parent: "/bin/bash", command: "install:Install a version of the target SDK", flag: "--global:Used with the global environment",
 			program: `compdef() { :; }
 _describe() { printf '%s\n' "${opts[@]}"; }
-_files() { :; }
+_files() { printf '__vfox_files__\n'; }
 source "$1"
 shift
 words=(vfox "$@")
 _vfox`,
+			extraCases: []completionCase{
+				{args: []string{"link", "demo@x", ""}, want: "__vfox_files__"},
+				{args: []string{"add", "--source", ""}, want: "__vfox_files__"},
+				{args: []string{"plugin", ""}, want: "test:Run Lua test files (offline by default)", absent: []string{"__vfox_files__"}},
+			},
 		},
 	} {
 		t.Run(shell.name, func(t *testing.T) {
@@ -274,13 +333,11 @@ _vfox`,
 			}
 			dir := installCompletionTestCLI(t)
 			t.Setenv("SHELL", shell.parent)
-			for _, tt := range []struct {
-				args []string
-				want string
-			}{
+			cases := append([]completionCase{
 				{args: []string{""}, want: shell.command},
 				{args: []string{"use", "--g"}, want: shell.flag},
-			} {
+			}, shell.extraCases...)
+			for _, tt := range cases {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				args := append([]string{"-f", "-c", shell.program, "completion-test", script}, tt.args...)
@@ -290,8 +347,14 @@ _vfox`,
 				if err != nil {
 					t.Fatalf("%s completion: %v\n%s", shell.name, err, output)
 				}
-				if !slices.Contains(strings.Split(strings.TrimSpace(string(output)), "\n"), tt.want) {
-					t.Errorf("%s completion under SHELL=%s = %q, want %q", shell.name, shell.parent, output, tt.want)
+				lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+				if !slices.Contains(lines, tt.want) {
+					t.Errorf("%s completion for %q under SHELL=%s = %q, want %q", shell.name, tt.args, shell.parent, output, tt.want)
+				}
+				for _, candidate := range tt.absent {
+					if slices.Contains(lines, candidate) {
+						t.Errorf("%s completion for %q under SHELL=%s unexpectedly returned %q: %q", shell.name, tt.args, shell.parent, candidate, output)
+					}
 				}
 			}
 		})
@@ -337,6 +400,81 @@ printf '%s\n' "${COMPREPLY[@]}"`
 	}
 }
 
+// TestPowerShellCompletionPassesWordsAsTyped is the PowerShell counterpart of
+// the Bash test above: a subexpression on the line must not run when Tab is
+// pressed. It also completes a quoted argument, and a program given as a quoted
+// path with a space, which is not on PATH. The quotes must reach neither.
+func TestPowerShellCompletionPassesWordsAsTyped(t *testing.T) {
+	var shells []string
+	for _, name := range []string{"powershell", "pwsh"} {
+		if path, err := exec.LookPath(name); err == nil {
+			shells = append(shells, path)
+		}
+	}
+	if len(shells) == 0 {
+		t.Skip("neither powershell nor pwsh is installed")
+	}
+	content, err := os.ReadFile(filepath.Join("..", "completions", "powershell_autocomplete.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	// Without SHELL=bash, vfox may print name:description, as it does under zsh.
+	t.Setenv("SHELL", "/bin/bash")
+	if runtime.GOOS == "windows" {
+		// PowerShell on Windows cannot run the POSIX shell wrapper.
+		if err := os.Remove(filepath.Join(dir, "bin", "vfox")); err != nil {
+			t.Fatal(err)
+		}
+		wrapper := "@echo off\r\n\"%VFOX_COMPLETION_TEST_EXECUTABLE%\" \"-test.run=^TestShellCompletionProcess$\" -- %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "bin", "vfox.cmd"), []byte(wrapper), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The script registers its completer under its own file name.
+	if err := os.WriteFile(filepath.Join(dir, "vfox.ps1"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := `$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'vfox.ps1')
+function Write-Completion($line) {
+    $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+    Write-Output (($result.CompletionMatches | ForEach-Object { $_.CompletionText }) -join ',')
+}
+Write-Completion 'vfox use $(New-Item -ItemType File ./evaluated.txt) --g'
+Write-Completion 'vfox info ''sdk with spaces'' --f'
+# Moving the wrapper takes it off PATH, so only the path on the line can start it.
+Rename-Item ./bin 'my tools'
+Write-Completion '& ''./my tools/vfox'' use --g'
+# Put it back for the next shell: Windows runs both in the same directory.
+Rename-Item './my tools' 'bin'
+`
+	if err := os.WriteFile(filepath.Join(dir, "driver.ps1"), []byte(driver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			command := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "driver.ps1")
+			command.Dir = dir
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("PowerShell completion: %v\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "evaluated.txt")); !os.IsNotExist(err) {
+				t.Errorf("PowerShell completion evaluated a word on the command line (stat: %v)", err)
+			}
+			got := strings.Split(strings.ReplaceAll(strings.TrimSpace(string(output)), "\r\n", "\n"), "\n")
+			want := []string{"--global", "--format", "--global"}
+			if !slices.Equal(got, want) {
+				t.Errorf("PowerShell completion = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestBashCompletionExpandsCommandName checks that a vfox started as ~/... or
 // $NAME/... still completes: the command name is expanded as the shell would,
 // without evaluating the line.
@@ -373,4 +511,216 @@ printf '%s\n' "${COMPREPLY[@]}"`
 			t.Errorf("bash completion of %s = %q, want --global", name, output)
 		}
 	}
+}
+
+// powerShellCompletionDriver is run by each PowerShell on the machine. It
+// loads the completion script from its own directory, asks PowerShell's
+// completion engine for the candidates of several typed lines, and prints them
+// as key=value lines for the Go test to compare. "set" mode starts with
+// SHELL=/bin/zsh, as a parent zsh leaves it; the other mode starts without
+// SHELL. At the end it prints the SHELL the session is left with.
+const powerShellCompletionDriver = `param([string]$ShellMode)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'completion.ps1')
+
+if ($ShellMode -eq 'set') {
+    # A parent zsh can leave SHELL set to zsh, whose candidate format has
+    # descriptions. Completion must still offer plain names, and must put this
+    # value back when it is done.
+    $env:SHELL = '/bin/zsh'
+}
+
+$cases = [ordered]@{
+    'commands'               = 'vfox '
+    'partial-command'        = 'vfox in'
+    'partial-command-prefix' = 'vfox ins'
+    'partial-flag'           = 'vfox use --g'
+    'quoted-flag'            = 'vfox use "--g'
+    'global-flag'            = 'vfox --de'
+    'install-flag'           = 'vfox install --y'
+    'global-option'          = 'vfox --debug use --s'
+    'flag-after-sdk'         = 'vfox use nodejs --p'
+    'add-flag'               = 'vfox add --a'
+    'quoted-command'         = 'vfox "in"'
+    'unclosed-quote'         = 'vfox "in'
+    'empty-quote'            = 'vfox "'
+    'quoted-argument'        = "vfox info 'sdk with spaces' --f"
+    'case-variant'           = 'vfox IN'
+}
+
+foreach ($case in $cases.GetEnumerator()) {
+    $line = $case.Value
+    $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+    $matches = @($result.CompletionMatches | ForEach-Object { $_.CompletionText })
+    Write-Output ($case.Key + '=' + ($matches -join ','))
+}
+
+# The cursor can be before the end of the command line: only the text before
+# it is completed.
+$result = [System.Management.Automation.CommandCompletion]::CompleteInput('vfox use --g extra', 12, $null)
+$matches = @($result.CompletionMatches | ForEach-Object { $_.CompletionText })
+Write-Output ('cursor-before-end=' + ($matches -join ','))
+
+# Completion sets SHELL while it runs vfox. It must restore the session's
+# value, including when SHELL was not set at all.
+if (Test-Path Env:SHELL) {
+    Write-Output ('shell=[' + $env:SHELL + ']')
+}
+else {
+    Write-Output 'shell=<unset>'
+}
+`
+
+// TestPowerShellCompletion loads the shipped completion script from a file
+// whose name is not vfox.ps1 and asks each PowerShell on the machine for the
+// candidates of typed lines. The script has to register itself for vfox and
+// keep only the candidates that match the word being completed; PowerShell
+// offers everything a native completer returns.
+func TestPowerShellCompletion(t *testing.T) {
+	var shells []string
+	for _, name := range []string{"powershell", "pwsh"} {
+		if path, err := exec.LookPath(name); err == nil {
+			shells = append(shells, path)
+		}
+	}
+	if len(shells) == 0 {
+		t.Skip("neither powershell nor pwsh is installed")
+	}
+	script, err := filepath.Abs(filepath.Join("..", "completions", "powershell_autocomplete.ps1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := installCompletionTestCLI(t)
+	if runtime.GOOS == "windows" {
+		// installCompletionTestCLI writes a POSIX shell wrapper; PowerShell on
+		// Windows resolves vfox.cmd from PATH instead.
+		wrapper := "@echo off\r\n\"%VFOX_COMPLETION_TEST_EXECUTABLE%\" \"-test.run=^TestShellCompletionProcess$\" -- %*\r\n"
+		if err := os.WriteFile(filepath.Join(dir, "bin", "vfox.cmd"), []byte(wrapper), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	content, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Neither the shipped file name nor vfox.ps1: the registration must not
+	// depend on the name the file happens to have.
+	if err := os.WriteFile(filepath.Join(dir, "completion.ps1"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := filepath.Join(dir, "drive-completion.ps1")
+	if err := os.WriteFile(driver, []byte(powerShellCompletionDriver), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			for _, mode := range []struct {
+				name      string
+				arg       string
+				wantShell string
+			}{
+				// The session had SHELL=/bin/zsh and keeps it.
+				{name: "shell-set", arg: "set", wantShell: "[/bin/zsh]"},
+				// The session had no SHELL and still has none.
+				{name: "shell-unset", arg: "unset", wantShell: "<unset>"},
+			} {
+				t.Run(mode.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					defer cancel()
+					command := exec.CommandContext(ctx, shell, "-NoProfile", "-NonInteractive", "-File", driver, mode.arg)
+					command.Dir = dir
+					command.Env = withoutEnvironment(os.Environ(), "SHELL")
+					var stdout, stderr bytes.Buffer
+					command.Stdout = &stdout
+					command.Stderr = &stderr
+					if err := command.Run(); err != nil {
+						t.Fatalf("PowerShell completion: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
+					}
+
+					candidates := map[string][]string{}
+					for _, line := range strings.Split(strings.TrimSpace(stdout.String()), "\n") {
+						key, value, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+						if !ok {
+							t.Fatalf("PowerShell completion printed %q, want a key=value line\nstderr: %s", line, stderr.String())
+						}
+						if value != "" {
+							candidates[key] = strings.Split(value, ",")
+						} else {
+							candidates[key] = nil
+						}
+					}
+
+					for _, tt := range []struct {
+						name     string
+						want     []string
+						contains []string
+						absent   []string
+					}{
+						{name: "commands", contains: []string{"install", "use"}, absent: []string{"activate", "completion"}},
+						{name: "partial-command", want: []string{"info", "install", "include-path"}},
+						{name: "partial-command-prefix", want: []string{"install"}},
+						{name: "partial-flag", want: []string{"--global"}},
+						{name: "quoted-flag", want: []string{"--global"}},
+						{name: "global-flag", want: []string{"--debug"}},
+						{name: "install-flag", want: []string{"--yes"}},
+						{name: "global-option", want: []string{"--session"}},
+						{name: "flag-after-sdk", want: []string{"--project"}},
+						{name: "add-flag", want: []string{"--alias"}},
+						{name: "quoted-command", want: []string{"info", "install", "include-path"}},
+						{name: "unclosed-quote", want: []string{"info", "install", "include-path"}},
+						{name: "empty-quote", contains: []string{"install", "use"}},
+						{name: "quoted-argument", want: []string{"--format"}},
+						{name: "case-variant", want: []string{"info", "install", "include-path"}},
+						{name: "cursor-before-end", want: []string{"--global"}},
+					} {
+						got := candidates[tt.name]
+						if tt.want != nil {
+							want := slices.Clone(tt.want)
+							slices.Sort(want)
+							sorted := slices.Clone(got)
+							slices.Sort(sorted)
+							if !slices.Equal(sorted, want) {
+								t.Errorf("PowerShell completion %s = %q, want exactly %q", tt.name, got, tt.want)
+							}
+						}
+						for _, candidate := range tt.contains {
+							if !slices.Contains(got, candidate) {
+								t.Errorf("PowerShell completion %s = %q, want it to contain %q", tt.name, got, candidate)
+							}
+						}
+						for _, candidate := range tt.absent {
+							if slices.Contains(got, candidate) {
+								t.Errorf("PowerShell completion %s = %q, want it not to contain %q", tt.name, got, candidate)
+							}
+						}
+					}
+
+					if got := strings.Join(candidates["shell"], ","); got != mode.wantShell {
+						t.Errorf("PowerShell left SHELL=%s after completion, want %s (stdout: %s)", got, mode.wantShell, stdout.String())
+					}
+				})
+			}
+		})
+	}
+}
+
+// withoutEnvironment returns environ without the named variables. Names are
+// matched without regard to case, as Windows does.
+func withoutEnvironment(environ []string, names ...string) []string {
+	filtered := make([]string, 0, len(environ))
+	for _, entry := range environ {
+		key, _, _ := strings.Cut(entry, "=")
+		drop := false
+		for _, name := range names {
+			if strings.EqualFold(key, name) {
+				drop = true
+				break
+			}
+		}
+		if !drop {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
 }

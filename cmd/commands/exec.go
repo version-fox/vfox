@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -324,8 +326,8 @@ func execUsageError() error {
 
 // redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
 // stderr until the returned function restores the caller's stdout. exec restores
-// it before running the target command; include-path and lib-path write their
-// path to the stdout they kept.
+// it before running the target command; include-path, lib-path, env, activate and
+// the commands with --json write their result to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
@@ -454,6 +456,9 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 	if err != nil {
 		return nil, "", err
 	}
+	if resolvedVersion == sdk.SystemVersion {
+		return env.NewEnvs(), resolvedVersion, nil
+	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
@@ -465,6 +470,15 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
+		// A version that a version file names is not installed for exec, as a typed
+		// one is: the project asked for it. Name the version and the way out instead
+		// of the directory that is missing. Only the message differs, and only for
+		// a version that is not there: any other failure, such as a directory that
+		// cannot be read, keeps its own error. GetRuntimePackage returns that error,
+		// not ErrRuntimeNotFound, where it was refused a look.
+		if sdkSpec.Version == "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, sdk.ErrRuntimeNotFound)) {
+			return nil, "", notInstalledError(sdkSpec.Name, string(resolvedVersion), installedVersionNames(sdkSource))
+		}
 		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
@@ -475,10 +489,38 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 	return envKeys, resolvedVersion, nil
 }
 
+// notInstalledError is what exec says about a version from .vfox.toml that is not
+// installed. The command is named only for text an install can act on, as for a
+// legacy version file (installCommandLeadsOut). An install does not always settle
+// the file: `1` can land as 1.0.0, and a version from .vfox.toml is used as
+// written. So the message carries the other way out too, as the legacy one does.
+// It says "the file" and no name: the version can come from vfox.toml, and a new
+// .vfox.toml beside that one would hide it.
+func notInstalledError(sdkName, version string, installed []string) error {
+	if installCommandLeadsOut(version) {
+		command := installCommandFor(sdkName, version)
+		if len(installed) > 0 {
+			return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+				sdkName, version, command, strings.Join(installed, ", "))
+		}
+		return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+			sdkName, version, command)
+	}
+	if len(installed) > 0 {
+		return fmt.Errorf("%s@%s is not installed. Install a version and write it in the file instead; installed: %s",
+			sdkName, version, strings.Join(installed, ", "))
+	}
+	return fmt.Errorf("%s@%s is not installed. Install a version and write it in the file instead", sdkName, version)
+}
+
 func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
 	if sdkSpec.Version != "" {
 		source, _ := manager.LookupSdk(sdkSpec.Name)
 		version := manager.ResolveVersionName(sdkSpec.Name, source, sdkSpec.Version)
+		// Compared after a leading "v" is dropped, so "vsystem" is refused too.
+		if version == sdk.SystemVersion {
+			return "", systemVersionError("exec", sdkSpec.Name)
+		}
 		if source == nil || source.CheckRuntimeExist(version) {
 			return version, nil
 		}
@@ -510,6 +552,10 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
 	resolved := sdk.Version(version)
+	// Whichever file names it, legacy ones included, as `vfox env` does.
+	if resolved == sdk.SystemVersion {
+		return resolved, nil
+	}
 	source, _ := manager.LookupSdk(sdkSpec.Name)
 	if source == nil {
 		return resolved, nil
@@ -741,7 +787,22 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stderr = os.Stderr
 
 	// Start process and wait
-	return execCmd.Run()
+	return commandExit(execCmd.Run())
+}
+
+// commandExit makes vfox end the way the command did. How the command failed is
+// not an error of vfox, so nothing is printed for it. A command that a signal
+// killed has no exit code: it becomes 128+N, as a shell reports it.
+func commandExit(err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	code := exitErr.ExitCode()
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		code = 128 + int(status.Signal())
+	}
+	return cli.Exit("", code)
 }
 
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {

@@ -1,5 +1,3 @@
-//go:build !windows
-
 /*
  *    Copyright 2026 Han Li and contributors
  *
@@ -14,16 +12,30 @@
  *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
+ *
  */
 
-package env
+package luai
 
-import "os"
+import (
+	"strings"
+	"testing"
+)
 
-// renameMayBeBusy is always false: on Unix a rename replaces a file that
-// another process has open, so there is nothing to wait for.
-func renameMayBeBusy(error, string) bool { return false }
-
-// readStateFile reads path. On Unix a rename over the file neither blocks nor
-// is blocked by a reader, so os.ReadFile is enough.
-func readStateFile(path string) ([]byte, error) { return os.ReadFile(path) }
+func TestPrepareTurnsOsExitIntoAnError(t *testing.T) {
+	for script, want := range map[string]string{
+		"os.exit()":  "os.exit(0) called",
+		"os.exit(3)": "os.exit(3) called",
+	} {
+		t.Run(script, func(t *testing.T) {
+			vm := NewLuaVM()
+			defer vm.Close()
+			if err := vm.Prepare(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := vm.Instance.DoString(script); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want %s", err, want)
+			}
+		})
+	}
+}

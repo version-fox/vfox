@@ -36,19 +36,20 @@ import (
 )
 
 var Install = &cli.Command{
-	Name:    "install",
-	Aliases: []string{"i"},
-	Usage:   "Install a version of the target SDK",
+	Name:      "install",
+	Aliases:   []string{"i"},
+	Usage:     "Install a version of the target SDK",
+	ArgsUsage: "<sdk-name>[@<version>]...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "all",
 			Aliases: []string{"a"},
-			Usage:   "Install all SDK versions recorded in .vfox.toml",
+			Usage:   "Install all SDK versions recorded in .vfox.toml; plugins that are not added yet are added only after you confirm",
 		},
 		&cli.BoolFlag{
 			Name:    "yes",
 			Aliases: []string{"y"},
-			Usage:   "Quick installation, skip interactive prompts",
+			Usage:   "Quick installation, skip interactive prompts; does not add plugins that only a .vfox.toml names",
 		},
 		&cli.BoolFlag{
 			Name:  "reinstall",
@@ -84,6 +85,9 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 		if named {
 			return cli.Exit("--as cannot be combined with --all", 1)
+		}
+		if cmd.Args().Len() > 0 {
+			return cli.Exit("usage: vfox install --all [-y]", 1)
 		}
 		return installAll(yes)
 	}
@@ -150,6 +154,12 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				name = strings.ToLower(argArr[0])
 			}
 
+			// Refused before the lookup, which adds the plugin when it is missing.
+			if typedVersion == sdk.SystemVersion {
+				errorStore.AddAndShow(name, systemVersionError("install", name))
+				continue
+			}
+
 			sdkSource, err := manager.LookupSdkWithInstall(name, yes)
 
 			if err != nil {
@@ -179,8 +189,19 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				version = latestVersion
 			}
 
-			var resolvedVersion = manager.ResolveVersion(sdkMetadata.Name, version)
+			resolvedVersion, err := manager.ResolveVersion(sdkMetadata.Name, version)
+			if err != nil {
+				// The workspace config is shared by every argument: report the
+				// error once and stop instead of trying the remaining SDKs.
+				return err
+			}
 			logger.Debugf("resolved version: %s\n", resolvedVersion)
+			// Compared again here so that it covers "vsystem" and a version read from the
+			// project file, not only a typed "system".
+			if resolvedVersion == sdk.SystemVersion {
+				errorStore.AddAndShow(name, systemVersionError("install", name))
+				continue
+			}
 			if resolvedVersion == "" {
 				if useAfterInstall {
 					return cli.Exit(fmt.Sprintf("install --use needs a version for %s, for example %s@latest", name, name), 1)
@@ -234,6 +255,10 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
+// confirmPlugins asks whether to add plugins. It is a variable so that a test can
+// give an answer together with an error, as a Windows console does.
+var confirmPlugins = printer.Confirm
+
 func installAll(autoConfirm bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
@@ -245,24 +270,62 @@ func installAll(autoConfirm bool) error {
 	if err != nil {
 		return err
 	}
+	recordProject(manager)
 	if len(plugins) == 0 && len(sdks) == 0 {
 		fmt.Println("All plugins and SDKs are already installed")
 		return nil
 	}
 
+	sources := pluginSources(manager, plugins)
+
 	fmt.Println("Install the following plugins and SDKs:")
-	printPlugin(plugins, nil)
+	if len(plugins) > 0 {
+		fmt.Println("Adding a plugin downloads it from the address shown and runs its code.")
+	}
+	printPlugin(plugins, sources, nil)
 	printSdk(sdks, nil)
 
-	if !autoConfirm {
-		if util.IsNonInteractiveTerminal() {
-			return cli.Exit("Use the -y flag to automatically confirm installation in non-interactive environments", 1)
+	if !autoConfirm && util.IsNonInteractiveTerminal() {
+		return cli.Exit("Use the -y flag to automatically confirm installation in non-interactive environments", 1)
+	}
+
+	var refusal error
+	if len(plugins) > 0 && autoConfirm {
+		// A .vfox.toml arrives with the checkout: naming a plugin there is
+		// not the person asking for its code to be downloaded and run.
+		refusal = cli.Exit(refusePluginsMessage(plugins), 1)
+		for _, plugin := range plugins {
+			delete(sdks, plugin)
 		}
+		plugins = nil
+	} else if len(plugins) > 0 {
+		result, err := confirmPlugins(pterm.DefaultInteractiveConfirm.
+			WithDefaultValue(false), "Do you want to add these plugins and run their code?")
+		if errors.Is(err, printer.ErrNoAnswer) {
+			// Ctrl-D or a closed input is not a No: nothing is installed. Another
+			// error can come with an answer: a Windows console whose stderr is
+			// redirected fails to reset after the key press.
+			return nil
+		}
+		if !result {
+			// No is about the plugins. As with -y, they and their SDKs are left
+			// out and the SDKs of the plugins that are already added install.
+			fmt.Printf("Not added: %s. To add one later, run vfox add <name>.\n", strings.Join(plugins, ", "))
+			for _, plugin := range plugins {
+				delete(sdks, plugin)
+			}
+			plugins = nil
+		}
+	} else if !autoConfirm {
 		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
-			WithDefaultValue(true), "Do you want to install these plugins and SDKs?")
+			WithDefaultValue(true), "Do you want to install these SDKs?")
 		if !result {
 			return nil
 		}
+	}
+
+	if len(plugins) == 0 && len(sdks) == 0 {
+		return refusal
 	}
 
 	var (
@@ -274,8 +337,14 @@ func installAll(autoConfirm bool) error {
 		pluginsResult = make(map[string]bool)
 		sdksResult    = make(map[string]bool)
 	)
-	os.Stdout = nil
-	os.Stderr = nil
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err == nil {
+		os.Stdout = devNull
+		os.Stderr = devNull
+	} else {
+		os.Stdout = nil
+		os.Stderr = nil
+	}
 	pterm.SetDefaultOutput(os.Stdout)
 
 	spinnerInfo := printer.StartSpinner(stdout, "Installing...", "⣾ ", "⣽ ", "⣻ ", "⢿ ", "⡿ ", "⣟ ", "⣯ ", "⣷ ")
@@ -319,15 +388,22 @@ func installAll(autoConfirm bool) error {
 	os.Stdout = stdout
 	os.Stderr = stderr
 	pterm.SetDefaultOutput(os.Stdout)
+	if devNull != nil {
+		_ = devNull.Close()
+	}
 
 	fmt.Printf("%s indicates successful installation, while %s indicates installation failure.\n", pterm.Green("Green"), pterm.Red("red"))
-	printPlugin(plugins, pluginsResult)
+	printPlugin(plugins, nil, pluginsResult)
 	printSdk(sdks, sdksResult)
 
 	if len(failures) > 0 {
-		return fmt.Errorf("failed to install:\n%s", strings.Join(failures, "\n"))
+		installErr := fmt.Errorf("failed to install:\n%s", strings.Join(failures, "\n"))
+		if refusal != nil {
+			return fmt.Errorf("%w\n%w", refusal, installErr)
+		}
+		return installErr
 	}
-	return nil
+	return refusal
 }
 
 func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]string, err error) {
@@ -393,20 +469,58 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 	return
 }
 
-func printPlugin(plugins []string, result map[string]bool) {
-	if len(plugins) > 0 {
-		fmt.Println("Plugin:")
-		for _, plugin := range plugins {
-			if result != nil {
-				if result[plugin] {
-					plugin = pterm.Green(plugin)
-				} else {
-					plugin = pterm.Red(plugin)
-				}
-			}
-
-			fmt.Printf("  %s\n", plugin)
+// pluginSources shows, for each plugin that is not added yet, where adding it
+// would download it from: the downloadUrl of its registry manifest. It reads
+// the manifest only and neither adds the plugin nor runs its code.
+func pluginSources(manager *internal.Manager, plugins []string) map[string]string {
+	if len(plugins) == 0 {
+		return nil
+	}
+	sources := make(map[string]string, len(plugins))
+	for _, plugin := range plugins {
+		manifest, err := manager.PluginManifest(plugin)
+		switch {
+		case err == nil:
+			sources[plugin] = "downloaded from " + util.RedactSourceURL(manifest.DownloadUrl)
+		case errors.Is(err, internal.ErrManifestNotFound):
+			sources[plugin] = "not found in remote registry"
+		default:
+			sources[plugin] = "source unavailable: " + err.Error()
 		}
+	}
+	return sources
+}
+
+// refusePluginsMessage says which plugins install --all will not add without
+// asking, and how to add each one.
+func refusePluginsMessage(plugins []string) string {
+	commands := make([]string, 0, len(plugins))
+	for _, plugin := range plugins {
+		commands = append(commands, "  vfox add "+plugin)
+	}
+	return fmt.Sprintf("install --all does not add plugins that a .vfox.toml names without asking. Add each one first, then run install --all again:\n%s", strings.Join(commands, "\n"))
+}
+
+func printPlugin(plugins []string, sources map[string]string, result map[string]bool) {
+	if len(plugins) == 0 {
+		return
+	}
+	fmt.Println("Plugin:")
+	for _, plugin := range plugins {
+		if result != nil {
+			if result[plugin] {
+				plugin = pterm.Green(plugin)
+			} else {
+				plugin = pterm.Red(plugin)
+			}
+			fmt.Printf("  %s\n", plugin)
+			continue
+		}
+		if source := sources[plugin]; source != "" {
+			fmt.Printf("  %s (%s)\n", plugin, source)
+			continue
+		}
+		fmt.Printf("  %s\n", plugin)
 	}
 }
 

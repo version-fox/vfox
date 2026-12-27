@@ -23,7 +23,7 @@ import "github.com/version-fox/vfox/internal/pathmeta"
 const (
 	BoolYes        = "true"
 	BoolNo         = "false"
-	UnLinkAttrFlag = "unlink"
+	UnLinkAttrFlag = pathmeta.UnLinkAttrFlag
 )
 
 func IsUseUnLink(attr pathmeta.Attr) bool {

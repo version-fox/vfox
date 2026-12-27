@@ -15,10 +15,13 @@
 package shell
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/version-fox/vfox/internal/env"
 )
@@ -172,6 +175,69 @@ func TestBashZshPathExportMeansTheValue(t *testing.T) {
 				t.Errorf("%s reads %s as %q, want %q", shell.name, script, out, value)
 			}
 		})
+	}
+}
+
+// TestBashZshActivationKeepsTheExitTrap has Bash and Zsh activate vfox after an
+// EXIT trap was set, as a .bashrc or .zshrc may do, and checks that both the
+// trap and vfox's cleanup run when the shell exits.
+func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Bash and Zsh activation is tested with native shells on Unix")
+	}
+	vfox := filepath.Join(t.TempDir(), "vfox")
+	if err := os.WriteFile(vfox, []byte("#!/bin/sh\n[ \"$2\" != --cleanup ] || echo cleanup\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, shell := range []struct {
+		name string
+		Shell
+	}{
+		{"bash", Bash},
+		{"zsh", Zsh},
+	} {
+		hook, err := shell.Activate(ActivateConfig{SelfPath: vfox})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var script strings.Builder
+		if err := template.Must(template.New(shell.name).Parse(hook)).Execute(&script, map[string]any{
+			"SelfPath": vfox, "EnvContent": "", "EnablePidCheck": false,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct {
+			name, only, program, want string
+		}{
+			// Loading the startup file again must not run anything twice.
+			{"no trap", "", `eval "$1"; eval "$1"`, "cleanup\n"},
+			{"trap", "", `trap 'echo "it'\''s $?"' EXIT; eval "$1"; eval "$1"`, "it's 3\ncleanup\n"},
+			{"trap that ends in a comment", "", `trap 'echo user # done' EXIT; eval "$1"; eval "$1"`, "user\ncleanup\n"},
+			// Without __VFOX_PID, Zsh runs the whole script again.
+			{"activated from scratch again", "", `eval "$1"; unset __VFOX_PID; eval "$1"`, "cleanup\n"},
+			// A subshell must not run the trap of its parent.
+			{"subshell", "bash", `trap 'echo user' EXIT; ( eval "$1"; echo sub ); echo parent`, "sub\ncleanup\nparent\nuser\n"},
+			{"command substitution", "bash", `trap 'echo user' EXIT; echo "$(eval "$1"; echo sub)"; echo parent`, "sub\ncleanup\nparent\nuser\n"},
+		} {
+			if tt.only != "" && tt.only != shell.name {
+				continue
+			}
+			t.Run(shell.name+"/"+tt.name, func(t *testing.T) {
+				binary, err := exec.LookPath(shell.name)
+				if err != nil {
+					t.Skipf("%s is not installed", shell.name)
+				}
+				command := exec.Command(binary, "-f", "-c", tt.program+"; exit 3", shell.name, script.String())
+				command.Env = append(os.Environ(), "__VFOX_PID=", "__VFOX_SHELL=")
+				out, err := command.CombinedOutput()
+				if code := command.ProcessState.ExitCode(); code != 3 {
+					t.Errorf("exit code = %d (%v), want 3", code, err)
+				}
+				if string(out) != tt.want {
+					t.Errorf("output = %q, want %q", out, tt.want)
+				}
+			})
+		}
 	}
 }
 

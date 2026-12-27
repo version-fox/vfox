@@ -136,6 +136,35 @@ assert(requests == 4)
 	}
 }
 
+func TestDevelopmentPreInstallPaths(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "old" then
+    assert(ctx.installPathFor == nil)
+  else
+    assert(ctx.installPathFor("1.2.3") == "my sdks/example")
+    local path, err = ctx.installPathFor("unknown")
+    assert(path == nil and type(err) == "string")
+  end
+  return {version=ctx.version}
+end
+`)
+	file := writePluginFile(t, dir, "tests/path_test.lua", `
+local plugin = require("vfox.test").load()
+plugin:PreInstall({version="old"})
+plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})
+`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{`{"version":"old"}`, `{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}`} {
+		if _, err := RunDevelopmentHook(context.Background(), dir, "PreInstall", []byte(input), developmentOptions()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDevelopmentLayouts(t *testing.T) {
 	for _, layout := range []string{"main", "metadata"} {
 		t.Run(layout, func(t *testing.T) {
@@ -176,6 +205,51 @@ function PLUGIN:Available(ctx) return {{version=util.value}} end`
 				}
 			}
 		})
+	}
+}
+
+// RUNTIME gives plugins the GitHub bases that github.baseUrl selects, and the
+// defaults where no user configuration is read, so that
+// `RUNTIME.githubApiBaseUrl or "https://api.github.com"` never keeps an empty string.
+func TestRuntimeGitHubBaseURLs(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", `PLUGIN = {name = "example", version = "0.0.1"}
+function PLUGIN:Available(ctx) return {{version = RUNTIME.githubBaseUrl, note = RUNTIME.githubApiBaseUrl}} end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version, url = "example.zip"} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	tests := []struct {
+		name, baseURL, web, api string
+	}{
+		{"unset", "", "https://github.com", "https://api.github.com"},
+		{"path proxy", "https://gh-proxy.org/https://github.com/", "https://gh-proxy.org/https://github.com", "https://gh-proxy.org/https://api.github.com"},
+		{"host only", "https://kkgithub.com", "https://kkgithub.com", "https://kkgithub.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userConfig := *config.DefaultConfig
+			userConfig.GitHub = &config.GitHub{BaseURL: tt.baseURL}
+			p, err := CreatePlugin(dir, &env.RuntimeEnvContext{UserConfig: &userConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			versions, err := p.Available(&AvailableHookCtx{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := versions[0]; got.Version != tt.web || got.Note != tt.api {
+				t.Errorf("RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want %q, %q", got.Version, got.Note, tt.web, tt.api)
+			}
+		})
+	}
+
+	result, err := RunDevelopmentHook(context.Background(), dir, "Available", nil, developmentOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.([]*AvailableHookResultItem)[0]; got.Version != "https://github.com" || got.Note != "https://api.github.com" {
+		t.Errorf("vfox plugin run: RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want the defaults", got.Version, got.Note)
 	}
 }
 
@@ -339,6 +413,56 @@ func TestDevelopmentLuaTimeouts(t *testing.T) {
 	}
 }
 
+// os.sleep needs no stub in a plugin test, stops at the deadline of both
+// commands, and can be replaced as os.execute can.
+func TestDevelopmentSleep(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PostInstall(ctx) os.sleep(tonumber(ctx.rootPath)) end`)
+	short := writePluginFile(t, dir, "tests/short_test.lua", `require("vfox.test").load():PostInstall({rootPath="0.01"})`)
+	long := writePluginFile(t, dir, "tests/long_test.lua", `require("vfox.test").load():PostInstall({rootPath="60"})`)
+	stub := writePluginFile(t, dir, "tests/stub_test.lua", `
+local waits = {}
+os.sleep = function(seconds) waits[#waits+1] = seconds end
+require("vfox.test").load():PostInstall({rootPath="60"})
+assert(#waits == 1 and waits[1] == 60)`)
+	testFile := func(file string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		run     func(context.Context) error
+		want    string
+	}{
+		{"short", 30 * time.Second, testFile(short), ""},
+		{"stub", 30 * time.Second, testFile(stub), ""},
+		{"test deadline", 100 * time.Millisecond, testFile(long), "deadline exceeded"},
+		{"run deadline", 100 * time.Millisecond, func(ctx context.Context) error {
+			_, err := RunDevelopmentHook(ctx, dir, "PostInstall", []byte(`{"rootPath":"60"}`), developmentOptions())
+			return err
+		}, "deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			start := time.Now()
+			err := tc.run(ctx)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("took %s, so os.sleep(60) was not cut short", elapsed)
+			}
+		})
+	}
+}
+
 func TestDevelopmentHTTPDeadline(t *testing.T) {
 	for _, method := range []string{"get", "head", "download_file"} {
 		for _, stallBody := range []bool{false, true} {
@@ -377,6 +501,42 @@ end`, method, server.URL))
 				}
 			})
 		}
+	}
+}
+
+// A handler sees every attempt, and the nil, error it returns is a failure to
+// try again, as a refused connection is. A pause ends at the deadline.
+func TestDevelopmentHTTPRetries(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreUse(ctx)
+    local resp = assert(require("http").get({url="https://example.com", retries=3, retry_wait=tonumber(ctx.cwd)}))
+    return {version=resp.body .. resp.attempts}
+end`)
+	const script = `
+local calls = 0
+local plugin = require("vfox.test").load({http=function(request)
+    calls = calls + 1
+    if calls == 1 then return nil, "connection refused" end
+    if calls == 2 then return {status_code=503} end
+    return {status_code=200, body="ok"}
+end})
+assert(plugin:PreUse({cwd="%s"}).version == "ok3")`
+	run := func(timeout time.Duration, wait string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		file := writePluginFile(t, dir, "tests/retry_test.lua", fmt.Sprintf(script, wait))
+		return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+	}
+	if err := run(30*time.Second, "0"); err != nil {
+		t.Error(err)
+	}
+	start := time.Now()
+	if err := run(200*time.Millisecond, "60"); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("took %s, so the pause was not cut short", elapsed)
 	}
 }
 

@@ -93,6 +93,10 @@ var (
 		"Detect":          {Name: "Detect", Required: false, Filename: "detect"},
 		"Paths":           {Name: "Paths", Required: false, Filename: "paths", MayBeField: true},
 	}
+
+	// OptionalHooks names the hooks of HookFuncMap that a plugin may leave out,
+	// in the order they are listed to users.
+	OptionalHooks = []string{"PostInstall", "PreUse", "ParseLegacyFile", "PreUninstall", "Fingerprint", "Detect", "Paths"}
 )
 
 // ShowNotes prints the notes of the plugin.
@@ -164,8 +168,13 @@ func DirPath(pluginsDir, name string) string {
 		return path
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && strings.EqualFold(entry.Name(), name) {
-			return filepath.Join(pluginsDir, entry.Name())
+		if !strings.EqualFold(entry.Name(), name) {
+			continue
+		}
+		// DirEntry.IsDir() is false for a symlink or junction.
+		dir := filepath.Join(pluginsDir, entry.Name())
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
 		}
 	}
 	return path

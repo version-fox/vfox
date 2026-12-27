@@ -20,26 +20,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Uninstall = &cli.Command{
-	Name:     "uninstall",
-	Aliases:  []string{"un"},
-	Usage:    "Uninstall a version of the target SDK",
-	Action:   uninstallCmd,
-	Category: CategorySDK,
+	Name:      "uninstall",
+	Aliases:   []string{"un"},
+	Usage:     "Uninstall one or more SDK versions",
+	ArgsUsage: "<sdk>@<version>...",
+	Action:    uninstallCmd,
+	Category:  CategorySDK,
 }
 
 func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkArg := cmd.Args().First()
-	if sdkArg == "" {
+	args := cmd.Args()
+	if args.Len() <= 1 && args.First() == "" {
 		return cli.Exit("sdk name is required", 1)
 	}
 	manager, err := internal.NewSdkManager()
@@ -47,43 +48,56 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
+
+	return forEachArg(cmd, func(sdkArg string) error {
+		return uninstallVersion(manager, sdkArg)
+	})
+}
+
+func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 	argArr := strings.Split(sdkArg, "@")
 	argsLen := len(argArr)
-	if argsLen != 2 {
+	// An empty version is refused: it must not stand for the one the project pins.
+	if argsLen != 2 || argArr[1] == "" {
 		return cli.Exit("sdk version is invalid", 1)
 	}
 
 	name := strings.ToLower(argArr[0])
-	version := sdk.Version(argArr[1])
+	typedVersion := sdk.Version(argArr[1])
 
 	source, err := manager.LookupSdk(name)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
-	typedVersion := manager.ResolveVersion(name, version)
 	resolvedVersion := manager.ResolveVersionName(name, source, typedVersion)
 	// Files and links left of a version that is gone are found under the name as
 	// typed, but only when nothing is installed under that name or without its "v".
 	if !source.HasVersion(resolvedVersion) && source.HasLeftovers(typedVersion) {
 		resolvedVersion = typedVersion
 	}
+	return uninstallResolved(manager, name, source, resolvedVersion)
+}
+
+// uninstallResolved removes an installed version and what must not outlive it:
+// its aliases, and the directory of the SDK once no version is left in it.
+func uninstallResolved(manager *internal.Manager, name string, source sdk.Sdk, version sdk.Version) error {
 	// If the global scope asks for this version, Uninstall switches it to the
 	// first of these that can be used. A version only a project or session asks
 	// for is left alone.
-	fallbacks := fallbackVersions(source, otherVersions(source.InstalledList(), resolvedVersion))
-	uninstallErr := source.Uninstall(resolvedVersion, fallbacks...)
+	fallbacks := fallbackVersions(source, otherVersions(source.InstalledList(), version))
+	uninstallErr := source.Uninstall(version, fallbacks...)
 	if uninstallErr != nil && !errors.Is(uninstallErr, sdk.ErrFilesLeft) && !errors.Is(uninstallErr, sdk.ErrLinksLeft) {
 		return uninstallErr
 	}
 	// An alias must not outlive the version it names.
-	if removed, err := manager.RemoveAliasesFor(name, resolvedVersion); err != nil {
-		pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Could not update the aliases of %s@%s: %v", name, resolvedVersion, err)))
+	if removed, err := manager.RemoveAliasesFor(name, version); err != nil {
+		pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Could not update the aliases of %s@%s: %v", name, version, err)))
 	} else if len(removed) > 0 {
-		pterm.Printf("Removed the alias(es) %s of %s@%s.\n", strings.Join(removed, ", "), name, resolvedVersion)
+		pterm.Printf("Removed the alias(es) %s of %s@%s.\n", strings.Join(removed, ", "), name, version)
 	}
 	// A version that no longer works keeps its directory: doctor reports it.
 	if !source.HasVersionDirs() {
-		_ = os.RemoveAll(source.Metadata().SdkInstalledPath)
+		_ = util.RemoveTree(source.Metadata().SdkInstalledPath)
 	}
 	return uninstallErr
 }

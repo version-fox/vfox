@@ -20,6 +20,8 @@ package pathmeta
 
 import (
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -116,7 +118,11 @@ func editTools(source []byte, saved, tools Tools) ([]byte, bool) {
 			case !kept:
 				line = ""
 			case !sameToolConfig(current, saved[name]):
-				line = replaceToolValue(line, current.MarshalInline())
+				if updated, ok := editInlineTool(line, saved[name], current); ok {
+					line = updated
+				} else {
+					line = replaceToolValue(line, current.MarshalInline())
+				}
 			}
 		}
 		b.WriteString(strings.Join(addedBefore[i], ""))
@@ -271,6 +277,283 @@ func replaceToolValue(line, value string) string {
 		}
 	}
 	return line[:start] + value + line[min(i, len(line)):]
+}
+
+// UnLinkAttrFlag is the attribute that keeps a project's selection from making
+// links (`vfox use -p --unlink`). It is vfox's own attribute of a tool entry;
+// every other attribute belongs to the user.
+const UnLinkAttrFlag = "unlink"
+
+// inlineMember is one `key = value` pair of an inline table on a line, with
+// the byte offsets of its key and value in that line.
+type inlineMember struct {
+	key      string
+	keyStart int
+	valStart int
+	valEnd   int
+}
+
+// isBareKeyChar reports whether c can be part of a bare TOML key.
+func isBareKeyChar(c byte) bool {
+	return c == '_' || c == '-' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+}
+
+// inlineToolMembers returns the members of the inline table that is the whole
+// value of a tool line, and the offset of its closing brace. It reports false
+// when the value is not an inline table on this line or cannot be read.
+func inlineToolMembers(line string) (members []inlineMember, close int, ok bool) {
+	data := []byte(line)
+	i := equalsSign(line) + 1
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t') {
+		i++
+	}
+	if i >= len(data) || data[i] != '{' {
+		return nil, 0, false
+	}
+	open := i
+	close = -1
+	depth := 0
+	for ; i < len(data); i++ {
+		switch c := data[i]; c {
+		case '"', '\'':
+			i = skipTomlString(data, i)
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				if c != '}' {
+					return nil, 0, false
+				}
+				close = i
+			}
+		}
+		if close >= 0 {
+			break
+		}
+	}
+	if close < 0 || depth != 0 {
+		return nil, 0, false
+	}
+	for j := close + 1; j < len(data); j++ {
+		switch data[j] {
+		case ' ', '\t', '\r', '\n':
+		case '#':
+			j = len(data)
+		default:
+			return nil, 0, false
+		}
+	}
+
+	pos := open + 1
+	for {
+		for pos < close && (data[pos] == ' ' || data[pos] == '\t') {
+			pos++
+		}
+		if pos >= close {
+			break
+		}
+		keyStart := pos
+		var key string
+		switch data[pos] {
+		case '"':
+			end := skipTomlString(data, pos)
+			if end >= close || data[end] != '"' {
+				return nil, 0, false
+			}
+			decoded, err := strconv.Unquote(line[pos : end+1])
+			if err != nil {
+				return nil, 0, false
+			}
+			key = decoded
+			pos = end + 1
+		case '\'':
+			end := skipTomlString(data, pos)
+			if end >= close || data[end] != '\'' {
+				return nil, 0, false
+			}
+			key = line[pos+1 : end]
+			pos = end + 1
+		default:
+			for pos < close && isBareKeyChar(data[pos]) {
+				pos++
+			}
+			if pos == keyStart {
+				return nil, 0, false
+			}
+			key = line[keyStart:pos]
+		}
+		for pos < close && (data[pos] == ' ' || data[pos] == '\t') {
+			pos++
+		}
+		if pos >= close || data[pos] != '=' {
+			return nil, 0, false
+		}
+		pos++
+		for pos < close && (data[pos] == ' ' || data[pos] == '\t') {
+			pos++
+		}
+		if pos >= close {
+			return nil, 0, false
+		}
+		valStart := pos
+		depth = 0
+		for pos < close {
+			c := data[pos]
+			if c == '"' || c == '\'' {
+				end := skipTomlString(data, pos)
+				if end >= close {
+					return nil, 0, false
+				}
+				pos = end + 1
+				continue
+			}
+			if c == '{' || c == '[' {
+				depth++
+			} else if c == '}' || c == ']' {
+				if depth == 0 {
+					return nil, 0, false
+				}
+				depth--
+			} else if c == ',' && depth == 0 {
+				break
+			}
+			pos++
+		}
+		if depth != 0 {
+			return nil, 0, false
+		}
+		valEnd := pos
+		for valEnd > valStart && (data[valEnd-1] == ' ' || data[valEnd-1] == '\t') {
+			valEnd--
+		}
+		if valEnd == valStart {
+			return nil, 0, false
+		}
+		members = append(members, inlineMember{key: key, keyStart: keyStart, valStart: valStart, valEnd: valEnd})
+		if pos < close {
+			if data[pos] != ',' {
+				return nil, 0, false
+			}
+			pos++
+			continue
+		}
+		break
+	}
+	return members, close, true
+}
+
+// editInlineTool returns line with the version and the unlink flag of its
+// inline table changed from before to after, and every other value left as
+// written. Attr holds the attributes as text printed from their decoded
+// values, so writing the whole table again would change the TOML type and
+// spelling of values that did not change: an array or a date would become a
+// quoted string, 1.50 would become "1.5", and the strings "true" and "5" would
+// become a boolean and an integer. It reports false unless the line is an
+// inline table with attributes and the attributes other than unlink are the
+// same in before and after, so that the caller writes the value anew the
+// usual way.
+func editInlineTool(line string, before, after *ToolConfig) (string, bool) {
+	if before == nil || after == nil || len(after.Attr) == 0 {
+		return "", false
+	}
+	for key, value := range before.Attr {
+		if key == UnLinkAttrFlag {
+			continue
+		}
+		if other, ok := after.Attr[key]; !ok || other != value {
+			return "", false
+		}
+	}
+	for key := range after.Attr {
+		if key == UnLinkAttrFlag {
+			continue
+		}
+		if _, ok := before.Attr[key]; !ok {
+			return "", false
+		}
+	}
+
+	members, close, ok := inlineToolMembers(line)
+	if !ok || len(members) == 0 {
+		return "", false
+	}
+	versionAt, unlinkAt := -1, -1
+	for i, member := range members {
+		switch member.key {
+		case "version":
+			if versionAt >= 0 {
+				return "", false
+			}
+			versionAt = i
+		case UnLinkAttrFlag:
+			if unlinkAt >= 0 {
+				return "", false
+			}
+			unlinkAt = i
+		}
+	}
+
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	add := func(start, end int, text string) {
+		edits = append(edits, edit{start: start, end: end, text: text})
+	}
+
+	if after.Version != before.Version {
+		switch {
+		case versionAt >= 0:
+			member := members[versionAt]
+			add(member.valStart, member.valEnd, quoteTOMLString(after.Version))
+		case after.Version != "":
+			add(members[0].keyStart, members[0].keyStart, "version = "+quoteTOMLString(after.Version)+", ")
+		}
+	}
+
+	beforeUnlink, hadUnlink := before.Attr[UnLinkAttrFlag]
+	afterUnlink, hasUnlink := after.Attr[UnLinkAttrFlag]
+	switch {
+	case hasUnlink && (!hadUnlink || beforeUnlink != afterUnlink):
+		if unlinkAt >= 0 {
+			add(members[unlinkAt].valStart, members[unlinkAt].valEnd, formatAttributeValue(afterUnlink))
+		} else {
+			last := members[len(members)-1]
+			add(last.valEnd, last.valEnd, ", unlink = "+formatAttributeValue(afterUnlink))
+		}
+	case !hasUnlink && hadUnlink:
+		if unlinkAt < 0 || len(members) == 1 {
+			return "", false
+		}
+		var start, end int
+		if unlinkAt == 0 {
+			start, end = members[0].keyStart, members[1].keyStart
+		} else {
+			start, end = members[unlinkAt-1].valEnd, members[unlinkAt].valEnd
+		}
+		add(start, end, "")
+	}
+
+	slices.SortFunc(edits, func(a, b edit) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return a.end - b.end
+	})
+	var b strings.Builder
+	at := 0
+	for _, e := range edits {
+		if e.start < at || e.end < e.start || e.end > close {
+			return "", false
+		}
+		b.WriteString(line[at:e.start])
+		b.WriteString(e.text)
+		at = e.end
+	}
+	b.WriteString(line[at:])
+	return b.String(), true
 }
 
 // sameToolConfig reports whether a and b configure the same version and attributes.

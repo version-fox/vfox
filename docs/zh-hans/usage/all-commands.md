@@ -3,13 +3,16 @@
 ```shell
 vfox - vfox is a tool for runtime version management.
 vfox available      List all available plugins
-vfox add [--alias <sdk-name> --source <url/path> ] <plugin-name>  Add a plugin or plugins from official repository or custom source; `--alias` and `--source` are not supported when adding multiple plugins; any plugin failure returns a non-zero exit status.
+vfox add <plugin-name> [<plugin-name>...]  从插件仓库安装一个或多个插件；任何一个安装失败都会返回非零退出码。
+vfox add --alias <alias> <plugin-name>  以别名安装仓库中的一个插件。
+vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  从 .lua 文件或 .zip 压缩包安装插件。
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  显示插件信息或 SDK 路径，支持格式化选项
 vfox search <sdk-name>          Search available versions of a SDK
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
+vfox prune [<sdk-name>...] [--dry-run] [-y]  删除 vfox 所知范围内没有被选用的已安装版本
 vfox link <sdk-name>@<version> <path>  把本机上已有的 SDK 当作一个版本来用（vfox link --detect <sdk-name> 让插件自己去找）
 vfox alias set|list|unset           给已安装的版本起自己的短名字
 vfox doctor [<sdk-name>[@<version>]] 检查 vfox 和已安装的 SDK 有没有问题

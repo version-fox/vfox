@@ -17,7 +17,7 @@ proxy:
   url: http://test
 
 storage:
-  sdkPath: /tmp
+  sdkPath: ""
 
 registry:
   address: "https://cdn.jsdelivr.net/gh/version-fox/vfox-plugins/plugins"

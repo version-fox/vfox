@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -231,10 +232,32 @@ func (b *impl) ReportedPath(version Version, name string) (string, error) {
 	return cleaned, nil
 }
 
+// sdkInfoOf is the ctx.sdkInfo of an installed version.
 func sdkInfoOf(pkg *RuntimePackage) map[string]*plugin.InstalledPackageItem {
-	info := map[string]*plugin.InstalledPackageItem{pkg.Name: convertRuntime2InstalledPackageItem(pkg.Runtime)}
+	additions := make([]*plugin.InstalledPackageItem, 0, len(pkg.Additions))
 	for _, addition := range pkg.Additions {
-		info[addition.Name] = convertRuntime2InstalledPackageItem(addition)
+		additions = append(additions, convertRuntime2InstalledPackageItem(addition))
+	}
+	return hookSdkInfo(convertRuntime2InstalledPackageItem(pkg.Runtime), additions)
+}
+
+// hookSdkInfo builds the ctx.sdkInfo of every hook, so that all of them see the
+// same keys. additions are named after their directories, add-<name>, which
+// released plugins look up. Each is also listed under the name PreInstall gave
+// it (#1039), unless another runtime has that name.
+func hookSdkInfo(main *plugin.InstalledPackageItem, additions []*plugin.InstalledPackageItem) map[string]*plugin.InstalledPackageItem {
+	info := map[string]*plugin.InstalledPackageItem{main.Name: main}
+	for _, addition := range additions {
+		info[addition.Name] = addition
+	}
+	for _, addition := range additions {
+		name := strings.TrimPrefix(addition.Name, additionRuntimePrefix)
+		if _, taken := info[name]; taken || name == "" {
+			continue
+		}
+		item := *addition
+		item.Name = name
+		info[name] = &item
 	}
 	return info
 }

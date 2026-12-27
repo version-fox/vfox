@@ -97,3 +97,60 @@ func TestHTTPMerge(t *testing.T) {
 		t.Fatal("merge mutated shared config")
 	}
 }
+
+func TestHTTPRetryConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		retries    int
+		wait       time.Duration
+		invalid    bool
+	}{
+		{"old config", "proxy: {}", 0, time.Second, false},
+		{"custom", "plugin:\n  http:\n    retries: 3\n    retryWait: 5s", 3, 5 * time.Second, false},
+		{"partial", "plugin:\n  http:\n    retries: 3", 3, time.Second, false},
+		{"zero defaults", "plugin:\n  http:\n    retries: 0\n    retryWait: 0s", 0, time.Second, false},
+		{"negative", "plugin:\n  http:\n    retries: -1", 0, 0, true},
+		{"negative wait", "plugin:\n  http:\n    retryWait: -1s", 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := NewConfigWithPath(path)
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if retries, wait := c.Plugin.HTTP.Retry(); retries != tc.retries || wait != tc.wait {
+				t.Fatalf("Retry() = %d, %s", retries, wait)
+			}
+		})
+	}
+}
+
+func TestHTTPRetryMerge(t *testing.T) {
+	shared := &Config{Plugin: Plugin{HTTP: &HTTP{Retries: 3, RetryWait: time.Minute}}}
+	for _, tc := range []struct {
+		name    string
+		user    HTTP
+		retries int
+		wait    time.Duration
+	}{
+		{"empty", HTTP{}, 3, time.Minute},
+		{"retries", HTTP{Retries: 1}, 1, time.Minute},
+		{"wait", HTTP{RetryWait: 2 * time.Second}, 3, 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Merge(shared, &Config{Plugin: Plugin{HTTP: &tc.user}})
+			if retries, wait := got.Plugin.HTTP.Retry(); retries != tc.retries || wait != tc.wait {
+				t.Fatalf("Retry() = %d, %s", retries, wait)
+			}
+		})
+	}
+}

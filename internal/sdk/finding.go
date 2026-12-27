@@ -17,10 +17,14 @@
 package sdk
 
 import (
+	"errors"
+	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/pterm/pterm"
 )
@@ -61,13 +65,89 @@ const (
 	FindingLinkDangling       = "sdk.link-dangling"
 	FindingPayloadEmpty       = "sdk.payload-empty"
 	FindingEnvKeysFailed      = "sdk.envkeys-failed"
+	FindingLegacyParseFailed  = "sdk.legacy-parse-failed"
 	FindingNoReceipt          = "sdk.no-receipt"
 	FindingInstallInterrupted = "sdk.install-interrupted"
 	FindingNotInstalled       = "sdk.not-installed"
 	FindingPluginMissing      = "sdk.plugin-missing"
 	FindingPluginIncompatible = "plugin.incompatible"
+	FindingPluginLoadFailed   = "plugin.load-failed"
 	FindingAliasDangling      = "alias.dangling"
 )
+
+// LegacyFileError says why a legacy version file that exists gave no version.
+type LegacyFileError struct {
+	Filename string // as the plugin declares it, such as .nvmrc
+	Path     string // the file the plugin was asked to read
+	Err      error
+}
+
+func (e *LegacyFileError) Error() string {
+	return fmt.Sprintf("legacy version file %s could not be read: %v", e.Path, e.Err)
+}
+
+func (e *LegacyFileError) Unwrap() error { return e.Err }
+
+// ErrNotRegularFile is the cause of a LegacyFileError when the path is not an
+// ordinary file, so the plugin was never asked to read it.
+var ErrNotRegularFile = errors.New("it is not a regular file")
+
+// maxReasonLength bounds what a plugin error can add to a message. A plugin can
+// return a line as long as the file it read, which anyone can write.
+const maxReasonLength = 200
+
+// Reason is the first line of the cause that says something: not the Lua
+// position on its own, and not the traceback that follows it. A plugin's error
+// can quote the file, which anyone can write, so control characters such as
+// escape sequences are left out and the line is cut at maxReasonLength.
+func (e *LegacyFileError) Reason() string {
+	text := e.Err.Error()
+	if i := strings.Index(text, "\nstack traceback:"); i >= 0 {
+		text = text[:i]
+	}
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, line))
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	// A Lua error puts the position in front of the message. The position stands
+	// alone only when nothing follows it, which happens when the message itself
+	// starts with a newline, or when the hook raised an empty one.
+	line := lines[0]
+	if prefix := positionPrefix.FindString(line); prefix != "" {
+		if rest := strings.TrimSpace(strings.TrimPrefix(line, prefix)); rest == "" {
+			if len(lines) < 2 {
+				return ""
+			}
+			return cutReason(lines[1])
+		}
+	}
+	return cutReason(line)
+}
+
+// positionPrefix is the path, line and colon a Lua error puts before the
+// message. A message can end with a colon of its own, so only the prefix is
+// dropped, never a line that merely ends with one.
+var positionPrefix = regexp.MustCompile(`^.*?:\d+: ?`)
+
+// cutReason keeps a long plugin message out of the finding.
+func cutReason(line string) string {
+	runes := []rune(line)
+	if len(runes) <= maxReasonLength {
+		return line
+	}
+	return string(runes[:maxReasonLength]) + "..."
+}
 
 // Finding is one thing a check found.
 type Finding struct {

@@ -43,6 +43,29 @@ vfox plugin test . --online --timeout 45s
 
 `--file` 相对于插件目录，也可以使用绝对文件路径。命令保留当前工作目录。为了让 fixture 在任意工作目录都能读取，可用普通 `io.open` 打开 `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"`，读取后关闭文件。示例目录包含完整的 fixture 和错误响应测试。
 
+如果 `tests/fixtures` 包含 `1.0.0`、`2.0.0` 两个目录和一个说明文件，可在插件的 `Available` 中只列出目录。即使在 `test.load` 中设置了其他系统，`fs` 也使用宿主机的文件系统。
+
+```lua
+function PLUGIN:Available(ctx)
+    local fs = require("fs")
+    local versions = {}
+    for _, path in ipairs(assert(fs.list(RUNTIME.pluginDirPath .. "/tests/fixtures"))) do
+        if fs.stat(path).is_dir then
+            table.insert(versions, {version = path:match("([^/\\]+)$")})
+        end
+    end
+    return versions
+end
+```
+
+在 `tests/available_test.lua` 中检查返回的版本。
+
+```lua
+local plugin = require("vfox.test").load()
+local versions = plugin:Available({})
+assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version == "2.0.0")
+```
+
 ## 配置测试环境
 
 `test.load({ ... })` 支持以下选项：
@@ -75,13 +98,15 @@ hook 名称区分大小写：`Available`、`PreInstall`、`EnvKeys`、`PostInsta
 
 因此 `PreInstall` 和 `PreUse` 只能看到输入中提供的 `installedSdks`，未提供时为空表；而 `vfox use` 和普通的 `vfox install` 会传入已安装的版本（`vfox install --reinstall` 和 `--as` 传入空表）。按已安装版本做映射的 hook，在 `run` 中的结果会与正式命令不同，除非像上面最后一个 `PreInstall` 示例那样在输入中列出它们。
 
-`run` 默认联网并保留真实环境，`--offline` 拒绝 HTTP 请求。`--json` 的 stdout 只包含强类型结果；无返回值或未提供结果时输出 `null`，协议以外的字段由正式 codec 丢弃。Lua 打印、标准输出写入、下载进度和 `os.execute` 输出进入 stderr；错误也写 stderr 并非零退出。不使用 `--json` 时，结果带 hook 名称并缩进显示。
+在 `vfox plugin test` 和 `vfox plugin run` 中，可以向 `PreInstall` 传入以**解析后的版本号**为键的 `installPaths` 映射来测试 `ctx.installPathFor`。例如，在 Lua 中调用 `plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})`，或在 `run` 中传入 `--input '{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}'`，此时 `ctx.installPathFor("1.2.3")` 返回 `my sdks/example`，其他版本返回 `nil, message`。省略 `installPaths` 即可测试插件在旧版 vfox 没有这个函数时的处理逻辑。
+
+`run` 默认联网并保留真实环境，`--offline` 拒绝 HTTP 请求。`--json` 的 stdout 只包含强类型结果；无返回值或未提供结果时输出 `null`，协议以外的字段由正式 codec 丢弃。Lua 打印、标准输出写入、下载进度（仅当 stderr 是终端或设置了 `VFOX_PROGRESS` 时显示）和 `os.execute` 输出进入 stderr；错误也写 stderr 并非零退出。不使用 `--json` 时，结果带 hook 名称并缩进显示。
 
 ## 执行边界与 CI
 
-`--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
+`--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua、`os.sleep` 和内置 HTTP，包括读取响应及下载；不保证终止任意外部进程或其他阻塞的原生操作。
 
-开发入口将 `os.exit` 转为 Lua 错误。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
+`os.exit` 会转为 Lua 错误，vfox 运行已安装插件的 hook 时也是如此。测试默认禁用 `os.execute`、`io.popen`；需要时可在加载前用普通 Lua 替换：
 
 ```lua
 local commands = {}
@@ -95,6 +120,8 @@ assert(#commands == 1)
 ```
 
 这段 stub 适用于 `PostInstall` 会调用一次外部命令的插件。`run` 允许执行外部命令，用于调试可信 hook。
+
+`os.sleep` 在测试中可用，并且会真正等待。如需跳过等待，可用同样的方式替换，例如 `os.sleep = function(seconds) end`。
 
 这些命令不提供文件系统沙箱。插件代码、fixture IO、下载及 hook 仍可向提供的路径写文件。`os`/`arch` 模拟只改变运行时变量；安装脚本和真实 SDK 冒烟测试应在目标操作系统的一次性 CI runner 或 VM 中执行。仅设置 `VFOX_HOME` 不能隔离所有常规 vfox 操作。
 

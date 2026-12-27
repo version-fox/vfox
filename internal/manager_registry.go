@@ -37,5 +37,6 @@ type RegistryPluginManifest struct {
 	License           string `json:"license"`
 	Author            string `json:"author"`
 	DownloadUrl       string `json:"downloadUrl"`
+	Sha256            string `json:"sha256"`
 	MinRuntimeVersion string `json:"minRuntimeVersion"`
 }

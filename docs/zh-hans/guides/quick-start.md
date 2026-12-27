@@ -131,7 +131,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。
+注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
 
 插件清单由注册表提供。升级和下载清单中的 GitHub 归档时使用 GitHub 镜像。
 
@@ -188,6 +188,12 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 ```
 
 输入 `Y` 后按回车确认。
+
+vfox 还可以在 PowerShell 中补全它的命令和选项。发布压缩包中包含 `completions/powershell_autocomplete.ps1`，Homebrew、DEB 和 RPM 软件包不会安装它。如果通过压缩包或源码安装，请在 `$PROFILE` 中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
 
 </TabItem>
 <TabItem label="Clink & Cmder">
@@ -297,7 +303,7 @@ vfox use -g nodejs@latest
 | 作用域         | 命令            | SDK 路径                   | 作用范围        |
 |-------------|---------------|--------------------------|-------------|
 | **Project** | `vfox use -p` | `$PWD/.vfox/sdks`        | 当前项目目录      |
-| **Session** | `vfox use -s` | `~/.vfox/tmp/<pid>/sdks` | 当前 Shell 会话 |
+| **Session** | `vfox use -s` | `~/.vfox/tmp/<yyyymmdd>-<pid>` | 当前 Shell 会话 |
 | **Global**  | `vfox use -g` | `~/.vfox/sdks`           | 全局生效        |
 
 在用户主目录中，`$PWD/.vfox/sdks` 就是全局 SDK 路径，因此 Project 作用域的链接会改为放到 Session 路径下，全局链接保持不变。
@@ -310,7 +316,7 @@ vfox 通过在不同作用域创建目录软链来指向实际 SDK 安装目录�
 
 ```bash
 # Project > Session > Global > System
-$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<pid>/sdks/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
+$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<yyyymmdd>-<pid>/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
 ```
 
 :::

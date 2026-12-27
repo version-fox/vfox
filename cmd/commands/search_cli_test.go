@@ -196,3 +196,44 @@ func TestSearchWithPluginArgumentsSkipsTheCache(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchPrintsEachErrorPrefixOnce(t *testing.T) {
+	const pluginTable = `PLUGIN = {name="bad", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`
+	for _, tc := range []struct {
+		name, plugin, prefix, reason string
+	}{
+		{
+			name:   "Available fails",
+			plugin: pluginTable + `function PLUGIN:Available(ctx) error("no versions today") end`,
+			prefix: "plugin [Available] method error:",
+			reason: "no versions today",
+		},
+		{
+			name:   "Available returns nil",
+			plugin: pluginTable + `function PLUGIN:Available(ctx) return nil end`,
+			prefix: "plugin [Available] method error:",
+			reason: "no available version provided",
+		},
+		{
+			name:   "the plugin cannot be loaded",
+			plugin: pluginTable + `error("this plugin cannot be loaded")`,
+			prefix: "bad not supported, error:",
+			reason: "this plugin cannot be loaded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "bad", tc.plugin)
+
+			out := f.runHere(t, "search", "bad").mustFail(t, "search with a broken plugin").output()
+
+			mustContain(t, "search output", out, tc.reason)
+			if got := strings.Count(out, tc.prefix); got != 1 {
+				t.Fatalf("%q is printed %d times, want 1:\n%s", tc.prefix, got, out)
+			}
+		})
+	}
+}

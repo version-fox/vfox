@@ -42,13 +42,13 @@ function __vfox_export_eval --on-event fish_prompt;
     end;
     {{end}}
 
-	"{{.SelfPath}}" env -s fish | source;
+	{{.SelfPath}} env -s fish | source;
 	if test "$vfox_fish_mode" != "disable_arrow";
 		function __vfox_cd_hook --on-variable PWD;
 			if test "$vfox_fish_mode" = "eval_after_arrow";
 				set -g __vfox_export_again 0;
 			else;
-				"{{.SelfPath}}" env -s fish | source;
+				{{.SelfPath}} env -s fish | source;
 			end;
 		end;
 	end;
@@ -57,7 +57,7 @@ end;
 function __vfox_export_eval_2 --on-event fish_preexec;
 	if set -q __vfox_export_again;
 		set -e __vfox_export_again;
-		"{{.SelfPath}}" env -s fish | source;
+		{{.SelfPath}} env -s fish | source;
 		echo;
 	end;
 
@@ -65,12 +65,12 @@ function __vfox_export_eval_2 --on-event fish_preexec;
 end;
 function cleanup_on_exit --on-process-exit %self
 
-	"{{.SelfPath}}" env --cleanup
+	{{.SelfPath}} env --cleanup
 end;
 `
 
 func (sh fish) Activate(config ActivateConfig) (string, error) {
-	return fishHook, nil
+	return withSelfPath(fishHook, sh.escape(config.SelfPath)), nil
 }
 
 func (sh fish) Export(e env.Vars) (out string) {

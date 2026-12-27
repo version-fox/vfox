@@ -18,6 +18,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -155,7 +156,7 @@ func TestSetOnFilesWithLittleContent(t *testing.T) {
 		"a section that is null":      "path: ~\n",
 		"an empty section":            "path: {}\n",
 		"a document start":            "---\n",
-		"an unrelated section only":   "storage:\n    sdkPath: /tmp\n",
+		"an unrelated section only":   fmt.Sprintf("storage:\n    sdkPath: %q\n", filepath.Join(t.TempDir(), "sdks")),
 		"a section in the flow style": "path: {preserve: [/a]}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -186,10 +187,11 @@ func TestSetWritesTheValueAsTheTypeOfTheSetting(t *testing.T) {
 		"proxy.enable":                "TRUE", // ParseBool takes more than lower case
 		"plugin.http.timeout":         "90s",
 		"plugin.http.downloadTimeout": "1h",
-		"cache.availableHookDuration": "2H",  // read in lower case, as it always was
-		"legacyVersionFile.strategy":  "yes", // text that is no string to YAML 1.1
-		"storage.sdkPath":             "21",  // nor is this
-		"registry.address":            "true",
+		"plugin.http.retries":         "3",
+		"plugin.http.retryWait":       "2s",
+		"cache.availableHookDuration": "2H", // read in lower case, as it always was
+		"legacyVersionFile.strategy":  "latest_installed",
+		"registry.address":            "true", // text that is no string to YAML
 		"proxy.url":                   "http://localhost:7890",
 		"diagnostics.onUse":           "0",
 		"legacyVersionFile.enable":    "f",
@@ -203,6 +205,7 @@ func TestSetWritesTheValueAsTheTypeOfTheSetting(t *testing.T) {
 		t.Fatalf("%v:\n%s", err, readConfigFile(t, path))
 	}
 	request, download := loaded.Plugin.HTTP.Timeouts()
+	retries, retryWait := loaded.Plugin.HTTP.Retry()
 	checks := []struct {
 		name      string
 		got, want any
@@ -211,9 +214,10 @@ func TestSetWritesTheValueAsTheTypeOfTheSetting(t *testing.T) {
 		{"proxy.enable", loaded.Proxy.Enable, true},
 		{"plugin.http.timeout", request, 90 * time.Second},
 		{"plugin.http.downloadTimeout", download, time.Hour},
+		{"plugin.http.retries", retries, 3},
+		{"plugin.http.retryWait", retryWait, 2 * time.Second},
 		{"cache.availableHookDuration", loaded.Cache.AvailableHookDuration, cache.Duration(2 * time.Hour)},
-		{"legacyVersionFile.strategy", loaded.LegacyVersionFile.Strategy, "yes"},
-		{"storage.sdkPath", loaded.Storage.SdkPath, "21"},
+		{"legacyVersionFile.strategy", loaded.LegacyVersionFile.Strategy, "latest_installed"},
 		{"registry.address", loaded.Registry.Address, "true"},
 		{"proxy.url", loaded.Proxy.Url, "http://localhost:7890"},
 		{"diagnostics.onUse", loaded.Diagnostics.OnUse, false},
@@ -314,6 +318,9 @@ func TestSetRefusesWhatItCannotSet(t *testing.T) {
 		"a duration that is none":            {"plugin.http.timeout", "invalid", "plugin.http.timeout: time: invalid duration"},
 		"a negative duration":                {"plugin.http.timeout", "-1s", "plugin.http.timeout: must not be negative"},
 		"a negative download duration":       {"plugin.http.downloadTimeout", "-5m", "plugin.http.downloadTimeout: must not be negative"},
+		"a negative number":                  {"plugin.http.retries", "-1", "plugin.http.retries: must not be negative"},
+		"a number that is none":              {"plugin.http.retries", "1.5", `plugin.http.retries: "1.5" is not a whole number`},
+		"a negative retry wait":              {"plugin.http.retryWait", "-1s", "plugin.http.retryWait: must not be negative"},
 		"a cache duration that is none":      {"cache.availableHookDuration", "forever", "cache.availableHookDuration: time: invalid duration"},
 		"a negative cache duration":          {"cache.availableHookDuration", "-5m", "cache.availableHookDuration: must be -1"},
 		"a cache duration too short to keep": {"cache.availableHookDuration", "500ms", "cache.availableHookDuration: must be at least 1s"},
