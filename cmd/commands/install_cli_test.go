@@ -31,6 +31,19 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+func mustReportLatest(t *testing.T, command, out string, want ...string) {
+	t.Helper()
+	var reported []string
+	for line := range strings.Lines(colorSequence.ReplaceAllString(out, "")) {
+		if version, ok := strings.CutPrefix(strings.TrimSpace(line), "Using latest version:"); ok {
+			reported = append(reported, strings.TrimSpace(version))
+		}
+	}
+	if !slices.Equal(reported, want) {
+		t.Errorf("%s @latest reported %q, want %q:\n%s", command, reported, want, out)
+	}
+}
+
 func TestInstallAndUseLatest(t *testing.T) {
 	for _, tc := range []struct {
 		name, versions, want string
@@ -54,8 +67,10 @@ function PLUGIN:Available(ctx)
   return `+tc.versions+`
 end`)
 
-			f.run(t, "install", "alpha@latest").mustSucceed(t, "install @latest")
-			f.run(t, "use", "-p", "alpha@latest").mustSucceed(t, "use @latest")
+			install := f.run(t, "install", "alpha@latest").mustSucceed(t, "install @latest").output()
+			mustReportLatest(t, "install", install, tc.want)
+			use := f.run(t, "use", "-p", "alpha@latest").mustSucceed(t, "use @latest").output()
+			mustReportLatest(t, "use", use, tc.want)
 			mustContain(t, "project version", readFile(t, filepath.Join(f.work, ".vfox.toml")), `alpha = "`+tc.want+`"`)
 			if calls := readFile(t, filepath.Join(f.work, "calls")); calls != "Available\n" {
 				t.Errorf("use should read the list cached by install, got calls %q", calls)
@@ -82,6 +97,7 @@ func TestInstallAndUseLatestWithoutVersions(t *testing.T) {
 	for _, command := range []string{"install", "use"} {
 		out := f.run(t, command, "plain@latest").mustFail(t, command+" @latest").output()
 		mustContain(t, command, out, "no available versions")
+		mustReportLatest(t, command, out)
 	}
 }
 
