@@ -17,12 +17,16 @@
 package commands
 
 import (
+	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -156,6 +160,55 @@ func downloadFile(c *http.Client, filepath string, url string) error {
 
 var runUpgradeForPlatform = upgradeForPlatform
 
+// fetchChecksum returns the SHA-256 that the checksums.txt at url lists for fileName.
+// A "*" before the name marks binary mode, as sha256sum -b writes it.
+func fetchChecksum(c *http.Client, url string, fileName string) (string, error) {
+	resp, err := c.Get(url)
+	if err != nil {
+		return "", util.RedactError(err)
+	}
+	defer resp.Body.Close()
+
+	if err = util.UnexpectedStatusError(resp, url); err != nil {
+		return "", err
+	}
+
+	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxReleaseResponseBytes))
+	for scanner.Scan() {
+		if fields := strings.Fields(scanner.Text()); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == fileName {
+			return fields[0], nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("no checksum for %s in %s", fileName, util.RedactSourceURL(url))
+}
+
+// verifyArchive compares the SHA-256 of the archive downloaded from archiveURL
+// with the one in the checksums.txt published next to it.
+func verifyArchive(c *http.Client, archivePath string, archiveURL string) error {
+	releaseURL, fileName := path.Split(archiveURL)
+	want, err := fetchChecksum(c, releaseURL+"checksums.txt", fileName)
+	if err != nil {
+		return err
+	}
+
+	archive, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = archive.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, archive); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, want) {
+		return fmt.Errorf("SHA-256 of %s is %s, but checksums.txt lists %s", fileName, got, want)
+	}
+	return nil
+}
+
 func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
 	return runUpgradeForPlatform(runtime.GOOS, runtime.GOARCH, RequestPermission)
 }
@@ -200,6 +253,12 @@ func upgradeForPlatform(goos, goarch string, requestPermission func() error) err
 	if err = requestPermission(); err != nil {
 		return err
 	}
+	return installRelease(httpClient, exePath, binURL, diffURL, latestVersion)
+}
+
+// installRelease replaces the executable at exePath with the one of the
+// latestVersion release.
+func installRelease(httpClient *http.Client, exePath, binURL, diffURL, latestVersion string) error {
 	exeDir, exeName := filepath.Split(exePath)
 	tempFile := "vfox_latest.tar.gz"
 	if runtime.GOOS == "windows" {
@@ -229,6 +288,9 @@ func upgradeForPlatform(goos, goarch string, requestPermission func() error) err
 
 	if err := downloadFile(httpClient, tempFile, binURL); err != nil {
 		return cli.Exit("Failed to download file: "+err.Error(), 1)
+	}
+	if err := verifyArchive(httpClient, tempFile, binURL); err != nil {
+		return cli.Exit("Failed to verify file: "+err.Error(), 1)
 	}
 	decompressor := util.NewDecompressor(tempFile)
 	if err := decompressor.Decompress(tempDir); err != nil {
