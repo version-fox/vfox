@@ -211,6 +211,7 @@ func TestFishCompletion(t *testing.T) {
 		{name: "quoted argument", line: "vfox info 'sdk with spaces' --f", want: "--format"},
 		{name: "leaf command file fallback", line: "vfox link demo@x b", want: "bin/"},
 		{name: "empty completion file fallback", line: "vfox add --source b", want: "bin/"},
+		{name: "leaf command offers no help candidate", line: "vfox link demo@x ", want: "bin/", absent: []string{"help"}},
 		{name: "after separator", line: "vfox exec nodejs -- echo --", noCalls: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
