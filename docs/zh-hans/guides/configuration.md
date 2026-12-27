@@ -98,7 +98,7 @@ registry:
 - <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
-插件清单由注册表提供。升级和下载清单中的 GitHub 归档时使用 GitHub 镜像。
+插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像。
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -109,10 +109,12 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 插件可以从 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 读取这两个地址（未设置 `github.baseUrl` 时分别为 `https://github.com` 和 `https://api.github.com`），因此自行构造 GitHub 请求的插件也可以使用镜像。vfox 不会改写插件自己发出的请求的 URL。
 
+如果 `PreInstall` 返回的 `url` 以 `https://github.com/` 开头（无论是 SDK 本身还是附加包），`vfox install` 会从镜像下载；其他 URL 保持不变。插件返回的校验和仍然必须匹配，插件提供的 `Authorization`、`Proxy-Authorization` 和 `Cookie` 请求头不会发送给镜像，安装回执中保留原始 URL。如果镜像中没有该归档，错误信息会给出实际请求的 URL；取消设置 `github.baseUrl` 即可恢复从 GitHub 下载。
+
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
-`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件以及下载插件的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，其签名不会被验证，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
+`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件的地址，以及下载插件和插件在 GitHub 上的 SDK 归档的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，其签名不会被验证，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源；如果插件没有返回校验和，SDK 归档不会被校验；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
 :::
 
 ## 缓存

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -1231,13 +1232,33 @@ func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath stri
 	return nil
 }
 
+// credentialHeaders are the request headers of a plugin that a GitHub mirror must not see.
+var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie"}
+
+// downloadSource returns the URL and the headers to fetch a package with. An archive on
+// github.com comes from the GitHub mirror of the user, if there is one, and the
+// credentials that the plugin gave for GitHub are left out. info keeps the URL of the
+// plugin, which the receipt records.
+func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[string]string) {
+	source := b.envContext.UserConfig.GitHub.DownloadURL(info.Path)
+	if source == info.Path {
+		return source, info.Headers
+	}
+	headers := maps.Clone(info.Headers)
+	maps.DeleteFunc(headers, func(key, _ string) bool {
+		return slices.Contains(credentialHeaders, http.CanonicalHeaderKey(key))
+	})
+	return source, headers
+}
+
 func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath string) error {
-	u, err := url.Parse(info.Path)
+	source, headers := b.downloadSource(info)
+	u, err := url.Parse(source)
 	label := info.Label()
 	if err != nil {
 		return util.RedactError(err)
 	}
-	filePath, err := b.Download(label, u, info.Headers)
+	filePath, err := b.Download(label, u, headers)
 	if err != nil {
 		return fmt.Errorf("failed to download %s file, err:%w", label, err)
 	}
@@ -1252,7 +1273,7 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	if downloaded, err := os.Stat(filePath); err != nil {
 		return fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
 	} else if downloaded.Size() == 0 {
-		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(info.Path))
+		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(source))
 	}
 	checksums := info.Checksums()
 	if len(checksums) == 0 {
@@ -3365,7 +3386,7 @@ func (b *impl) downloadOnce(client *http.Client, req *http.Request, u *url.URL) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return "", nil, errors.New("source file not found")
+		return "", nil, fmt.Errorf("source file not found: %s", util.RedactSourceURL(u.String()))
 	}
 
 	if err = util.UnexpectedStatusError(resp, u.String()); err != nil {
