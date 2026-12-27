@@ -299,22 +299,44 @@ checksum = "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf72
 **用法**
 
 ```shell
-vfox list [<sdk-name>]
+vfox list [options] [<sdk-name>]
 
-vfox ls [<sdk-name>]
+vfox ls [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK 名称， 不传展示所有。
+
+**选项**
+
+- `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
 
 用 [`vfox link`](#link) 登记的版本会标注 `(linked → <路径>)`，有 [别名](#alias) 的版本会显示别名：
 
 ```shell
 $ vfox list java
--> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 -> 17.0.9-tem [alias: j17] <— current
+-> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 ```
 
 `<— current` 标注的是 [`vfox current`](#current) 报告的版本，旧版本文件（例如 `.nvmrc`）同样有效。要求的版本没有安装时，不会标注任何版本。
+
+使用 `--json` 时，会按文本输出的顺序列出每个已添加的 SDK 及其已安装的版本，没有可报告的内容时为 `null`：
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "java",
+      "versions": [
+        {"version": "17.0.9-tem", "origin": "installed", "target": null, "resolved": null, "aliases": ["j17"]},
+        {"version": "17-system", "origin": "linked", "target": "/usr/lib/jvm/java-17-openjdk-amd64", "resolved": null, "aliases": []}
+      ]
+    }
+  ]
+}
+```
+
+`origin` 是 `installed` 或 `linked`，`target` 是链接的版本所指向的位置。`resolved` 只对用 [`vfox install --as`](#install) 创建的副本有值，即该副本所复制的版本。没有安装任何版本的 SDK 的 `versions` 为 `[]`，没有添加任何 SDK 时输出为 `{"sdks": []}`，这两种情况的退出状态都是 `0`。SDK 不存在时会报错，退出状态为 `1`，标准输出为空。JSON 中不包含哪个版本是当前版本，这由 [`vfox current --json`](#current) 报告。
 
 ## Link
 

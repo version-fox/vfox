@@ -21,7 +21,7 @@ vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specifi
 vfox unuse [--global --project --session] <sdk-name>   Unset the SDK version from the specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK
-vfox list [<sdk-name>]              List all installed versions of SDK
+vfox list [--json] [<sdk-name>]     List all installed versions of SDK
 vfox current [<sdk-name>]           Show the current version of SDK
 vfox include-path <sdk-name>[@<version>]  显示 SDK 版本的 include 目录，由插件报告
 vfox lib-path <sdk-name>[@<version>]      显示 SDK 版本的 lib 目录，由插件报告

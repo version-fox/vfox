@@ -102,6 +102,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
     end
 
     local vfox_sdk = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--help", "-h")
+    local vfox_list = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--help", "-h")
     local vfox_use = clink
         .argmatcher()
         :nofiles()
@@ -160,8 +161,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         "upgrade" .. vfox_help,
         "current" .. vfox_sdk,
         "c" .. vfox_sdk,
-        "list" .. vfox_sdk,
-        "ls" .. vfox_sdk,
+        "list" .. vfox_list,
+        "ls" .. vfox_list,
         "uninstall" .. vfox_uninstall,
         "un" .. vfox_uninstall,
         "install" .. vfox_install,

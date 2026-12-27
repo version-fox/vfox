@@ -300,22 +300,44 @@ View all installed sdks.
 **Usage**
 
 ```shell
-vfox list [<sdk-name>]
+vfox list [options] [<sdk-name>]
 
-vfox ls [<sdk-name>]
+vfox ls [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK name, if not passed, display all.
+
+**Options**
+
+- `--json`: Output the versions as JSON, for editors and other tools.
 
 Versions registered with [`vfox link`](#link) are marked `(linked → <path>)`, and versions that have an [alias](#alias) show it:
 
 ```shell
 $ vfox list java
--> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 -> 17.0.9-tem [alias: j17] <— current
+-> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 ```
 
 `<— current` marks the version that [`vfox current`](#current) reports, legacy version files such as `.nvmrc` included. No version is marked when the version asked for is not installed.
+
+With `--json`, every added SDK is listed with its installed versions, in the order of the text output, and `null` where there is nothing to report:
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "java",
+      "versions": [
+        {"version": "17.0.9-tem", "origin": "installed", "target": null, "resolved": null, "aliases": ["j17"]},
+        {"version": "17-system", "origin": "linked", "target": "/usr/lib/jvm/java-17-openjdk-amd64", "resolved": null, "aliases": []}
+      ]
+    }
+  ]
+}
+```
+
+`origin` is `installed` or `linked`, and `target` is where a linked version leads to. `resolved` is set for a copy made with [`vfox install --as`](#install): it is the version the copy was made of. An SDK without installed versions has `"versions": []`, and without any SDK added the output is `{"sdks": []}`; both exit with `0`. An SDK that is not known is an error, with exit status `1` and nothing on stdout. The JSON does not tell which version is current: [`vfox current --json`](#current) does.
 
 ## Link
 
