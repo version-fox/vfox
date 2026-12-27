@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -643,5 +644,134 @@ func TestRetriesAndTheSettings(t *testing.T) {
 	}
 	if took := run("/503/1", ", retries = 1"); took < 300*time.Millisecond || seen("/503/1") != 2 {
 		t.Errorf("a call with retries made %d requests in %s, want 2 and the wait of the setting", seen("/503/1"), took)
+	}
+}
+
+// sentRequest is a request as it leaves the module.
+type sentRequest struct{ method, url, authorization string }
+
+// fakeTransport records each request and answers it with the status and the
+// Location that answer returns, so that no test reaches GitHub.
+type fakeTransport struct {
+	sent   []sentRequest
+	answer func(req *http.Request) (status int, location string)
+}
+
+func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.sent = append(f.sent, sentRequest{req.Method, req.URL.String(), strings.Join(req.Header.Values("Authorization"), ",")})
+	status, location := http.StatusOK, ""
+	if f.answer != nil {
+		status, location = f.answer(req)
+	}
+	header := http.Header{}
+	if location != "" {
+		header.Set("Location", location)
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: http.NoBody, Request: req}, nil
+}
+
+// runWithTransport runs script with http, and target, a file to download to.
+func runWithTransport(t *testing.T, transport *fakeTransport, script string) {
+	t.Helper()
+	s := lua.NewState()
+	defer s.Close()
+	PreloadWithOptions(s, config.EmptyProxy, nil, Options{
+		Output:        &bytes.Buffer{},
+		WrapTransport: func(http.RoundTripper) http.RoundTripper { return transport },
+	})
+	s.SetGlobal("target", lua.LString(filepath.Join(t.TempDir(), "file")))
+	if err := s.DoString("local http = require('http')\n" + script); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitHubTokenIsForTheGitHubAPIOnly(t *testing.T) {
+	const api = "https://api.github.com/repos/acme/tool/releases"
+	for _, tc := range []struct{ name, token, url, headers, want string }{
+		{"api", "secret", api, "", "Bearer secret"},
+		{"api with its port", "secret", "https://api.github.com:443/x", "", "Bearer secret"},
+		{"token with spaces around it", " secret\n", api, "", "Bearer secret"},
+		{"no token", "", api, "", ""},
+		{"blank token", " \n", api, "", ""},
+		{"header of the plugin", "secret", api, `["authorization"] = "token mine"`, "token mine"},
+		{"empty header of the plugin", "secret", api, `Authorization = ""`, ""},
+		{"not encrypted", "secret", "http://api.github.com/x", "", ""},
+		{"another port", "secret", "https://api.github.com:8443/x", "", ""},
+		{"longer host", "secret", "https://api.github.com.example/x", "", ""},
+		{"subdomain", "secret", "https://x.api.github.com/x", "", ""},
+		{"download from github.com", "secret", "https://github.com/acme/tool/releases/download/v1/tool.zip", "", ""},
+		{"mirror with the API in its path", "secret", "https://mirror.example/https://api.github.com/x", "", ""},
+		{"API as the user of another host", "secret", "https://api.github.com@mirror.example/x", "", "Basic YXBpLmdpdGh1Yi5jb206"},
+		{"user in the URL", "secret", "https://me:pw@api.github.com/x", "", "Basic bWU6cHc="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", tc.token)
+			transport := &fakeTransport{}
+			runWithTransport(t, transport, fmt.Sprintf(`
+				local request = {url = %q, headers = {%s}}
+				assert(http.get(request))
+				assert(http.head(request))
+				assert(http.download_file(request, target) == nil)`, tc.url, tc.headers))
+			if len(transport.sent) != 3 {
+				t.Fatalf("sent %v, want one request for each function", transport.sent)
+			}
+			for _, sent := range transport.sent {
+				if sent.authorization != tc.want {
+					t.Errorf("%s %s: Authorization = %q, want %q", sent.method, sent.url, sent.authorization, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubTokenThatIsRefused(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret")
+	const url = "https://api.github.com/x"
+	refuse := func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") != "" {
+			return http.StatusUnauthorized, ""
+		}
+		return http.StatusOK, ""
+	}
+	alwaysRefuse := func(*http.Request) (int, string) { return http.StatusUnauthorized, "" }
+	repeated := func(method string) []sentRequest {
+		return []sentRequest{{method, url, "Bearer secret"}, {method, url, ""}}
+	}
+	for _, tc := range []struct {
+		name, script string
+		answer       func(*http.Request) (int, string)
+		want         []sentRequest
+	}{
+		{"get", `local r = http.get({url = url}); assert(r.status_code == 200 and r.attempts == 1)`, refuse, repeated("GET")},
+		{"head", `assert(http.head({url = url}).status_code == 200)`, refuse, repeated("HEAD")},
+		{"download", `assert(http.download_file({url = url}, target) == nil)`, refuse, repeated("GET")},
+		{"without the token too", `assert(http.get({url = url}).status_code == 401)`, alwaysRefuse, repeated("GET")},
+		{"header of the plugin", `assert(http.get({url = url, headers = {Authorization = "mine"}}).status_code == 401)`,
+			alwaysRefuse, []sentRequest{{"GET", url, "mine"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &fakeTransport{answer: tc.answer}
+			runWithTransport(t, transport, fmt.Sprintf("local url = %q\n", url)+tc.script)
+			if !slices.Equal(transport.sent, tc.want) {
+				t.Errorf("sent %v, want %v", transport.sent, tc.want)
+			}
+		})
+	}
+}
+
+// GitHub redirects the download of a release asset to another host.
+func TestGitHubTokenIsNotSentAfterARedirect(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret")
+	const asset, storage = "https://api.github.com/repos/acme/tool/releases/assets/1", "https://storage.example/tool.zip"
+	transport := &fakeTransport{answer: func(req *http.Request) (int, string) {
+		if req.URL.Host == "api.github.com" {
+			return http.StatusFound, storage
+		}
+		return http.StatusUnauthorized, ""
+	}}
+	runWithTransport(t, transport, fmt.Sprintf(`assert(http.get({url = %q}).status_code == 401)`, asset))
+	want := []sentRequest{{"GET", asset, "Bearer secret"}, {"GET", storage, ""}}
+	if !slices.Equal(transport.sent, want) {
+		t.Errorf("sent %v, want %v", transport.sent, want)
 	}
 }

@@ -72,8 +72,14 @@ func newDevelopmentVM(ctx context.Context, directory string, options Development
 		environment: make(map[string]lua.LValue),
 	}
 	d.vm.Instance.SetContext(ctx)
+	getenv := os.Getenv
+	if testing {
+		// A test sees the variables of test.load only, never those of the host.
+		getenv = func(name string) string { return lua.LVAsString(d.environment[name]) }
+	}
 	if err := d.vm.Prepare(&module.PreloadOptions{
-		Output: options.Output,
+		Output:     options.Output,
+		HTTPGetenv: getenv,
 		HTTPTransport: func(fallback http.RoundTripper) http.RoundTripper {
 			d.transport.fallback = fallback
 			return d.transport

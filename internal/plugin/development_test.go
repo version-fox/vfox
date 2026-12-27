@@ -253,6 +253,34 @@ function PLUGIN:EnvKeys(ctx) return {} end
 	}
 }
 
+// A test must not depend on the token of whoever runs it, nor see it.
+func TestDevelopmentGitHubToken(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "token-of-the-host")
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local http = require("http")
+function PLUGIN:Available(ctx) return {{version = http.get({url = "https://api.github.com/x"}).body}} end
+`)
+	for _, tc := range []struct{ name, options, want string }{
+		{"not set in the test", "", "none"},
+		{"absent", `env = {GITHUB_TOKEN = false},`, "none"},
+		{"set in the test", `env = {GITHUB_TOKEN = "token-of-the-test"},`, "Bearer token-of-the-test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := writePluginFile(t, dir, "tests/token_test.lua", fmt.Sprintf(`
+local plugin = require("vfox.test").load({ %s
+  http = function(request) return {status_code = 200, body = request.headers.Authorization or "none"} end,
+})
+local got = plugin:Available({})[1].version
+assert(got == %q, got)
+`, tc.options, tc.want))
+			if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentErrors(t *testing.T) {
 	for _, tc := range []struct{ name, source, script, want string }{
 		{"assert location", "", `local p=require("vfox.test").load()` + "\n" + `assert(false, "first failure")`, "case_test.lua:2: first failure"},

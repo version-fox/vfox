@@ -73,7 +73,7 @@ assert(#versions == 2 and versions[1].version == "1.0.0" and versions[2].version
 | 选项 | 行为 |
 | --- | --- |
 | `os`、`arch` | 覆盖 `RUNTIME.osType`/`archType` 和 `OS_TYPE`/`ARCH_TYPE`，默认使用宿主平台。这些值不会模拟另一个操作系统。 |
-| `env` | 覆盖该 VM 的 `os.getenv`。键为字符串，值为字符串或表示不存在的 `false`；未指定的变量也不存在，不修改宿主环境。 |
+| `env` | 覆盖该 VM 的 `os.getenv`。键为字符串，值为字符串或表示不存在的 `false`；未指定的变量也不存在，不修改宿主环境。发往 `https://api.github.com` 的请求只会带上在这里设置的 `GITHUB_TOKEN`，不会使用宿主的令牌。 |
 | `http` | 函数接收 `{method, url, headers}`，返回 `{status_code, body, headers}` 或 `nil, error`；`body`、`headers` 可省略。 |
 
 HTTP 函数负责全部内置 GET、HEAD 和下载请求，包括插件加载期间发出的请求。它收到构造后的请求头；插件初始化完成后的请求包含 User-Agent。请求头名称使用 HTTP 标准大小写，例如 `User-Agent`。响应继续经过正式 HTTP 转换以及真实 HTML/JSON 解析。函数内的断言失败会使调用失败；返回 `nil, error` 用于模拟传输错误。

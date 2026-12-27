@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,6 +31,7 @@ import (
 	"testing"
 
 	"github.com/pterm/pterm"
+	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -992,4 +994,45 @@ end
 	if r.code != 0 {
 		t.Fatalf("install --all exited with %d, want 0:\n%s", r.code, r.output())
 	}
+}
+
+// #1070: GITHUB_TOKEN, which vfox adds to a plugin's requests to the GitHub API,
+// appears neither in the output of --debug nor in a file, the receipt included.
+func TestInstallKeepsGitHubTokenPrivate(t *testing.T) {
+	const token = "demo-token-not-real"
+	// The proxy refuses the tunnel, so the test never reaches GitHub.
+	connects := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connects <- fmt.Sprint(r.Method, " ", r.Host, " ", r.Header)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer proxy.Close()
+
+	f := newCLIFixture(t, false)
+	f.env["GITHUB_TOKEN"] = token
+	f.writeUserConfig(t, "proxy:\n  enable: true\n  url: "+proxy.URL+"\n")
+	f.writePlugin(t, "beta", strings.Replace(strings.Replace(plainPlugin, `name="plain"`, `name="beta"`, 1),
+		"return {version=ctx.version} end", `
+  local _, err = require("http").get({url="https://api.github.com/repos/acme/tool/releases"})
+  print("the plugin got: " .. tostring(err))
+  return {version=ctx.version}
+end`, 1))
+	stdout, stderr := runInProcessCaptured(t, f, logger.DebugLevel, "install", "-y", "beta@1.0.0")
+
+	mustContain(t, "output", stdout+stderr, "the plugin got: ", "Forbidden")
+	connect := <-connects
+	mustContain(t, "request to the proxy", connect, "CONNECT api.github.com:443")
+	mustNotContain(t, "request to the proxy", connect, token)
+	mustNotContain(t, "output", stdout+stderr, token)
+	if !exists(filepath.Join(f.userHome, "cache", "beta", "v-1.0.0", ".vfox-receipt.json")) {
+		t.Error("no receipt was written")
+	}
+	must(t, filepath.WalkDir(f.root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		mustNotContain(t, path, string(content), token)
+		return err
+	}))
 }

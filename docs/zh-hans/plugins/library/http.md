@@ -50,6 +50,16 @@ local resp, err = http.get({
 
 `http.head` 和 `http.download_file` 也支持这两个字段；`http.download_file` 不返回 `attempts`。重试时不会输出提示。超时对每次请求单独计算，因此带重试的调用耗时可能是原来的数倍，不要在 `EnvKeys` 等必须快速完成的 hook 中使用。`vfox` 1.1.1 及更早版本会忽略这些字段，也不会设置 `attempts`。
 
+**GitHub API**
+
+不带令牌访问 `https://api.github.com` 时，GitHub 限制每小时 60 次请求。如果用户设置了环境变量 `GITHUB_TOKEN`，`http.get`、`http.head` 和 `http.download_file` 会以 `Authorization: Bearer <token>` 的形式把它发送到该地址，从而提高限额。插件无需做任何处理。
+
+- 令牌只会发送到 `https://api.github.com`，不会发送到镜像、`github.com` 或 GitHub 重定向到的其他主机。
+- 如果调用自己设置了 `Authorization` 请求头，则使用该请求头，不会添加令牌。
+- 如果 GitHub 对令牌返回 401，请求会去掉令牌再发送一次。`resp.attempts` 不计入这一次。
+
+`vfox` 1.1.1 及更早版本不会发送令牌。
+
 **使用**
 
 ```lua
