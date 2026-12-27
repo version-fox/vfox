@@ -520,6 +520,8 @@ $cases = [ordered]@{
     'uninstall-alias'        = 'vfox un'
     'install-alias'          = 'vfox i'
     'current-alias'          = 'vfox c'
+    'subcommand-partial'     = 'vfox alias s'
+    'debug-partial'          = 'vfox --debug in'
     'partial-flag'           = 'vfox use --g'
     'single-dash'            = 'vfox use -'
     'quoted-flag'            = 'vfox use "--g'
@@ -651,6 +653,8 @@ func TestPowerShellCompletion(t *testing.T) {
 						{name: "uninstall-alias", want: []string{"unuse", "uninstall"}},
 						{name: "install-alias", want: []string{"info", "install", "include-path"}},
 						{name: "current-alias", want: []string{"current", "config", "cd"}},
+						{name: "subcommand-partial", want: []string{"set"}},
+						{name: "debug-partial", want: []string{"info", "install", "include-path"}},
 						{name: "partial-flag", want: []string{"--global"}},
 						{name: "single-dash", want: []string{"--global", "--project", "--session", "--unlink", "--help"}},
 						{name: "quoted-flag", want: []string{"--global"}},
