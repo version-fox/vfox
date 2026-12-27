@@ -41,8 +41,9 @@ var Current = &cli.Command{
 			Usage: "Output the versions as JSON",
 		},
 	},
-	Action:   currentCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        currentCmd,
+	Category:      CategorySDK,
 }
 
 // currentVersion is what `vfox current` reports for an SDK: the version the

@@ -48,8 +48,9 @@ var Doctor = &cli.Command{
 			Usage: "Record the current state of versions installed before receipts existed, as the state to compare against later",
 		},
 	},
-	Action:   doctorCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true}),
+	Action:        doctorCmd,
+	Category:      CategorySDK,
 }
 
 func doctorCmd(ctx context.Context, cmd *cli.Command) error {

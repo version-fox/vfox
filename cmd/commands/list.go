@@ -40,8 +40,9 @@ var List = &cli.Command{
 			Usage: "Output the versions as JSON",
 		},
 	},
-	Action:   listCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        listCmd,
+	Category:      CategorySDK,
 }
 
 // listedSDK is an added SDK in `vfox list --json`, with its installed versions

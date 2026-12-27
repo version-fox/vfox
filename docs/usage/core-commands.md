@@ -784,3 +784,19 @@ When no version is given, `exec` reads the project's version files the way `env`
 The `exec` command sets the correct environment variables (such as PATH, JAVA_HOME, etc.) in a subprocess, but does not affect your current Shell session.
 
 :::
+
+## Shell completion {#completion}
+
+With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDK a command takes as its first argument:
+
+| Command | What Tab offers |
+|---|---|
+| `use` | SDKs with an installed version, their installed versions and aliases, and `<sdk>@system` |
+| `exec` | SDKs with an installed version, their installed versions and aliases |
+| `uninstall` | Installed versions and aliases |
+| `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
+| `unuse`, `list`, `current`, `search`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
+
+For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
+
+Tab only offers what is on this machine: it runs no plugin and fetches nothing. It does not offer SDKs or versions for `install`, or plugins for `add`. A version whose name holds anything but letters, digits, `.`, `_`, `+` and `-` is left out.
