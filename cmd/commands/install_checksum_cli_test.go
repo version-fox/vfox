@@ -353,6 +353,7 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 		{name: "file through a link, wrong sha256", url: `linked .. "/extras/extra.bin"`, fields: fmt.Sprintf("sha256=%q", badSha256), want: "Checksum error: sha256 does not match."},
 		// Only the check after the unpack can tell that this is a file.
 		{name: "file, no checksum", url: inside + `"/extras/extra.bin"`, required: "extra@1.0.0 comes without a checksum and security.requireChecksum is true"},
+		{name: "file through a link to the cache, no checksum", url: `linkedCache .. "/v-1.0.0/beta-1.0.0/extras/extra.bin"`, required: "extra@1.0.0 comes without a checksum and security.requireChecksum is true"},
 		{name: "missing", url: inside + `"/missing"`, want: "failed to move file"},
 		{name: "missing, next to the version", url: inside + `"/../../v-1.0.0-other/extra.bin"`, want: "failed to move file", required: "(addition extra@1.0.0) comes without a checksum and security.requireChecksum is true: nothing was downloaded"},
 	}
@@ -389,9 +390,14 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 						checksums++
 					}
 				}
-				versionDir := filepath.Join(f.shared, "cache", "beta", "v-1.0.0")
+				sdkDir := filepath.Join(f.shared, "cache", "beta")
+				versionDir := filepath.Join(sdkDir, "v-1.0.0")
 				linked := filepath.Join(f.root, "linked")
-				if strings.HasPrefix(tt.url, "linked") {
+				linkedCache := filepath.Join(f.root, "linked-cache")
+				if strings.HasPrefix(tt.url, "linkedCache") {
+					must(t, os.MkdirAll(sdkDir, 0755))
+					must(t, env.CreateDirSymlink(sdkDir, linkedCache))
+				} else if strings.HasPrefix(tt.url, "linked") {
 					// A junction is made to a directory that exists; the install makes it again.
 					target := filepath.Join(versionDir, "beta-1.0.0")
 					must(t, os.MkdirAll(target, 0755))
@@ -400,15 +406,19 @@ func TestInstallTakesAnAdditionOutOfTheMainPackage(t *testing.T) {
 				}
 				f.writePlugin(t, "beta", fmt.Sprintf(`PLUGIN = {name="beta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
 local linked = %q
+local linkedCache = %q
 function PLUGIN:Available(ctx) return {} end
 function PLUGIN:PreInstall(ctx) return {version=ctx.version, url=%q, %s addition={{name="other", version="1.0.0", url=%q, %s}, {name="extra", version="1.0.0", url=%s, %s}}} end
 function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
-`, filepath.ToSlash(linked), source, sourceFields, filepath.ToSlash(other), otherFields, tt.url, tt.fields))
+`, filepath.ToSlash(linked), filepath.ToSlash(linkedCache), source, sourceFields, filepath.ToSlash(other), otherFields, tt.url, tt.fields))
 
 				res := f.run(t, "install", "-y", "beta@1.0.0")
 				if want != "" {
 					res.mustFail(t, "install")
 					mustContain(t, "install", res.output(), want, "failed to install beta")
+					if r.required && tt.required != "" && !strings.Contains(tt.required, "nothing was downloaded") {
+						mustNotContain(t, "install", res.output(), "nothing was downloaded")
+					}
 					if exists(versionDir) {
 						t.Error("a version directory was left behind")
 					}

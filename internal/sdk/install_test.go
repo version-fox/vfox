@@ -552,3 +552,55 @@ func TestIsWithinDir(t *testing.T) {
 		})
 	}
 }
+
+func TestLeadsThrough(t *testing.T) {
+	root := t.TempDir()
+	at := func(names ...string) string { return filepath.Join(append([]string{root}, names...)...) }
+	for _, dir := range []string{at("real", "v-1.0.0"), at("real", "v-1.0.0-other")} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, link := range []struct{ target, link string }{
+		{at("real"), at("link")},
+		{at("link"), at("link-to-link")},
+		{at("real", "v-1.0.0-other"), at("real", "v-1.0.0", "out")},
+		{at("loop-b"), at("loop-a")},
+		{at("loop-a"), at("loop-b")},
+	} {
+		if err := env.CreateDirSymlink(link.target, link.link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	target := at("real", "v-1.0.0")
+	type test struct {
+		name, path, dir string
+		want            bool
+	}
+	tests := []test{
+		{"the directory itself", target, target, true},
+		{"file inside", at("real", "v-1.0.0", "extra.bin"), target, true},
+		{"parent", at("real"), target, false},
+		{"name with the same start", at("real", "v-1.0.0-other", "extra.bin"), target, false},
+		{"path behind a link", at("link", "v-1.0.0", "extra.bin"), target, true},
+		{"path behind a link to a link", at("link-to-link", "v-1.0.0", "extra.bin"), target, true},
+		{"inside as written, behind a link that leads out", at("real", "v-1.0.0", "out", "extra.bin"), target, true},
+		{"link to another directory", at("link", "v-1.0.0-other", "extra.bin"), target, false},
+		{"missing directory", at("real", "v-1.0.0", "extra.bin"), at("missing"), false},
+		{"links in a circle", at("loop-a", "extra.bin"), target, false},
+	}
+	if runtime.GOOS != "windows" { // A junction has no relative target.
+		if err := os.Symlink("real", at("relative")); err != nil {
+			t.Fatal(err)
+		}
+		tests = append(tests, test{"path behind a relative link", at("relative", "v-1.0.0", "extra.bin"), target, true})
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := leadsThrough(tt.path, tt.dir); got != tt.want {
+				t.Errorf("leadsThrough(%q, %q) = %v, want %v", tt.path, tt.dir, got, tt.want)
+			}
+		})
+	}
+}
