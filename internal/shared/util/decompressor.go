@@ -257,7 +257,7 @@ loop:
 				}
 			}
 			g.addDir(target, header.ModTime)
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeGNUSparse:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
@@ -360,7 +360,7 @@ loop:
 				}
 			}
 			g.addDir(target, header.ModTime)
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeGNUSparse:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
@@ -464,7 +464,7 @@ loop:
 				}
 			}
 			b.addDir(target, header.ModTime)
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeGNUSparse:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
@@ -572,7 +572,7 @@ loop:
 				}
 			}
 			z.addDir(target, header.ModTime)
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeGNUSparse:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
