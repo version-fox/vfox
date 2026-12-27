@@ -77,8 +77,8 @@ func TestUnixLookPathPermissionErrorsAndFallback(t *testing.T) {
 	denied := filepath.Join(first, "alphatool")
 	must(t, os.WriteFile(denied, nil, 0644))
 	t.Setenv("PATH", fallback)
-	if got, err := lookPathInEnvWithExt("alphatool", first, ""); got != "" || !errors.Is(err, exec.ErrNotFound) {
-		t.Fatalf("no executable = (%q, %v), want ErrNotFound", got, err)
+	if got, err := lookPathInEnvWithExt("alphatool", first, ""); got != "" || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("non-executable candidate = (%q, %v), want permission error", got, err)
 	}
 	if got, err := lookPathInEnvWithExt(denied, first, ""); got != "" || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("explicit non-executable = (%q, %v), want permission error", got, err)
