@@ -27,6 +27,11 @@ import (
 const bashHook = `
 {{.EnvContent}}
 
+# Bash 3 runs vfox under a short-lived process in $(vfox activate bash).
+# Use the shell's PID for the generated session directory.
+if [[ ${BASH_VERSINFO[0]} == 3 && ${__VFOX_CURTMPPATH-} =~ /[0-9]{8}-[0-9]+$ ]]; then
+  __VFOX_CURTMPPATH="${__VFOX_CURTMPPATH%-*}-$$"
+fi
 export __VFOX_PID=$$;
 export __VFOX_SHELL='bash';
 

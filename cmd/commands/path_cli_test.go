@@ -306,6 +306,37 @@ func TestActivateRecordsTheBaselineOncePerSession(t *testing.T) {
 	}
 }
 
+func TestActivateUsesTheCurrentShellForTheSessionDirectory(t *testing.T) {
+	f := newEmptyCLIFixture(t, false)
+	pid := fmt.Sprint(os.Getpid()) // the parent of the activate process
+	f.env["__VFOX_PID"] = pid
+	f.env["__VFOX_CURTMPPATH"] = filepath.Join(f.userHome, "tmp", "existing-session")
+	r := f.runProcess(t, "activate", "bash").mustSucceed(t, "reactivate")
+	mustContain(t, "reactivation in the same shell", r.stdout, "existing-session")
+
+	f.env["__VFOX_PID"] = fmt.Sprint(os.Getpid() + 1) // inherited from another shell
+	r = f.runProcess(t, "activate", "bash").mustSucceed(t, "activate")
+	if !regexp.MustCompile(`export __VFOX_CURTMPPATH=[^;]*-` + pid + `'?;`).MatchString(r.stdout) {
+		t.Fatalf("want a session directory for shell %s, got:\n%s", pid, r.stdout)
+	}
+}
+
+// The system Bash on macOS forks an extra process for command substitution.
+func TestBashActivationUsesTheShellPIDAfterCommandSubstitution(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("uses macOS /bin/bash")
+	}
+	f := newEmptyCLIFixture(t, false)
+	f.env["__VFOX_PID"] = "1"
+	cmd := f.command(t.Context(), "/bin/bash", "--noprofile", "--norc", "-c", `
+		eval "$("$1" activate bash)"
+		trap - EXIT
+		echo "$$ $__VFOX_CURTMPPATH"
+		[[ "$__VFOX_CURTMPPATH" == *-$$ ]]
+	`, "bash", f.vfoxCommand(t))
+	runCommand(t, cmd).mustSucceed(t, "activate in Bash")
+}
+
 func TestActivateBaselineLeavesOutVfoxDirectories(t *testing.T) {
 	f := newPathFixture(t) // PATH: inherited, vfox, system
 	delete(f.env, "__VFOX_SHELL")
