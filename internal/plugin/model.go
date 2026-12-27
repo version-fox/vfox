@@ -102,8 +102,9 @@ type PreInstallHookCtx struct {
 	Version string `json:"version"`
 	// InstalledSdks holds the installed versions, keyed by version as in PreUse,
 	// so that a plugin can return one of them for a version it knows by another
-	// name. Copies made with `vfox install --as` are left out, and for a reinstall
-	// or --as it is empty, so that the version is resolved as it was typed.
+	// name. Copies made with `vfox install --as` are left out, and for a reinstall,
+	// --as or Sdk.ResolveRequest it is empty, so that the version is resolved as it
+	// was typed.
 	InstalledSdks map[string]*InstalledPackageItem `json:"installedSdks"`
 	// InstallPathFor predicts the main runtime path for a resolved version.
 	InstallPathFor func(version string) (string, error) `json:"-"`
