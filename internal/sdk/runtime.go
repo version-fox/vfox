@@ -66,9 +66,10 @@ func (r *RuntimePackage) ReplacePath(parentPath string) *RuntimePackage {
 }
 
 type AvailableRuntime struct {
-	Version Version
-	Name    string
-	Note    string
+	Version    Version
+	Name       string
+	Note       string
+	PreRelease bool
 }
 
 type AvailableRuntimePackage struct {
@@ -76,14 +77,29 @@ type AvailableRuntimePackage struct {
 	Additions []*AvailableRuntime
 }
 
+// LatestAvailable follows the plugin's order, skipping marked pre-releases
+// unless the plugin lists only pre-releases.
+func LatestAvailable(versions []*AvailableRuntimePackage) (Version, bool) {
+	if len(versions) == 0 {
+		return "", false
+	}
+	for _, v := range versions {
+		if !v.PreRelease {
+			return v.Version, true
+		}
+	}
+	return versions[0].Version, true
+}
+
 func convertAvailableHookResultItem2AvailableRuntimePackage(sdkName string, i []*plugin.AvailableHookResultItem) []*AvailableRuntimePackage {
 	result := make([]*AvailableRuntimePackage, 0, len(i))
 	for _, item := range i {
 		runtimePackage := &AvailableRuntimePackage{
 			AvailableRuntime: &AvailableRuntime{
-				Name:    sdkName,
-				Version: Version(item.Version),
-				Note:    item.Note,
+				Name:       sdkName,
+				Version:    Version(item.Version),
+				Note:       item.Note,
+				PreRelease: item.PreRelease,
 			},
 			Additions: make([]*AvailableRuntime, 0, len(item.Addition)),
 		}

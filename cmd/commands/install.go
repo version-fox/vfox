@@ -179,12 +179,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 					errorStore.AddAndShow(name, fmt.Errorf("failed to get available versions: %w", err))
 					continue
 				}
-				if len(availableVersions) == 0 {
+				latestVersion, ok := sdk.LatestAvailable(availableVersions)
+				if !ok {
 					errorStore.AddAndShow(name, fmt.Errorf("no available versions"))
 					continue
 				}
-				// Use the first available version (should be the latest)
-				latestVersion := availableVersions[0].Version
 				pterm.Printf("Using latest version: %s\n", pterm.LightGreen(latestVersion))
 				version = latestVersion
 			}

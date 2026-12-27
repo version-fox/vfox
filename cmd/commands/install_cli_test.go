@@ -33,6 +33,76 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+func mustReportLatest(t *testing.T, command, out string, want ...string) {
+	t.Helper()
+	var reported []string
+	for line := range strings.Lines(colorSequence.ReplaceAllString(out, "")) {
+		if version, ok := strings.CutPrefix(strings.TrimSpace(line), "Using latest version:"); ok {
+			reported = append(reported, strings.TrimSpace(version))
+		}
+	}
+	if !slices.Equal(reported, want) {
+		t.Errorf("%s @latest reported %q, want %q:\n%s", command, reported, want, out)
+	}
+}
+
+func TestInstallAndUseLatest(t *testing.T) {
+	for _, tc := range []struct {
+		name, versions, want string
+	}{
+		{"mixed", `{
+			{version="4.6.0-rc1", prerelease=true},
+			{version="nightly", prerelease=true},
+			{version="4.5.0", prerelease=false},
+			{version="4.7.0"}
+		}`, "4.5.0"},
+		{"all marked", `{{version="4.6.0-rc1", prerelease=true}, {version="4.6.0-rc2", prerelease=true}}`, "4.6.0-rc1"},
+		{"none marked", `{{version="4.6.0-rc1"}, {version="4.6.0"}}`, "4.6.0-rc1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:Available(ctx)
+  local log = assert(io.open("calls", "a"))
+  log:write("Available\n")
+  log:close()
+  return `+tc.versions+`
+end`)
+
+			install := f.run(t, "install", "alpha@latest").mustSucceed(t, "install @latest").output()
+			mustReportLatest(t, "install", install, tc.want)
+			use := f.run(t, "use", "-p", "alpha@latest").mustSucceed(t, "use @latest").output()
+			mustReportLatest(t, "use", use, tc.want)
+			mustContain(t, "project version", readFile(t, filepath.Join(f.work, ".vfox.toml")), `alpha = "`+tc.want+`"`)
+			if calls := readFile(t, filepath.Join(f.work, "calls")); calls != "Available\n" {
+				t.Errorf("use should read the list cached by install, got calls %q", calls)
+			}
+		})
+	}
+}
+
+func TestMarkedPreReleaseCanStillBeInstalledByName(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:Available(ctx)
+  return {{version="4.6.0-rc1", prerelease=true}, {version="4.5.0"}}
+end`)
+	out := f.runHere(t, "search", "alpha").mustSucceed(t, "search").output()
+	mustContain(t, "search", out, " - 4.6.0-rc1\n - 4.5.0")
+	f.run(t, "install", "alpha@4.6.0-rc1").mustSucceed(t, "install pre-release")
+	list := f.run(t, "list", "alpha").mustSucceed(t, "list").output()
+	mustContain(t, "installed versions", list, "4.6.0-rc1")
+}
+
+func TestInstallAndUseLatestWithoutVersions(t *testing.T) {
+	f := newCLIFixture(t, false)
+	for _, command := range []string{"install", "use"} {
+		out := f.run(t, command, "plain@latest").mustFail(t, command+" @latest").output()
+		mustContain(t, command, out, "no available versions")
+		mustReportLatest(t, command, out)
+	}
+}
+
 func TestPreInstallPathMatchesPostInstall(t *testing.T) {
 	const plugin = alphaPlugin + `
 local predicted

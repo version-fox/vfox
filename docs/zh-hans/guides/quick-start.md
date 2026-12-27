@@ -267,7 +267,7 @@ vfox install nodejs@21.5.0
 
 ::: warning ⚠️ Latest 版本说明
 
-`latest` 是一个特殊标记，取插件返回的可用版本列表中的第一个版本（通常是最新版）。`install` 和 `use` 命令均支持此标记，但 **不推荐在生产环境使用**。
+在 `install` 和 `use` 命令中，`latest` 会选取插件返回的列表中第一个未标为预发布版的版本。如果所有版本都标为预发布版，则选取第一项。**不推荐在生产环境使用 `latest`。**
 
 ```bash
 vfox install nodejs@latest
