@@ -247,7 +247,7 @@ function PLUGIN:PostInstall(ctx)
 end
 ```
 
-用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。
+用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 只会到达 `PostInstall`，以及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
 
 ### PreUse
 

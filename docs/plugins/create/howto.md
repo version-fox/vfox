@@ -259,7 +259,7 @@ function PLUGIN:PostInstall(ctx)
 end
 ```
 
-For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release.
+For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release. The `note` value reaches `PostInstall` and only the first `Fingerprint` call after the install; when `vfox doctor` runs `Fingerprint` again later, `sdkInfo.note` is an empty string.
 
 ### PreUse
 
