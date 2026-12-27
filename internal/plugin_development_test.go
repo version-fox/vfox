@@ -47,8 +47,11 @@ function PLUGIN:EnvKeys(ctx) return {} end
 		t.Fatalf("RunPluginHook(musl): %v", err)
 	}
 	items := result.([]*plugin.AvailableHookResultItem)
-	if len(items) != 1 || items[0].Version != "musl" {
-		t.Fatalf("RunPluginHook(musl) = %v, want musl", items)
+	if len(items) != 1 {
+		t.Fatalf("RunPluginHook(musl) returned %d items, want 1", len(items))
+	}
+	if items[0].Version != "musl" {
+		t.Fatalf("RunPluginHook(musl) = %q, want %q", items[0].Version, "musl")
 	}
 
 	_, err = RunPluginHook(t.Context(), dir, "Available", nil, PluginRunOptions{

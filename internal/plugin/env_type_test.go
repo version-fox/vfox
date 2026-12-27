@@ -31,6 +31,9 @@ import (
 	"testing"
 
 	lua "github.com/yuin/gopher-lua"
+
+	"github.com/version-fox/vfox/internal/plugin/luai"
+	"github.com/version-fox/vfox/internal/plugin/luai/module"
 )
 
 func elfFixture(t *testing.T, loader string) string {
@@ -90,25 +93,44 @@ func TestEnvTypeFromELF(t *testing.T) {
 }
 
 func TestEnvTypeIsLazy(t *testing.T) {
-	L := lua.NewState()
-	defer L.Close()
-	tab := L.NewTable()
-	calls := 0
-	installEnvType(L, tab, func() string { calls++; return "musl" })
-	for _, key := range []string{"archType", "absent"} {
-		_ = L.GetField(tab, key)
-	}
-	if calls != 0 || tab.RawGetString("envType") != lua.LNil {
-		t.Fatal("read host eagerly")
-	}
-	for range 3 {
-		if L.GetField(tab, "envType") != lua.LString("musl") {
-			t.Fatal("lookup failed")
+	t.Run("caches non-empty value", func(t *testing.T) {
+		L := lua.NewState()
+		defer L.Close()
+		tab := L.NewTable()
+		calls := 0
+		installEnvType(L, tab, func() string { calls++; return "musl" })
+		for _, key := range []string{"archType", "absent"} {
+			_ = L.GetField(tab, key)
 		}
-	}
-	if calls != 1 {
-		t.Errorf("%d queries, want one", calls)
-	}
+		if calls != 0 || tab.RawGetString("envType") != lua.LNil {
+			t.Fatal("read host eagerly")
+		}
+		for range 3 {
+			if L.GetField(tab, "envType") != lua.LString("musl") {
+				t.Fatal("lookup failed")
+			}
+		}
+		if calls != 1 {
+			t.Errorf("%d queries, want one", calls)
+		}
+	})
+
+	t.Run("empty result stays nil", func(t *testing.T) {
+		L := lua.NewState()
+		defer L.Close()
+		tab := L.NewTable()
+		calls := 0
+		installEnvType(L, tab, func() string { calls++; return "" })
+		if got := L.GetField(tab, "envType"); got != lua.LNil {
+			t.Fatalf("L.GetField(tab, %q) = %v (%s), want nil", "envType", got, got.Type())
+		}
+		if got := tab.RawGetString("envType"); got != lua.LNil {
+			t.Fatalf("tab.RawGetString(%q) = %v (%s), want nil", "envType", got, got.Type())
+		}
+		if calls != 1 {
+			t.Errorf("%d queries, want one", calls)
+		}
+	})
 }
 
 func writeELFFixture(t *testing.T, progs []elf.Prog64, payload []byte) string {
@@ -167,6 +189,13 @@ func TestEnvTypeInterpreterEdgeCases(t *testing.T) {
 		{
 			name: "PT_INTERP too short",
 			paths: []string{writeELFFixture(t, []elf.Prog64{
+				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: 0},
+			}, nil)},
+			want: "",
+		},
+		{
+			name: "PT_INTERP single NUL byte",
+			paths: []string{writeELFFixture(t, []elf.Prog64{
 				{Type: uint32(elf.PT_INTERP), Off: 64 + 56, Filesz: 1},
 			}, []byte{0})},
 			want: "",
@@ -201,6 +230,71 @@ func TestEnvTypeInterpreterEdgeCases(t *testing.T) {
 	}
 }
 
+func loadTestLuaPlugin(t *testing.T, body, osType string, envType func() string) *LuaPlugin {
+	t.Helper()
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+body)
+	vm := luai.NewLuaVM()
+	if err := vm.Prepare(&module.PreloadOptions{}); err != nil {
+		vm.Close()
+		t.Fatal(err)
+	}
+	p, _, err := loadLuaPlugin(vm, dir, newRuntimeInfo(osType, "amd64", "1.0.12", dir, nil), envType)
+	if err != nil {
+		vm.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+func TestLoadLuaPluginEnvTypeIsLazy(t *testing.T) {
+	calls := 0
+	p := loadTestLuaPlugin(t,
+		`function PLUGIN:Available(ctx) return {{version = (RUNTIME.envType or "nil") .. ":" .. (RUNTIME.envType or "nil")}} end`,
+		"linux",
+		func() string { calls++; return "musl" },
+	)
+	if calls != 0 {
+		t.Fatalf("loadLuaPlugin called envType %d times, want 0", calls)
+	}
+	got, err := p.Available(&AvailableHookCtx{})
+	if err != nil {
+		t.Fatalf("Available error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Available returned %d items, want 1", len(got))
+	}
+	if got[0].Version != "musl:musl" {
+		t.Fatalf("RUNTIME.envType reads = %q, want %q", got[0].Version, "musl:musl")
+	}
+	if calls != 1 {
+		t.Fatalf("envType called %d times after two reads, want 1", calls)
+	}
+}
+
+func TestLoadLuaPluginIgnoresEnvTypeOutsideLinux(t *testing.T) {
+	calls := 0
+	p := loadTestLuaPlugin(t,
+		`function PLUGIN:Available(ctx) return {{version = RUNTIME.envType or "unknown"}} end`,
+		"windows",
+		func() string { calls++; return "musl" },
+	)
+	got, err := p.Available(&AvailableHookCtx{})
+	if err != nil {
+		t.Fatalf("Available error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Available returned %d items, want 1", len(got))
+	}
+	if got[0].Version != "unknown" {
+		t.Fatalf("windows envType = %q, want %q", got[0].Version, "unknown")
+	}
+	if calls != 0 {
+		t.Fatalf("windows loadLuaPlugin called envType %d times, want 0", calls)
+	}
+}
+
 func TestHostEnvTypeDefault(t *testing.T) {
 	want := "unknown"
 	if runtime.GOOS == "linux" {
@@ -210,8 +304,14 @@ func TestHostEnvTypeDefault(t *testing.T) {
 	}
 	p := newTestPlugin(t, `function PLUGIN:Available(ctx) return {{version=RUNTIME.envType or "unknown"}} end`)
 	got, err := p.Available(&AvailableHookCtx{})
-	if err != nil || len(got) != 1 || got[0].Version != want {
-		t.Fatalf("host envType = %v, %v; want %q", got, err, want)
+	if err != nil {
+		t.Fatalf("host envType error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("host envType returned %d items, want 1", len(got))
+	}
+	if got[0].Version != want {
+		t.Fatalf("host envType = %q, want %q", got[0].Version, want)
 	}
 }
 
@@ -223,8 +323,14 @@ func TestHostEnvType(t *testing.T) {
 	}
 	p := newTestPlugin(t, `function PLUGIN:Available(ctx) return {{version=RUNTIME.envType or "unknown"}} end`)
 	got, err := p.Available(&AvailableHookCtx{})
-	if err != nil || len(got) != 1 || got[0].Version != want {
-		t.Fatalf("host envType = %v, %v; want %s", got, err, want)
+	if err != nil {
+		t.Fatalf("host envType error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("host envType returned %d items, want 1", len(got))
+	}
+	if got[0].Version != want {
+		t.Fatalf("host envType = %q, want %q", got[0].Version, want)
 	}
 }
 
@@ -282,8 +388,34 @@ func TestDevelopmentEnvType(t *testing.T) {
 			t.Fatalf("RunDevelopmentHook(os=%q, envType=%q): %v", tc.os, tc.envType, err)
 		}
 		items := res.([]*AvailableHookResultItem)
-		if len(items) != 1 || items[0].Version != tc.want {
-			t.Errorf("RunDevelopmentHook(os=%q, envType=%q) = %v, want %q", tc.os, tc.envType, items, tc.want)
+		if len(items) != 1 {
+			t.Errorf("RunDevelopmentHook(os=%q, envType=%q) returned %d items, want 1", tc.os, tc.envType, len(items))
+			continue
+		}
+		if items[0].Version != tc.want {
+			t.Errorf("RunDevelopmentHook(os=%q, envType=%q) = %q, want %q", tc.os, tc.envType, items[0].Version, tc.want)
 		}
 	}
+
+	t.Run("RunDevelopmentHook defaults to host envType on Linux", func(t *testing.T) {
+		want := hostEnvType()
+		if want == "" {
+			t.Skip("host libc not detected")
+		}
+		res, err := RunDevelopmentHook(t.Context(), d, "Available", nil, DevelopmentOptions{
+			RuntimeVersion: "1.0.12",
+			OS:             "linux",
+			Output:         io.Discard,
+		})
+		if err != nil {
+			t.Fatalf("RunDevelopmentHook(os=%q): %v", "linux", err)
+		}
+		items := res.([]*AvailableHookResultItem)
+		if len(items) != 1 {
+			t.Fatalf("RunDevelopmentHook(os=%q) returned %d items, want 1", "linux", len(items))
+		}
+		if items[0].Version != want {
+			t.Fatalf("RunDevelopmentHook(os=%q) = %q, want %q", "linux", items[0].Version, want)
+		}
+	})
 }
