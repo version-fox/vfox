@@ -278,21 +278,6 @@ EOF
   cp "$BIN_DIR/curl" "$BIN_DIR/wget"
   chmod +x "$BIN_DIR/curl" "$BIN_DIR/wget"
 
-  run_installer() {
-    local args_file="$1"
-    shift
-    : >"$args_file"
-    (
-      cd "$WORK_DIR"
-      HOME="$HOME_DIR" \
-        PREFIX="$PREFIX_DIR" \
-        PATH="$BIN_DIR:$PATH" \
-        GITHUB_TOKEN="dummy-token" \
-        VFOX_TEST_ARGS_FILE="$args_file" \
-        bash "$REPO_ROOT/install.sh" --user "$@" >/dev/null 2>&1
-    ) || true
-  }
-
   fail() {
     echo "install-test.sh: $*" >&2
     exit 1
