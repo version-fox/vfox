@@ -339,6 +339,19 @@ func TestExecFindsABareCommandNameInTheInstalledSDK(t *testing.T) {
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec with a command that is not there")
 }
 
+func TestExecSkipsANonExecutableSDKCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	f := newCLIFixture(t, false)
+	sdkPath := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.Chmod(filepath.Join(sdkPath, "bin", "alphatool"), 0644))
+	writeExecTestTool(t, f.system, "alphatool")
+
+	res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec skips non-executable SDK file")
+	mustContain(t, "system command stdout", res.stdout, "cmd-stdout")
+}
+
 // A script that runs a command through exec sees what it would see without
 // vfox: the command's own output and the exit status a shell would give.
 func TestExecEndsLikeTheCommand(t *testing.T) {

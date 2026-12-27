@@ -811,20 +811,29 @@ func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
 	}
 
 	if runtime.GOOS != "windows" {
-		// Keep main's exact Unix lookup (including '.' entries formatted as './<command>').
+		// Preserve Unix lookup paths (including '.' entries formatted as './<command>').
 		if strings.Contains(command, "/") || strings.Contains(command, "\\") {
 			return exec.LookPath(command)
 		}
+		var permissionErr error
 		for _, dir := range strings.Split(pathEnv, string(os.PathListSeparator)) {
 			if dir == "" {
 				continue
 			}
 			fullPath := dir + string(os.PathSeparator) + command
-			if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
+			// LookPath checks whether the current user can execute this candidate,
+			// including filesystem permissions, without searching PATH again.
+			if _, err := exec.LookPath(fullPath); err == nil {
 				return fullPath, nil
+			} else if permissionErr == nil && errors.Is(err, os.ErrPermission) {
+				permissionErr = err
 			}
 		}
-		return exec.LookPath(command)
+		found, err := exec.LookPath(command)
+		if err != nil && permissionErr != nil {
+			return "", permissionErr
+		}
+		return found, err
 	}
 
 	// If command contains path separator, check directly.
