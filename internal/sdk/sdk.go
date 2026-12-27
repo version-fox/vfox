@@ -69,6 +69,7 @@ type Sdk interface {
 	InstallResolved(version Version, reinstall bool) (Version, error)                 // Install and report the version that ended up on disk
 	InstallResolvedWithOptions(version Version, opts InstallOptions) (Version, error) // InstallResolved with explicit behavior options
 	InstallAs(version Version, name Version) (Version, error)                         // Install version as a second copy kept under name
+	ResolveRequest(request Version) (Version, error)                                  // The version PreInstall resolves a request to, without installing it
 	Uninstall(version Version, fallbacks ...Version) error                            // Uninstall a runtime; the first usable fallback takes over as global
 	Available(args []string) ([]*AvailableRuntimePackage, error)                      // List available runtime of the SDK
 	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
@@ -414,6 +415,59 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 	return b.install(version, name, InstallOptions{})
 }
 
+// ResolveRequest returns the version the plugin resolves request to now, such as the
+// newest 1.x for 1, without installing it. It makes the PreInstall call of install and
+// fails as that call does, but takes no lock and writes nothing. As for a reinstall and
+// InstallAs, the plugin is given no installed versions, so the request is resolved as it
+// was typed and not to an installation under another name. What is installed is not
+// looked at either: the hook is also called for a version that is installed. The request
+// is passed on as it is, so for a copy give the version it was made from, not its name.
+func (b *impl) ResolveRequest(request Version) (Version, error) {
+	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{})
+	if err != nil {
+		return "", err
+	}
+	return Version(info.Version), nil
+}
+
+// callPreInstall asks the plugin to resolve version and checks the versions and names it
+// returns. The name is that of the copy install is making, or empty; label is what the
+// debug log calls the request. It writes nothing, but the plugin can do anything, so call
+// it without a lock.
+func (b *impl) callPreInstall(version, name Version, label string, installedSdks map[string]*plugin.InstalledPackageItem) (*plugin.PreInstallHookResult, error) {
+	ctx := &plugin.PreInstallHookCtx{
+		Version:       string(version),
+		InstalledSdks: installedSdks,
+		// A copy has a fixed destination. Otherwise the path depends on the
+		// version PreInstall will return, not the request it received.
+		InstallPathFor: func(resolved string) (string, error) {
+			if name == "" {
+				if err := checkResolvedVersion(resolved); err != nil {
+					return "", err
+				}
+			}
+			return b.mainRuntimePath(cmp.Or(name, Version(resolved))), nil
+		},
+	}
+	logger.Debugf("Calling PreInstall hook for %s\n", label)
+	info, err := b.plugin.PreInstall(ctx)
+	if b.plugin.IsNoResultProvided(err) {
+		return nil, fmt.Errorf("no installable runtime provided")
+	}
+	if err != nil {
+		logger.Debugf("PreInstall hook failed for %s: %v\n", label, err)
+		return nil, fmt.Errorf("plugin [PreInstall] method error: %w", err)
+	}
+	if info == nil || info.PreInstallPackageItem == nil {
+		return nil, fmt.Errorf("no information about the current version")
+	}
+	info.Name = b.plugin.Name
+	if err := checkPreInstallPaths(info); err != nil {
+		return nil, fmt.Errorf("plugin [PreInstall] method error: %w", err)
+	}
+	return info, nil
+}
+
 // install is InstallResolved and InstallAs. Without a name the installation is kept
 // under the version PreInstall resolves the request to; with one, under name, and the
 // version it resolves to is recorded in the receipt.
@@ -541,16 +595,6 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			installErr = errors.Join(installErr, err)
 		}
 	}()
-	// A copy has a fixed destination. Otherwise the path depends on the
-	// version PreInstall will return, not the request it received.
-	installPathFor := func(resolved string) (string, error) {
-		if !named {
-			if err := checkResolvedVersion(resolved); err != nil {
-				return "", err
-			}
-		}
-		return b.mainRuntimePath(cmp.Or(name, Version(resolved))), nil
-	}
 	// Only a plain install is given the installed versions. A reinstall replaces the
 	// version as it was typed, and --as makes a second copy on purpose, so for both
 	// the plugin resolves the version as it would without the list.
@@ -563,30 +607,12 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if listed {
 			installedSdks, installing = b.preInstallList()
 		}
-		ctx := &plugin.PreInstallHookCtx{
-			Version:        string(version),
-			InstalledSdks:  installedSdks,
-			InstallPathFor: installPathFor,
-		}
-		logger.Debugf("Calling PreInstall hook for %s\n", label)
 		var err error
-		installInfo, err = b.plugin.PreInstall(ctx)
-		if b.plugin.IsNoResultProvided(err) {
-			return "", fmt.Errorf("no installable runtime provided")
-		}
+		installInfo, err = b.callPreInstall(version, name, label, installedSdks)
 		if err != nil {
-			logger.Debugf("PreInstall hook failed for %s: %v\n", label, err)
-			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
+			return "", err
 		}
-		if installInfo == nil || installInfo.PreInstallPackageItem == nil {
-			return "", fmt.Errorf("no information about the current version")
-		}
-
 		mainSdk = installInfo.PreInstallPackageItem
-		mainSdk.Name = b.plugin.Name
-		if err := checkPreInstallPaths(installInfo); err != nil {
-			return "", fmt.Errorf("plugin [PreInstall] method error: %w", err)
-		}
 
 		sdkVersion = Version(mainSdk.Version)
 		// The installation is kept under its name, or under the version it resolved to.
