@@ -406,6 +406,12 @@ var renameNew = util.RenameNew
 // onlyNew a file that exists, even since a moment ago, is not replaced either,
 // and the error is fs.ErrExist.
 func writeFileAtomic(path string, data []byte, onlyNew bool) error {
+	return writeFileAtomicIf(path, data, onlyNew, func() error { return nil })
+}
+
+// writeFileAtomicIf is writeFileAtomic with a last check: ready runs when
+// everything but the rename is done, and its error leaves the file as it is.
+func writeFileAtomicIf(path string, data []byte, onlyNew bool, ready func() error) error {
 	target, info, err := resolveSaveTarget(path)
 	if err != nil {
 		return err
@@ -473,6 +479,10 @@ func writeFileAtomic(path string, data []byte, onlyNew bool) error {
 			cleanup()
 			return err
 		}
+	}
+	if err := ready(); err != nil {
+		cleanup()
+		return err
 	}
 	rename := util.RenameReplace
 	if onlyNew {
@@ -559,7 +569,7 @@ func LoadVfoxToml(path string) (*VfoxToml, error) {
 		config.ModTime = info.ModTime().UnixNano()
 	}
 
-	data, err := readVfoxTomlLimited(path)
+	data, err := readRegularFile(path, maxVfoxTomlSize)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read vfox.toml: %w", err)
 	}
@@ -592,7 +602,11 @@ func checkVfoxTomlLimits(data []byte) error {
 	if len(data) > maxVfoxTomlSize {
 		return fmt.Errorf("file is larger than %d bytes", maxVfoxTomlSize)
 	}
+	return checkTomlDepth(data)
+}
 
+// checkTomlDepth rejects a file that is nested deeper than maxVfoxTomlDepth.
+func checkTomlDepth(data []byte) error {
 	depth := 0
 	// parts counts the dot-separated parts of the key or table header being read.
 	parts := 1
@@ -627,19 +641,20 @@ func checkVfoxTomlLimits(data []byte) error {
 	return nil
 }
 
-// readVfoxTomlLimited reads at most maxVfoxTomlSize+1 bytes, so a huge file or a symlink to an
-// endless source such as /dev/zero is refused without being read into memory.
-func readVfoxTomlLimited(path string) ([]byte, error) {
+// readRegularFile reads at most maxSize+1 bytes, so a huge file or a symlink to an endless source
+// such as /dev/zero is refused without being read into memory. The caller refuses a result that
+// is longer than maxSize.
+func readRegularFile(path string, maxSize int64) ([]byte, error) {
 	f, err := openVfoxToml(path)
 	if err != nil {
 		return nil, err
 	}
-	// Check the opened file as well, in case the path changed after the stat in LoadVfoxToml.
+	// LoadVfoxToml also checks before it opens the path, which may have changed since then.
 	if info, statErr := f.Stat(); statErr == nil && !info.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxVfoxTomlSize+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
