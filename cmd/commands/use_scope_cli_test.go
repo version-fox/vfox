@@ -17,10 +17,13 @@
 package commands
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const comesFirst = "scope comes first"
@@ -61,7 +64,7 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@2.0.0"),
 			"Now using alpha@2.0.0.",
 			"alpha@2.0.0 is selected for this shell session, but "+printedProjectConfig(t, f)+
-				" selects alpha@1.0.0 and the project scope comes first, so alpha@1.0.0 is the one that runs in this directory.",
+				" selects alpha@1.0.0 and the project scope comes first, so vfox picks alpha@1.0.0 in this directory.",
 			"Fix: vfox use -p alpha@2.0.0")
 		mustNotContain(t, "doctor", f.run(t, "doctor").stdout, "scope.shadowed")
 		// The advice works.
@@ -84,12 +87,12 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 	t.Run("a project that selects system", func(t *testing.T) {
 		f := newScopeFixture(t, "system")
 		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@2.0.0"),
-			"selects alpha@system and the project scope comes first, so the alpha on PATH outside vfox is the one that runs")
+			"selects alpha@system and the project scope comes first, so vfox leaves alpha to PATH in this directory")
 	})
 	t.Run("use of system", func(t *testing.T) {
 		f := newScopeFixture(t, "1.0.0")
 		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@system"),
-			"alpha@system is selected for this shell session", "so alpha@1.0.0 is the one that runs", "Fix: vfox use -p alpha@system")
+			"alpha@system is selected for this shell session", "so vfox picks alpha@1.0.0", "Fix: vfox use -p alpha@system")
 	})
 	t.Run("a legacy version file", func(t *testing.T) {
 		f := newLegacyCurrentFixture(t, "2.0.0")
@@ -98,6 +101,17 @@ func TestUseSaysWhenACloserScopeWins(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
 		mustContain(t, "use -s", useOutput(t, f, "-s", "legacy@2.0.0"),
 			"but a legacy version file selects legacy@1.0.0 and the project scope comes first")
+	})
+	t.Run("a .tool-versions in a directory vfox cannot write to", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+		}
+		f := newScopeFixture(t, "")
+		must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
+		must(t, os.Chmod(f.work, 0555))
+		t.Cleanup(func() { _ = os.Chmod(f.work, 0755) })
+		mustContain(t, "use -s", useOutput(t, f, "-s", "alpha@2.0.0"),
+			filepath.Join(filepath.Dir(printedProjectConfig(t, f)), ".tool-versions")+" selects alpha@1.0.0 and the project scope comes first")
 	})
 	t.Run("install --use", func(t *testing.T) {
 		f := newScopeFixture(t, "1.0.0")
@@ -123,6 +137,27 @@ func TestUseStaysQuietWhenTheSelectionRuns(t *testing.T) {
 			mustNotContain(t, "use", out, comesFirst)
 		})
 	}
+}
+
+// Without the hook, Windows applies the version globally whatever was asked for,
+// and no scope takes precedence. Elsewhere `use` refuses to run without it.
+func TestUseWithoutTheHookSaysNothingAboutScopes(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("use needs the hook on this system")
+	}
+	f := newScopeFixture(t, "1.0.0")
+	f.env["__VFOX_SHELL"] = ""
+	exe, err := os.Executable()
+	must(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	// Without the hook, use opens the shell it was started from: here cmd, which
+	// has no input and ends at once.
+	cmd := f.command(ctx, "cmd", "/c", exe, "-test.run=TestCLIProcess", "--", "use", "alpha@2.0.0")
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
+	out := runCommand(t, cmd).mustSucceed(t, "use alpha@2.0.0").output()
+	mustContain(t, "use", out, "Switching to global scope", "Now using")
+	mustNotContain(t, "use", out, comesFirst)
 }
 
 func TestUseScopeWarningCanBeSwitchedOffOrIgnored(t *testing.T) {

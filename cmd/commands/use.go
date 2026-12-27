@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -161,19 +162,24 @@ func warnScopeShadowed(manager *internal.Manager, s sdk.Sdk, scope env.UseScope)
 		// The chain holds the versions of the legacy files too, the file does not.
 		if _, ok := project.GetToolVersion(name); ok {
 			source = project.Path
+			// Where vfox may not create it, the versions come from .tool-versions.
+			if !util.FileExists(source) {
+				source = filepath.Join(filepath.Dir(source), ".tool-versions")
+			}
 		}
 	}
-	runs := fmt.Sprintf("%s@%s is the one that runs", name, winner.Config.Version)
+	// Not that it runs: vfox may be unable to create the links of the project.
+	picks := fmt.Sprintf("picks %s@%s", name, winner.Config.Version)
 	if winner.Config.Version == string(sdk.SystemVersion) {
-		runs = fmt.Sprintf("the %s on PATH outside vfox is the one that runs", name)
+		picks = fmt.Sprintf("leaves %s to PATH", name)
 	}
 	findings := []sdk.Finding{{
 		ID:       sdk.FindingScopeShadowed,
 		Severity: sdk.SeverityWarn,
 		SDK:      name,
 		Version:  selected,
-		Message: fmt.Sprintf("%s@%s is selected %s, but %s selects %s@%s and the %s scope comes first, so %s in this directory.",
-			name, selected, where, source, name, winner.Config.Version, winner.Scope, runs),
+		Message: fmt.Sprintf("%s@%s is selected %s, but %s selects %s@%s and the %s scope comes first, so vfox %s in this directory.",
+			name, selected, where, source, name, winner.Config.Version, winner.Scope, picks),
 		Fix: []string{fmt.Sprintf("vfox use %s %s@%s", flag, name, selected)},
 	}}
 	sdk.ApplyIgnore(findings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)

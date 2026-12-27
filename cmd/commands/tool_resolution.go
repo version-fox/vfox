@@ -32,7 +32,8 @@ import (
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
 // worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
-// `vfox list`, `vfox cd`, `vfox exec` and the path commands all use it.
+// `vfox list`, `vfox cd`, `vfox exec`, `vfox use`, `vfox install --use` and the
+// path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	return loadToolChainForSDK(manager, "", scopes...)
 }
