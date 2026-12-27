@@ -32,6 +32,13 @@ import (
 )
 
 func startExecSignalScript(t *testing.T, f *cliFixture, body string) (*exec.Cmd, string) {
+	return startExecSignalScriptWith(t, f, body, nil)
+}
+
+// startExecSignalScriptWith starts vfox exec on a script. A non-nil wrap names
+// a shell that sets up a signal disposition before it execs vfox, so the test
+// process itself stays as it was.
+func startExecSignalScriptWith(t *testing.T, f *cliFixture, body string, wrap []string) (*exec.Cmd, string) {
 	t.Helper()
 	exe, err := os.Executable()
 	must(t, err)
@@ -41,7 +48,13 @@ func startExecSignalScript(t *testing.T, f *cliFixture, body string) (*exec.Cmd,
 	log, err := os.Create(logFile)
 	must(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	cmd := f.command(ctx, exe, "-test.run=^TestCLIProcess$", "--", "exec", "alpha@1.0.0", "--", script)
+	vfoxArgs := []string{"-test.run=^TestCLIProcess$", "--", "exec", "alpha@1.0.0", "--", script}
+	var cmd *exec.Cmd
+	if wrap == nil {
+		cmd = f.command(ctx, exe, vfoxArgs...)
+	} else {
+		cmd = f.command(ctx, wrap[0], append(wrap[1:], append([]string{"sh", exe}, vfoxArgs...)...)...)
+	}
 	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout, cmd.Stderr = log, log
@@ -169,13 +182,10 @@ func TestExecPreservesIgnoredSIGHUP(t *testing.T) {
 		"trap 'echo got-term; exit 0' TERM\n" +
 		"echo started\n" +
 		"while :; do /bin/sleep 0.05; done\n"
-	signal.Ignore(syscall.SIGHUP)
-	defer func() {
-		signal.Ignore(syscall.SIGHUP)
-		signal.Reset(syscall.SIGHUP)
-	}()
-	cmd, logFile := startExecSignalScript(t, f, script)
-	signal.Reset(syscall.SIGHUP)
+	// signal.Reset does not undo signal.Ignore in this process, and a later vfox
+	// would inherit the ignored SIGHUP. A wrapper shell sets it for vfox only.
+	wrap := []string{"/bin/sh", "-c", `trap "" HUP; exec "$@"`}
+	cmd, logFile := startExecSignalScriptWith(t, f, script, wrap)
 	waitExecSignalLog(t, logFile, "started")
 	must(t, cmd.Process.Signal(syscall.SIGHUP))
 	time.Sleep(300 * time.Millisecond)
@@ -208,5 +218,29 @@ func TestExecEndsWithSIGINTFromCommand(t *testing.T) {
 	status, ok := exitErr.Sys().(syscall.WaitStatus)
 	if !ok || !status.Signaled() || status.Signal() != syscall.SIGINT {
 		t.Fatalf("exec ended with %v, want SIGINT", waitErr)
+	}
+}
+
+// A command that dies of SIGQUIT ends vfox with status 131, as it does without
+// the signal handling. vfox must not take the signal itself: the Go runtime
+// answers SIGQUIT with a dump of every goroutine and status 2.
+func TestExecEndsWithStatus131FromCommandKilledBySIGQUIT(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	exe, err := os.Executable()
+	must(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := f.command(ctx, exe, "-test.run=^TestCLIProcess$", "--", "exec", "alpha@1.0.0", "--", "/bin/sh", "-c", "kill -QUIT $$")
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	waitErr := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 131 {
+		t.Fatalf("exec of a command killed by SIGQUIT returned %v, want exit status 131", waitErr)
+	}
+	if strings.Contains(stderr.String(), "SIGQUIT") {
+		t.Fatalf("exec of a command killed by SIGQUIT wrote a signal report: %.200s", stderr.String())
 	}
 }
