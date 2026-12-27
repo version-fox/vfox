@@ -90,6 +90,8 @@ jobs:
           $env:PATH = "$env:MSYS2_LOCATION\usr\bin;$env:PATH"
           go test ./internal/env -run 'TestWindowsPathFormatByShell|TestMSYSZshPATH' -count=1 -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./cmd/commands -run '^TestMSYSSessionOutlivesTheDailyCleanup$' -count=1 -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./internal/shell -run TestOpenSkipsVfoxShim -count=1 -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./internal/sdk -run '^TestInstall' -count=1 -v
