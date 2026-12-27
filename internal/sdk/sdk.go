@@ -22,10 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -1191,16 +1189,29 @@ func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookR
 
 // verifyChecksum fails unless the file at path has the digest of checksum.
 func verifyChecksum(checksum *shared.Checksum, path string) error {
+	if mismatch := checksumMismatch(checksum, path); mismatch != "" {
+		return reportMismatch(mismatch)
+	}
+	return nil
+}
+
+// checksumMismatch describes how the file at path differs from checksum, and
+// returns "" if it does not.
+func checksumMismatch(checksum *shared.Checksum, path string) string {
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
 	actual, ok := checksum.Verify(path)
 	if ok {
-		return nil
+		return ""
 	}
 	if actual == "" {
 		actual = "the file could not be read"
 	}
-	fmt.Printf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
+	return fmt.Sprintf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
 		checksum.Type, checksum.Value, actual, path)
+}
+
+func reportMismatch(mismatch string) error {
+	fmt.Print(mismatch)
 	return errors.New("checksum error")
 }
 
@@ -1363,6 +1374,37 @@ func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[s
 	return source, headers
 }
 
+// downloadAndVerify fetches the archive at u as download does and compares it
+// with checksums. The mismatch describes the first one that the file does not have.
+func (b *impl) downloadAndVerify(label string, u *url.URL, headers map[string]string, checksums []*shared.Checksum, fromZero bool) (path string, resumed bool, mismatch string, err error) {
+	path, resumed, err = b.download(label, u, headers, fromZero)
+	if err != nil {
+		return "", false, "", fmt.Errorf("failed to download %s file, err:%w", label, err)
+	}
+	// A server can answer 200 with an empty body. An SDK payload is never
+	// 0 bytes, and without this check the empty file is installed and the
+	// install is reported as a success (#1051).
+	if downloaded, err := os.Stat(path); err != nil {
+		removeDownload(path)
+		return "", false, "", fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
+	} else if downloaded.Size() == 0 {
+		removeDownload(path)
+		return "", false, "", fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(u.String()))
+	}
+	for _, checksum := range checksums {
+		if mismatch = checksumMismatch(checksum, path); mismatch != "" {
+			break
+		}
+	}
+	return path, resumed, mismatch, nil
+}
+
+// removeDownload removes a downloaded file and the directory it was downloaded to.
+func removeDownload(path string) {
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
+}
+
 func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath string) error {
 	source, headers := b.downloadSource(info)
 	u, err := url.Parse(source)
@@ -1370,32 +1412,24 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	if err != nil {
 		return util.RedactError(err)
 	}
-	filePath, err := b.Download(label, u, headers)
-	if err != nil {
-		return fmt.Errorf("failed to download %s file, err:%w", label, err)
-	}
-	defer func() {
-		// del cache file and the directory it was downloaded to
-		_ = os.Remove(filePath)
-		_ = os.Remove(filepath.Dir(filePath))
-	}()
-	// A server can answer 200 with an empty body. An SDK payload is never
-	// 0 bytes, and without this check the empty file is installed and the
-	// install is reported as a success (#1051).
-	if downloaded, err := os.Stat(filePath); err != nil {
-		return fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
-	} else if downloaded.Size() == 0 {
-		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(source))
-	}
 	checksums := info.Checksums()
 	if len(checksums) == 0 {
 		// Verifying it warns that nothing is checked.
 		checksums = append(checksums, shared.NoneChecksum)
 	}
-	for _, checksum := range checksums {
-		if err := verifyChecksum(checksum, filePath); err != nil {
-			return err
-		}
+	filePath, resumed, mismatch, err := b.downloadAndVerify(label, u, headers, checksums, false)
+	if err == nil && mismatch != "" && resumed {
+		// The parts may come from two versions of the file.
+		removeDownload(filePath)
+		_, _ = fmt.Fprintf(os.Stderr, "%s: the resumed download does not match its checksum, downloading all of it again\n", label)
+		filePath, _, mismatch, err = b.downloadAndVerify(label, u, headers, checksums, true)
+	}
+	if err != nil {
+		return err
+	}
+	defer removeDownload(filePath)
+	if mismatch != "" {
+		return reportMismatch(mismatch)
 	}
 	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
 	if decompressor == nil {
@@ -3457,9 +3491,16 @@ func removeStaleDownloads(installPath string) {
 // in a directory of its own. A failure that can pass is retried as
 // plugin.http.retries says; label names the package in the line about it.
 func (b *impl) Download(label string, u *url.URL, headers map[string]string) (string, error) {
+	path, _, err := b.download(label, u, headers, false)
+	return path, err
+}
+
+// download is Download that also reports whether a transfer that broke off was
+// resumed. With fromZero, a retry fetches the whole file.
+func (b *impl) download(label string, u *url.URL, headers map[string]string, fromZero bool) (path string, resumed bool, err error) {
 	req, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
-		return "", util.RedactError(err)
+		return "", false, util.RedactError(err)
 	}
 	for key, value := range headers {
 		req.Header.Add(key, value)
@@ -3472,101 +3513,27 @@ func (b *impl) Download(label string, u *url.URL, headers map[string]string) (st
 	util.KeepContentEncoding(req)
 	client, err := b.envContext.HttpClient()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	retries, wait := b.envContext.UserConfig.Plugin.HTTP.Retry()
 	retry := util.Retry{Retries: retries, Wait: wait, Notify: func(reason string, pause time.Duration, attempt, attempts int) {
 		_, _ = fmt.Fprintf(os.Stderr, "%s: %s, trying again in %s (attempt %d of %d)\n", label, reason, pause, attempt, attempts)
 	}}
-	var path string
+	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath}
+	// A plugin that asks for a range of its own gets the answer to that.
+	d.fromZero = fromZero || req.Header.Get("Range") != "" || req.Header.Get("If-Range") != ""
 	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {
-		path, failure, err = b.downloadOnce(client, req, u)
+		failure, err = d.try()
 		return failure
 	})
-	if err != nil && gaveUp != nil {
-		return "", fmt.Errorf("%w; %w", err, gaveUp)
-	}
-	return path, err
-}
-
-// downloadOnce makes one request for the archive at u. The failure is set if
-// another one may succeed.
-func (b *impl) downloadOnce(client *http.Client, req *http.Request, u *url.URL) (string, *util.TransientFailure, error) {
-	resp, err := client.Do(req)
 	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			var netErr net.Error
-			if errors.As(urlErr.Err, &netErr) && netErr.Timeout() {
-				return "", util.TransientError(err), errors.New("request timeout")
-			}
+		d.discard()
+		if gaveUp != nil {
+			err = fmt.Errorf("%w; %w", err, gaveUp)
 		}
-		return "", util.TransientError(err), util.RedactError(err)
+		return "", false, err
 	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return "", nil, fmt.Errorf("source file not found: %s", util.RedactSourceURL(u.String()))
-	}
-
-	if err = util.UnexpectedStatusError(resp, u.String()); err != nil {
-		return "", util.TransientStatus(resp), err
-	}
-
-	err = os.MkdirAll(b.InstallPath, 0755)
-	if err != nil {
-		return "", nil, err
-	}
-
-	fileName := filepath.Base(u.Path)
-	if strings.HasPrefix(u.Fragment, "/") && strings.Contains(u.Fragment, ".") {
-		fileName = strings.Trim(u.Fragment, "/")
-	} else if !strings.Contains(fileName, ".") {
-		finalURL, err := url.Parse(resp.Request.URL.String())
-		if err != nil {
-			return "", nil, err
-		}
-		fileName = filepath.Base(finalURL.Path)
-	}
-	// Each download gets a directory of its own. Installs are locked per
-	// version, so two versions whose archives have the same name can download
-	// at once, and a file left by an earlier download is never written over.
-	removeStaleDownloads(b.InstallPath)
-	dir, err := os.MkdirTemp(b.InstallPath, downloadDirPrefix)
-	if err != nil {
-		return "", nil, err
-	}
-	path := filepath.Join(dir, fileName)
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", nil, err
-	}
-
-	// Only for the error paths: the success path closes it and checks the error.
-	// The directory of a download that failed is removed with its file.
-	saved := false
-	defer func() {
-		if !saved {
-			_ = f.Close()
-			_ = os.RemoveAll(dir)
-		}
-	}()
-
-	bar := util.NewDownloadBar(os.Stderr, resp.ContentLength, "Downloading...")
-	// The bar only draws on the terminal.
-	defer func() { _ = bar.Close() }()
-	failure, err := util.CopyBody(io.MultiWriter(f, bar), resp.Body)
-	if err != nil {
-		return "", failure, err
-	}
-	if err := f.Close(); err != nil {
-		return "", nil, err
-	}
-	saved = true
-	return path, nil, nil
+	return d.path, d.resumed, nil
 }
 
 func (b *impl) Label(version Version) string {
