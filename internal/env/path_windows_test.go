@@ -83,3 +83,18 @@ func TestMSYSZshPATH(t *testing.T) {
 		t.Fatalf("tool absent from zsh PATH: %s", out)
 	}
 }
+
+// Only split names: this test does not connect to a share.
+func TestSplitDirBaseVerbatimUNC(t *testing.T) {
+	for _, tt := range []struct{ path, dir, base string }{
+		{`\\?\UNC\host\share`, `\\?\UNC\host\share`, ""},
+		{`\\?\unc\host\share\`, `\\?\unc\host\share`, ""},
+		{`//?/UNC/host/共享/`, `\\?\UNC\host\共享`, ""},
+		{`\\?\UNC\host\share\dir\child`, `\\?\UNC\host\share\dir`, "child"},
+	} {
+		dir, base := splitDirBaseUncleaned(tt.path)
+		if dir != tt.dir || base != tt.base {
+			t.Errorf("splitDirBaseUncleaned(%q) = (%q, %q), want (%q, %q)", tt.path, dir, base, tt.dir, tt.base)
+		}
+	}
+}
