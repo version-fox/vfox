@@ -16,10 +16,12 @@
  *    limitations under the License.
  */
 
-package commands
+package util
 
 import "os/exec"
 
-func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
+// ProgramCommand builds the command that runs the program at execPath with args,
+// without a shell.
+func ProgramCommand(execPath string, args []string) (*exec.Cmd, error) {
 	return exec.Command(execPath, args...), nil
 }

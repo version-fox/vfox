@@ -16,7 +16,7 @@
  *    limitations under the License.
  */
 
-package commands
+package util
 
 import (
 	"fmt"
@@ -93,7 +93,11 @@ func buildBatchCmdLine(execPath string, args []string) string {
 	return b.String()
 }
 
-func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
+// ProgramCommand builds the command that runs the program at execPath with args,
+// without a shell. cmd.exe runs a .cmd or .bat file and parses its command line,
+// so such a file is refused when its path or an argument has a character that
+// quoting does not protect there.
+func ProgramCommand(execPath string, args []string) (*exec.Cmd, error) {
 	if !isWindowsBatchFile(execPath) {
 		return exec.Command(execPath, args...), nil
 	}
