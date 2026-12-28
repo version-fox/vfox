@@ -2452,10 +2452,15 @@ func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookE
 // what they were. It reports whether the registry was updated,
 // and leaves it to the caller to say what happened.
 func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegistry bool, err error) {
-	change, err := b.prepareChange(version, scope)
+	linkScope := scope
+	if scope == env.Project && unlink {
+		linkScope = env.Session
+	}
+	change, err := b.prepareChange(version, linkScope)
 	if err != nil {
 		return false, err
 	}
+	change.scope = scope
 	// From the load of the config to its save, no other process may change it or
 	// the links of the scope, or the one that saves last drops the other's change.
 	unlock, err := b.envContext.LockVfoxToml(scope)
@@ -2513,6 +2518,10 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	logger.Debugf("Load %v tool versions: %v\n", scope, vfoxToml.GetAllTools())
 
 	previous, hasPrevious := vfoxToml.GetToolVersion(b.Name)
+	projectUnlink := scope == env.Project && unlink
+	if projectUnlink {
+		scope = env.Session
+	}
 	links, err := b.linksOfScope(scope)
 	if err != nil {
 		logger.Debugf("Failed to read the links of scope %v: %v\n", scope, err)
@@ -2528,7 +2537,12 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 
 	// An alias made before links were named after it still has links under the
 	// plugin's names, which nothing else would remove (see staleLinks).
-	stale, err := b.staleLinks(scope, vfoxToml)
+	var stale []string
+	if !projectUnlink {
+		stale, err = b.staleLinks(scope, vfoxToml)
+	} else if sessionToml, loadErr := b.envContext.LoadVfoxTomlByScope(scope); loadErr == nil {
+		stale, err = b.staleLinks(scope, sessionToml)
+	}
 	if err != nil {
 		return false, errors.Join(fmt.Errorf("failed to read symlinks, err:%w", err), b.revertLinks(links, scope))
 	}
@@ -2537,14 +2551,17 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	}
 
 	// Determine link flag based on scope and unlink parameter
-	if scope == env.Project && unlink {
+	if projectUnlink {
 		logger.Debugf("Setting unlink flag for project scope\n")
 	}
 	// Update version record, keeping the attributes the entry already has.
-	b.setToolVersion(vfoxToml, version, scope == env.Project && unlink)
+	b.setToolVersion(vfoxToml, version, projectUnlink)
 	if err := vfoxToml.Save(); err != nil {
 		logger.Debugf("Failed to save tool versions: %v\n", err)
 		return false, errors.Join(fmt.Errorf("failed to save tool versions, err:%w", err), b.revertLinks(links, scope))
+	}
+	if projectUnlink && b.envContext.GetLinkDirPathByScope(env.Project) != b.envContext.GetLinkDirPathByScope(env.Session) {
+		_ = b.removeLinksInto(b.InstallPath, env.Project) // Best effort: .vfox.toml already switched to --unlink.
 	}
 
 	// On Windows, always update registry for global scope so GUI apps can pick up the PATH
