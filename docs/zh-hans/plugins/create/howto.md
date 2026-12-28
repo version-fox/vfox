@@ -274,6 +274,8 @@ end
 
 在所有能拿到 `ctx.sdkInfo` 的钩子里，主运行时以插件名为键，每个 `addition` 以 `PreInstall` 返回的 `name` 为键。在 `vfox` 1.1.1 及更早的版本中，安装完成之后运行的钩子（例如 `EnvKeys` 和 `PreUninstall`）只用 `add-<name>` 列出附加包。现在所有钩子里都同时有这个键，因此遍历整个表的插件会遇到同一个附加包两次。
 
+`ctx.options` 包含选中该版本的 `.vfox.toml` 条目的[属性](../../guides/quick-start.md#tool-attributes)，与 [`PreInstall`](#preinstall) 中一样，值都是字符串，且不包含 `version` 和 `unlink`。如果版本是直接输入的（例如 `vfox exec alpha@1.0.0`），该表为空。条目可能在安装之后被修改，因此这些选项不一定是安装时使用的选项：如果选项决定了目录中的内容，请检查目录里实际有什么。
+
 ## 可选钩子函数
 
 ::: warning
@@ -344,6 +346,8 @@ function PLUGIN:PreUse(ctx)
     }
 end
 ```
+
+`ctx.options` 包含 `ctx.scope` 的条目已有的[属性](../../guides/quick-start.md#tool-attributes)，`vfox use` 写入版本时会保留它们。如果该条目没有属性，或者只是询问插件输入的版本对应哪个已安装的版本（例如 `vfox exec`），该表为空。
 
 ### ParseLegacyFile
 

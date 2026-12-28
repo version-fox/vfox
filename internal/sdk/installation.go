@@ -256,6 +256,14 @@ func (b *impl) linkedDirError(version Version, path string, names []Version) err
 	return nil
 }
 
+// Options returns the options it was installed with, as far as the receipt says.
+func (i *Installation) Options() map[string]string {
+	if i.Receipt == nil {
+		return nil
+	}
+	return i.Receipt.Options
+}
+
 // Installation describes an installed version.
 func (b *impl) Installation(version Version) (*Installation, error) {
 	pkg, err := b.GetRuntimePackage(version)

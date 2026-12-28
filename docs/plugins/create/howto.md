@@ -288,6 +288,8 @@ returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that 
 `EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
 that goes through the whole table meets an addition twice.
 
+`ctx.options` holds the [attributes](../../guides/quick-start.md#tool-attributes) of the `.vfox.toml` entry that selects the version, as strings and without `version` and `unlink`, as in [`PreInstall`](#preinstall). The table is empty for a version that was typed, such as with `vfox exec alpha@1.0.0`. An entry can change after the version was installed, so the options may not be the ones it was installed with: if they decide what is in the directory, check what is there.
+
 ## Optional hook functions
 
 ::: warning
@@ -357,6 +359,8 @@ function PLUGIN:PreUse(ctx)
     }
 end
 ```
+
+`ctx.options` holds the [attributes](../../guides/quick-start.md#tool-attributes) that the entry of `ctx.scope` already has, which `vfox use` keeps when it writes the version. The table is empty when the entry has none, and when the plugin is only asked which installed version a typed one stands for, as by `vfox exec`.
 
 ### ParseLegacyFile
 

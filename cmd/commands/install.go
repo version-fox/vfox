@@ -289,7 +289,7 @@ func noteMissingDependencies(manager *internal.Manager, name string, source sdk.
 		return
 	}
 	for _, dependency := range source.Metadata().PluginMetadata.Depends {
-		if dependencyInEffect(manager, dependency) == "" {
+		if version, _ := dependencyInEffect(manager, dependency); version == "" {
 			pterm.Printf("%s declares that it needs %s at run time, and no installed version of %s is in effect here (vfox use %s@<version>, or vfox use %s@system if it comes from outside vfox)\n",
 				name, dependency, dependency, dependency, dependency)
 		}

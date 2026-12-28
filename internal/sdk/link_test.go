@@ -110,7 +110,7 @@ func TestLinkedVersionWorksLikeAnyOther(t *testing.T) {
 	if !exists(filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "test-sdk", "bin")) {
 		t.Error("the global link does not reach the linked SDK")
 	}
-	envs, err := s.EnvKeysForScope("17-system", env.Global)
+	envs, err := s.EnvKeysForScope("17-system", env.Global, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

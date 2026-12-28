@@ -207,7 +207,7 @@ func TestPreUseErrorLeavesTheGlobalVersionAlone(t *testing.T) {
 	}
 
 	// apply does not call PreUse.
-	if _, err := s.apply("2.0.0", env.Global, false); err != nil {
+	if _, err := s.apply("2.0.0", env.Global, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	err = s.Uninstall("2.0.0", "1.0.0")

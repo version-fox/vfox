@@ -228,11 +228,11 @@ func (b *impl) ignores(id, sdk, version string) bool {
 
 // reportFindings runs the fast checks for the version that was just selected
 // and tells the user what deserves attention. Nothing it finds fails `use`.
-func (b *impl) reportFindings(version Version, hookEnv bool) {
+func (b *impl) reportFindings(version Version, options map[string]string, hookEnv bool) {
 	if !b.diagnosticsOnUse() {
 		return
 	}
-	findings := b.Diagnose(DiagnoseOptions{Version: version, Fast: true, NoPath: !hookEnv})
+	findings := b.Diagnose(DiagnoseOptions{Version: version, Fast: true, NoPath: !hookEnv, Selected: version, ToolOptions: options})
 	PrintFindings(findings, SeverityWarn)
 }
 

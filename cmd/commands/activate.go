@@ -136,7 +136,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 			}
 
 			// Get environment variables pointing to symlinks
-			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
+			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope, sdk.ToolOptions(toolConfig.Attr))
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
 				return nil // Continue processing other SDKs

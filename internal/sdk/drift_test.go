@@ -313,7 +313,7 @@ func TestHooksSeeTheSameSdkInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.EnvKeys(pkg); err != nil {
+	if _, err := s.EnvKeys(pkg, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ReportedPath("1.0.0", "include"); err != nil {

@@ -106,7 +106,7 @@ func TestInstallAsKeepsACopyBesideTheVersion(t *testing.T) {
 		len(r.Sources) != 1 || r.Sources[0].Version != "3.12.7" {
 		t.Errorf("receipt = %+v, want the request and the version it resolved to", r)
 	}
-	envs, err := s.EnvKeys(inst.RuntimePackage)
+	envs, err := s.EnvKeys(inst.RuntimePackage, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

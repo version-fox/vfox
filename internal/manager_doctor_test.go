@@ -236,7 +236,9 @@ func TestDiagnoseLooksAtThePATHOfTheVersionInEffect(t *testing.T) {
 
 	// The caller can say better than Sdk.Current which version the shell uses,
 	// for instance when a version that is not installed is asked for first.
-	versionIs := func(version sdk.Version) VersionInEffect { return func(sdk.Sdk) sdk.Version { return version } }
+	versionIs := func(version sdk.Version) VersionInEffect {
+		return func(sdk.Sdk) (sdk.Version, map[string]string) { return version, nil }
+	}
 	if got := shadowedVersions("", versionIs("2.0.0")); len(got) != 1 || got[0] != "2.0.0" {
 		t.Errorf("shadowed = %v, want the version the caller names", got)
 	}
