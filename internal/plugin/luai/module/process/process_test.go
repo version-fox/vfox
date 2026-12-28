@@ -37,7 +37,10 @@ import (
 const childMode = "VFOX_TEST_PROCESS_CHILD"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(childMode) != "" && len(os.Args) > 1 {
+	if os.Getenv(childMode) != "" {
+		if len(os.Args) < 2 { // running the tests here would start this child again, without end
+			os.Exit(99)
+		}
 		child(os.Args[1], os.Args[2:])
 		os.Exit(0)
 	}
