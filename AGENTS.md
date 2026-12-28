@@ -144,7 +144,7 @@ java = { version = "21", vendor = "openjdk" }
 ## Shared utilities
 
 - Keep filesystem, network, clipboard, and process effects explicit in utility contracts; keep SDK lifecycle and scope policy in their owning packages.
-- A download checks the response status with `util.UnexpectedStatusError` ([status.go](internal/shared/util/status.go)) before the file is created. The exception is a 206 that continues an archive ([download.go](internal/sdk/download.go)): it is appended only if its `Content-Range` is exactly the missing rest and the first response gave a strong validator for `If-Range`. In every other case the archive is fetched from zero.
+- A download checks the response status with `util.UnexpectedStatusError` ([status.go](internal/shared/util/status.go)) before the file is created. The exception is a 206 that continues an archive ([download.go](internal/sdk/download.go)): it is appended only if its `Content-Range` is exactly the missing rest, the first response gave a strong validator for `If-Range`, and the 206 carries the same one. In every other case the archive is fetched from zero.
 - A URL that goes into an error, a message or a `--debug` line goes through `util.RedactSourceURL`; the error of a request or of `url.Parse` goes through `util.RedactError`.
 - Review synchronization when changing shared state. A mutex in one cache instance does not establish safety between instances or processes using the same file. Logger level changes are not synchronized.
 - `internal/shared/checksum.go` belongs to the existing `shared` package. File moves and package redesign require a task that calls for that refactoring.

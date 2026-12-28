@@ -123,9 +123,12 @@ func TestSdk_Download_ResumesACutBody(t *testing.T) {
 		later    = "Mon, 02 Jan 2006 15:04:06 GMT"
 	)
 	restOf := func(contentRange string, headers ...string) http.HandlerFunc {
-		return respond(206, body[resumeCut:], append([]string{"Content-Range", contentRange}, headers...)...)
+		return respond(206, body[resumeCut:], append([]string{"Content-Range", contentRange, "ETag", resumeETag}, headers...)...)
 	}
 	good := restOf("bytes 40000-99999/100000")
+	restOfChanged := func(field, value string) http.HandlerFunc {
+		return respond(206, changed[resumeCut:], "Content-Range", "bytes 40000-99999/100000", field, value)
+	}
 	offer := func(headers ...string) http.HandlerFunc {
 		return cut(body, append([]string{"Accept-Ranges", "bytes"}, headers...)...)
 	}
@@ -139,18 +142,19 @@ func TestSdk_Download_ResumesACutBody(t *testing.T) {
 	}{
 		{"appends the rest", []http.HandlerFunc{first, good}, []string{whole, rest}, body},
 		{"appends a rest of unstated total length", []http.HandlerFunc{first, restOf("bytes 40000-99999/*")}, []string{whole, rest}, body},
-		{"uses the date if there is no ETag", []http.HandlerFunc{offer("Last-Modified", modified, "Date", later), good},
+		{"uses the date if there is no ETag", []http.HandlerFunc{offer("Last-Modified", modified, "Date", later),
+			respond(206, body[resumeCut:], "Content-Range", "bytes 40000-99999/100000", "Last-Modified", modified)},
 			[]string{whole, "bytes=40000- " + modified}, body},
 		{"keeps the part over a 503 and a closed connection",
 			[]http.HandlerFunc{first, answer(503, ""), func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, good},
 			[]string{whole, rest, rest, rest}, body},
 		{"resumes a rest that is cut again", []http.HandlerFunc{first, func(w http.ResponseWriter, _ *http.Request) {
-			setHeaders(w, []string{"Content-Range", "bytes 40000-99999/100000", "Content-Length", "60000"})
+			setHeaders(w, []string{"Content-Range", "bytes 40000-99999/100000", "ETag", resumeETag, "Content-Length", "60000"})
 			w.WriteHeader(206)
 			_, _ = w.Write(body[40_000:70_000])
 			w.(http.Flusher).Flush()
 			panic(http.ErrAbortHandler)
-		}, respond(206, body[70_000:], "Content-Range", "bytes 70000-99999/100000")},
+		}, respond(206, body[70_000:], "Content-Range", "bytes 70000-99999/100000", "ETag", resumeETag)},
 			[]string{whole, rest, "bytes=70000- " + resumeETag}, body},
 
 		// The answer to the Range request is the whole file.
@@ -158,7 +162,7 @@ func TestSdk_Download_ResumesACutBody(t *testing.T) {
 		{"takes a 200 with a changed file", []http.HandlerFunc{first, respond(200, changed)}, []string{whole, rest}, changed},
 		{"resumes a changed file from its own part",
 			[]http.HandlerFunc{first, cut(changed, "Accept-Ranges", "bytes", "ETag", `"v2"`),
-				respond(206, changed[resumeCut:], "Content-Range", "bytes 40000-99999/100000")},
+				respond(206, changed[resumeCut:], "Content-Range", "bytes 40000-99999/100000", "ETag", `"v2"`)},
 			[]string{whole, rest, `bytes=40000- "v2"`}, changed},
 
 		// The answer to the Range request is of no use, so another one follows.
@@ -166,13 +170,25 @@ func TestSdk_Download_ResumesACutBody(t *testing.T) {
 		{"starts over after another start", []http.HandlerFunc{first, restOf("bytes 0-59999/100000"), all}, []string{whole, rest, whole}, body},
 		{"starts over after another end", []http.HandlerFunc{first, restOf("bytes 40000-49999/100000"), all}, []string{whole, rest, whole}, body},
 		{"starts over after another length", []http.HandlerFunc{first, restOf("bytes 40000-99999/100001"), all}, []string{whole, rest, whole}, body},
-		{"starts over after a 206 without a range", []http.HandlerFunc{first, respond(206, body[resumeCut:]), all}, []string{whole, rest, whole}, body},
+		{"starts over after a 206 without a range", []http.HandlerFunc{first, respond(206, body[resumeCut:], "ETag", resumeETag), all}, []string{whole, rest, whole}, body},
 		{"starts over after an encoded rest", []http.HandlerFunc{first, restOf("bytes 40000-99999/100000", "Content-Encoding", "gzip"), all},
 			[]string{whole, rest, whole}, body},
-		{"starts over after a rest that ends early", []http.HandlerFunc{first, respond(206, body[resumeCut:90_000], "Content-Range", "bytes 40000-99999/100000"), all},
+		{"starts over after a rest that ends early", []http.HandlerFunc{first, respond(206, body[resumeCut:90_000], "Content-Range", "bytes 40000-99999/100000", "ETag", resumeETag), all},
 			[]string{whole, rest, whole}, body},
-		{"starts over after a rest that is too long", []http.HandlerFunc{first, respond(206, body, "Content-Range", "bytes 40000-99999/100000"), all},
+		{"starts over after a rest that is too long", []http.HandlerFunc{first, respond(206, body, "Content-Range", "bytes 40000-99999/100000", "ETag", resumeETag), all},
 			[]string{whole, rest, whole}, body},
+
+		// The server ignored If-Range: the rest is of a file that changed.
+		{"starts over after a rest with another ETag", []http.HandlerFunc{first, restOfChanged("ETag", `"v2"`), respond(200, changed)},
+			[]string{whole, rest, whole}, changed},
+		{"starts over after a rest with another date",
+			[]http.HandlerFunc{offer("Last-Modified", modified, "Date", later), restOfChanged("Last-Modified", later), respond(200, changed)},
+			[]string{whole, "bytes=40000- " + modified, whole}, changed},
+		{"starts over after a rest without an ETag", []http.HandlerFunc{first, restOfChanged("Last-Modified", modified), respond(200, changed)},
+			[]string{whole, rest, whole}, changed},
+		{"starts over after a rest without a date",
+			[]http.HandlerFunc{offer("Last-Modified", modified, "Date", later), restOfChanged("ETag", resumeETag), respond(200, changed)},
+			[]string{whole, "bytes=40000- " + modified, whole}, changed},
 
 		// The first answer does not allow a Range request.
 		{"without Accept-Ranges", []http.HandlerFunc{cut(body, "ETag", resumeETag), all}, []string{whole, whole}, body},
@@ -302,7 +318,7 @@ func TestSdk_moveRemoteFile_WrongChecksumAfterAResume(t *testing.T) {
 	const rest = "bytes=40000- " + resumeETag
 	offer := []string{"Accept-Ranges", "bytes", "ETag", resumeETag}
 	first := cut(changed, offer...)
-	good := respond(206, body[resumeCut:], "Content-Range", "bytes 40000-99999/100000")
+	good := respond(206, body[resumeCut:], "Content-Range", "bytes 40000-99999/100000", "ETag", resumeETag)
 	sum := sha256.Sum256(body)
 
 	for _, tc := range []struct {

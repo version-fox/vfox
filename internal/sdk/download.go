@@ -114,8 +114,17 @@ func (d *archiveDownload) send() (*http.Response, error) {
 	return d.client.Do(req)
 }
 
-// isRest reports whether the body of a 206 is what is missing from the file.
+// isRest reports whether the body of a 206 is what is missing from the file. A
+// server can ignore If-Range, so the response has to carry the validator itself:
+// only parts that share it are of the same file (RFC 9110, section 15.3.7.3).
 func (d *archiveDownload) isRest(resp *http.Response) bool {
+	field := "Last-Modified"
+	if strings.HasPrefix(d.validator, `"`) {
+		field = "ETag"
+	}
+	if resp.Header.Get(field) != d.validator {
+		return false
+	}
 	missing := fmt.Sprintf("bytes %d-%d/", d.size, d.total-1)
 	length, ok := strings.CutPrefix(resp.Header.Get("Content-Range"), missing)
 	return ok && (length == "*" || length == fmt.Sprint(d.total)) && !isEncoded(resp)
