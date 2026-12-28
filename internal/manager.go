@@ -30,6 +30,7 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -293,6 +294,28 @@ func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string,
 
 	logger.Debugf("Loaded %d SDKs\n", len(sdkSlice))
 	return sdkSlice, nil
+}
+
+// PluginNames returns the names of the added plugins, sorted. It reads the plugin
+// directory only, so it names a plugin that does not load too.
+func (m *Manager) PluginNames() []string {
+	dir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, entry := range entries {
+		if !plugin.IsValidName(entry.Name()) {
+			continue
+		}
+		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
+		if info, err := os.Stat(filepath.Join(dir, entry.Name())); err == nil && info.IsDir() {
+			names = append(names, strings.ToLower(entry.Name()))
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func (m *Manager) Close() {
@@ -1296,27 +1319,43 @@ func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output f
 
 // NewSdkManager create a new SdkManager
 func NewSdkManager() (*Manager, error) {
+	return newSdkManager(false)
+}
+
+// NewReadOnlySdkManager is NewSdkManager for shell completion: it reads the same
+// files and creates neither the directories of vfox nor the user's config.
+func NewReadOnlySdkManager() (*Manager, error) {
+	return newSdkManager(true)
+}
+
+func newSdkManager(readOnly bool) (*Manager, error) {
+	newPathMeta, loadConfig := pathmeta.NewPathMeta, config.LoadConfigWithFallback
+	if readOnly {
+		newPathMeta, loadConfig = pathmeta.ReadPathMeta, config.ReadConfigWithFallback
+	}
 	vfoxHomeDir := env.GetVfoxHome()
 	userHomeDir, err := os.UserHomeDir()
 	if err != nil {
 		return nil, fmt.Errorf("get user home dir error: %w", err)
 	}
 	currentDir, wdErr := getWorkingDirectory()
-	meta := pathmeta.NewPathMeta(userHomeDir, vfoxHomeDir, currentDir, env.GetPid())
+	meta := newPathMeta(userHomeDir, vfoxHomeDir, currentDir, env.GetPid())
 
 	// Load config with hierarchy: SharedRoot (VFOX_HOME) > User Home
 	// Shared config has higher priority and overrides user config
 	sharedConfigPath := filepath.Join(meta.Shared.Root, "config.yaml")
 	userConfigPath := filepath.Join(meta.User.Home, "config.yaml")
 
-	c, err := config.LoadConfigWithFallback(sharedConfigPath, userConfigPath)
+	c, err := loadConfig(sharedConfigPath, userConfigPath)
 	if err != nil {
 		return nil, fmt.Errorf("load config failed: %w", err)
 	}
 
 	// Apply storage.sdkPath from config to PathMeta
 	if c.Storage != nil && c.Storage.SdkPath != "" {
-		if err := meta.ApplyStoragePath(c.Storage.SdkPath); err != nil {
+		if readOnly {
+			meta.Shared.Installs = filepath.Clean(c.Storage.SdkPath)
+		} else if err := meta.ApplyStoragePath(c.Storage.SdkPath); err != nil {
 			return nil, fmt.Errorf("failed to apply storage path: %w", err)
 		}
 	}

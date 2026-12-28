@@ -62,8 +62,9 @@ var Use = &cli.Command{
 			Usage: "Do not create symlinks for project scope (downgrade to session scope)",
 		},
 	},
-	Action:   useCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true, system: true, installedOnly: true}),
+	Action:        useCmd,
+	Category:      CategorySDK,
 }
 
 func useCmd(ctx context.Context, cmd *cli.Command) error {

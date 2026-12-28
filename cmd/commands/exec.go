@@ -112,15 +112,7 @@ func completeExec(ctx context.Context, cmd *cli.Command) {
 	if hasExecSDKSpecBeforeCompletion(execRawArgs(cmd)) {
 		return
 	}
-	root := cmd.Root()
-	if root == nil {
-		return
-	}
-	completion := &cli.Command{
-		Flags:  cmd.Flags,
-		Writer: root.Writer,
-	}
-	cli.DefaultCompleteWithFlags(ctx, completion)
+	completeSdkArg(sdkArg{name: true, versions: true, installedOnly: true})(ctx, cmd)
 }
 
 func execCmd(ctx context.Context, cmd *cli.Command) error {

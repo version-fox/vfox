@@ -188,6 +188,7 @@ func TestFishCompletion(t *testing.T) {
 		t.Skip("fish is not installed; install fish to run native completion tests")
 	}
 	dir := installCompletionTestCLI(t)
+	addCompletionTestSDK(t, dir)
 	// Fish can be started from Zsh: completion output must not inherit its
 	// colon-separated description format.
 	t.Setenv("SHELL", "/bin/zsh")
@@ -212,6 +213,11 @@ func TestFishCompletion(t *testing.T) {
 		{name: "leaf command file fallback", line: "vfox link demo@x b", want: "bin/"},
 		{name: "empty completion file fallback", line: "vfox add --source b", want: "bin/"},
 		{name: "leaf command offers no help candidate", line: "vfox link demo@x ", want: "bin/", absent: []string{"help"}},
+		{name: "SDK name", line: "vfox use al", want: "alpha", absent: []string{"help"}},
+		{name: "SDK version", line: "vfox use --global alpha@", want: "alpha@1.1.0", absent: []string{"alpha", "alpha@1.0.0$(touch evaluated)"}},
+		{name: "SDK alias", line: "vfox uninstall alpha@w", want: "alpha@work"},
+		{name: "flag value", line: "vfox doctor --ignore b", want: "bin/", absent: []string{"alpha"}},
+		{name: "after the first exec SDK", line: "vfox exec alpha@1.1.0 b", want: "bin/", absent: []string{"alpha"}},
 		{name: "after separator", line: "vfox exec nodejs -- echo --", noCalls: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -249,6 +255,32 @@ func TestFishCompletion(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// addCompletionTestSDK gives the vfox of installCompletionTestCLI an SDK with one
+// installed version, an alias for it, and a version directory that a shell must not
+// evaluate. Its plugin does not load.
+func addCompletionTestSDK(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv("USERPROFILE", dir)
+	for _, path := range []string{
+		"vfox/plugin/alpha",
+		"vfox/cache/alpha/v-1.1.0/alpha-1.1.0",
+		"vfox/cache/alpha/v-1.0.0$(touch evaluated)/alpha-1.0.0$(touch evaluated)",
+		".vfox",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(path)), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		"vfox/plugin/alpha/main.lua": "this is not Lua",
+		".vfox/config.yaml":          "aliases:\n  alpha:\n    work: 1.1.0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(path)), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -318,6 +350,8 @@ _vfox`,
 			extraCases: []completionCase{
 				{args: []string{"link", "demo@x", ""}, want: "__vfox_files__"},
 				{args: []string{"add", "--source", ""}, want: "__vfox_files__"},
+				{args: []string{"doctor", "--ignore", ""}, want: "__vfox_files__"},
+				{args: []string{"exec", "alpha@1.1.0", ""}, want: "__vfox_files__"},
 				{args: []string{"plugin", ""}, want: "test:Run Lua test files (offline by default)", absent: []string{"__vfox_files__"}},
 			},
 		},
@@ -332,10 +366,15 @@ _vfox`,
 				t.Fatal(err)
 			}
 			dir := installCompletionTestCLI(t)
+			addCompletionTestSDK(t, dir)
 			t.Setenv("SHELL", shell.parent)
 			cases := append([]completionCase{
 				{args: []string{""}, want: shell.command},
 				{args: []string{"use", "--g"}, want: shell.flag},
+				{args: []string{"use", "al"}, want: "alpha", absent: []string{"help"}},
+				{args: []string{"use", "--global", "alpha@"}, want: "alpha@1.1.0"},
+				{args: []string{"uninstall", "alpha@w"}, want: "alpha@work"},
+				{args: []string{"--debug", "alias", "unset", "al"}, want: "alpha"},
 			}, shell.extraCases...)
 			for _, tt := range cases {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -356,6 +395,12 @@ _vfox`,
 						t.Errorf("%s completion for %q under SHELL=%s unexpectedly returned %q: %q", shell.name, tt.args, shell.parent, candidate, output)
 					}
 				}
+				if strings.Contains(string(output), "touch") {
+					t.Errorf("%s completion for %q offers a version a shell could evaluate: %q", shell.name, tt.args, output)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(dir, "evaluated")); !os.IsNotExist(err) {
+				t.Errorf("%s completion evaluated the name of a version (stat: %v)", shell.name, err)
 			}
 		})
 	}
@@ -553,6 +598,12 @@ $cases = [ordered]@{
     'empty-quote'            = 'vfox "'
     'quoted-argument'        = "vfox info 'sdk with spaces' --f"
     'case-variant'           = 'vfox IN'
+    'sdk'                    = 'vfox use al'
+    'sdk-after-flag'         = 'vfox use --global al'
+    'sdk-version'            = 'vfox uninstall alpha@1'
+    'sdk-plugin'             = 'vfox alias set al'
+    'flag-value'             = 'vfox doctor --ignore al'
+    'exec-command'           = 'vfox exec alpha@1.1.0 al'
 }
 
 foreach ($case in $cases.GetEnumerator()) {
@@ -598,6 +649,7 @@ func TestPowerShellCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := installCompletionTestCLI(t)
+	addCompletionTestSDK(t, dir)
 	if runtime.GOOS == "windows" {
 		// installCompletionTestCLI writes a POSIX shell wrapper; PowerShell on
 		// Windows resolves vfox.cmd from PATH instead.
@@ -687,6 +739,12 @@ func TestPowerShellCompletion(t *testing.T) {
 						{name: "quoted-argument", want: []string{"--format"}},
 						{name: "case-variant", want: []string{"info", "install", "include-path"}},
 						{name: "cursor-before-end", want: []string{"--global"}},
+						{name: "sdk", want: []string{"alpha", "alpha@1.1.0", "alpha@work", "alpha@system"}},
+						{name: "sdk-after-flag", want: []string{"alpha", "alpha@1.1.0", "alpha@work", "alpha@system"}},
+						{name: "sdk-version", want: []string{"alpha@1.1.0"}},
+						{name: "sdk-plugin", want: []string{"alpha"}},
+						{name: "flag-value", absent: []string{"alpha", "alpha@1.1.0"}},
+						{name: "exec-command", absent: []string{"alpha", "alpha@1.1.0"}},
 					} {
 						// Windows PowerShell 5.1 does not call a native completer for a lone dash.
 						if tt.name == "single-dash" && !strings.HasPrefix(filepath.Base(shell), "pwsh") {

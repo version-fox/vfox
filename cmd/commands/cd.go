@@ -35,7 +35,8 @@ var Cd = &cli.Command{
 			Usage:   "Launch a shell in the plugin directory",
 		},
 	},
-	Action: cdCmd,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        cdCmd,
 }
 
 func cdCmd(ctx context.Context, cmd *cli.Command) error {

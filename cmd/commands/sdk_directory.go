@@ -32,22 +32,24 @@ const sdkDirectoryDescription = "Without @<version>, the version that `vfox env`
 
 // IncludePath prints the include directory of an SDK version, for build tools.
 var IncludePath = &cli.Command{
-	Name:        "include-path",
-	Usage:       "Show the include directory of an SDK version",
-	ArgsUsage:   "<sdk>[@<version>]",
-	Description: sdkDirectoryDescription,
-	Action:      sdkDirectoryCmd("include"),
-	Category:    CategorySDK,
+	Name:          "include-path",
+	Usage:         "Show the include directory of an SDK version",
+	ArgsUsage:     "<sdk>[@<version>]",
+	Description:   sdkDirectoryDescription,
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true}),
+	Action:        sdkDirectoryCmd("include"),
+	Category:      CategorySDK,
 }
 
 // LibPath prints the lib directory of an SDK version, for build tools.
 var LibPath = &cli.Command{
-	Name:        "lib-path",
-	Usage:       "Show the lib directory of an SDK version",
-	ArgsUsage:   "<sdk>[@<version>]",
-	Description: sdkDirectoryDescription,
-	Action:      sdkDirectoryCmd("lib"),
-	Category:    CategorySDK,
+	Name:          "lib-path",
+	Usage:         "Show the lib directory of an SDK version",
+	ArgsUsage:     "<sdk>[@<version>]",
+	Description:   sdkDirectoryDescription,
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true}),
+	Action:        sdkDirectoryCmd("lib"),
+	Category:      CategorySDK,
 }
 
 // sdkDirectoryCmd returns the action of a command that prints one directory the

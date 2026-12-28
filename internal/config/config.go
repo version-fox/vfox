@@ -566,3 +566,19 @@ func LoadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
 	// Merge configs (user overrides shared)
 	return Merge(sharedConfig, userConfig), nil
 }
+
+// ReadConfigWithFallback is LoadConfigWithFallback without creating the user's
+// config when there is none.
+func ReadConfigWithFallback(sharedPath, userPath string) (*Config, error) {
+	if util.FileExists(userPath) {
+		return LoadConfigWithFallback(sharedPath, userPath)
+	}
+	if sharedPath == "" || !util.FileExists(sharedPath) {
+		return DefaultConfig, nil
+	}
+	sharedConfig, err := loadConfigFile("shared", sharedPath)
+	if err != nil {
+		return nil, err
+	}
+	return Merge(sharedConfig, nil), nil
+}

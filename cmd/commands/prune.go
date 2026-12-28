@@ -53,8 +53,9 @@ var Prune = &cli.Command{
 			Usage:   "Remove the versions without asking",
 		},
 	},
-	Action:   pruneCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        pruneCmd,
+	Category:      CategorySDK,
 }
 
 func pruneCmd(ctx context.Context, cmd *cli.Command) error {

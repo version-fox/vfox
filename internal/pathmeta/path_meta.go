@@ -166,9 +166,8 @@ func sameDir(a, b string) bool {
 	return os.SameFile(infoA, infoB)
 }
 
-// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
-// If not provide sharedRoot, it will use userHome as sharedRoot.
-func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
+// ReadPathMeta works out the paths of NewPathMeta without creating any of them.
+func ReadPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	vfoxUserHome := filepath.Join(userHome, oldVfoxDirPrefix)
 	// Compatibility check for old directory: only adopt ~/.version-fox if it
 	// contains vfox-managed files/subdirectories, or is explicitly configured
@@ -208,6 +207,13 @@ func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 			Err:    exeErr,
 		})
 	}
+	return meta
+}
+
+// NewPathMeta creates a new PathMeta instance based on the provided parameters and environment variables.
+// If not provide sharedRoot, it will use userHome as sharedRoot.
+func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
+	meta := ReadPathMeta(userHome, sharedRoot, currentDir, pid)
 
 	// Initialize user directories and immediate shared subdirectories
 	// best-effort (Shared subdirs are created only when Shared.Root already

@@ -2751,24 +2751,60 @@ func isInside(dir, path string) bool {
 }
 
 func (b *impl) InstalledList() []Version {
-	if !util.FileExists(b.InstallPath) {
+	return installedVersions(b.InstallPath, b.CheckRuntimeExist)
+}
+
+// installedVersions lists the version directories in installPath that installed
+// accepts.
+func installedVersions(installPath string, installed func(Version) bool) []Version {
+	if !util.FileExists(installPath) {
 		return make([]Version, 0)
 	}
 	var versions []Version
-	dir, err := os.ReadDir(b.InstallPath)
+	dir, err := os.ReadDir(installPath)
 	if err != nil {
 		return make([]Version, 0)
 	}
 	for _, d := range dir {
 		if d.IsDir() && strings.HasPrefix(d.Name(), "v-") {
 			version := Version(strings.TrimPrefix(d.Name(), "v-"))
-			if b.CheckRuntimeExist(version) {
+			if installed(version) {
 				versions = append(versions, version)
 			}
 		}
 	}
 	sortNewestFirst(versions)
 	return versions
+}
+
+// InstalledVersions is InstalledList for shell completion, by the name of the SDK:
+// the plugin is not loaded. It leaves out a version whose name a shell could read
+// as something else than a word.
+func InstalledVersions(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) []Version {
+	installPath := sdkInstallPath(runtimeEnvContext, sdkName)
+	return installedVersions(installPath, func(version Version) bool {
+		if !versionNamePattern.MatchString(string(version)) {
+			return false
+		}
+		b := &impl{Name: sdkName, InstallPath: installPath}
+		if b.CheckRuntimeExist(version) {
+			return true
+		}
+		// The main runtime carries the name of the plugin, which is not that of the
+		// SDK for a plugin added with --alias.
+		entries, err := os.ReadDir(b.packagePath(version))
+		if err != nil {
+			return false
+		}
+		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			name, ok := strings.CutSuffix(entry.Name(), "-"+string(version))
+			if !ok || !plugin.IsValidName(name) || strings.HasPrefix(name, additionRuntimePrefix) {
+				return false
+			}
+			b.Name = name
+			return b.CheckRuntimeExist(version)
+		})
+	})
 }
 
 // sortNewestFirst sorts versions by version number: 10.0.0 comes before 9.0.0.

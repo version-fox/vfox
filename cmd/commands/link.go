@@ -56,8 +56,9 @@ var Link = &cli.Command{
 			Usage:   "With --detect, link everything found without asking",
 		},
 	},
-	Action:   linkCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        linkCmd,
+	Category:      CategorySDK,
 }
 
 func linkCmd(ctx context.Context, cmd *cli.Command) error {
