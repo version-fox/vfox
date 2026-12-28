@@ -41,8 +41,9 @@ var Remove = &cli.Command{
 			Usage:   "Skip confirmation prompt",
 		},
 	},
-	Action:   removeCmd,
-	Category: CategoryPlugin,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        removeCmd,
+	Category:      CategoryPlugin,
 }
 
 func removeCmd(ctx context.Context, cmd *cli.Command) error {

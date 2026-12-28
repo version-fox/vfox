@@ -44,10 +44,11 @@ Register-ArgumentCompleter -Native -CommandName vfox -ScriptBlock {
     # to filter the suggestions. Flags still need to reach vfox.
     if ($wordToComplete -and $prefix -notlike '-*') {
         $words = @($words | Select-Object -SkipLast 1)
-        # A flag in front of that word would now be the last argument, and vfox
-        # would stop offering commands.
-        while ($words.Count -gt 1 -and $words[-1] -like '-*' -and $words[-1] -ne '--') {
-            $words = @($words | Select-Object -SkipLast 1)
+        # A flag in front of a command would now be the last argument, and vfox
+        # would stop offering commands. A flag of a command stays: vfox offers
+        # nothing for the value of one that takes a value.
+        if (-not ($words | Select-Object -Skip 1 | Where-Object { $_ -notlike '-*' -or $_ -eq '--' })) {
+            $words = @($words[0])
         }
     }
     $program = $words[0]

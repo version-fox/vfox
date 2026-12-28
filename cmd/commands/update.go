@@ -39,8 +39,9 @@ var Update = &cli.Command{
 			Usage:   "all plugins flag",
 		},
 	},
-	Action:   updateCmd,
-	Category: CategoryPlugin,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        updateCmd,
+	Category:      CategoryPlugin,
 }
 
 func updateCmd(ctx context.Context, cmd *cli.Command) error {

@@ -308,6 +308,91 @@ func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
 	}
 }
 
+// With a shared VFOX_HOME the plugin can come from another user, and then this
+// user's .legacy_filenames does not name it.
+func TestLegacyFilesWorkForAPluginAnotherUserAdded(t *testing.T) {
+	for layout, files := range map[string]map[string]string{
+		"main.lua": {"main.lua": legacyPlugin},
+		"metadata.lua and hooks": {
+			"metadata.lua":          `PLUGIN = {name="legacy", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0", legacyFilenames={".legacy-version"}}`,
+			"hooks/available.lua":   `function PLUGIN:Available(ctx) return {{version="1.0.0"}} end`,
+			"hooks/pre_install.lua": `function PLUGIN:PreInstall(ctx) return {version=ctx.version} end`,
+			"hooks/env_keys.lua":    `function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end`,
+			"hooks/parse_legacy_file.lua": `function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local version = f:read("*l")
+  f:close()
+  return {version=version}
+end`,
+		},
+	} {
+		t.Run(layout, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, true)
+			source := filepath.Join(f.root, "legacy.zip")
+			writePluginZip(t, source, files)
+			other := *f
+			other.root = filepath.Join(f.root, "other")
+			other.userHome = filepath.Join(other.root, ".vfox")
+			must(t, os.MkdirAll(other.userHome, 0755))
+			other.run(t, "add", "--source", source, "legacy").mustSucceed(t, "add as the other user")
+
+			f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+			legacy := f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nlegacy = \"1.0.0\"\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
+
+			for _, user := range []*cliFixture{f, &other} {
+				for _, args := range [][]string{nil, {"legacy"}} {
+					entries, code := currentJSON(t, user, args...)
+					if code != 0 {
+						t.Fatalf("current %v exited with %d", args, code)
+					}
+					mustReport(t, fmt.Sprintf("current %v", args), entries["legacy"], currentVersion{
+						SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
+						Installed: true, Active: stringPointer("2.0.0"),
+					})
+				}
+				mustContain(t, "env --json", user.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
+					mustJSONString(t, filepath.Join(legacy, "bin")))
+			}
+		})
+	}
+}
+
+// Looking for the plugins of other users must not run one that has no legacy
+// files, nor take the old copy of a replaced plugin for an SDK of its own.
+func TestLegacyFilesAskOnlyThePluginsThatHaveThem(t *testing.T) {
+	quiet := strings.Replace(legacyPlugin, `, legacyFilenames={".legacy-version"}`, "", 1)
+	newFixture := func(t *testing.T) *cliFixture {
+		f := newCLIFixtureWithoutRegistryGuard(t, true)
+		f.writePlugin(t, "legacy", legacyPlugin)
+		f.writePlugin(t, "legacy-bak", legacyPlugin)
+		f.writePlugin(t, "talkative", "print(\"noise: loading\")\n"+quiet)
+		must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
+		return f
+	}
+
+	t.Run("separate VFOX_HOME", func(t *testing.T) {
+		f := newFixture(t)
+		mustNotContain(t, "env stderr", f.run(t, "env", "-s", "bash").mustSucceed(t, "env").stderr, "noise:")
+		entries, _ := currentJSON(t, f)
+		mustReport(t, "current", entries["legacy"], currentVersion{
+			SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
+		})
+		mustReport(t, "current", entries["legacy-bak"], currentVersion{SDK: "legacy-bak"})
+	})
+
+	t.Run("VFOX_HOME is another spelling of the user root", func(t *testing.T) {
+		f := newFixture(t)
+		must(t, os.RemoveAll(f.userHome))
+		if err := os.Symlink(f.shared, f.userHome); err != nil {
+			t.Skipf("cannot make a symlink: %v", err)
+		}
+		entries, _ := currentJSON(t, f)
+		mustReport(t, "current", entries["legacy"], currentVersion{SDK: "legacy"})
+	})
+}
+
 // BenchmarkCurrent measures a fresh command and SDK manager on a warm filesystem.
 // All plugins register legacy filenames, but the project selects just one tool.
 func BenchmarkCurrent(b *testing.B) {

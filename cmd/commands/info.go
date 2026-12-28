@@ -31,11 +31,12 @@ import (
 )
 
 var Info = &cli.Command{
-	Name:      "info",
-	Usage:     "Show plugin info or SDK path",
-	ArgsUsage: "<sdk>[@<version>]",
-	Action:    infoCmd,
-	Category:  CategoryPlugin,
+	Name:          "info",
+	Usage:         "Show plugin info or SDK path",
+	ArgsUsage:     "<sdk>[@<version>]",
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true}),
+	Action:        infoCmd,
+	Category:      CategoryPlugin,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:    "format",

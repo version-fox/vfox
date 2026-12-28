@@ -62,20 +62,21 @@ vfox activate nu $nu.default-config-dir | save --append $nu.config-path
 
 > Remember to restart your shell to apply the changes.
 
-Fish completion suggests commands and options. Homebrew, DEB, and RPM packages
-install it automatically. For archive or source installations, run the following
-from the extracted archive or repository directory:
+Fish completion suggests commands, options, and SDKs with their installed
+versions. Homebrew, DEB, and RPM packages install it automatically. For archive
+or source installations, run the following from the extracted archive or
+repository directory:
 
 ```fish
 mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
 ```
 
-PowerShell completion reads vfox's commands and flags as you type. The release
-archive contains `completions/powershell_autocomplete.ps1` (Homebrew, DEB, and
-RPM packages do not install it). For archive or source installations, add a line
-to your PowerShell profile that dot-sources the script from the extracted
-archive or repository checkout:
+PowerShell completion reads vfox's commands, flags, and SDKs as you type. The
+release archive contains `completions/powershell_autocomplete.ps1` (Homebrew,
+DEB, and RPM packages do not install it). For archive or source installations,
+add a line to your PowerShell profile that dot-sources the script from the
+extracted archive or repository checkout:
 
 ```powershell
 . "C:\path\to\vfox\completions\powershell_autocomplete.ps1"

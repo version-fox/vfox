@@ -30,6 +30,7 @@ import (
 	"github.com/version-fox/vfox/internal/plugin/luai/module/http"
 	"github.com/version-fox/vfox/internal/plugin/luai/module/json"
 	"github.com/version-fox/vfox/internal/plugin/luai/module/string"
+	"github.com/version-fox/vfox/internal/plugin/luai/module/version"
 )
 
 type PreloadOptions struct {
@@ -55,4 +56,5 @@ func Preload(L *lua.LState, options *PreloadOptions) {
 	archiver.Preload(L)
 	cache.Preload(L)
 	fs.Preload(L, "")
+	version.Preload(L)
 }

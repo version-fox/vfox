@@ -518,6 +518,27 @@ assert(#waits == 1 and waits[1] == 60)`)
 	}
 }
 
+// Plugins find vfox.version in a plugin test too, in the hook and in the test.
+func TestDevelopmentVersionModule(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local version = require("vfox.version")
+function PLUGIN:Available(ctx)
+  local items = {{version="3.9.4"}, {version="3.14.0"}, {version="3.9.12"}}
+  table.sort(items, function(a, b) return version.compare(a.version, b.version) > 0 end)
+  return items
+end`)
+	file := writePluginFile(t, dir, "tests/version_test.lua", `
+local version = require("vfox.version")
+local versions = require("vfox.test").load():Available({})
+assert(#versions == 3 and versions[1].version == "3.14.0")
+assert(versions[2].version == "3.9.12" and versions[3].version == "3.9.4")
+assert(version.has_prefix(versions[1].version, "3.14"))`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDevelopmentHTTPDeadline(t *testing.T) {
 	for _, method := range []string{"get", "head", "download_file"} {
 		for _, stallBody := range []bool{false, true} {

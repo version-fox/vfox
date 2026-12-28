@@ -29,6 +29,11 @@ import (
 const unsafeBatchChars = "%!\"\r\n\x00"
 
 func isWindowsBatchFile(path string) bool {
+	// Check the name as Windows resolves it, without trailing spaces, dots and
+	// "." or ".." elements.
+	if full, err := syscall.FullPath(path); err == nil {
+		path = full
+	}
 	ext := filepath.Ext(path)
 	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
 }

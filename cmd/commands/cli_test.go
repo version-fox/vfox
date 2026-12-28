@@ -452,7 +452,10 @@ func (f *cliFixture) runHere(t *testing.T, args ...string) cliResult {
 	app := newTestApp()
 	app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 	useStreams(app, os.Stdout, os.Stderr)
-	err := app.Run(context.Background(), append([]string{"vfox"}, args...))
+	args = append([]string{"vfox"}, args...)
+	app.EnableShellCompletion = args[len(args)-1] == completionFlag
+	app.Metadata = map[string]any{"rawArgs": args}
+	err := app.Run(context.Background(), args)
 
 	result := cliResult{stdout: stdout(), stderr: stderr()}
 	switch {

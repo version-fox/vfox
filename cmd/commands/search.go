@@ -41,6 +41,7 @@ var Search = &cli.Command{
 	// also the ones that start with a dash: vfox search clang --no-cache.
 	// searchArgs reads vfox's own options.
 	SkipFlagParsing: true,
+	ShellComplete:   completeSdkArg(sdkArg{name: true}),
 	Action:          searchCmd,
 	Category:        CategorySDK,
 }

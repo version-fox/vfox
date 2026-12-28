@@ -28,7 +28,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -2336,9 +2335,8 @@ func (b *impl) MatchInstalledVersion(version Version) Version {
 	}
 	installedVersions := b.matchableVersions()
 	sortNewestFirst(installedVersions)
-	prefix := string(version) + "."
 	for _, v := range installedVersions {
-		if v == version || strings.HasPrefix(string(v), prefix) {
+		if util.ExtendsVersion(string(v), string(version)) {
 			return v
 		}
 	}
@@ -2766,18 +2764,24 @@ func isInside(dir, path string) bool {
 }
 
 func (b *impl) InstalledList() []Version {
-	if !util.FileExists(b.InstallPath) {
+	return installedVersions(b.InstallPath, b.CheckRuntimeExist)
+}
+
+// installedVersions lists the version directories in installPath that installed
+// accepts.
+func installedVersions(installPath string, installed func(Version) bool) []Version {
+	if !util.FileExists(installPath) {
 		return make([]Version, 0)
 	}
 	var versions []Version
-	dir, err := os.ReadDir(b.InstallPath)
+	dir, err := os.ReadDir(installPath)
 	if err != nil {
 		return make([]Version, 0)
 	}
 	for _, d := range dir {
 		if d.IsDir() && strings.HasPrefix(d.Name(), "v-") {
 			version := Version(strings.TrimPrefix(d.Name(), "v-"))
-			if b.CheckRuntimeExist(version) {
+			if installed(version) {
 				versions = append(versions, version)
 			}
 		}
@@ -2786,113 +2790,44 @@ func (b *impl) InstalledList() []Version {
 	return versions
 }
 
+// InstalledVersions is InstalledList for shell completion, by the name of the SDK:
+// the plugin is not loaded. It leaves out a version whose name a shell could read
+// as something else than a word.
+func InstalledVersions(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) []Version {
+	installPath := sdkInstallPath(runtimeEnvContext, sdkName)
+	return installedVersions(installPath, func(version Version) bool {
+		if !versionNamePattern.MatchString(string(version)) {
+			return false
+		}
+		b := &impl{Name: sdkName, InstallPath: installPath}
+		if b.CheckRuntimeExist(version) {
+			return true
+		}
+		// The main runtime carries the name of the plugin, which is not that of the
+		// SDK for a plugin added with --alias.
+		entries, err := os.ReadDir(b.packagePath(version))
+		if err != nil {
+			return false
+		}
+		return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+			name, ok := strings.CutSuffix(entry.Name(), "-"+string(version))
+			if !ok || !plugin.IsValidName(name) || strings.HasPrefix(name, additionRuntimePrefix) {
+				return false
+			}
+			b.Name = name
+			return b.CheckRuntimeExist(version)
+		})
+	})
+}
+
 // sortNewestFirst sorts versions by version number: 10.0.0 comes before 9.0.0.
 func sortNewestFirst(versions []Version) {
 	sort.Slice(versions, func(i, j int) bool {
-		if c := compareInstalled(string(versions[i]), string(versions[j])); c != 0 {
+		if c := util.CompareInstalled(string(versions[i]), string(versions[j])); c != 0 {
 			return c > 0
 		}
 		return versions[i] > versions[j]
 	})
-}
-
-// compareInstalled orders installed version names for sortNewestFirst. A leading
-// "v" is ignored (v20.1.0 is 20.1.0), a pre-release or other suffix comes
-// before its release (2.0.0-rc1 < 2.0.0), the numbers in a suffix compare as
-// numbers (rc9 < rc10), and a name that does not start with a number (dev,
-// latest) is lower than every numbered one, so sortNewestFirst puts it last.
-// Missing parts count as 0, so 1.0 and 1.0.0 compare equal.
-func compareInstalled(a, b string) int {
-	na, sa, oka := splitVersionName(a)
-	nb, sb, okb := splitVersionName(b)
-	switch {
-	case oka != okb:
-		if oka {
-			return 1
-		}
-		return -1
-	case !oka:
-		return 0
-	}
-	for i := 0; i < len(na) || i < len(nb); i++ {
-		var x, y int
-		if i < len(na) {
-			x = na[i]
-		}
-		if i < len(nb) {
-			y = nb[i]
-		}
-		if x != y {
-			if x > y {
-				return 1
-			}
-			return -1
-		}
-	}
-	switch {
-	case sa == sb:
-		return 0
-	case sa == "":
-		return 1
-	case sb == "":
-		return -1
-	}
-	return compareSuffix(sa, sb)
-}
-
-// suffixParts matches the runs of digits and the runs of anything else.
-var suffixParts = regexp.MustCompile(`[0-9]+|[^0-9]+`)
-
-// compareSuffix compares the runs of digits in two suffixes as numbers and the
-// rest as text. A number comes before text, and a suffix before a longer one
-// that starts with it.
-func compareSuffix(a, b string) int {
-	pa, pb := suffixParts.FindAllString(a, -1), suffixParts.FindAllString(b, -1)
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		x, y := pa[i], pb[i]
-		if isDigit(x[0]) && isDigit(y[0]) {
-			// Without leading zeros, the longer number is the larger one.
-			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
-			if c := cmp.Compare(len(x), len(y)); c != 0 {
-				return c
-			}
-		}
-		if c := strings.Compare(x, y); c != 0 {
-			return c
-		}
-	}
-	return cmp.Compare(len(pa), len(pb))
-}
-
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
-// splitVersionName splits a name such as v2.0.0-rc1 into its numbers [2 0 0]
-// and the suffix "-rc1". ok is false when the name does not start with a number.
-func splitVersionName(name string) (nums []int, suffix string, ok bool) {
-	if len(name) > 1 && (name[0] == 'v' || name[0] == 'V') && name[1] >= '0' && name[1] <= '9' {
-		name = name[1:]
-	}
-	rest := name
-	for {
-		i := 0
-		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
-			i++
-		}
-		if i == 0 {
-			break
-		}
-		n, err := strconv.Atoi(rest[:i])
-		if err != nil {
-			break
-		}
-		nums = append(nums, n)
-		rest = rest[i:]
-		if len(rest) < 2 || rest[0] != '.' || rest[1] < '0' || rest[1] > '9' {
-			break
-		}
-		rest = rest[1:]
-	}
-	return nums, rest, len(nums) > 0
 }
 
 // globalVersion returns the version the global config asks for, or "".

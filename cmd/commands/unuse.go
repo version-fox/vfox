@@ -50,8 +50,9 @@ var Unuse = &cli.Command{
 			Usage:   "Unset from the current shell session",
 		},
 	},
-	Action:   unuseCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        unuseCmd,
+	Category:      CategorySDK,
 }
 
 func unuseCmd(ctx context.Context, cmd *cli.Command) error {
