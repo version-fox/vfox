@@ -155,6 +155,15 @@ func (b *impl) keepReceipt(version Version, receipt *Receipt) error {
 	return os.WriteFile(b.keptReceiptPath(version), data, 0644)
 }
 
+// dropKeptReceipt removes what keepReceipt kept, which no longer describes version
+// once something else is installed or linked under the name.
+func (b *impl) dropKeptReceipt(version Version) error {
+	if err := os.Remove(b.keptReceiptPath(version)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("remove kept receipt: %w", err)
+	}
+	return nil
+}
+
 // recordedReceipt returns the receipt of version, or else the one that a reinstall
 // which did not finish kept. It is nil when there is neither.
 func (b *impl) recordedReceipt(version Version) (*Receipt, error) {

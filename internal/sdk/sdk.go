@@ -793,11 +793,14 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		return "", err
 	}
 	// The receipt goes with the old directory, so it is kept beside it until there
-	// is a new one: a reinstall that fails can then be repeated.
+	// is a new one: a reinstall that fails can then be repeated. Any other
+	// installation replaces what a kept receipt describes.
 	if receipt != nil {
 		if err := b.keepReceipt(key, receipt); err != nil {
 			return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
 		}
+	} else if err := b.dropKeptReceipt(key); err != nil {
+		return "", fmt.Errorf("cannot install %s: %w", label, err)
 	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
@@ -1131,8 +1134,8 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 		logger.Debugf("Failed to write the receipt of %s: %v\n", b.Label(version), err)
 		return
 	}
-	if err := os.Remove(b.keptReceiptPath(version)); err != nil && !os.IsNotExist(err) {
-		logger.Debugf("Failed to remove the kept receipt of %s: %v\n", b.Label(version), err)
+	if err := b.dropKeptReceipt(version); err != nil {
+		logger.Debugf("%s: %v\n", b.Label(version), err)
 	}
 }
 
