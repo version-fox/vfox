@@ -95,6 +95,7 @@ function sidebar(): DefaultTheme.Sidebar {
                         {text: 'archiver', link: '/zh-hans/plugins/library/archiver'},
                         {text: 'cache', link: '/zh-hans/plugins/library/cache'},
                         {text: 'fs', link: '/zh-hans/plugins/library/fs'},
+                        {text: 'process', link: '/zh-hans/plugins/library/process'},
                         {text: 'version', link: '/zh-hans/plugins/library/version'},
                     ]
                 },

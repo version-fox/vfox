@@ -106,13 +106,13 @@ Hook names are case-sensitive: `Available`, `PreInstall`, `EnvKeys`, `PostInstal
 
 In both `vfox plugin test` and `vfox plugin run`, give `PreInstall` an `installPaths` map keyed by **resolved** version to test `ctx.installPathFor`. For example, `plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})` in Lua or `--input '{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}'` in `run` makes `ctx.installPathFor("1.2.3")` return `my sdks/example`. Other versions return `nil, message`. Omit `installPaths` to test a plugin's fallback on older vfox versions where the function is absent.
 
-`run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress (drawn only when stderr is a terminal or `VFOX_PROGRESS` is set) and `os.execute` output go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
+`run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress (drawn only when stderr is a terminal or `VFOX_PROGRESS` is set), `os.execute` output and the inherited output of `process.run` go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
 
 ## Execution boundaries and CI
 
-`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution, `os.sleep` and built-in HTTP, including response bodies and downloads. It does not guarantee termination of arbitrary external processes or other blocking native operations.
+`--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution, `os.sleep` and built-in HTTP, including response bodies and downloads. It also ends a program that `process.run` started; what that program started is killed with it only if `process.run` has a `timeout`. It does not guarantee termination of other external processes or other blocking native operations.
 
-`os.exit` becomes a Lua error, as it does when vfox runs the hooks of an installed plugin. Tests disable `os.execute` and `io.popen` by default; replace them with ordinary Lua stubs before loading the plugin when needed:
+`os.exit` becomes a Lua error, as it does when vfox runs the hooks of an installed plugin. Tests disable `os.execute`, `io.popen` and `process.run` of [`vfox.process`](../library/process.md) by default; replace them with ordinary Lua stubs before loading the plugin when needed:
 
 ```lua
 local commands = {}
@@ -125,7 +125,7 @@ plugin:PostInstall({ rootPath = "fixture-dir", sdkInfo = {} })
 assert(#commands == 1)
 ```
 
-Use that stub with a plugin whose `PostInstall` invokes one external command. `run` permits external commands for debugging trusted hooks.
+Use that stub with a plugin whose `PostInstall` invokes one external command. For `process.run`, set the function in the module: `require("vfox.process").run = function(options) return { ok = true, code = 0, stdout = "", stderr = "" } end`. `process.which` is not disabled. `run` permits external commands for debugging trusted hooks.
 
 `os.sleep` works in tests and really waits. Replace it in the same way, for example with `os.sleep = function(seconds) end`, to test a hook without the wait.
 

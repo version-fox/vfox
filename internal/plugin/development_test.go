@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -287,6 +288,7 @@ func TestDevelopmentErrors(t *testing.T) {
 		{"exit", "", `require("vfox.test").load(); os.exit(0)`, "os.exit(0)"},
 		{"execute", "", `require("vfox.test").load(); os.execute("echo forbidden")`, "os.execute is disabled"},
 		{"popen", "", `require("vfox.test").load(); io.popen("echo forbidden")`, "io.popen is disabled"},
+		{"process.run", "", `require("vfox.test").load(); require("vfox.process").run({program="echo"})`, "process.run is disabled in plugin tests"},
 		{"second instance", "", `local t=require("vfox.test"); t.load(); t.load()`, "once per test file"},
 		{"missing load", "", `assert(true)`, "did not load"},
 		{"missing optional", "", `require("vfox.test").load():PreUse({})`, "PreUse"},
@@ -631,5 +633,73 @@ end`)
 	content, err := os.ReadFile(filepath.Join(dir, "file-output"))
 	if err != nil || string(content) != "file-content" {
 		t.Fatalf("normal file IO = %q, %v", content, err)
+	}
+}
+
+// childProgram returns the options of process.run for a program of the system: one
+// that prints child-output, or one that waits for a minute.
+func childProgram(waits bool) string {
+	switch {
+	case runtime.GOOS == "windows" && waits:
+		return `program="ping", args={"-n", "60", "127.0.0.1"}`
+	case runtime.GOOS == "windows":
+		return `program="cmd", args={"/d", "/c", "echo child-output& echo child-error 1>&2"}`
+	case waits:
+		return `program="sleep", args={"60"}`
+	default:
+		return `program="sh", args={"-c", "echo child-output; echo child-error >&2"}`
+	}
+}
+
+func TestDevelopmentProcess(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local process = require("vfox.process")
+function PLUGIN:PostInstall(ctx)
+  if ctx.rootPath == "wait" then process.run({`+childProgram(true)+`}) end
+  if ctx.rootPath == "wait in a group" then process.run({`+childProgram(true)+`, timeout=50}) end
+  local r = assert(process.run({`+childProgram(false)+`, stdout="inherit", stderr="inherit"}))
+  assert(r.ok and r.stdout == nil and r.stderr == nil)
+end`)
+
+	t.Run("test", func(t *testing.T) {
+		file := writePluginFile(t, dir, "tests/process_test.lua", `
+local process = require("vfox.process")
+local calls = {}
+process.run = function(options) calls[#calls+1] = options; return {ok=true, code=0} end
+assert(process.which("`+map[bool]string{true: "cmd", false: "sh"}[runtime.GOOS == "windows"]+`"))
+assert(process.which("vfox-no-such-tool") == nil)
+require("vfox.test").load():PostInstall({rootPath="x"})
+assert(#calls == 1 and calls[1].stdout == "inherit")`)
+		if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("run", func(t *testing.T) {
+		var output bytes.Buffer
+		options := developmentOptions()
+		options.Output = &output
+		if _, err := RunDevelopmentHook(context.Background(), dir, "PostInstall", []byte(`{}`), options); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"child-output", "child-error"} {
+			if !strings.Contains(output.String(), want) {
+				t.Errorf("diagnostics missing %q: %s", want, &output)
+			}
+		}
+	})
+	for _, input := range []string{"wait", "wait in a group"} {
+		t.Run("deadline: "+input, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			start := time.Now()
+			_, err := RunDevelopmentHook(ctx, dir, "PostInstall", []byte(`{"rootPath":"`+input+`"}`), developmentOptions())
+			if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+				t.Errorf("error = %v, want deadline exceeded", err)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Errorf("the hook returned after %s", elapsed)
+			}
+		})
 	}
 }

@@ -270,6 +270,8 @@ end
 
 拓展点，在`PreInstall`执行之后调用，用于执行额外的操作， 如编译源码等。根据需要实现。
 
+要运行 `./configure`、`make` 等程序，请使用 [Process 标准库](../library/process.md)：它接收参数列表，路径无需为 shell 加引号。
+
 **位置**: `hooks/post_install.lua`
 
 ```lua
