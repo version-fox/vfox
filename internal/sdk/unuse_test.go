@@ -25,6 +25,33 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 )
 
+// A broken project config must not hide a valid session selection or turn
+// unuse -g into an error. Without a hook, the session is not in effect.
+func TestUnuseHintSkipsUnreadableAndInactiveScopes(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	out := capturePterm(t)
+	setScopeVersion(t, s, env.Session, "1.0.0")
+	project := filepath.Join(s.envContext.PathMeta.Working.Directory, ".vfox.toml")
+	if err := os.WriteFile(project, []byte("[tools"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hook := range []string{"bash", ""} {
+		t.Setenv(env.HookFlag, hook)
+		out.Reset()
+		if err := s.Unuse(env.Global); err != nil {
+			t.Fatal(err)
+		}
+		want := "global scope."
+		if hook != "" {
+			want = "global scope (currently set in session)."
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("with hook %q, got %q, want %q", hook, out, want)
+		}
+	}
+}
+
 // A failed global config save during unuse must leave both the config entry and
 // the global link in place: otherwise `vfox current` still reports the version
 // while `vfox env` puts a link directory that no longer exists on PATH.

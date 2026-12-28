@@ -2322,8 +2322,8 @@ func (b *impl) Use(version Version, scope env.UseScope) error {
 // ScopeWithoutHook returns the scope to work on instead of scope in a shell
 // without the vfox hook: the global one on Windows, with a warning if that is a
 // change. Elsewhere it is an error.
-func ScopeWithoutHook(scope env.UseScope) (env.UseScope, error) {
-	if runtime.GOOS != "windows" {
+func ScopeWithoutHook(scope env.UseScope, goos string) (env.UseScope, error) {
+	if goos != "windows" {
 		logger.Debugf("Hook environment not available\n")
 		return scope, fmt.Errorf("vfox requires hook support. Please ensure vfox is properly initialized with 'vfox activate'")
 	}
@@ -2342,7 +2342,7 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 	hookEnv := env.IsHookEnv()
 	if !hookEnv {
 		var err error
-		if scope, err = ScopeWithoutHook(scope); err != nil {
+		if scope, err = ScopeWithoutHook(scope, runtime.GOOS); err != nil {
 			return err
 		}
 	}
@@ -3587,8 +3587,33 @@ func (b *impl) Unuse(scopes ...env.UseScope) error {
 	for i, scope := range scopes {
 		names[i] = scope.String()
 	}
-	pterm.Printf("%s is not set in the .vfox.toml of the %s scope.\n", b.Name, strings.Join(names, " or "))
+	hint := ""
+	if len(scopes) == 1 {
+		if others := b.otherSetScopes(scopes[0]); len(others) > 0 {
+			hint = " (currently set in " + strings.Join(others, ", ") + ")"
+		}
+	}
+	pterm.Printf("%s is not set in the .vfox.toml of the %s scope%s.\n", b.Name, strings.Join(names, " or "), hint)
 	return nil
+}
+
+func (b *impl) otherSetScopes(exclude env.UseScope) []string {
+	var found []string
+	for _, scope := range []env.UseScope{env.Session, env.Project, env.Global} {
+		if scope == exclude || (scope == env.Session && !env.IsHookEnv()) {
+			continue
+		}
+		set, err := b.envContext.ScopeHasTool(scope, b.Name)
+		if err != nil {
+			// A broken config in another scope must not fail unuse.
+			logger.Debugf("Cannot read %s config: %v\n", scope, err)
+			continue
+		}
+		if set {
+			found = append(found, scope.String())
+		}
+	}
+	return found
 }
 
 func (b *impl) printUnset() {

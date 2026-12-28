@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -30,6 +31,31 @@ import (
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
+
+func TestScopeHasToolReadsOnlyTheRequestedScope(t *testing.T) {
+	m := &RuntimeEnvContext{PathMeta: &pathmeta.PathMeta{
+		User:    pathmeta.UserPaths{Home: t.TempDir()},
+		Working: pathmeta.WorkingPaths{Directory: t.TempDir(), SessionSdkDir: t.TempDir()},
+	}}
+	file := filepath.Join(m.PathMeta.User.Home, ".tool-versions")
+	if err := os.WriteFile(file, []byte("alpha 1.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []UseScope{Project, Session, Global} {
+		if set, err := m.ScopeHasTool(scope, "alpha"); err != nil || set != (scope == Global) {
+			t.Errorf("ScopeHasTool(%s, alpha) = (%v, %v), want only global set", scope, set, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(m.PathMeta.User.Home, ".vfox.toml")); !os.IsNotExist(err) {
+		t.Errorf("checking the global scope should not migrate .tool-versions: %v", err)
+	}
+	if _, err := m.ScopeHasTool(-1, "alpha"); err == nil {
+		t.Error("ScopeHasTool accepted an unknown scope")
+	}
+	if _, err := m.LoadVfoxTomlByScope(-1); err == nil {
+		t.Error("LoadVfoxTomlByScope accepted an unknown scope")
+	}
+}
 
 func TestSplitSystemPaths(t *testing.T) {
 	// Skip on Windows as path separator is different

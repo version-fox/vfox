@@ -28,6 +28,31 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+func TestConfigHasToolFollowsConfigPriorityWithoutMigrating(t *testing.T) {
+	dir := t.TempDir()
+	for _, file := range []struct {
+		name, content string
+		want          bool
+	}{
+		{".tool-versions", "alpha 1.0.0\n", true},
+		{"vfox.toml", "[tools]\nbeta = \"2.0.0\"\n", false},
+		{".vfox.toml", "[tools]\nalpha = \"system\"\n", true},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, file.name), []byte(file.content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ConfigHasTool(dir, "alpha"); err != nil || got != file.want {
+			t.Errorf("after adding %s: got (%v, %v), want (%v, nil)", file.name, got, err, file.want)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".vfox.toml"), []byte("[tools"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigHasTool(dir, "alpha"); err == nil {
+		t.Error("expected an error for malformed .vfox.toml")
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	tempDir := t.TempDir()
 
