@@ -387,9 +387,6 @@ func TestLookPathInEnvWithDotEntry(t *testing.T) {
 	if got != want {
 		t.Fatalf("lookPathInEnvWithExt = %q, want %q", got, want)
 	}
-	if err := executeCommand("etcd", []string{"hi"}, map[string]string{"PATH": "."}); err != nil {
-		t.Fatalf("executeCommand with PATH=. failed: %v", err)
-	}
 }
 
 func TestExecuteCommandRunsFromDotEntryOnWindows(t *testing.T) {

@@ -708,6 +708,8 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 - **脚本执行**: 在 CI/CD 或构建脚本中使用特定 SDK 版本
 - **临时测试**: 临时使用不同版本的 SDK 测试代码
 
+在 Unix 上，`exec` 在环境准备好后用命令替换 vfox 自身，因此命令拥有 vfox 原来的 PID，直接接收一次 `SIGTERM`、`SIGHUP`、`SIGINT` 和 `SIGQUIT`，退出状态与没有 vfox 时相同。vfox 启动时被继承为忽略的 `SIGHUP` 或 `SIGINT` 对命令仍然忽略（例如在 `nohup` 下或后台任务中）；被继承为忽略的 `SIGQUIT`、`SIGTERM`、`SIGUSR1`、`SIGUSR2` 或 `SIGALRM` 则会丢失，因为 Go 运行时为这五个信号安装了自己的处理函数。如果命令无法启动，`exec` 会报告错误并退出。在 Windows 上，`exec` 会处理 `os.Interrupt`，等待命令结束，并返回其退出状态。
+
 ::: tip 非交互环境
 
 在 Docker、CI/CD 和其他非交互 Shell 中，推荐优先使用 `vfox exec`，而不是依赖 `vfox activate`。

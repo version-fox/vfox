@@ -141,7 +141,8 @@ func execCmd(ctx context.Context, cmd *cli.Command) error {
 	if opts.ShowHelp {
 		return showExecHelp(cmd)
 	}
-	return executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	err = executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	return err
 }
 
 func hasTrailingCompletionFlag(cmd *cli.Command) bool {
@@ -461,14 +462,23 @@ func executeInVfoxEnvWithSeparator(sdkSpecs []execSDKSpec, command string, cmdAr
 	if err != nil {
 		return fmt.Errorf("failed to create sdk manager: %w", err)
 	}
-	defer manager.Close()
+	closed := false
+	closeManager := func() {
+		if !closed {
+			closed = true
+			manager.Close()
+		}
+	}
+	defer closeManager()
 
 	envMap, err := resolveExecCommandEnv(manager, sdkSpecs, hasSeparator)
 	if err != nil {
 		return err
 	}
 
-	err = executeCommand(command, cmdArgs, envMap)
+	// On Unix the command replaces this process, so the manager is closed
+	// before it starts rather than by the deferred Close, which would not run.
+	err = executeCommand(command, cmdArgs, envMap, closeManager)
 	var notFoundErr *execCommandNotFoundError
 	if err != nil && len(sdkSpecs) > 0 && errors.As(err, &notFoundErr) {
 		if hasSeparator && len(sdkSpecs) > 1 && sdkSpecs[len(sdkSpecs)-1].Version == "" && strings.HasPrefix(command, "-") {
@@ -789,7 +799,7 @@ func applyExecSystemPaths(runtimeEnvContext *env.RuntimeEnvContext, sdkEnvs *env
 }
 
 // executeCommand executes a command in the specified environment
-func executeCommand(command string, args []string, envMap map[string]string) error {
+func executeCommand(command string, args []string, envMap map[string]string, beforeExec ...func()) error {
 	// Build environment variable array
 	envVars := os.Environ()
 
@@ -840,8 +850,11 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
 
+	for _, fn := range beforeExec {
+		fn()
+	}
 	// Start process and wait
-	return commandExit(execCmd.Run())
+	return commandExit(startAndWaitExec(execCmd))
 }
 
 // commandExit makes vfox end the way the command did. How the command failed is

@@ -709,6 +709,8 @@ The `exec` command allows you to temporarily execute commands in a specified SDK
 - **Script Execution**: Use specific SDK versions in CI/CD or build scripts
 - **Temporary Testing**: Test code with different SDK versions
 
+On Unix, `exec` replaces vfox with the command once the environment is ready, so the command has the PID vfox had and receives `SIGTERM`, `SIGHUP`, `SIGINT` and `SIGQUIT` directly, once, with the exit status it would have without vfox. A `SIGHUP` or `SIGINT` that vfox inherited as ignored stays ignored for the command, as under `nohup` or for a background job. An inherited ignore for `SIGQUIT`, `SIGTERM`, `SIGUSR1`, `SIGUSR2` or `SIGALRM` is lost, because the Go runtime installs its own handler for those five. If the command cannot be started, `exec` reports the error and exits. On Windows, `exec` handles `os.Interrupt`, waits for the command to finish, and returns its exit status.
+
 ::: tip Non-Interactive Environments
 
 For Docker, CI/CD, and other non-interactive shells, prefer `vfox exec` instead of relying on `vfox activate`.
