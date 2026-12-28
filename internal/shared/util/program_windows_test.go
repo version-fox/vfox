@@ -24,8 +24,8 @@ import (
 )
 
 func TestProgramCommandChecksBatchFileArguments(t *testing.T) {
-	// Windows drops trailing spaces and dots, so all of these names run a.cmd or a.BAT.
-	for _, name := range []string{"a.cmd", "a.cmd ", "a.cmd.", "a.BAT. ."} {
+	// Windows resolves all of these names to a.cmd or a.BAT.
+	for _, name := range []string{"a.cmd", "a.cmd ", "a.cmd.", "a.BAT. .", `a.cmd\.`, `a.cmd\x\..`} {
 		if _, err := ProgramCommand(name, []string{"%OS%"}); err == nil {
 			t.Errorf("ProgramCommand(%q) accepted the argument %%OS%%, want an error", name)
 		}
