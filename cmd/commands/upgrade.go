@@ -18,14 +18,17 @@ package commands
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -43,6 +46,16 @@ const (
 	SelfUpgradeName         = "upgrade"
 	maxReleaseResponseBytes = 1 << 20
 	defaultGitHubAPIBase    = "https://api.github.com"
+
+	checksumsFile = "checksums.txt"
+	// The files of a release from firstBundledRelease on include a Sigstore bundle,
+	// which is the signature that the release workflow makes for checksums.txt.
+	checksumsBundleFile = checksumsFile + ".sigstore.json"
+	firstBundledRelease = "1.0.10"
+	// The certificate in the bundle names the workflow that signed, at the tag of
+	// the release, and the service that vouched for it.
+	releaseSignerIdentity = `^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$`
+	releaseSignerIssuer   = "https://token.actions.githubusercontent.com"
 )
 
 var releaseTagPattern = regexp.MustCompile(`^v[0-9.]+$`)
@@ -160,20 +173,24 @@ func downloadFile(c *http.Client, filepath string, url string) error {
 
 var runUpgradeForPlatform = upgradeForPlatform
 
-// fetchChecksum returns the SHA-256 that the checksums.txt at url lists for fileName.
-// A "*" before the name marks binary mode, as sha256sum -b writes it.
-func fetchChecksum(c *http.Client, url string, fileName string) (string, error) {
+// fetchReleaseFile returns the content of a small file of a release.
+func fetchReleaseFile(c *http.Client, url string) ([]byte, error) {
 	resp, err := c.Get(url)
 	if err != nil {
-		return "", util.RedactError(err)
+		return nil, util.RedactError(err)
 	}
 	defer resp.Body.Close()
 
 	if err = util.UnexpectedStatusError(resp, url); err != nil {
-		return "", err
+		return nil, err
 	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxReleaseResponseBytes))
+}
 
-	scanner := bufio.NewScanner(io.LimitReader(resp.Body, maxReleaseResponseBytes))
+// findChecksum returns the SHA-256 that checksums, the checksums.txt from url, lists for fileName.
+// A "*" before the name marks binary mode, as sha256sum -b writes it.
+func findChecksum(checksums []byte, url string, fileName string) (string, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(checksums))
 	for scanner.Scan() {
 		if fields := strings.Fields(scanner.Text()); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == fileName {
 			return fields[0], nil
@@ -186,10 +203,15 @@ func fetchChecksum(c *http.Client, url string, fileName string) (string, error) 
 }
 
 // verifyArchive compares the SHA-256 of the archive downloaded from archiveURL
-// with the one in the checksums.txt published next to it.
-func verifyArchive(c *http.Client, archivePath string, archiveURL string) error {
+// with the one in the checksums.txt published next to it, and then checks the
+// signature of that checksums.txt.
+func verifyArchive(c *http.Client, archivePath, archiveURL, tag string) error {
 	releaseURL, fileName := path.Split(archiveURL)
-	want, err := fetchChecksum(c, releaseURL+"checksums.txt", fileName)
+	checksums, err := fetchReleaseFile(c, releaseURL+checksumsFile)
+	if err != nil {
+		return err
+	}
+	want, err := findChecksum(checksums, releaseURL+checksumsFile, fileName)
 	if err != nil {
 		return err
 	}
@@ -206,6 +228,57 @@ func verifyArchive(c *http.Client, archivePath string, archiveURL string) error 
 	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, want) {
 		return fmt.Errorf("SHA-256 of %s is %s, but checksums.txt lists %s", fileName, got, want)
 	}
+	return verifySignature(c, filepath.Dir(archivePath), releaseURL, tag, checksums)
+}
+
+// verifySignature lets cosign check that the release workflow of vfox signed
+// checksums, the checksums.txt of the release. It puts the files for cosign in dir.
+func verifySignature(c *http.Client, dir, releaseURL, tag string, checksums []byte) error {
+	// This vfox is newer than the releases without a bundle, so only a mirror that
+	// wants to skip the signature check can call one of them the latest.
+	if util.CompareVersion(strings.TrimPrefix(tag, "v"), firstBundledRelease) < 0 {
+		return fmt.Errorf("%s is not signed: releases before v%s have no %s", tag, firstBundledRelease, checksumsBundleFile)
+	}
+	// A release without the bundle is refused even when there is no cosign to read it.
+	bundle, err := fetchReleaseFile(c, releaseURL+checksumsBundleFile)
+	if err != nil {
+		return fmt.Errorf("no signature for %s: %w", checksumsFile, err)
+	}
+
+	cosign, err := exec.LookPath("cosign")
+	if errors.Is(err, exec.ErrNotFound) {
+		fmt.Printf("cosign is not on PATH, so the signature of %s was not checked.\n", checksumsFile)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	checksumsPath := filepath.Join(dir, checksumsFile)
+	if err := os.WriteFile(checksumsPath, checksums, 0644); err != nil {
+		return err
+	}
+	bundlePath := filepath.Join(dir, checksumsBundleFile)
+	if err := os.WriteFile(bundlePath, bundle, 0644); err != nil {
+		return err
+	}
+	cmd, err := util.ProgramCommand(cosign, []string{
+		"verify-blob", checksumsPath,
+		"--bundle", bundlePath,
+		"--certificate-identity-regexp", releaseSignerIdentity,
+		"--certificate-oidc-issuer", releaseSignerIssuer,
+	})
+	if err != nil {
+		return err
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		hint := ""
+		if bytes.Contains(output, []byte("bundle does not contain cert")) {
+			hint = "\nThis cosign is too old to read the signature: use 2.4.2 or later."
+		}
+		return fmt.Errorf("%s could not verify the signature of %s (%w):\n%s%s", cosign, checksumsFile, err, bytes.TrimSpace(output), hint)
+	}
+	fmt.Printf("cosign verified the signature of %s.\n", checksumsFile)
 	return nil
 }
 
@@ -294,7 +367,7 @@ func installRelease(httpClient *http.Client, exePath, binURL, diffURL, latestVer
 	if err := downloadFile(httpClient, tempFile, binURL); err != nil {
 		return cli.Exit("Failed to download file: "+err.Error(), 1)
 	}
-	if err := verifyArchive(httpClient, tempFile, binURL); err != nil {
+	if err := verifyArchive(httpClient, tempFile, binURL, latestVersion); err != nil {
 		return cli.Exit("Failed to verify file: "+err.Error(), 1)
 	}
 	decompressor := util.NewDecompressor(tempFile)
