@@ -485,11 +485,14 @@ func (m *Manager) Update(pluginName string) error {
 	return nil
 }
 
+// pluginBackupSuffix ends the name of the directory backupPluginDir moves a plugin to.
+const pluginBackupSuffix = "-bak"
+
 // backupPluginDir moves the directory of an installed plugin aside for the one
 // that replaces it. finish ends the replacement: it deletes the old directory,
 // or puts it back if the replacement failed.
 func backupPluginDir(installedPath string) (finish func(success bool), err error) {
-	backupPath := installedPath + "-bak"
+	backupPath := installedPath + pluginBackupSuffix
 	logger.Debugf("Backup %s plugin to %s \n", installedPath, backupPath)
 	if err := os.Rename(installedPath, backupPath); err != nil {
 		if util.FileExists(backupPath) {
@@ -1271,27 +1274,52 @@ func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output f
 
 	// Use the same lookup key as LookupSdk, including for older mixed-case records.
 	normalizedName := strings.ToLower(name)
-	if len(legacyFileRecord.Record) > 0 {
-		for sdkName := range legacyFileRecord.Record {
-			// LookupSdk initializes the plugin even if there is no legacy file.
-			if normalizedName != "" && strings.ToLower(sdkName) != normalizedName {
-				continue
-			}
-			if s, err := m.LookupSdk(sdkName); err == nil {
-				//The .tool-version in the current directory has the highest priority,
-				//checking to see if the version information in the legacy file exists in the former,
-				// and updating to the former record (Don’t fall into the file!) if it doesn't.
-				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
-					logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
-					output(s.Metadata().Name, string(version))
-				} else if err != nil && onError != nil {
-					onError(s.Metadata().Name, err)
-				}
+	for sdkName := range m.legacyFileSdks(legacyFileRecord) {
+		// LookupSdk initializes the plugin even if there is no legacy file.
+		if normalizedName != "" && sdkName != normalizedName {
+			continue
+		}
+		if s, err := m.LookupSdk(sdkName); err == nil {
+			//The .tool-version in the current directory has the highest priority,
+			//checking to see if the version information in the legacy file exists in the former,
+			// and updating to the former record (Don’t fall into the file!) if it doesn't.
+			if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
+				logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
+				output(s.Metadata().Name, string(version))
+			} else if err != nil && onError != nil {
+				onError(s.Metadata().Name, err)
 			}
 		}
-
 	}
 	return nil
+}
+
+// legacyFileSdks returns the lower-case names of the SDKs to ask about legacy files.
+// The record is per user: with a shared VFOX_HOME it misses what other users added.
+func (m *Manager) legacyFileSdks(record *pathmeta.FileRecord) map[string]struct{} {
+	names := make(map[string]struct{}, len(record.Record))
+	for name := range record.Record {
+		names[strings.ToLower(name)] = struct{}{}
+	}
+	meta := m.RuntimeEnvContext.PathMeta
+	if sameFile(meta.Shared.Root, meta.User.Home) {
+		return names
+	}
+	entries, err := os.ReadDir(meta.Shared.Plugins)
+	if err != nil {
+		logger.Debugf("Failed to read plugins directory: %v\n", err)
+		return names
+	}
+	for _, entry := range entries {
+		// The old copy of a plugin that is being replaced is not an SDK to ask, and
+		// a plugin without legacy files need not run in every `vfox env`.
+		if strings.HasSuffix(entry.Name(), pluginBackupSuffix) ||
+			!plugin.MayReadLegacyFiles(filepath.Join(meta.Shared.Plugins, entry.Name())) {
+			continue
+		}
+		names[strings.ToLower(entry.Name())] = struct{}{}
+	}
+	return names
 }
 
 // NewSdkManager create a new SdkManager

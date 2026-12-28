@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -182,6 +183,17 @@ func DirPath(pluginsDir, name string) string {
 		}
 	}
 	return path
+}
+
+// MayReadLegacyFiles reports whether the plugin in pluginDirPath names legacy
+// version files, going by the text that defines PLUGIN and without running it.
+func MayReadLegacyFiles(pluginDirPath string) bool {
+	for _, name := range []string{"main.lua", "metadata.lua"} {
+		if content, err := os.ReadFile(filepath.Join(pluginDirPath, name)); err == nil {
+			return bytes.Contains(content, []byte("legacyFilenames"))
+		}
+	}
+	return false
 }
 
 func isLuaPluginDir(pluginDirPath string) bool {
