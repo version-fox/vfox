@@ -145,6 +145,24 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 </TabItem>
 </Tabs>
 
+### 检查下载的文件 {#check-download}
+
+安装脚本会自动校验归档文件。如需检查从 [Releases](https://github.com/version-fox/vfox/releases) 页面下载的 `.tar.gz`、`.zip`、`.deb` 或 `.rpm` 文件，请将同一版本的 `checksums.txt` 和 `checksums.txt.sigstore.json` 下载到同一目录，并在该目录中运行以下命令。`checksums.txt` 中不包含 `setup` 安装器和 `.msixbundle` 安装包。
+
+将文件与 `checksums.txt` 中对应的条目进行比对：
+
+```shell
+sha256sum --check --ignore-missing checksums.txt
+```
+
+如果系统中没有 `sha256sum`，请使用 `shasum -a 256`，选项相同。在 PowerShell 中，请自行将 `Get-FileHash <file>` 的输出与该条目进行比对，不区分大小写。
+
+然后检查 `checksums.txt` 是否由 vfox 的发布工作流签名。这需要 2.4.2 或更高版本的 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)，适用于 v1.0.10 及更高版本：
+
+```shell
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## 2. 挂载 vfox 到 Shell
 
 > [!WARNING] ⚠️注意

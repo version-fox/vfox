@@ -663,11 +663,7 @@ vfox upgrade
 
 Before it replaces anything, `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the release. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or later is on `PATH`, it also checks that the vfox release workflow signed that `checksums.txt`, and stops if the check fails. An older cosign cannot read the signature, which stops the upgrade too. Without cosign, vfox prints that the signature was not checked. cosign can need network access to Sigstore, and it does not use the proxy from the vfox configuration.
 
-Releases from v1.0.10 on have a signature file, `checksums.txt.sigstore.json`, and are refused when it is missing. `vfox upgrade` also refuses v1.0.8 and older, which are not signed this way. To check a download by hand, run this next to the two files:
-
-```shell
-cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
+Releases from v1.0.10 on have a signature file, `checksums.txt.sigstore.json`, and are refused when it is missing. `vfox upgrade` also refuses v1.0.8 and older, which are not signed this way. To check a download by hand, see [Check a Download](../guides/quick-start.md#check-download).
 
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 

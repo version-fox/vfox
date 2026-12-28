@@ -662,11 +662,7 @@ vfox upgrade
 
 在替换任何文件之前，`vfox upgrade` 会将归档文件的 SHA-256 与该版本的 `checksums.txt` 进行比对。如果 `PATH` 中有 2.4.2 或更高版本的 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)，它还会检查该 `checksums.txt` 是否由 vfox 的发布工作流签名，检查失败则停止升级。更旧的 cosign 无法读取该签名，同样会使升级停止。如果没有 cosign，vfox 会提示签名未经检查。cosign 可能需要访问 Sigstore 的网络，并且不会使用 vfox 配置中的代理。
 
-从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。`vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请在这两个文件所在的目录中运行：
-
-```shell
-cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
+从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。`vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请参见[检查下载的文件](../guides/quick-start.md#check-download)。
 
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 

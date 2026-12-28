@@ -145,6 +145,24 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 </TabItem>
 </Tabs>
 
+### Check a Download {#check-download}
+
+The install script checks the archive for you. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
+
+Compare the file with its line in `checksums.txt`:
+
+```shell
+sha256sum --check --ignore-missing checksums.txt
+```
+
+If your system has no `sha256sum`, use `shasum -a 256` with the same options. In PowerShell, compare the output of `Get-FileHash <file>` with the line yourself; upper and lower case do not matter.
+
+Then check that the vfox release workflow signed `checksums.txt`. This needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or later, and works for v1.0.10 and later:
+
+```shell
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## 2. Hook vfox to your Shell
 
 > [!WARNING] ⚠️ Warning
