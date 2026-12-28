@@ -19,14 +19,21 @@
 package commands
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
 
 // startAndWaitExec replaces vfox with the command, so the command has vfox's
-// PID and receives signals once, with the exit status and the ignored signals
-// it would have without vfox. It does not return on success.
+// PID and receives signals once, with the exit status it would have without
+// vfox. An inherited ignore for SIGHUP or SIGINT survives execve, so the
+// command keeps those two ignored; the Go runtime installs its own handler for
+// SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2 and SIGALRM, so those start at default.
+// It does not return on success.
 func startAndWaitExec(execCmd *exec.Cmd) error {
 	argv := append([]string{execCmd.Path}, execCmd.Args[1:]...)
-	return syscall.Exec(execCmd.Path, argv, execCmd.Environ())
+	if err := syscall.Exec(execCmd.Path, argv, execCmd.Environ()); err != nil {
+		return &os.PathError{Op: "exec", Path: execCmd.Path, Err: err}
+	}
+	return nil
 }
