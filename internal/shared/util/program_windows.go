@@ -29,7 +29,8 @@ import (
 const unsafeBatchChars = "%!\"\r\n\x00"
 
 func isWindowsBatchFile(path string) bool {
-	ext := filepath.Ext(path)
+	// Windows drops trailing spaces and dots from a file name.
+	ext := filepath.Ext(strings.TrimRight(path, " ."))
 	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
 }
 
