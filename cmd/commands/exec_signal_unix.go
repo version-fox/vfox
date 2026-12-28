@@ -20,7 +20,6 @@ package commands
 
 import (
 	"os/exec"
-	"strings"
 	"syscall"
 )
 
@@ -29,26 +28,5 @@ import (
 // it would have without vfox. It does not return on success.
 func startAndWaitExec(execCmd *exec.Cmd) error {
 	argv := append([]string{execCmd.Path}, execCmd.Args[1:]...)
-	return syscall.Exec(execCmd.Path, argv, dedupEnv(execCmd.Environ()))
-}
-
-// dedupEnv keeps the last value of each variable, as os/exec does, so the
-// command sees the PATH that exec built and not the one it inherited.
-func dedupEnv(env []string) []string {
-	at := make(map[string]int, len(env))
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			out = append(out, kv)
-			continue
-		}
-		if i, seen := at[key]; seen {
-			out[i] = kv
-			continue
-		}
-		at[key] = len(out)
-		out = append(out, kv)
-	}
-	return out
+	return syscall.Exec(execCmd.Path, argv, execCmd.Environ())
 }

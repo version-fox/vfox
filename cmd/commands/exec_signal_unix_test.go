@@ -102,6 +102,47 @@ func execSignalExitCode(waitErr error) int {
 
 // On Unix vfox replaces itself with the command: the command has vfox's PID,
 // and a SIGTERM sent to vfox reaches the command once and only once.
+// vfox builds its own PATH and adds it to the inherited environment, so the
+// command would see two PATH entries if exec passed both through.
+func TestExecGivesTheCommandOnePath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	exe, err := os.Executable()
+	must(t, err)
+	logFile := filepath.Join(f.root, "env-test.log")
+	log, err := os.Create(logFile)
+	must(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	cmd := f.command(ctx, exe, "-test.run=^TestCLIProcess$", "--", "exec", "alpha@1.0.0", "--", "/usr/bin/env")
+	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
+	cmd.Stdout, cmd.Stderr = log, log
+	must(t, cmd.Start())
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		_ = log.Close()
+		cancel()
+	})
+	if code := execSignalExitCode(cmd.Wait()); code != 0 {
+		t.Fatalf("exec exited with %d, want 0", code)
+	}
+	_ = log.Close()
+	data, err := os.ReadFile(logFile)
+	must(t, err)
+	out := string(data)
+	paths := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "PATH=") {
+			paths++
+		}
+	}
+	if paths != 1 {
+		t.Fatalf("command got %d PATH entries, want 1: %s", paths, out)
+	}
+}
+
 func TestExecReplacesVfoxWithTheCommand(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
