@@ -13,7 +13,8 @@ vfox search <sdk-name>          Search available versions of a SDK
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  删除 vfox 所知范围内没有被选用的已安装版本
-vfox lock                           把 .vfox.toml 中各版本的安装来源记录到 vfox.lock
+vfox lock [--json]                  把 .vfox.toml 中各版本的安装来源记录到 vfox.lock
+vfox lock --check [--json]          将已安装的版本与 vfox.lock 进行比较
 vfox link <sdk-name>@<version> <path>  把本机上已有的 SDK 当作一个版本来用（vfox link --detect <sdk-name> 让插件自己去找）
 vfox alias set|list|unset           给已安装的版本起自己的短名字
 vfox doctor [<sdk-name>[@<version>]] 检查 vfox 和已安装的 SDK 有没有问题
@@ -21,7 +22,7 @@ vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specifi
 vfox unuse [--global --project --session] <sdk-name>   Unset the SDK version from the specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK
-vfox list [<sdk-name>]              List all installed versions of SDK
+vfox list [--json] [<sdk-name>]     List all installed versions of SDK
 vfox current [<sdk-name>]           Show the current version of SDK
 vfox include-path <sdk-name>[@<version>]  显示 SDK 版本的 include 目录，由插件报告
 vfox lib-path <sdk-name>[@<version>]      显示 SDK 版本的 lib 目录，由插件报告

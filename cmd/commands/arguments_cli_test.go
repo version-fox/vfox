@@ -40,7 +40,7 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		{[]string{"info", "alpha", "plain"}, "usage: vfox info", nil},
 		{[]string{"doctor", "alpha", "plain", "nosuchsdk"}, "usage: vfox doctor", nil},
 		{[]string{"doctor", "--adopt", "alpha", "plain"}, "usage: vfox doctor", nil},
-		{[]string{"lock", "alpha"}, "usage: vfox lock", nil},
+		{[]string{"lock", "alpha"}, "usage: vfox lock [--check] [--json]", nil},
 		{[]string{"install", "-y", "--all", "plain@2.0.0"}, "usage: vfox install --all", nil},
 		{[]string{"config", "plugin.http.timeout", "40s", "50s"}, "usage: vfox config", nil},
 		{[]string{"update", "alpha", "plain"}, "usage: vfox update", nil},

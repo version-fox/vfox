@@ -258,7 +258,7 @@ func (b *impl) Detect() ([]DetectedRuntime, []string, error) {
 		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("plugin [Detect] method error: %w", err)
+		return nil, nil, plugin.HookError("plugin [Detect] method error: ", err)
 	}
 	var found []DetectedRuntime
 	var skipped []string

@@ -22,10 +22,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -189,7 +187,7 @@ func (b *impl) invokeAvailable(args []string) ([]*AvailableRuntimePackage, error
 		return nil, fmt.Errorf("plugin [Available] method error: no available version provided")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [Available] method error: %w", err)
+		return nil, plugin.HookError("plugin [Available] method error: ", err)
 	}
 	return convertAvailableHookResultItem2AvailableRuntimePackage(b.Name, available), nil
 }
@@ -462,7 +460,7 @@ func (b *impl) callPreInstall(version, name Version, label string, installedSdks
 	}
 	if err != nil {
 		logger.Debugf("PreInstall hook failed for %s: %v\n", label, err)
-		return nil, fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		return nil, plugin.HookError("plugin [PreInstall] method error: ", err)
 	}
 	if info == nil || info.PreInstallPackageItem == nil {
 		return nil, fmt.Errorf("no information about the current version")
@@ -883,7 +881,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return b.plugin.PostInstall(postCtx)
 		})
 		if err != nil {
-			return "", fmt.Errorf("plugin [PostInstall] method error: %w", err)
+			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
 	// The receipt goes in before the marker comes off, so a finished
@@ -1204,16 +1202,29 @@ func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookR
 
 // verifyChecksum fails unless the file at path has the digest of checksum.
 func verifyChecksum(checksum *shared.Checksum, path string) error {
+	if mismatch := checksumMismatch(checksum, path); mismatch != "" {
+		return reportMismatch(mismatch)
+	}
+	return nil
+}
+
+// checksumMismatch describes how the file at path differs from checksum, and
+// returns "" if it does not.
+func checksumMismatch(checksum *shared.Checksum, path string) string {
 	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
 	actual, ok := checksum.Verify(path)
 	if ok {
-		return nil
+		return ""
 	}
 	if actual == "" {
 		actual = "the file could not be read"
 	}
-	fmt.Printf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
+	return fmt.Sprintf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
 		checksum.Type, checksum.Value, actual, path)
+}
+
+func reportMismatch(mismatch string) error {
+	fmt.Print(mismatch)
 	return errors.New("checksum error")
 }
 
@@ -1376,6 +1387,37 @@ func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[s
 	return source, headers
 }
 
+// downloadAndVerify fetches the archive at u as download does and compares it
+// with checksums. The mismatch describes the first one that the file does not have.
+func (b *impl) downloadAndVerify(label string, u *url.URL, headers map[string]string, checksums []*shared.Checksum, fromZero bool) (path string, resumed bool, mismatch string, err error) {
+	path, resumed, err = b.download(label, u, headers, fromZero)
+	if err != nil {
+		return "", false, "", fmt.Errorf("failed to download %s file, err:%w", label, err)
+	}
+	// A server can answer 200 with an empty body. An SDK payload is never
+	// 0 bytes, and without this check the empty file is installed and the
+	// install is reported as a success (#1051).
+	if downloaded, err := os.Stat(path); err != nil {
+		removeDownload(path)
+		return "", false, "", fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
+	} else if downloaded.Size() == 0 {
+		removeDownload(path)
+		return "", false, "", fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(u.String()))
+	}
+	for _, checksum := range checksums {
+		if mismatch = checksumMismatch(checksum, path); mismatch != "" {
+			break
+		}
+	}
+	return path, resumed, mismatch, nil
+}
+
+// removeDownload removes a downloaded file and the directory it was downloaded to.
+func removeDownload(path string) {
+	_ = os.Remove(path)
+	_ = os.Remove(filepath.Dir(path))
+}
+
 func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath string) error {
 	source, headers := b.downloadSource(info)
 	u, err := url.Parse(source)
@@ -1383,32 +1425,24 @@ func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath str
 	if err != nil {
 		return util.RedactError(err)
 	}
-	filePath, err := b.Download(label, u, headers)
-	if err != nil {
-		return fmt.Errorf("failed to download %s file, err:%w", label, err)
-	}
-	defer func() {
-		// del cache file and the directory it was downloaded to
-		_ = os.Remove(filePath)
-		_ = os.Remove(filepath.Dir(filePath))
-	}()
-	// A server can answer 200 with an empty body. An SDK payload is never
-	// 0 bytes, and without this check the empty file is installed and the
-	// install is reported as a success (#1051).
-	if downloaded, err := os.Stat(filePath); err != nil {
-		return fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
-	} else if downloaded.Size() == 0 {
-		return fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(source))
-	}
 	checksums := info.Checksums()
 	if len(checksums) == 0 {
 		// Verifying it warns that nothing is checked.
 		checksums = append(checksums, shared.NoneChecksum)
 	}
-	for _, checksum := range checksums {
-		if err := verifyChecksum(checksum, filePath); err != nil {
-			return err
-		}
+	filePath, resumed, mismatch, err := b.downloadAndVerify(label, u, headers, checksums, false)
+	if err == nil && mismatch != "" && resumed {
+		// The parts may come from two versions of the file.
+		removeDownload(filePath)
+		_, _ = fmt.Fprintf(os.Stderr, "%s: the resumed download does not match its checksum, downloading all of it again\n", label)
+		filePath, _, mismatch, err = b.downloadAndVerify(label, u, headers, checksums, true)
+	}
+	if err != nil {
+		return err
+	}
+	defer removeDownload(filePath)
+	if mismatch != "" {
+		return reportMismatch(mismatch)
 	}
 	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
 	if decompressor == nil {
@@ -2186,7 +2220,7 @@ func (b *impl) EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error) {
 		return nil, fmt.Errorf("no environment variables provided")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [EnvKeys] error: err:%w", err)
+		return nil, plugin.HookError("plugin [EnvKeys] error: err:", err)
 	}
 
 	envKeys := &env.Envs{
@@ -2275,7 +2309,7 @@ func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
 		if b.plugin.IsNoResultProvided(err) {
 			// No result provided, continue with fuzzy matching
 		} else if err != nil {
-			return "", fmt.Errorf("plugin [preUse] error: err:%w", err)
+			return "", plugin.HookError("plugin [preUse] error: err:", err)
 		} else {
 			newVersion = preUseResult.Version
 		}
@@ -2465,10 +2499,15 @@ func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookE
 // what they were. It reports whether the registry was updated,
 // and leaves it to the caller to say what happened.
 func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegistry bool, err error) {
-	change, err := b.prepareChange(version, scope)
+	linkScope := scope
+	if scope == env.Project && unlink {
+		linkScope = env.Session
+	}
+	change, err := b.prepareChange(version, linkScope)
 	if err != nil {
 		return false, err
 	}
+	change.scope = scope
 	// From the load of the config to its save, no other process may change it or
 	// the links of the scope, or the one that saves last drops the other's change.
 	unlock, err := b.envContext.LockVfoxToml(scope)
@@ -2526,6 +2565,10 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	logger.Debugf("Load %v tool versions: %v\n", scope, vfoxToml.GetAllTools())
 
 	previous, hasPrevious := vfoxToml.GetToolVersion(b.Name)
+	projectUnlink := scope == env.Project && unlink
+	if projectUnlink {
+		scope = env.Session
+	}
 	links, err := b.linksOfScope(scope)
 	if err != nil {
 		logger.Debugf("Failed to read the links of scope %v: %v\n", scope, err)
@@ -2541,7 +2584,12 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 
 	// An alias made before links were named after it still has links under the
 	// plugin's names, which nothing else would remove (see staleLinks).
-	stale, err := b.staleLinks(scope, vfoxToml)
+	var stale []string
+	if !projectUnlink {
+		stale, err = b.staleLinks(scope, vfoxToml)
+	} else if sessionToml, loadErr := b.envContext.LoadVfoxTomlByScope(scope); loadErr == nil {
+		stale, err = b.staleLinks(scope, sessionToml)
+	}
 	if err != nil {
 		return false, errors.Join(fmt.Errorf("failed to read symlinks, err:%w", err), b.revertLinks(links, scope))
 	}
@@ -2550,14 +2598,17 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	}
 
 	// Determine link flag based on scope and unlink parameter
-	if scope == env.Project && unlink {
+	if projectUnlink {
 		logger.Debugf("Setting unlink flag for project scope\n")
 	}
 	// Update version record, keeping the attributes the entry already has.
-	b.setToolVersion(vfoxToml, version, scope == env.Project && unlink)
+	b.setToolVersion(vfoxToml, version, projectUnlink)
 	if err := vfoxToml.Save(); err != nil {
 		logger.Debugf("Failed to save tool versions: %v\n", err)
 		return false, errors.Join(fmt.Errorf("failed to save tool versions, err:%w", err), b.revertLinks(links, scope))
+	}
+	if projectUnlink && b.envContext.GetLinkDirPathByScope(env.Project) != b.envContext.GetLinkDirPathByScope(env.Session) {
+		_ = b.removeLinksInto(b.InstallPath, env.Project) // Best effort: .vfox.toml already switched to --unlink.
 	}
 
 	// On Windows, always update registry for global scope so GUI apps can pick up the PATH
@@ -3470,9 +3521,16 @@ func removeStaleDownloads(installPath string) {
 // in a directory of its own. A failure that can pass is retried as
 // plugin.http.retries says; label names the package in the line about it.
 func (b *impl) Download(label string, u *url.URL, headers map[string]string) (string, error) {
+	path, _, err := b.download(label, u, headers, false)
+	return path, err
+}
+
+// download is Download that also reports whether a transfer that broke off was
+// resumed. With fromZero, a retry fetches the whole file.
+func (b *impl) download(label string, u *url.URL, headers map[string]string, fromZero bool) (path string, resumed bool, err error) {
 	req, err := http.NewRequest("GET", u.String(), nil)
 	if err != nil {
-		return "", util.RedactError(err)
+		return "", false, util.RedactError(err)
 	}
 	for key, value := range headers {
 		req.Header.Add(key, value)
@@ -3485,101 +3543,27 @@ func (b *impl) Download(label string, u *url.URL, headers map[string]string) (st
 	util.KeepContentEncoding(req)
 	client, err := b.envContext.HttpClient()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	retries, wait := b.envContext.UserConfig.Plugin.HTTP.Retry()
 	retry := util.Retry{Retries: retries, Wait: wait, Notify: func(reason string, pause time.Duration, attempt, attempts int) {
 		_, _ = fmt.Fprintf(os.Stderr, "%s: %s, trying again in %s (attempt %d of %d)\n", label, reason, pause, attempt, attempts)
 	}}
-	var path string
+	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath}
+	// A plugin that asks for a range of its own gets the answer to that.
+	d.fromZero = fromZero || req.Header.Get("Range") != "" || req.Header.Get("If-Range") != ""
 	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {
-		path, failure, err = b.downloadOnce(client, req, u)
+		failure, err = d.try()
 		return failure
 	})
-	if err != nil && gaveUp != nil {
-		return "", fmt.Errorf("%w; %w", err, gaveUp)
-	}
-	return path, err
-}
-
-// downloadOnce makes one request for the archive at u. The failure is set if
-// another one may succeed.
-func (b *impl) downloadOnce(client *http.Client, req *http.Request, u *url.URL) (string, *util.TransientFailure, error) {
-	resp, err := client.Do(req)
 	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			var netErr net.Error
-			if errors.As(urlErr.Err, &netErr) && netErr.Timeout() {
-				return "", util.TransientError(err), errors.New("request timeout")
-			}
+		d.discard()
+		if gaveUp != nil {
+			err = fmt.Errorf("%w; %w", err, gaveUp)
 		}
-		return "", util.TransientError(err), util.RedactError(err)
+		return "", false, err
 	}
-
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return "", nil, fmt.Errorf("source file not found: %s", util.RedactSourceURL(u.String()))
-	}
-
-	if err = util.UnexpectedStatusError(resp, u.String()); err != nil {
-		return "", util.TransientStatus(resp), err
-	}
-
-	err = os.MkdirAll(b.InstallPath, 0755)
-	if err != nil {
-		return "", nil, err
-	}
-
-	fileName := filepath.Base(u.Path)
-	if strings.HasPrefix(u.Fragment, "/") && strings.Contains(u.Fragment, ".") {
-		fileName = strings.Trim(u.Fragment, "/")
-	} else if !strings.Contains(fileName, ".") {
-		finalURL, err := url.Parse(resp.Request.URL.String())
-		if err != nil {
-			return "", nil, err
-		}
-		fileName = filepath.Base(finalURL.Path)
-	}
-	// Each download gets a directory of its own. Installs are locked per
-	// version, so two versions whose archives have the same name can download
-	// at once, and a file left by an earlier download is never written over.
-	removeStaleDownloads(b.InstallPath)
-	dir, err := os.MkdirTemp(b.InstallPath, downloadDirPrefix)
-	if err != nil {
-		return "", nil, err
-	}
-	path := filepath.Join(dir, fileName)
-
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		return "", nil, err
-	}
-
-	// Only for the error paths: the success path closes it and checks the error.
-	// The directory of a download that failed is removed with its file.
-	saved := false
-	defer func() {
-		if !saved {
-			_ = f.Close()
-			_ = os.RemoveAll(dir)
-		}
-	}()
-
-	bar := util.NewDownloadBar(os.Stderr, resp.ContentLength, "Downloading...")
-	// The bar only draws on the terminal.
-	defer func() { _ = bar.Close() }()
-	failure, err := util.CopyBody(io.MultiWriter(f, bar), resp.Body)
-	if err != nil {
-		return "", failure, err
-	}
-	if err := f.Close(); err != nil {
-		return "", nil, err
-	}
-	saved = true
-	return path, nil, nil
+	return d.path, d.resumed, nil
 }
 
 func (b *impl) Label(version Version) string {

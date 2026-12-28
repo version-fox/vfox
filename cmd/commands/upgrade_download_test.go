@@ -415,17 +415,20 @@ func TestInstallReleaseVerifiesTheArchive(t *testing.T) {
 		checksums string // empty: the release has no checksums.txt
 		wantErr   []string
 		archive   []byte // nil: the valid archive
+		noBundle  bool
 	}{
-		{"match", otherDigest + "  other.tar.gz\n" + digest + "  " + name + "\n", nil, nil},
-		{"binary mode", digest + " *" + name + "\n", nil, nil},
-		{"upper case digest", strings.ToUpper(digest) + "  " + name + "\n", nil, nil},
-		{"CRLF line endings", otherDigest + "  other.tar.gz\r\n" + digest + "  " + name + "\r\n", nil, nil},
-		{"mismatch", otherDigest + "  " + name + "\n", []string{name, otherDigest, digest}, nil},
-		{"mismatch stops before unpacking", digest + "  " + name + "\n", []string{"Failed to verify file", digest}, []byte("not an archive")},
-		{"no line for the archive", digest + "  " + name + ".sig\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
-		{"no digest for the archive", name + "\n", []string{"no checksum for " + name, "/checksums.txt"}, nil},
-		{"no checksums.txt", "", []string{"unexpected HTTP status 404 Not Found", "/checksums.txt"}, nil},
+		{"match", otherDigest + "  other.tar.gz\n" + digest + "  " + name + "\n", nil, nil, false},
+		{"binary mode", digest + " *" + name + "\n", nil, nil, false},
+		{"upper case digest", strings.ToUpper(digest) + "  " + name + "\n", nil, nil, false},
+		{"CRLF line endings", otherDigest + "  other.tar.gz\r\n" + digest + "  " + name + "\r\n", nil, nil, false},
+		{"mismatch", otherDigest + "  " + name + "\n", []string{name, otherDigest, digest}, nil, false},
+		{"mismatch stops before unpacking", digest + "  " + name + "\n", []string{"Failed to verify file", digest}, []byte("not an archive"), false},
+		{"no line for the archive", digest + "  " + name + ".sig\n", []string{"no checksum for " + name, "/checksums.txt"}, nil, false},
+		{"no digest for the archive", name + "\n", []string{"no checksum for " + name, "/checksums.txt"}, nil, false},
+		{"no checksums.txt", "", []string{"unexpected HTTP status 404 Not Found", "/checksums.txt"}, nil, false},
+		{"no signature", digest + "  " + name + "\n", []string{"no signature for checksums.txt"}, nil, true},
 	}
+	t.Setenv("PATH", t.TempDir()) // no cosign
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if tt.wantErr == nil && runtime.GOOS == "windows" {
@@ -442,6 +445,8 @@ func TestInstallReleaseVerifiesTheArchive(t *testing.T) {
 					_, _ = w.Write(served)
 				case r.URL.Path == releasePath+"checksums.txt" && tt.checksums != "":
 					_, _ = io.WriteString(w, tt.checksums)
+				case r.URL.Path == releasePath+"checksums.txt.sigstore.json" && !tt.noBundle:
+					_, _ = io.WriteString(w, "bundle")
 				default:
 					http.NotFound(w, r)
 				}
@@ -476,6 +481,100 @@ func TestInstallReleaseVerifiesTheArchive(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(dir, "vfox_upgrade")); !os.IsNotExist(err) {
 				t.Errorf("vfox_upgrade was left behind: %v", err)
+			}
+		})
+	}
+}
+
+// The signature decides after the SHA-256 matched: cosign checks it when there
+// is one, and a release that must have a bundle is refused without it.
+func TestVerifyArchiveChecksTheSignature(t *testing.T) {
+	const archive = "archive"
+	checksums := fmt.Sprintf("%x  vfox.zip\n", sha256.Sum256([]byte(archive)))
+
+	tests := []struct {
+		name       string
+		tag        string
+		bundle     string // empty: the release has no bundle
+		cosign     string // the exit code of cosign, empty: there is no cosign
+		says       string // what cosign writes to stderr
+		wantOutput string
+		wantErr    []string
+	}{
+		{"cosign accepts", "v1.0.10", "bundle", "0", "Verified OK", "cosign verified the signature", nil},
+		{"cosign refuses", "v1.0.10", "bundle", "1", "invalid signature", "", []string{"could not verify the signature", "invalid signature"}},
+		{"cosign is too old", "v1.0.10", "bundle", "1", "bundle does not contain cert for verification", "", []string{"could not verify the signature", "use 2.4.2 or later"}},
+		{"no cosign", "v1.0.10", "bundle", "", "", "cosign is not on PATH", nil},
+		{"no bundle", "v1.0.10", "", "0", "", "", []string{"no signature for checksums.txt", "404 Not Found"}},
+		{"no bundle and no cosign", "v2.0.0", "", "", "", "", []string{"no signature for checksums.txt", "404 Not Found"}},
+		{"release from before the bundles", "v1.0.8", "", "", "", "", []string{"v1.0.8 is not signed"}},
+		{"old tag with a bundle", "v1.0.8", "bundle", "0", "", "", []string{"v1.0.8 is not signed"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/checksums.txt":
+					_, _ = io.WriteString(w, checksums)
+				case r.URL.Path == "/checksums.txt.sigstore.json" && tt.bundle != "":
+					_, _ = io.WriteString(w, tt.bundle)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer srv.Close()
+
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			argsFile := filepath.Join(bin, "args")
+			if tt.cosign != "" {
+				script := "#!/bin/sh\necho \"$*\" >'" + argsFile + "'\necho '" + tt.says + "' >&2\nexit " + tt.cosign + "\n"
+				if runtime.GOOS == "windows" {
+					script = "@echo off\r\necho %* >\"" + argsFile + "\"\r\necho " + tt.says + " 1>&2\r\nexit /b " + tt.cosign + "\r\n"
+				}
+				must(t, os.WriteFile(filepath.Join(bin, commandFile("cosign")), []byte(script), 0755))
+			}
+
+			dir := t.TempDir()
+			archivePath := filepath.Join(dir, "vfox_latest.zip")
+			must(t, os.WriteFile(archivePath, []byte(archive), 0644))
+			stdout := os.Stdout
+			outFile, createErr := os.Create(filepath.Join(bin, "stdout"))
+			must(t, createErr)
+			os.Stdout = outFile
+			err := verifyArchive(srv.Client(), archivePath, srv.URL+"/vfox.zip", tt.tag)
+			os.Stdout = stdout
+			must(t, outFile.Close())
+			output, readOutErr := os.ReadFile(outFile.Name())
+			must(t, readOutErr)
+
+			if (err != nil) != (tt.wantErr != nil) {
+				t.Fatalf("verifyArchive() error = %v, want error: %t", err, tt.wantErr != nil)
+			}
+			if err != nil {
+				mustContain(t, "error", err.Error(), tt.wantErr...)
+				if tt.name == "cosign refuses" {
+					mustNotContain(t, "error", err.Error(), "2.4.2")
+				}
+			}
+			mustContain(t, "output", string(output), tt.wantOutput)
+
+			args, readErr := os.ReadFile(argsFile)
+			if runs := tt.cosign != "" && tt.bundle != "" && tt.tag != "v1.0.8"; runs != (readErr == nil) {
+				t.Fatalf("cosign ran: %t, want %t", readErr == nil, runs)
+			}
+			if readErr != nil {
+				return
+			}
+			mustContain(t, "cosign arguments", string(args), "verify-blob",
+				"^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$", "https://token.actions.githubusercontent.com")
+			for file, want := range map[string]string{"checksums.txt": checksums, "checksums.txt.sigstore.json": tt.bundle} {
+				mustContain(t, "cosign arguments", string(args), filepath.Join(dir, file))
+				got, err := os.ReadFile(filepath.Join(dir, file))
+				must(t, err)
+				if string(got) != want {
+					t.Errorf("%s = %q, want %q", file, got, want)
+				}
 			}
 		})
 	}

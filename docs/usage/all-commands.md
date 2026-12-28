@@ -13,7 +13,8 @@ vfox search <sdk-name>          Search available versions of a SDK
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  Remove the installed versions that nothing vfox knows of selects
-vfox lock                           Record in vfox.lock what the versions in .vfox.toml were installed from
+vfox lock [--json]                  Record in vfox.lock what the versions in .vfox.toml were installed from
+vfox lock --check [--json]          Compare what is installed with vfox.lock
 vfox link <sdk-name>@<version> <path>  Use an SDK that is already on this machine as a version (vfox link --detect <sdk-name> lets the plugin find them)
 vfox alias set|list|unset           Give installed versions short names of your own
 vfox doctor [<sdk-name>[@<version>]] Check vfox and the installed SDKs for problems
@@ -21,7 +22,7 @@ vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specifi
 vfox unuse [--global --project --session] <sdk-name>   Unset the version of SDK from specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK
-vfox list [<sdk-name>]              List all installed versions of SDK
+vfox list [--json] [<sdk-name>]     List all installed versions of SDK
 vfox current [<sdk-name>]           Show the current version of SDK
 vfox include-path <sdk-name>[@<version>]  Show the include directory of an SDK version, as its plugin reports it
 vfox lib-path <sdk-name>[@<version>]      Show the lib directory of an SDK version, as its plugin reports it

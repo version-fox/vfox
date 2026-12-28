@@ -35,7 +35,7 @@ func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t 
 		"PATH": &path,
 	}
 
-	got, err := renderActivateScript("zsh", "/usr/bin/vfox", nil, exportEnvs, false)
+	got, err := renderActivateScript("zsh", "/usr/bin/vfox", nil, exportEnvs, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestRenderActivateScriptPowerShellIsASCII(t *testing.T) {
 	got, err := renderActivateScript("pwsh", "C:/用户/vfox.exe", nil, env.Vars{
 		"PATH":           &path,
 		env.OrigPathFlag: &path,
-	}, false)
+	}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestRenderActivateScriptPowerShellIsASCII(t *testing.T) {
 func TestRenderActivateScriptPassesNushellConfigPath(t *testing.T) {
 	configDir := t.TempDir()
 
-	got, err := renderActivateScript("nushell", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false)
+	got, err := renderActivateScript("nushell", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestRenderActivateScriptPassesNushellConfigPath(t *testing.T) {
 func TestRenderActivateScriptPassesNuConfigPath(t *testing.T) {
 	configDir := t.TempDir()
 
-	got, err := renderActivateScript("nu", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false)
+	got, err := renderActivateScript("nu", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestRenderActivateScriptPassesNuConfigPath(t *testing.T) {
 func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 	for _, shellName := range []string{"nu", "nushell"} {
 		t.Run(shellName, func(t *testing.T) {
-			got, err := renderActivateScript(shellName, "/usr/bin/vfox", nil, env.Vars{}, false)
+			got, err := renderActivateScript(shellName, "/usr/bin/vfox", nil, env.Vars{}, false, false)
 			if err != nil {
 				t.Fatalf("renderActivateScript(%q) failed: %v", shellName, err)
 			}
@@ -229,7 +229,7 @@ func activateWithExecutable(t *testing.T, shellName, self string) string {
 // The script that activate prints for Nushell is read as a template once more,
 // so a "{{" in the path of vfox must not reach it as it is.
 func TestRenderActivateScriptNushellDirectOutputKeepsBracesInPath(t *testing.T) {
-	got, err := renderActivateScript("nushell", "/opt/{{x}}/vfox", nil, env.Vars{}, false)
+	got, err := renderActivateScript("nushell", "/opt/{{x}}/vfox", nil, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}

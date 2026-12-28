@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -405,6 +406,11 @@ func (l *LuaPlugin) CallFunction(funcName string, args ...lua.LValue) (lua.LValu
 
 	table, err := l.vm.CallFunction(l.pluginObj, funcName, args...)
 
+	var refusal *RefusalError
+	if errors.As(err, &refusal) {
+		logger.Debugf("%s hook refused: %s\n%s\n", funcName, refusal.Message, refusal.Traceback)
+	}
+
 	return table, err
 }
 
@@ -424,7 +430,7 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 		github = envCtx.UserConfig.GitHub
 	}
 	p, metadata, err := loadLuaPlugin(vm, pluginDirPath, newRuntimeInfo(
-		string(util.GetOSType()), string(util.GetArchType()), envCtx.RuntimeVersion, pluginDirPath, github))
+		string(util.GetOSType()), string(util.GetArchType()), envCtx.RuntimeVersion, pluginDirPath, github), hostEnvType)
 	if err != nil {
 		vm.Close()
 	}
@@ -432,7 +438,7 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 }
 
 // loadLuaPlugin loads into a prepared VM. Its caller owns the VM on failure.
-func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*LuaPlugin, *Metadata, error) {
+func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo, envType func() string) (*LuaPlugin, *Metadata, error) {
 	source := &LuaPlugin{vm: vm, deferred: map[string]string{}, broken: map[string]error{}}
 	// The wrapper has to be in place before the chunk runs, or a local copy
 	// of os.getenv and a read at file scope never reach the cache key.
@@ -487,6 +493,9 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 		return nil, nil, err
 	}
 
+	if runtime.OsType == "linux" && envType != nil {
+		installEnvType(vm.Instance, r.(*lua.LTable), envType)
+	}
 	vm.Instance.SetGlobal(luai.Runtime, r)
 	pluginObj := vm.Instance.GetGlobal(luai.PluginObjKey)
 	if pluginObj.Type() == lua.LTNil {

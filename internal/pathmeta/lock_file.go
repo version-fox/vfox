@@ -25,11 +25,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/version-fox/vfox/internal/shared/logger"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // LockFileName is the file `vfox lock` writes next to .vfox.toml.
@@ -71,9 +73,9 @@ type LockedPlatform struct {
 // LockedSource is a package the version was installed from: first that of the
 // main runtime, then those of the additions, in the order the plugin gave them.
 type LockedSource struct {
-	Name     string `toml:"name"`
-	URL      string `toml:"url,omitempty"`      // absent for a local path
-	Checksum string `toml:"checksum,omitempty"` // "<type>:<value>", absent when the plugin gave none
+	Name     string `toml:"name" json:"name"`
+	URL      string `toml:"url,omitempty" json:"url,omitempty"`           // absent for a local path
+	Checksum string `toml:"checksum,omitempty" json:"checksum,omitempty"` // "<type>:<value>", absent when the plugin gave none
 }
 
 // SDK returns the entry of a tool.
@@ -83,6 +85,24 @@ func (l *LockFile) SDK(name string) (LockedSDK, bool) {
 		return LockedSDK{}, false
 	}
 	return l.SDKs[i], true
+}
+
+// Platform returns the entry of a platform.
+func (s LockedSDK) Platform(os, arch string) (LockedPlatform, bool) {
+	i := slices.IndexFunc(s.Platforms, func(p LockedPlatform) bool { return p.OS == os && p.Arch == arch })
+	if i < 0 {
+		return LockedPlatform{}, false
+	}
+	return s.Platforms[i], true
+}
+
+// ReadLockFile returns the entries of file, which are none when there is no file.
+// It creates nothing next to file, so it does not wait for its turn: a call that
+// replaces file meanwhile does it in one step, and util.OpenReplacedFile gets
+// along with that on Windows.
+func ReadLockFile(file string) (*LockFile, error) {
+	_, lock, err := loadLockFile(file)
+	return lock, err
 }
 
 // UpdateLockFile writes the entries that update makes of the ones in file, which
@@ -98,15 +118,9 @@ func UpdateLockFile(file string, update func(old *LockFile) []LockedSDK) error {
 	}
 	defer unlock()
 	for {
-		before, err := readLockFile(file)
+		before, old, err := loadLockFile(file)
 		if err != nil {
-			return fmt.Errorf("cannot read %s: %w", file, err)
-		}
-		old := &LockFile{}
-		if before != nil {
-			if old, err = parseLockFile(before); err != nil {
-				return fmt.Errorf("cannot read %s: %w", file, err)
-			}
+			return err
 		}
 		data, err := formatLockFile(update(old))
 		if err != nil {
@@ -202,6 +216,23 @@ func removeHeldFile(held string) {
 	}
 }
 
+// loadLockFile returns the bytes of file, nil when there is none, and its entries.
+func loadLockFile(file string) ([]byte, *LockFile, error) {
+	data, err := readLockFile(file)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot read %s: %w", file, err)
+	}
+	if data == nil {
+		return nil, &LockFile{}, nil
+	}
+	lock, err := parseLockFile(data)
+	if err != nil {
+		// The TOML decoder quotes keys, but leaves U+0080 to U+009F in them.
+		return nil, nil, fmt.Errorf("cannot read %s: %s", file, util.WithoutControls(err.Error()))
+	}
+	return data, lock, nil
+}
+
 // readLockFile returns nil when there is no file.
 func readLockFile(file string) ([]byte, error) {
 	data, err := readRegularFile(file, maxLockFileSize)
@@ -212,7 +243,8 @@ func readLockFile(file string) ([]byte, error) {
 }
 
 // parseLockFile refuses a file that it does not understand rather than skip
-// parts of it, because what it skips would be lost when the file is written.
+// parts of it, because what it skips would be lost when the file is written. The
+// errors quote what the file says, which anyone can have written.
 func parseLockFile(data []byte) (*LockFile, error) {
 	// The file comes with the project, as .vfox.toml does.
 	if len(data) > maxLockFileSize {
@@ -242,7 +274,7 @@ func parseLockFile(data []byte) (*LockFile, error) {
 		return nil, err
 	}
 	if unknown := meta.Undecoded(); len(unknown) > 0 {
-		return nil, fmt.Errorf("this vfox does not know its key %s", unknown[0])
+		return nil, fmt.Errorf("this vfox does not know its key %q", strings.Join(unknown[0], "."))
 	}
 	// Merging two branches can leave an entry twice.
 	names := make(map[string]bool)
@@ -251,17 +283,17 @@ func parseLockFile(data []byte) (*LockFile, error) {
 			return nil, errors.New("an [[sdk]] has no name or no version")
 		}
 		if names[sdk.Name] {
-			return nil, fmt.Errorf("it has %s twice", sdk.Name)
+			return nil, fmt.Errorf("it has %q twice", sdk.Name)
 		}
 		names[sdk.Name] = true
 		platforms := make(map[string]bool)
 		for _, p := range sdk.Platforms {
 			if p.OS == "" || p.Arch == "" {
-				return nil, fmt.Errorf("an [[sdk.platform]] of %s has no os or no arch", sdk.Name)
+				return nil, fmt.Errorf("an [[sdk.platform]] of %q has no os or no arch", sdk.Name)
 			}
 			platform := p.OS + "/" + p.Arch
 			if platforms[platform] {
-				return nil, fmt.Errorf("it has %s twice for %s", platform, sdk.Name)
+				return nil, fmt.Errorf("it has %q twice for %q", platform, sdk.Name)
 			}
 			platforms[platform] = true
 		}

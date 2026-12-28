@@ -243,8 +243,13 @@ Record in `vfox.lock` what the versions in `.vfox.toml` were installed from: the
 **Usage**
 
 ```shell
-vfox lock
+vfox lock [--check] [--json]
 ```
+
+**Options**
+
+- `--check`: Compare the installed versions with `vfox.lock` and write nothing.
+- `--json`: Output what is locked and what is installed for each tool as JSON.
 
 `.vfox.toml` names a version. If its publisher replaces the download later, two machines can have different files under that name. `vfox.lock` keeps what the version stood for when it was locked. Commit it next to `.vfox.toml`.
 
@@ -282,12 +287,71 @@ In both cases, sources that another machine locked for the same version stay in 
 
 While it works on `vfox.lock`, `vfox lock` keeps an empty `.vfox.lock.held` next to it, so that two runs do not overwrite each other. If a run is killed in that moment, the file stays and the next run stops after 30 seconds with its path: delete it if no `vfox` is running.
 
+**Check**
+
+`vfox lock --check` compares the installed versions with `vfox.lock` on the platform it runs on. Run it after `vfox install --all`, for example in a CI job. It writes nothing, downloads nothing and calls no plugin hook.
+
+```shell
+$ vfox lock --check
+nodejs@20.11.0   checksum differs on linux/amd64
+                 locked    sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0
+                 installed sha256:0f3a5e3f6b3c0f1c1d1a7e0a9b1f3e6d5c4b3a29181706f5e4d3c2b1a0998877
+Differs from vfox.lock on linux/amd64: 1 of 1 tool.
+```
+
+The exit status is `1` if a tool differs, else `0`. Each tool has one status, which `--json` prints as `status`:
+
+| Status | Meaning | Exit status |
+| :----- | :------ | :---------- |
+| `ok` | The version, the plugin and every checksum are those in `vfox.lock` | 0 |
+| `not-locked` | There is no `vfox.lock`, or it has no entry for this tool or this platform | 1 |
+| `version` | `vfox.lock` has another version than `.vfox.toml` | 1 |
+| `not-installed` | The locked version is not installed | 1 |
+| `checksum` | A checksum differs, or a package is only in `vfox.lock` or only installed | 1 |
+| `stale` | `vfox.lock` has a tool that `.vfox.toml` no longer has | 1 |
+| `no-receipt` | There is nothing to compare for at least one package: no receipt or no locked source, or no checksum of the same type on both sides | 0, with a notice |
+| `plugin` | The checksums are the same, but another version of the plugin installed them | 0, with a notice |
+| `linked`, `system` | `vfox` did not install the version, so there is nothing to compare | 0, with a notice |
+
+If a checksum differs, find out why before you accept it: `vfox install --reinstall <sdk-name>@<version>` downloads the version again, and `vfox lock` replaces the locked checksum with the installed one. URLs are not compared.
+
+With `--json`, `vfox lock --check` prints both sides of each tool, and `vfox lock` prints what `vfox lock --check --json` would print right after it. A job that must not pass when nothing was compared can look for `no-receipt` there:
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "required": "20.11.0",
+      "status": "no-receipt",
+      "locked": {
+        "version": "20.11.0",
+        "plugin": "nodejs@0.5.6",
+        "sources": [
+          {
+            "name": "nodejs",
+            "url": "https://nodejs.org/dist/v20.11.0/node-v20.11.0-linux-x64.tar.gz",
+            "checksum": "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0"
+          }
+        ]
+      },
+      "installed": {
+        "version": "20.11.0",
+        "sources": []
+      }
+    }
+  ]
+}
+```
+
+`required` is the version in `.vfox.toml`, `null` for `stale`. `locked` and `installed` are `null` where there is nothing. If `vfox lock` fails, or `vfox.lock` cannot be read, the reason is on stderr and there is no JSON.
+
 ::: warning What the lock does not do
 
-- It changes no installation. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`.
+- It changes no installation and stops none. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`, and `vfox lock --check` runs when the version is already installed.
 - It records the checksum the plugin gave, and cannot tell whether that one was right.
 - `plugin` is the name and the version that the plugin gives itself, such as `nodejs@0.5.6`. A changed copy of the plugin that keeps both looks the same, because `vfox` records no checksum of the files of a plugin.
-- It says nothing about files that changed after the installation. [`vfox doctor`](#doctor) looks for some of these changes.
+- `--check` compares what was recorded, not the files. It says nothing about files that changed after the installation. [`vfox doctor`](#doctor) looks for some of these changes.
 - It does not tell Linux systems with different C libraries apart, such as Debian and Alpine.
 - It covers `.vfox.toml` and `vfox.toml` in the current directory only, not the global or session scope, a parent directory, or a directory that only has a `.tool-versions`.
 
@@ -300,22 +364,44 @@ View all installed sdks.
 **Usage**
 
 ```shell
-vfox list [<sdk-name>]
+vfox list [options] [<sdk-name>]
 
-vfox ls [<sdk-name>]
+vfox ls [options] [<sdk-name>]
 ```
 
 `sdk-name`: SDK name, if not passed, display all.
+
+**Options**
+
+- `--json`: Output the versions as JSON, for editors and other tools.
 
 Versions registered with [`vfox link`](#link) are marked `(linked → <path>)`, and versions that have an [alias](#alias) show it:
 
 ```shell
 $ vfox list java
--> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 -> 17.0.9-tem [alias: j17] <— current
+-> 17-system (linked → /usr/lib/jvm/java-17-openjdk-amd64)
 ```
 
 `<— current` marks the version that [`vfox current`](#current) reports, legacy version files such as `.nvmrc` included. No version is marked when the version asked for is not installed.
+
+With `--json`, every added SDK is listed with its installed versions, in the order of the text output, and `null` where there is nothing to report:
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "java",
+      "versions": [
+        {"version": "17.0.9-tem", "origin": "installed", "target": null, "resolved": null, "aliases": ["j17"]},
+        {"version": "17-system", "origin": "linked", "target": "/usr/lib/jvm/java-17-openjdk-amd64", "resolved": null, "aliases": []}
+      ]
+    }
+  ]
+}
+```
+
+`origin` is `installed` or `linked`, and `target` is where a linked version leads to. `resolved` is set for a copy made with [`vfox install --as`](#install): it is the version the copy was made of. An SDK without installed versions has `"versions": []`, and without any SDK added the output is `{"sdks": []}`; both exit with `0`. An SDK that is not known is an error, with exit status `1` and nothing on stdout. The JSON does not tell which version is current: [`vfox current --json`](#current) does.
 
 ## Link
 
@@ -575,6 +661,14 @@ On Linux and macOS, the upgrade replaces the `vfox` binary in place, so it needs
 vfox upgrade
 ```
 
+Before it replaces anything, `vfox upgrade` compares the SHA-256 of the archive with the `checksums.txt` of the release. When [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or later is on `PATH`, it also checks that the vfox release workflow signed that `checksums.txt`, and stops if the check fails. An older cosign cannot read the signature, which stops the upgrade too. Without cosign, vfox prints that the signature was not checked. cosign can need network access to Sigstore, and it does not use the proxy from the vfox configuration.
+
+Releases from v1.0.10 on have a signature file, `checksums.txt.sigstore.json`, and are refused when it is missing. `vfox upgrade` also refuses v1.0.8 and older, which are not signed this way. To check a download by hand, run this next to the two files:
+
+```shell
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 Execute a command in a vfox managed environment.
@@ -614,6 +708,8 @@ The `exec` command allows you to temporarily execute commands in a specified SDK
 - **IDE Integration**: Use project-specific SDK versions in IDEs like VS Code
 - **Script Execution**: Use specific SDK versions in CI/CD or build scripts
 - **Temporary Testing**: Test code with different SDK versions
+
+On Unix, `exec` replaces vfox with the command once the environment is ready, so the command has the PID vfox had and receives `SIGTERM`, `SIGHUP`, `SIGINT` and `SIGQUIT` directly, once, with the exit status it would have without vfox. A `SIGHUP` or `SIGINT` that vfox inherited as ignored stays ignored for the command, as under `nohup` or for a background job. An inherited ignore for `SIGQUIT`, `SIGTERM`, `SIGUSR1`, `SIGUSR2` or `SIGALRM` is lost, because the Go runtime installs its own handler for those five. If the command cannot be started, `exec` reports the error and exits. On Windows, `exec` handles `os.Interrupt`, waits for the command to finish, and returns its exit status.
 
 ::: tip Non-Interactive Environments
 

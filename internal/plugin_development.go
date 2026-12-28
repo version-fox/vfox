@@ -31,10 +31,10 @@ import (
 )
 
 type PluginRunOptions struct {
-	OS, Arch    string
-	Offline     bool
-	Timeout     time.Duration
-	Diagnostics io.Writer
+	OS, Arch, EnvType string
+	Offline           bool
+	Timeout           time.Duration
+	Diagnostics       io.Writer
 }
 
 type PluginTestOptions struct {
@@ -74,7 +74,7 @@ func RunPluginHook(ctx context.Context, directory, hook string, input []byte, op
 	ctx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
 	return plugin.RunDevelopmentHook(ctx, directory, hook, input, plugin.DevelopmentOptions{
-		RuntimeVersion: RuntimeVersion, OS: options.OS, Arch: options.Arch,
+		RuntimeVersion: RuntimeVersion, OS: options.OS, Arch: options.Arch, EnvType: options.EnvType,
 		Online: !options.Offline, Output: options.Diagnostics,
 	})
 }

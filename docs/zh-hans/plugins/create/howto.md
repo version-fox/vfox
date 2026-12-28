@@ -53,6 +53,11 @@
 `RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
 各钩子特有的值。
 
+在 Linux 上，vfox 根据系统 shell 的 ELF 解释器识别 libc；若 shell 没有解释器，则检查 `/usr/bin/env`。
+识别成功时，`RUNTIME.envType` 为 `"gnu"` 或 `"musl"`；在其他系统、旧版 vfox 或无法识别时为 `nil`。
+请直接读取此字段。vfox 在首次访问时才检测，所以成功读取前，`pairs(RUNTIME)` 不会列出它。
+插件自身的显式配置应优先于检测结果。
+
 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 是用户的
 [`github.baseUrl`](../../guides/configuration.md#插件注册表地址) 所选的 GitHub 网页地址和 API 地址，未设置时分别为
 `https://github.com` 和 `https://api.github.com`（`vfox plugin test` 和 `vfox plugin run` 不读取用户配置，也是这两个值）。
@@ -83,6 +88,39 @@ print(wrong(), right()) --- false true
 ```
 
 :::
+
+## 报告失败
+
+有些失败不是插件的 bug，而是给用户的答复：某个版本没有适用于这台机器的构建，或者安装路径含有编译不接受的字符。
+要只用一条消息来拒绝，请抛出一个带有字符串 `message` 的表：
+
+```lua
+error({ message = "alpha does not publish 1.2.3 for linux/arm64" })
+```
+
+| 钩子抛出                                 | `vfox` 打印                                          |
+| :--------------------------------------- | :--------------------------------------------------- |
+| `error({ message = "..." })`             | 只有这条消息。使用 `--debug` 时还有堆栈回溯。        |
+| `error("...")`、运行时错误或任何其他值   | 错误和 Lua 堆栈回溯，多数钩子前面还有钩子名称。      |
+
+两者都会以同样的方式让命令失败：`PreInstall` 或 `PostInstall` 失败后，不会留下已安装的版本。
+`vfox env` 和 `vfox activate` 两者都不打印，只是不包含该 SDK；`vfox doctor` 会显示这条消息。
+表中的其他字段会被忽略；`message` 为空白或不是字符串的表，按其他错误处理。
+
+- `PostInstall` 的返回值会被忽略，因此在那里返回一个值不会中止安装。请抛出错误。
+- 不要在钩子中调用 `os.exit`。它会抛出一个带有回溯的普通错误。
+
+vfox 1.1.1 及更早版本会把这样的表打印成 `table: 0x...`。需要支持这些版本的插件可以检查 `RUNTIME.version`：
+
+```lua
+-- at_least 是插件自己的版本比较函数。
+local function refuse(message)
+    if at_least(RUNTIME.version, "1.1.2") then
+        error({ message = message })
+    end
+    error(message, 0)
+end
+```
 
 ## 必须实现的钩子函数
 

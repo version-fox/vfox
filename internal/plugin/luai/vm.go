@@ -191,7 +191,7 @@ func (vm *LuaVM) CallFunction(pluginObj *lua.LTable, funcName string, _args ...l
 		NRet:    1,
 		Protect: true,
 	}, args...); err != nil {
-		return nil, err
+		return nil, asRefusal(err)
 	}
 
 	value := vm.Instance.Get(-1)

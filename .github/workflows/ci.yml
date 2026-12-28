@@ -58,6 +58,14 @@ jobs:
           VFOX_TEST_WINDOWS_REGISTRY: '1'
         run: |
           go test ./... -coverprofile=coverage.out -covermode=atomic
+      - name: Check the plugin runtime on Alpine
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          CGO_ENABLED=0 go test -c -o "${RUNNER_TEMP}/plugin.test" ./internal/plugin
+          docker run --rm --network none -e VFOX_TEST_EXPECT_ENV_TYPE=musl \
+            -v "${RUNNER_TEMP}/plugin.test:/plugin.test:ro" \
+            alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
+            /plugin.test -test.run '^TestHostEnvType$'
       - name: Test install.sh
         if: matrix.os == 'ubuntu-latest'
         run: bash scripts/install-test.sh
@@ -89,6 +97,8 @@ jobs:
         run: |
           $env:PATH = "$env:MSYS2_LOCATION\usr\bin;$env:PATH"
           go test ./internal/env -run 'TestWindowsPathFormatByShell|TestMSYSZshPATH' -count=1 -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test ./cmd/commands -run '^TestMSYSSession' -count=1 -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./internal/shell -run TestOpenSkipsVfoxShim -count=1 -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

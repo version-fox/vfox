@@ -116,7 +116,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
-`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件的地址，以及下载插件和插件在 GitHub 上的 SDK 归档的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，其签名不会被验证，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源。vfox 绝不会把 `GITHUB_TOKEN` 发送到镜像源，但插件可以读取该变量并发送到任何地方，因此也请只添加你信任的插件。如果插件没有返回校验和，SDK 归档不会被校验；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
+`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件的地址，以及下载插件和插件在 GitHub 上的 SDK 归档的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，且只有安装了 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 时才会验证其签名（参见 [Upgrade](../usage/core-commands.md#upgrade)）。同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源。vfox 绝不会把 `GITHUB_TOKEN` 发送到镜像源，但插件可以读取该变量并发送到任何地方，因此也请只添加你信任的插件。如果插件没有返回校验和，SDK 归档不会被校验；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
 :::
 
 ## 缓存
@@ -138,6 +138,8 @@ cache:
 
 ::: tip 缓存文件路径
 `$HOME/.vfox/plugin/<plugin-name>/.available.cache`
+
+缓存键不包含 `RUNTIME.envType`。不要在不同 libc 环境之间复用此文件；在 glibc 与 musl 主机之间移动插件目录时，请先删除该缓存文件。
 :::
 
 不带插件参数的搜索才会写入缓存，并且只会在相关环境相同的时候被再次使用。相关环境包括插件用 `os.getenv` 读到的每个变量：插件文件加载时的读取，以及 `local getenv = os.getenv` 这种先取出函数再调用的读取，都算在内。另外还包括 `HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY` 和对应的小写名字，因为在 vfox 自己没有配置代理时，内置 HTTP 客户端会按这些变量选路。未设置的变量和设成空字符串的变量不是同一种情况。缓存文件里只保存每个值的摘要，不保存值本身，所以环境里的令牌或代理密码不会写到磁盘上，文件也只有你自己可以读取。通过 shell 命令或其他不经过 `os.getenv` 的方式读取环境，不会计入缓存键；`RUNTIME.githubBaseUrl`、`RUNTIME.githubApiBaseUrl` 以及 vfox 在访问 GitHub API 时添加的 `GITHUB_TOKEN` 也不计入：修改 `github.baseUrl` 或该令牌之后，之前缓存的结果会一直使用到过期或缓存文件被删除为止。过期记录会被丢掉，同一组参数最多保留 8 个最近的环境结果。缓存文件如果读不出来，下一次成功的搜索会把它换掉，这次搜索仍然返回钩子给出的列表。
