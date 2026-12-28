@@ -132,8 +132,12 @@ func TestExecAutoInstallSeparatesStdoutAndStderr(t *testing.T) {
 		f.writePlugin(t, "alpha", execOutputPlugin)
 		writeExecTestTool(t, f.system, "alphatool")
 
-		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec auto-install")
-		assertExecStreamsSeparated(t, res)
+		// A command that is not there keeps the run in the test process: a
+		// command that starts replaces the test binary on Unix, so nothing
+		// after the call would run.
+		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec of a command that is not there")
+		mustContain(t, "exec stderr", res.stderr, "SDK alpha@1.0.0 not found, installing...", "Preinstalling alpha@1.0.0...")
+		mustNotContain(t, "exec stdout", res.stdout, "Preinstalling", "lua-preinstall", "success!")
 
 		inst := f.runHere(t, "install", "alpha@2.0.0").mustSucceed(t, "subsequent install")
 		mustContain(t, "install stdout after exec", inst.stdout, "Preinstalling alpha@2.0.0...", "success!")
@@ -178,8 +182,8 @@ func TestExecAutoInstallNeverWritesClipboard(t *testing.T) {
 		marker := filepath.Join(f.root, "clipboard.called")
 		writeStubClipboardTool(t, f.system, marker)
 
-		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec auto-install under forced TTY")
-		assertExecStreamsSeparated(t, res)
+		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec auto-install under forced TTY")
+		mustContain(t, "exec stderr", res.stderr, "SDK alpha@1.0.0 not found, installing...", "Preinstalling alpha@1.0.0...")
 		mustNotContain(t, "exec clipboard message", res.output(), "Copied to clipboard")
 		if exists(marker) {
 			t.Fatalf("exec auto-install invoked clipboard utility unexpectedly (marker %q created)", marker)
@@ -335,7 +339,7 @@ func TestExecFindsABareCommandNameInTheInstalledSDK(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 
-	f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
+	f.runProcess(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec with a command that is not there")
 }
 
@@ -348,7 +352,7 @@ func TestExecSkipsANonExecutableSDKCommand(t *testing.T) {
 	must(t, os.Chmod(filepath.Join(sdkPath, "bin", "alphatool"), 0644))
 	writeExecTestTool(t, f.system, "alphatool")
 
-	res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec skips non-executable SDK file")
+	res := f.runProcess(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec skips non-executable SDK file")
 	mustContain(t, "system command stdout", res.stdout, "cmd-stdout")
 }
 
