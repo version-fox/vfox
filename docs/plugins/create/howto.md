@@ -286,6 +286,8 @@ This hook function is called after the `PreInstall` function is executed. It is 
 such
 as compiling source code, etc. Implement as needed.
 
+To run a program such as `./configure` or `make`, use the [Process Library](../library/process.md): it takes a list of arguments, so paths need no quoting for a shell.
+
 ```lua
 function PLUGIN:PostInstall(ctx)
     --- SDK installation root path
