@@ -30,21 +30,28 @@ import (
 func writeDemoPluginZip(t *testing.T, dir string) string {
 	t.Helper()
 	zipPath := filepath.Join(dir, "demo.zip")
+	writePluginZip(t, zipPath, map[string]string{"main.lua": `PLUGIN = {name="demo", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`})
+	return zipPath
+}
+
+func writePluginZip(t *testing.T, zipPath string, files map[string]string) {
+	t.Helper()
 	f, err := os.Create(zipPath)
 	must(t, err)
 	defer f.Close()
 
 	zw := zip.NewWriter(f)
-	w, err := zw.Create("main.lua")
-	must(t, err)
-	_, err = w.Write([]byte(`PLUGIN = {name="demo", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
-function PLUGIN:Available(ctx) return {} end
-function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
-function PLUGIN:EnvKeys(ctx) return {} end
-`))
-	must(t, err)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		must(t, err)
+		_, err = w.Write([]byte(content))
+		must(t, err)
+	}
 	must(t, zw.Close())
-	return zipPath
 }
 
 func TestAddSourceMissingVfoxHome(t *testing.T) {
