@@ -25,11 +25,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/version-fox/vfox/internal/shared/logger"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // LockFileName is the file `vfox lock` writes next to .vfox.toml.
@@ -225,7 +227,8 @@ func loadLockFile(file string) ([]byte, *LockFile, error) {
 	}
 	lock, err := parseLockFile(data)
 	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s: %w", file, err)
+		// The TOML decoder quotes keys, but leaves U+0080 to U+009F in them.
+		return nil, nil, fmt.Errorf("cannot read %s: %s", file, util.WithoutControls(err.Error()))
 	}
 	return data, lock, nil
 }
@@ -240,7 +243,8 @@ func readLockFile(file string) ([]byte, error) {
 }
 
 // parseLockFile refuses a file that it does not understand rather than skip
-// parts of it, because what it skips would be lost when the file is written.
+// parts of it, because what it skips would be lost when the file is written. The
+// errors quote what the file says, which anyone can have written.
 func parseLockFile(data []byte) (*LockFile, error) {
 	// The file comes with the project, as .vfox.toml does.
 	if len(data) > maxLockFileSize {
@@ -270,7 +274,7 @@ func parseLockFile(data []byte) (*LockFile, error) {
 		return nil, err
 	}
 	if unknown := meta.Undecoded(); len(unknown) > 0 {
-		return nil, fmt.Errorf("this vfox does not know its key %s", unknown[0])
+		return nil, fmt.Errorf("this vfox does not know its key %q", strings.Join(unknown[0], "."))
 	}
 	// Merging two branches can leave an entry twice.
 	names := make(map[string]bool)
@@ -279,17 +283,17 @@ func parseLockFile(data []byte) (*LockFile, error) {
 			return nil, errors.New("an [[sdk]] has no name or no version")
 		}
 		if names[sdk.Name] {
-			return nil, fmt.Errorf("it has %s twice", sdk.Name)
+			return nil, fmt.Errorf("it has %q twice", sdk.Name)
 		}
 		names[sdk.Name] = true
 		platforms := make(map[string]bool)
 		for _, p := range sdk.Platforms {
 			if p.OS == "" || p.Arch == "" {
-				return nil, fmt.Errorf("an [[sdk.platform]] of %s has no os or no arch", sdk.Name)
+				return nil, fmt.Errorf("an [[sdk.platform]] of %q has no os or no arch", sdk.Name)
 			}
 			platform := p.OS + "/" + p.Arch
 			if platforms[platform] {
-				return nil, fmt.Errorf("it has %s twice for %s", platform, sdk.Name)
+				return nil, fmt.Errorf("it has %q twice for %q", platform, sdk.Name)
 			}
 			platforms[platform] = true
 		}

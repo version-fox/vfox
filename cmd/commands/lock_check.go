@@ -18,12 +18,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // lockStatus is the result of comparing one tool with vfox.lock.
@@ -213,7 +213,8 @@ func reportLockCheck(cmd *cli.Command, checked []checkedTool, platform pathmeta.
 }
 
 // renderLockCheck returns what a person reads: the tools that are not ok, and a
-// line that sums up.
+// line that sums up. The lock comes with the project, so anyone can have written
+// it, and its text goes without control characters.
 func renderLockCheck(checked []checkedTool, differ int, platform string) string {
 	labels := make([]string, len(checked))
 	width, compared := 0, 0
@@ -222,7 +223,7 @@ func renderLockCheck(checked []checkedTool, differ int, platform string) string 
 		if version == nil {
 			version = &c.Locked.Version
 		}
-		labels[i] = withoutControls(c.SDK + "@" + *version)
+		labels[i] = util.WithoutControls(c.SDK + "@" + *version)
 		if c.Status != lockOK {
 			width = max(width, len(labels[i]))
 		}
@@ -235,7 +236,7 @@ func renderLockCheck(checked []checkedTool, differ int, platform string) string 
 	for i, c := range checked {
 		label := labels[i]
 		for _, line := range lockCheckLines(c, platform) {
-			fmt.Fprintf(&out, "%-*s   %s\n", width, label, withoutControls(line))
+			fmt.Fprintf(&out, "%-*s   %s\n", width, label, util.WithoutControls(line))
 			label = ""
 		}
 	}
@@ -251,6 +252,13 @@ func renderLockCheck(checked []checkedTool, differ int, platform string) string 
 func lockCheckLines(c checkedTool, platform string) []string {
 	switch c.Status {
 	case lockNotLocked:
+		if c.Installed == nil {
+			// `vfox lock` writes nothing until the exact version is installed.
+			return []string{
+				fmt.Sprintf("not locked for %s, and not installed under that name. Run `vfox install --all` first, then `vfox lock`", platform),
+				"a partial version has to be replaced by the exact one in between, which `vfox use -p` does",
+			}
+		}
 		return []string{fmt.Sprintf("not locked for %s. `vfox lock` adds it", platform)}
 	case lockVersion:
 		return []string{fmt.Sprintf("version differs: %s has %s", pathmeta.LockFileName, c.Locked.Version)}
@@ -302,15 +310,4 @@ func describeSource(source *pathmeta.LockedSource) string {
 	default:
 		return source.Checksum
 	}
-}
-
-// withoutControls drops control characters such as escape sequences: the lock
-// comes with the project, so anyone can have written it.
-func withoutControls(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, text)
 }

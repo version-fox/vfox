@@ -71,6 +71,9 @@ func TestLockCheckStatuses(t *testing.T) {
 	same := alphaLocked("1.0.0", "sha256:here")
 	noSources := "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n" + lockedHere
 	const none = "" // no vfox.lock
+	// `vfox lock` refuses these, so the check does not send anyone there first.
+	const installFirst = "not locked for " + here + ", and not installed under that name. Run `vfox install --all` first, then `vfox lock`\n" +
+		"a partial version has to be replaced by the exact one in between, which `vfox use -p` does"
 
 	for _, tt := range []struct {
 		name    string
@@ -84,10 +87,13 @@ func TestLockCheckStatuses(t *testing.T) {
 		{"same", installed, "1.0.0", same, "ok", 0, ""},
 		{"same digest in upper case", installed, "1.0.0", alphaLocked("1.0.0", "sha256:HERE"), "ok", 0, ""},
 		{"no lock", installed, "1.0.0", none, "not-locked", 1, "not locked for " + here + ". `vfox lock` adds it"},
-		{"no lock and not installed", nothing, "1.0.0", none, "not-locked", 1, "not locked for " + here + ". `vfox lock` adds it"},
+		{"no lock and not installed", nothing, "1.0.0", none, "not-locked", 1, installFirst},
+		{"a partial version", installed, "1", none, "not-locked", 1, installFirst},
 		{"no entry", installed, "1.0.0", "\n", "not-locked", 1, "not locked for " + here + ". `vfox lock` adds it"},
 		{"another platform", installed, "1.0.0", "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n" + lockedThere,
 			"not-locked", 1, "not locked for " + here + ". `vfox lock` adds it"},
+		{"another platform and not installed", nothing, "1.0.0", "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n" + lockedThere,
+			"not-locked", 1, installFirst},
 		{"another arch and another os", installed, "1.0.0", "\n[[sdk]]\nname = \"alpha\"\nversion = \"1.0.0\"\n" +
 			strings.Replace(lockedThere, "plan9", runtime.GOOS, 1) + strings.Replace(lockedThere, "mips", runtime.GOARCH, 1),
 			"not-locked", 1, "not locked for " + here + ". `vfox lock` adds it"},
@@ -182,7 +188,8 @@ func TestLockCheckJSON(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(f.shared, "cache", same, "v-1.0.0", ".vfox-receipt.json"), []byte(receipt), 0644))
 	f.writeProject(t, `alpha = "1.0.0"`, `beta = "1"`, `zeta = "system"`)
 	gone := "\n[[sdk]]\nname = \"gone\"\nversion = \"3\"\n" + lockedThere
-	must(t, os.WriteFile(filepath.Join(f.work, "vfox.lock"), []byte(lockHeader+gone+alphaLocked("1.0.0", "sha256:there")), 0644))
+	goneHere := strings.Replace(alphaLocked("2.0.0", "sha256:gone"), "name = \"alpha\"", "name = \"gone-here\"", 1)
+	must(t, os.WriteFile(filepath.Join(f.work, "vfox.lock"), []byte(lockHeader+gone+goneHere+alphaLocked("1.0.0", "sha256:there")), 0644))
 
 	const want = `{
   "sdks": [
@@ -227,6 +234,23 @@ func TestLockCheckJSON(t *testing.T) {
       "locked": {
         "version": "3",
         "sources": []
+      },
+      "installed": null
+    },
+    {
+      "sdk": "gone-here",
+      "required": null,
+      "status": "stale",
+      "locked": {
+        "version": "2.0.0",
+        "plugin": "alpha@0.0.1",
+        "sources": [
+          {
+            "name": "alpha",
+            "url": "https://example.com/alpha.tar.gz",
+            "checksum": "sha256:gone"
+          }
+        ]
       },
       "installed": null
     },

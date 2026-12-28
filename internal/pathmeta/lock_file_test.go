@@ -25,6 +25,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 )
 
 // lockedSDKs and lockedText are the same lock, the entries in no order.
@@ -159,19 +160,19 @@ func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 		"empty":                     {"", "does not say `version = 1`"},
 		"version of a negative":     {"version = -1\n", "does not say `version = 1`"},
 		"merge conflict":            {"version = 1\n<<<<<<< HEAD\n" + entry, "line 2"},
-		"entry twice":               {"version = 1\n" + entry + entry, "it has alpha twice"},
-		"platform twice":            {"version = 1\n" + entry + platform + platform, "it has linux/amd64 twice for alpha"},
+		"entry twice":               {"version = 1\n" + entry + entry, `it has "alpha" twice`},
+		"platform twice":            {"version = 1\n" + entry + platform + platform, `it has "linux/amd64" twice for "alpha"`},
 		"entry without name":        {"version = 1\n[[sdk]]\nversion = \"1.0.0\"\n", "no name"},
 		"entry without version":     {"version = 1\n[[sdk]]\nname = \"alpha\"\n", "no version"},
-		"platform without arch":     {"version = 1\n" + entry + "[[sdk.platform]]\nos = \"linux\"\n", "no arch"},
+		"platform without arch":     {"version = 1\n" + entry + "[[sdk.platform]]\nos = \"linux\"\n", `an [[sdk.platform]] of "alpha" has no os or no arch`},
 		"version of the wrong type": {"version = 1\n[[sdk]]\nname = \"alpha\"\nversion = 1\n", `"sdk.version"): incompatible types`},
 		"source of the wrong type":  {"version = 1\n" + entry + platform + "[[sdk.platform.source]]\nname = 5\n", `"sdk.platform.source.name"): incompatible types`},
-		"unknown key":               {"version = 1\nnote = \"x\"\n" + entry, "its key note"},
-		"unknown table":             {"version = 1\n" + entry + "[note]\nby = \"x\"\n", "its key note"},
-		"unknown key of an entry":   {"version = 1\n" + entry + "plugin = \"alpha@0.0.1\"\n", "its key sdk.plugin"},
-		"unknown key of a platform": {"version = 1\n" + entry + platform + "libc = \"musl\"\n", "its key sdk.platform.libc"},
-		"unknown key of a source":   {"version = 1\n" + entry + platform + source + "chksum = \"sha256:aa\"\n", "its key sdk.platform.source.chksum"},
-		"unknown table of an entry": {"version = 1\n" + entry + "[[sdk.mirror]]\nurl = \"x\"\n", "its key sdk.mirror"},
+		"unknown key":               {"version = 1\nnote = \"x\"\n" + entry, `its key "note"`},
+		"unknown table":             {"version = 1\n" + entry + "[note]\nby = \"x\"\n", `its key "note"`},
+		"unknown key of an entry":   {"version = 1\n" + entry + "plugin = \"alpha@0.0.1\"\n", `its key "sdk.plugin"`},
+		"unknown key of a platform": {"version = 1\n" + entry + platform + "libc = \"musl\"\n", `its key "sdk.platform.libc"`},
+		"unknown key of a source":   {"version = 1\n" + entry + platform + source + "chksum = \"sha256:aa\"\n", `its key "sdk.platform.source.chksum"`},
+		"unknown table of an entry": {"version = 1\n" + entry + "[[sdk.mirror]]\nurl = \"x\"\n", `its key "sdk.mirror"`},
 		"too large":                 {"version = 1\n# " + strings.Repeat("x", maxLockFileSize), "larger than 262144 bytes"},
 		"nested too deeply":         {"version = 1\nx = " + strings.Repeat("{a=", 8000) + "1" + strings.Repeat("}", 8000), "nested deeper"},
 	} {
@@ -191,6 +192,38 @@ func TestUpdateLockFileRefusesWhatItDoesNotUnderstand(t *testing.T) {
 				t.Error("the file was changed")
 			}
 		})
+	}
+}
+
+// What a refused file says does not reach the terminal as an escape sequence.
+func TestLockFileErrorsHaveNoControlCharacters(t *testing.T) {
+	const alpha = "[[sdk]]\nname = \"alpha\"\nversion = \"1\"\n"
+	// U+009B starts a sequence as ESC [ does, and TOML allows it as it is.
+	for _, evil := range []string{`\u001b[2J`, `\u009b2J`, "\u009b2J"} {
+		entry := "[[sdk]]\nname = \"" + evil + "\"\nversion = \"1\"\n"
+		platform := "[[sdk.platform]]\nos = \"" + evil + "\"\narch = \"amd64\"\n"
+		key := "\"" + evil + "\" = 1\n"
+		quoted := `\x1b[2J`
+		if evil != `\u001b[2J` {
+			quoted = `\u009b2J`
+		}
+		for name, tt := range map[string]struct{ content, want string }{
+			"entry twice":           {entry + entry, `it has "` + quoted + `" twice`},
+			"platform without arch": {entry + "[[sdk.platform]]\nos = \"linux\"\n", `of "` + quoted + `" has no os`},
+			"platform twice":        {alpha + platform + platform, `it has "` + quoted + `/amd64" twice for "alpha"`},
+			"platform twice for it": {entry + strings.Repeat("[[sdk.platform]]\nos = \"linux\"\narch = \"amd64\"\n", 2), `twice for "` + quoted + `"`},
+			"unknown key":           {key, `its key "` + quoted + `"`},
+			"key twice":             {key + key, "has already been defined"}, // an error of the TOML decoder
+		} {
+			file := filepath.Join(t.TempDir(), LockFileName)
+			if err := os.WriteFile(file, []byte("version = 1\n"+tt.content), 0644); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ReadLockFile(file)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.ContainsFunc(err.Error(), unicode.IsControl) {
+				t.Errorf("%s: error = %q, want one with %s and no control characters", name, err, tt.want)
+			}
+		}
 	}
 }
 
