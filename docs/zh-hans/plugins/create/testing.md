@@ -41,6 +41,8 @@ vfox plugin test . --online --timeout 45s
 
 默认按路径顺序发现 `tests/**/*_test.lua`。每个文件拥有独立的 Lua 全局变量、模块缓存、环境覆盖和 HTTP 状态。每个文件调用一次 `test.load()`，返回的对象通过 core 正式的强类型方法调用 hook。未捕获的断言失败会停止当前文件，其他文件继续运行。命令输出文件级 `PASS`/`FAIL` 和错误位置；任何文件失败、没有测试文件或文件未调用 `test.load()`，都会非零退出。
 
+当 hook [用一条消息拒绝](./howto.md#报告失败)时，`pcall` 返回的是以 hook 名称和该消息结尾的字符串，例如 `PreInstall: no build for linux/arm64`，而不是 hook 抛出的表。
+
 `--file` 相对于插件目录，也可以使用绝对文件路径。命令保留当前工作目录。为了让 fixture 在任意工作目录都能读取，可用普通 `io.open` 打开 `RUNTIME.pluginDirPath .. "/tests/fixtures/releases.json"`，读取后关闭文件。示例目录包含完整的 fixture 和错误响应测试。
 
 如果 `tests/fixtures` 包含 `1.0.0`、`2.0.0` 两个目录和一个说明文件，可在插件的 `Available` 中只列出目录。即使在 `test.load` 中设置了其他系统，`fs` 也使用宿主机的文件系统。

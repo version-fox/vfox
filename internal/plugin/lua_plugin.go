@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -399,6 +400,11 @@ func (l *LuaPlugin) CallFunction(funcName string, args ...lua.LValue) (lua.LValu
 	}
 
 	table, err := l.vm.CallFunction(l.pluginObj, funcName, args...)
+
+	var refusal *RefusalError
+	if errors.As(err, &refusal) {
+		logger.Debugf("%s hook refused: %s\n%s\n", funcName, refusal.Message, refusal.Traceback)
+	}
 
 	return table, err
 }

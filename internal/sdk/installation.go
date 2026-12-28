@@ -183,7 +183,7 @@ func (b *impl) fingerprint(version Version, sdkInfo map[string]*plugin.Installed
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("plugin [Fingerprint] method error: %w", err)
+		return nil, plugin.HookError("plugin [Fingerprint] method error: ", err)
 	}
 	return result.Facts, nil
 }
@@ -210,7 +210,7 @@ func (b *impl) ReportedPath(version Version, name string) (string, error) {
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("plugin [Paths] method error: %w", err)
+		return "", plugin.HookError("plugin [Paths] method error: ", err)
 	}
 	dir, ok := result.Paths[name]
 	if !ok {

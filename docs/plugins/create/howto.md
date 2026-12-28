@@ -92,6 +92,40 @@ print(wrong(), right()) --- false true
 
 :::
 
+## Reporting a failure
+
+Some failures are not bugs in the plugin but answers for the user: a version has no build for this machine, or the
+install path has a character that the build cannot accept. To refuse with only a message, raise a table with a string
+`message`:
+
+```lua
+error({ message = "alpha does not publish 1.2.3 for linux/arm64" })
+```
+
+| The hook raises                                     | `vfox` prints                                                                 |
+| :-------------------------------------------------- | :---------------------------------------------------------------------------- |
+| `error({ message = "..." })`                        | The message only. With `--debug`, also the stack traceback.                   |
+| `error("...")`, a runtime error, or any other value | The name of the hook for most hooks, the error, and the Lua stack traceback.  |
+
+Both fail the command in the same way: a failed `PreInstall` or `PostInstall` leaves no installed version behind.
+`vfox env` and `vfox activate` print neither, and leave the SDK out; `vfox doctor` shows the message. Other fields of
+the table are ignored, and a table whose `message` is blank or not a string is treated as any other error.
+
+- The return value of `PostInstall` is ignored, so returning a value there does not stop the installation. Raise an error.
+- Do not call `os.exit` in a hook. It raises an ordinary error, with a traceback.
+
+vfox 1.1.1 and earlier print such a table as `table: 0x...`. A plugin that supports them can check `RUNTIME.version`:
+
+```lua
+-- at_least is the plugin's own version comparison.
+local function refuse(message)
+    if at_least(RUNTIME.version, "1.1.2") then
+        error({ message = message })
+    end
+    error(message, 0)
+end
+```
+
 ## Required hook functions
 
 ### PreInstall

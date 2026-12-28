@@ -25,23 +25,25 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 )
 
+// hookCalls calls each hook with an empty context.
+var hookCalls = map[string]func(*Wrapper) error{
+	"Available":       func(p *Wrapper) error { _, err := p.Available(&AvailableHookCtx{}); return err },
+	"PreInstall":      func(p *Wrapper) error { _, err := p.PreInstall(&PreInstallHookCtx{}); return err },
+	"EnvKeys":         func(p *Wrapper) error { _, err := p.EnvKeys(&EnvKeysHookCtx{}); return err },
+	"PostInstall":     func(p *Wrapper) error { return p.PostInstall(&PostInstallHookCtx{}) },
+	"PreUse":          func(p *Wrapper) error { _, err := p.PreUse(&PreUseHookCtx{}); return err },
+	"ParseLegacyFile": func(p *Wrapper) error { _, err := p.ParseLegacyFile(&ParseLegacyFileHookCtx{}); return err },
+	"PreUninstall":    func(p *Wrapper) error { return p.PreUninstall(&PreUninstallHookCtx{}) },
+	"Fingerprint":     func(p *Wrapper) error { _, err := p.Fingerprint(&FingerprintHookCtx{}); return err },
+	"Detect":          func(p *Wrapper) error { _, err := p.Detect(&DetectHookCtx{}); return err },
+	"Paths":           func(p *Wrapper) error { _, err := p.Paths(&PathsHookCtx{}); return err },
+}
+
 // os.exit in an installed plugin used to end the whole vfox process (#1097).
 func TestOsExitInAHookIsAnError(t *testing.T) {
-	calls := map[string]func(*Wrapper) error{
-		"Available":       func(p *Wrapper) error { _, err := p.Available(&AvailableHookCtx{}); return err },
-		"PreInstall":      func(p *Wrapper) error { _, err := p.PreInstall(&PreInstallHookCtx{}); return err },
-		"EnvKeys":         func(p *Wrapper) error { _, err := p.EnvKeys(&EnvKeysHookCtx{}); return err },
-		"PostInstall":     func(p *Wrapper) error { return p.PostInstall(&PostInstallHookCtx{}) },
-		"PreUse":          func(p *Wrapper) error { _, err := p.PreUse(&PreUseHookCtx{}); return err },
-		"ParseLegacyFile": func(p *Wrapper) error { _, err := p.ParseLegacyFile(&ParseLegacyFileHookCtx{}); return err },
-		"PreUninstall":    func(p *Wrapper) error { return p.PreUninstall(&PreUninstallHookCtx{}) },
-		"Fingerprint":     func(p *Wrapper) error { _, err := p.Fingerprint(&FingerprintHookCtx{}); return err },
-		"Detect":          func(p *Wrapper) error { _, err := p.Detect(&DetectHookCtx{}); return err },
-		"Paths":           func(p *Wrapper) error { _, err := p.Paths(&PathsHookCtx{}); return err },
-	}
 	for name := range HookFuncMap {
 		t.Run(name, func(t *testing.T) {
-			call, ok := calls[name]
+			call, ok := hookCalls[name]
 			if !ok {
 				t.Fatalf("no call for the hook %s", name)
 			}
