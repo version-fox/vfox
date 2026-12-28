@@ -317,12 +317,16 @@ func (o *output) close() {
 	o.closed = true
 }
 
-// mergeEnv returns environ with the changes made. The keys of changes are those
-// of envKey, and nil removes a variable.
+// mergeEnv returns environ with the changes made; nil removes a variable. Names
+// are compared by envKey, but the program gets them as changes spells them.
 func mergeEnv(environ []string, changes map[string]*string) []string {
+	changed := make(map[string]bool, len(changes))
+	for name := range changes {
+		changed[envKey(name)] = true
+	}
 	merged := make([]string, 0, len(environ)+len(changes))
 	for _, entry := range environ {
-		if _, changed := changes[envKey(envName(entry))]; !changed {
+		if !changed[envKey(envName(entry))] {
 			merged = append(merged, entry)
 		}
 	}

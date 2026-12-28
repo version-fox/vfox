@@ -194,23 +194,25 @@ func parseEnv(L *lua.LState, value lua.LValue) map[string]*string {
 		L.RaiseError("process.run: env must be a table, got %s", value.Type())
 	}
 	env := make(map[string]*string)
+	seen := make(map[string]bool)
 	table.ForEach(func(key, value lua.LValue) {
 		name := checkString(L, "process.run: a name in env", key, false)
 		if strings.Contains(name, "=") {
 			L.RaiseError("process.run: the name %q in env must not contain =", name)
 		}
-		if _, ok := env[envKey(name)]; ok {
+		if seen[envKey(name)] {
 			L.RaiseError("process.run: env names the variable %s twice", envKey(name))
 		}
+		seen[envKey(name)] = true
 		if value == lua.LFalse {
-			env[envKey(name)] = nil
+			env[name] = nil
 			return
 		}
 		if value == lua.LTrue {
 			L.RaiseError("process.run: env.%s must be a string or false", name)
 		}
 		text := checkString(L, "process.run: env."+name, value, true)
-		env[envKey(name)] = &text
+		env[name] = &text
 	})
 	return env
 }

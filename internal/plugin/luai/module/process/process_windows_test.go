@@ -126,6 +126,8 @@ func TestEnvironmentNamesIgnoreCaseOnWindows(t *testing.T) {
 		assert(r.stdout == "VFOX_TEST_MIXED=new,true\n", r.stdout)
 		r = child({"env", "VFOX_TEST_MIXED"}, {env = {vfox_test_mixed = false}})
 		assert(r.stdout == "VFOX_TEST_MIXED=,false\n", r.stdout)
+		r = child({"environ", "VFOX_TEST_MIXED"}, {env = {vfox_Test_miXed = "new"}})
+		assert(r.stdout == "vfox_Test_miXed=new\n", r.stdout)
 		assert(child({"exit", "0"}, {program = "alphatool", env = {Path = dir}}).ok)
 		local ok, err = pcall(child, {}, {env = {Path = dir, PATH = dir}})
 		assert(not ok and err:find("PATH twice", 1, true), err)`))

@@ -66,6 +66,12 @@ func child(mode string, args []string) {
 			value, set := os.LookupEnv(name)
 			fmt.Printf("%s=%s,%t\n", name, value, set)
 		}
+	case "environ": // the entries as they are spelled
+		for _, entry := range os.Environ() {
+			if strings.HasPrefix(strings.ToUpper(entry), args[0]) {
+				fmt.Println(entry)
+			}
+		}
 	case "cwd":
 		dir, err := os.Getwd()
 		check(err)
