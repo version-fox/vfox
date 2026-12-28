@@ -134,6 +134,9 @@ url = "` + srv.URL + `/eta.bin"
 	if _, again := f.lock(t); again != want {
 		t.Errorf("a second run wrote:\n%s", again)
 	}
+	// eta has no checksum to compare.
+	checked := f.run(t, "lock", "--check").mustSucceed(t, "lock --check")
+	mustContain(t, "stdout", checked.stdout, "beta@1.0.0   notice: checksum of eta not compared\n")
 	if n := requests.Load(); n != installRequests {
 		t.Errorf("lock sent %d requests", n-installRequests)
 	}

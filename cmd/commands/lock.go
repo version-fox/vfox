@@ -32,15 +32,30 @@ import (
 )
 
 var Lock = &cli.Command{
-	Name:     "lock",
-	Usage:    "Record in vfox.lock what the versions in .vfox.toml were installed from",
+	Name:  "lock",
+	Usage: "Record in vfox.lock what the versions in .vfox.toml were installed from",
+	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:  "check",
+			Usage: "Compare what is installed here with vfox.lock, and write nothing",
+		},
+		&cli.BoolFlag{
+			Name:  "json",
+			Usage: "Output what is locked and installed for each tool as JSON",
+		},
+	},
 	Action:   lockCmd,
 	Category: CategorySDK,
 }
 
 func lockCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Present() {
-		return cli.Exit("usage: vfox lock", 1)
+		return cli.Exit("usage: vfox lock [--check] [--json]", 1)
+	}
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load goes to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
 	}
 	dir, err := internal.Getwd()
 	if err != nil {
@@ -49,7 +64,7 @@ func lockCmd(ctx context.Context, cmd *cli.Command) error {
 	// Loading the project of a directory that only has a .tool-versions would
 	// write a .vfox.toml there.
 	if !slices.ContainsFunc(pathmeta.ConfigFileNames, func(name string) bool { return util.FileExists(filepath.Join(dir, name)) }) {
-		return cli.Exit(fmt.Sprintf("There is no %s in %s, so there is nothing to lock. `vfox use -p <sdk>@<version>` writes one", strings.Join(pathmeta.ConfigFileNames, " or "), dir), 1)
+		return cli.Exit(fmt.Sprintf("There is no %s in %s, so there is nothing to lock or to check. `vfox use -p <sdk>@<version>` writes one", strings.Join(pathmeta.ConfigFileNames, " or "), dir), 1)
 	}
 
 	manager, err := internal.NewSdkManager()
@@ -66,14 +81,37 @@ func lockCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	platform := pathmeta.LockedPlatform{OS: string(util.GetOSType()), Arch: string(util.GetArchType())}
+	file := filepath.Join(dir, pathmeta.LockFileName)
+	if cmd.Bool("check") {
+		lock, err := pathmeta.ReadLockFile(file)
+		if err != nil {
+			return err
+		}
+		return reportLockCheck(cmd, checkTools(lock, tools, platform), platform)
+	}
+
+	var missing []string
+	for _, tool := range tools {
+		if tool.missing {
+			missing = append(missing, tool.name+"@"+tool.version)
+		}
+	}
+	if len(missing) > 0 {
+		return cli.Exit(fmt.Sprintf("Not installed: %s. %s was not written. `vfox install --all` installs what .vfox.toml names; a partial version there has to be replaced by the exact one, which `vfox use -p` writes",
+			strings.Join(missing, ", "), pathmeta.LockFileName), 1)
+	}
+	var sdks []pathmeta.LockedSDK
 	var locked int
-	err = pathmeta.UpdateLockFile(filepath.Join(dir, pathmeta.LockFileName), func(old *pathmeta.LockFile) []pathmeta.LockedSDK {
-		var sdks []pathmeta.LockedSDK
+	err = pathmeta.UpdateLockFile(file, func(old *pathmeta.LockFile) []pathmeta.LockedSDK {
 		sdks, locked = lockTools(old, tools, platform)
 		return sdks
 	})
 	if err != nil {
 		return err
+	}
+	if cmd.Bool("json") {
+		// What `--check --json` prints right after this run.
+		return writeLockJSON(cmd, checkTools(&pathmeta.LockFile{SDKs: sdks}, tools, platform))
 	}
 	for _, tool := range tools {
 		if tool.notice != "" {
@@ -87,19 +125,19 @@ func lockCmd(ctx context.Context, cmd *cli.Command) error {
 // toolToLock is a tool of .vfox.toml with what the receipt of its version says.
 type toolToLock struct {
 	name, version string
+	missing       bool // not installed under that exact name
 	skipped       bool // vfox did not install it: system, or a linked version
 	plugin        string
 	sources       []pathmeta.LockedSource // none when the receipt does not know them
 	notice        string
 }
 
-// toolsToLock looks up the installed versions that the project names. It fails
-// when one of them is not installed. It calls no hook of a plugin.
+// toolsToLock looks up the installed versions that the project names. It calls no
+// hook of a plugin.
 func toolsToLock(manager *internal.Manager, project *pathmeta.VfoxToml) ([]toolToLock, error) {
 	chain := env.NewVfoxTomlChain()
 	chain.Add(project, env.Project)
 	var tools []toolToLock
-	var missing []string
 	for _, name := range chain.ToolNames() {
 		version, _ := project.GetToolVersion(name)
 		tool := toolToLock{name: strings.ToLower(name), version: version}
@@ -116,7 +154,8 @@ func toolsToLock(manager *internal.Manager, project *pathmeta.VfoxToml) ([]toolT
 
 		source, err := manager.LookupSdk(name)
 		if errors.As(err, &internal.NotFoundError{}) {
-			missing = append(missing, label)
+			tool.missing = true
+			tools = append(tools, tool)
 			continue
 		}
 		if err != nil {
@@ -124,7 +163,8 @@ func toolsToLock(manager *internal.Manager, project *pathmeta.VfoxToml) ([]toolT
 		}
 		installation, err := source.Installation(sdk.Version(version))
 		if err != nil {
-			missing = append(missing, label)
+			tool.missing = true
+			tools = append(tools, tool)
 			continue
 		}
 
@@ -146,10 +186,6 @@ func toolsToLock(manager *internal.Manager, project *pathmeta.VfoxToml) ([]toolT
 			}
 		}
 		tools = append(tools, tool)
-	}
-	if len(missing) > 0 {
-		return nil, cli.Exit(fmt.Sprintf("Not installed: %s. %s was not written. `vfox install --all` installs what .vfox.toml names; a partial version there has to be replaced by the exact one, which `vfox use -p` writes",
-			strings.Join(missing, ", "), pathmeta.LockFileName), 1)
 	}
 	return tools, nil
 }

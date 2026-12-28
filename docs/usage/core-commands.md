@@ -243,8 +243,13 @@ Record in `vfox.lock` what the versions in `.vfox.toml` were installed from: the
 **Usage**
 
 ```shell
-vfox lock
+vfox lock [--check] [--json]
 ```
+
+**Options**
+
+- `--check`: Compare the installed versions with `vfox.lock` and write nothing.
+- `--json`: Output what is locked and what is installed for each tool as JSON.
 
 `.vfox.toml` names a version. If its publisher replaces the download later, two machines can have different files under that name. `vfox.lock` keeps what the version stood for when it was locked. Commit it next to `.vfox.toml`.
 
@@ -282,12 +287,71 @@ In both cases, sources that another machine locked for the same version stay in 
 
 While it works on `vfox.lock`, `vfox lock` keeps an empty `.vfox.lock.held` next to it, so that two runs do not overwrite each other. If a run is killed in that moment, the file stays and the next run stops after 30 seconds with its path: delete it if no `vfox` is running.
 
+**Check**
+
+`vfox lock --check` compares the installed versions with `vfox.lock` on the platform it runs on. Run it after `vfox install --all`, for example in a CI job. It writes nothing, downloads nothing and calls no plugin hook.
+
+```shell
+$ vfox lock --check
+nodejs@20.11.0   checksum differs on linux/amd64
+                 locked    sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0
+                 installed sha256:0f3a5e3f6b3c0f1c1d1a7e0a9b1f3e6d5c4b3a29181706f5e4d3c2b1a0998877
+Differs from vfox.lock on linux/amd64: 1 of 1 tool.
+```
+
+The exit status is `1` if a tool differs, else `0`. Each tool has one status, which `--json` prints as `status`:
+
+| Status | Meaning | Exit status |
+| :----- | :------ | :---------- |
+| `ok` | The version, the plugin and every checksum are those in `vfox.lock` | 0 |
+| `not-locked` | There is no `vfox.lock`, or it has no entry for this tool or this platform | 1 |
+| `version` | `vfox.lock` has another version than `.vfox.toml` | 1 |
+| `not-installed` | The locked version is not installed | 1 |
+| `checksum` | A checksum differs, or a package is only in `vfox.lock` or only installed | 1 |
+| `stale` | `vfox.lock` has a tool that `.vfox.toml` no longer has | 1 |
+| `no-receipt` | There is nothing to compare for at least one package: no receipt or no locked source, or no checksum of the same type on both sides | 0, with a notice |
+| `plugin` | The checksums are the same, but another version of the plugin installed them | 0, with a notice |
+| `linked`, `system` | `vfox` did not install the version, so there is nothing to compare | 0, with a notice |
+
+If a checksum differs, find out why before you accept it: `vfox install --reinstall <sdk-name>@<version>` downloads the version again, and `vfox lock` replaces the locked checksum with the installed one. URLs are not compared.
+
+With `--json`, `vfox lock --check` prints both sides of each tool, and `vfox lock` prints what `vfox lock --check --json` would print right after it. A job that must not pass when nothing was compared can look for `no-receipt` there:
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "required": "20.11.0",
+      "status": "no-receipt",
+      "locked": {
+        "version": "20.11.0",
+        "plugin": "nodejs@0.5.6",
+        "sources": [
+          {
+            "name": "nodejs",
+            "url": "https://nodejs.org/dist/v20.11.0/node-v20.11.0-linux-x64.tar.gz",
+            "checksum": "sha256:9556262f6cd4c020af027782afba31ca6d1a37e45ac0b56cecd2d5a4daf720e0"
+          }
+        ]
+      },
+      "installed": {
+        "version": "20.11.0",
+        "sources": []
+      }
+    }
+  ]
+}
+```
+
+`required` is the version in `.vfox.toml`, `null` for `stale`. `locked` and `installed` are `null` where there is nothing. If `vfox lock` fails, or `vfox.lock` cannot be read, the reason is on stderr and there is no JSON.
+
 ::: warning What the lock does not do
 
-- It changes no installation. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`.
+- It changes no installation and stops none. `vfox install`, `vfox use` and `vfox env` do not read `vfox.lock`, and `vfox lock --check` runs when the version is already installed.
 - It records the checksum the plugin gave, and cannot tell whether that one was right.
 - `plugin` is the name and the version that the plugin gives itself, such as `nodejs@0.5.6`. A changed copy of the plugin that keeps both looks the same, because `vfox` records no checksum of the files of a plugin.
-- It says nothing about files that changed after the installation. [`vfox doctor`](#doctor) looks for some of these changes.
+- `--check` compares what was recorded, not the files. It says nothing about files that changed after the installation. [`vfox doctor`](#doctor) looks for some of these changes.
 - It does not tell Linux systems with different C libraries apart, such as Debian and Alpine.
 - It covers `.vfox.toml` and `vfox.toml` in the current directory only, not the global or session scope, a parent directory, or a directory that only has a `.tool-versions`.
 
