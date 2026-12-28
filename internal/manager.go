@@ -98,7 +98,7 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	}
 
 	// Query plugin directly from shared root
-	pluginPath, found := pluginDirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
+	pluginPath, found := PluginDirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
 	logger.Debugf("Checking plugin path: %s\n", pluginPath)
 
 	if !found {
@@ -122,10 +122,10 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	return s, nil
 }
 
-// pluginDirPath returns the directory of the plugin with the lower case name, and whether it exists.
+// PluginDirPath returns the directory of the plugin with the lower case name, and whether it exists.
 // A plugin added by an older vfox can be in a directory that differs only in case, e.g. Sample, so
 // that directory is found as well.
-func pluginDirPath(pluginsDir, name string) (string, bool) {
+func PluginDirPath(pluginsDir, name string) (string, bool) {
 	path := filepath.Join(pluginsDir, name)
 	if util.FileExists(path) {
 		return path, true
@@ -140,6 +140,16 @@ func pluginDirPath(pluginsDir, name string) (string, bool) {
 		}
 	}
 	return path, false
+}
+
+// deleteRecordedName removes the legacy file record of the plugin named name,
+// also one an older vfox wrote under a name that differs only in case, e.g. Sample.
+func deleteRecordedName(record map[string]string, name string) {
+	for recorded := range record {
+		if strings.EqualFold(recorded, name) {
+			delete(record, recorded)
+		}
+	}
 }
 
 func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) sdk.Version {
@@ -320,7 +330,7 @@ func (m *Manager) Remove(pluginName string) error {
 		if err != nil {
 			return err
 		}
-		delete(lfr.Record, sdkMetadata.Name)
+		deleteRecordedName(lfr.Record, sdkMetadata.Name)
 		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("remove legacy filenames failed: %w", err)
 		}
@@ -408,7 +418,7 @@ func (m *Manager) Update(pluginName string) error {
 		if err != nil {
 			return err
 		}
-		delete(lfr.Record, sdkMetadata.Name)
+		deleteRecordedName(lfr.Record, sdkMetadata.Name)
 		lfr.Record[sdkMetadata.Name] = "true"
 		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("update legacy filenames failed: %w", err)
@@ -773,7 +783,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 	dirChecked := false
 	if pname != "" {
 		installPath = filepath.Join(pluginsDir, pname)
-		if existing, exists := pluginDirPath(pluginsDir, pname); exists {
+		if existing, exists := PluginDirPath(pluginsDir, pname); exists {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, existing)
 			return fmt.Errorf("plugin named %s already exists", pname)
 		}
@@ -808,7 +818,7 @@ func (m *Manager) Add(pluginName, url, alias string) error {
 		pname = strings.ToLower(tempPlugin.Name)
 		installPath = filepath.Join(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
-		if _, exists := pluginDirPath(pluginsDir, pname); exists {
+		if _, exists := PluginDirPath(pluginsDir, pname); exists {
 			return fmt.Errorf("plugin named %s already exists", pname)
 		}
 	}
@@ -1071,9 +1081,11 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 				//The .tool-version in the current directory has the highest priority,
 				//checking to see if the version information in the legacy file exists in the former,
 				// and updating to the former record (Don’t fall into the file!) if it doesn't.
+				// The record keeps the name the plugin was added under, Sample for
+				// an older vfox, while the keys in .vfox.toml use the SDK's name
 				if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 					logger.Debugf("Found %s@%s \n", sdkName, version)
-					output(sdkName, string(version))
+					output(s.Metadata().Name, string(version))
 				}
 			}
 		}

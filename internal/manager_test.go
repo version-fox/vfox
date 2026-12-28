@@ -1369,3 +1369,82 @@ func TestPluginInDirectoryWithCapitalLetters(t *testing.T) {
 		t.Fatalf("plugin directories after Remove = %q, want none", got)
 	}
 }
+
+const caseVariantLegacyPlugin = `PLUGIN = {name="sample", version="0.0.1", description="test", author="test", minRuntimeVersion="", legacyFilenames={".samplerc"}}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local content = f:read("*a")
+  f:close()
+  return {version=content:gsub("%s+", "")}
+end
+`
+
+// An older vfox stored a plugin added as Sample in a Sample directory and
+// recorded its legacy file under Sample. The SDK answers to its lower case
+// name, as the keys in .vfox.toml do: in its metadata, the legacy file, doctor
+// and remove.
+func TestPluginInCaseVariantDirectoryHasLowerCaseName(t *testing.T) {
+	f := newManagerFixture(t)
+	source := filepath.Join(t.TempDir(), "p.lua")
+	if err := os.WriteFile(source, []byte(caseVariantLegacyPlugin), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Add("sample", source, ""); err != nil {
+		t.Fatalf("Add error = %v", err)
+	}
+	plugins := f.meta.Shared.Plugins
+	if err := os.Rename(filepath.Join(plugins, "sample"), filepath.Join(plugins, "Sample")); err != nil {
+		t.Fatal(err)
+	}
+	// A new vfox process, which has not loaded the plugin yet
+	f.openSdks = map[string]sdk.Sdk{}
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Record = map[string]string{"Sample": "true"}
+	if err := record.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := f.LookupSdk("sample")
+	if err != nil {
+		t.Fatalf("LookupSdk error = %v", err)
+	}
+	if got := s.Metadata().Name; got != "sample" {
+		t.Errorf("Metadata().Name = %q, want \"sample\"", got)
+	}
+
+	f.RuntimeEnvContext.UserConfig.LegacyVersionFile = &config.LegacyVersionFile{Enable: true}
+	project := t.TempDir()
+	if err := os.WriteFile(filepath.Join(project, ".samplerc"), []byte("1.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]string{}
+	if err := f.ParseLegacyFile(project, func(name, version string) { found[name] = version }); err != nil {
+		t.Fatalf("ParseLegacyFile error = %v", err)
+	}
+	if len(found) != 1 || found["sample"] != "1.0.0" {
+		t.Errorf("ParseLegacyFile reported %v, want sample 1.0.0", found)
+	}
+
+	if err := os.MkdirAll(filepath.Join(f.meta.Shared.Installs, "sample", "v-1.0.0"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if findings := f.orphanedInstallFindings(); len(findings) != 0 {
+		t.Errorf("orphanedInstallFindings = %+v, want none: the plugin is added, in Sample", findings)
+	}
+
+	if err := f.Remove("sample"); err != nil {
+		t.Fatalf("Remove error = %v", err)
+	}
+	if record, err = f.loadLegacyFileRecord(); err != nil {
+		t.Fatal(err)
+	}
+	if len(record.Record) != 0 {
+		t.Errorf("legacy file record after Remove = %v, want empty", record.Record)
+	}
+}

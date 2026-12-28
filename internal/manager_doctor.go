@@ -195,7 +195,7 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 	}
 	var findings []sdk.Finding
 	for _, entry := range entries {
-		if !entry.IsDir() || util.FileExists(filepath.Join(plugins, entry.Name())) {
+		if _, added := PluginDirPath(plugins, strings.ToLower(entry.Name())); !entry.IsDir() || added {
 			continue
 		}
 		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))

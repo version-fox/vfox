@@ -2572,7 +2572,10 @@ func (b *impl) unuse(scopes ...env.UseScope) error {
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
 func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, error) {
-	sdkName := filepath.Base(pluginPath)
+	// The name is the lower case one whatever the directory is called: an older
+	// vfox stored a plugin added as Sample in Sample, and the keys in .vfox.toml
+	// and the links use sample.
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
 	plugin, err := plugin.CreatePlugin(pluginPath, runtimeEnvContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create plugin: %w", err)
