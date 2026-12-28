@@ -463,8 +463,10 @@ func TestLockCheckRunsNextToALock(t *testing.T) {
 			t.Errorf("lock exited with %d: %s", result.code, result.output())
 		}
 	}
+	// Not that stderr is empty: with -coverprofile, processes that end at the same
+	// time on Windows can fail to write their coverage, and Go says so there.
 	for _, result := range checks {
-		if result.stderr != "" || (result.code != 0) != strings.Contains(result.stdout, "not locked for") {
+		if (result.code != 0) != strings.Contains(result.stdout, "not locked for") {
 			t.Errorf("lock --check exited with %d: %s", result.code, result.output())
 		}
 	}
