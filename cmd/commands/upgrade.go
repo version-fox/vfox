@@ -54,7 +54,7 @@ const (
 	firstBundledRelease = "1.0.10"
 	// The certificate in the bundle names the workflow that signed, at the tag of
 	// the release, and the service that vouched for it.
-	releaseSignerIdentity = `^https://github\.com/version-fox/vfox/\.github/workflows/go-releaser\.yml@refs/tags/v.+$`
+	releaseSignerIdentity = `^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$`
 	releaseSignerIssuer   = "https://token.actions.githubusercontent.com"
 )
 
@@ -272,8 +272,11 @@ func verifySignature(c *http.Client, dir, releaseURL, tag string, checksums []by
 		return err
 	}
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s did not accept the signature of %s (%w). An old cosign cannot read it: use 2.4.3 or later. Its output:\n%s",
-			cosign, checksumsFile, err, bytes.TrimSpace(output))
+		hint := ""
+		if bytes.Contains(output, []byte("bundle does not contain cert")) {
+			hint = "\nThis cosign is too old to read the signature: use 2.4.2 or later."
+		}
+		return fmt.Errorf("%s could not verify the signature of %s (%w):\n%s%s", cosign, checksumsFile, err, bytes.TrimSpace(output), hint)
 	}
 	fmt.Printf("cosign verified the signature of %s.\n", checksumsFile)
 	return nil
