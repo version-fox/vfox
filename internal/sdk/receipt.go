@@ -74,7 +74,8 @@ type Receipt struct {
 	Vfox        string            `json:"vfox,omitempty"`
 	Plugin      ReceiptPlugin     `json:"plugin"`
 	Sources     []ReceiptSource   `json:"sources,omitempty"`
-	Facts       map[string]string `json:"facts,omitempty"` // from the Fingerprint hook
+	Options     map[string]string `json:"options,omitzero"` // ctx.options of the install hooks; nil if not recorded
+	Facts       map[string]string `json:"facts,omitempty"`  // from the Fingerprint hook
 }
 
 // IsCopy reports whether the receipt is that of a copy made under another name:

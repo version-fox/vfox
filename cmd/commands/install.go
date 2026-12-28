@@ -188,7 +188,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				version = latestVersion
 			}
 
-			resolvedVersion, err := manager.ResolveVersion(sdkMetadata.Name, version)
+			resolvedVersion, options, err := manager.ResolveVersionAndOptions(sdkMetadata.Name, version)
 			if err != nil {
 				// The workspace config is shared by every argument: report the
 				// error once and stop instead of trying the remaining SDKs.
@@ -223,12 +223,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				if reinstall || named || !sdkSource.CheckRuntimeExist(resolvedVersion) {
 					noteMissingDependencies(manager, name, sdkSource)
 				}
-				var installed sdk.Version
-				if named {
-					installed, err = sdkSource.InstallAs(resolvedVersion, sdk.Version(asName))
-				} else {
-					installed, err = sdkSource.InstallResolved(resolvedVersion, reinstall)
-				}
+				installed, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{
+					Reinstall:   reinstall,
+					Name:        sdk.Version(asName),
+					ToolOptions: options,
+				})
 				if err != nil {
 					errorStore.AddAndShow(name, err)
 					continue

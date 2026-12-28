@@ -60,7 +60,10 @@ const (
 type InstallOptions struct {
 	Reinstall   bool
 	NoClipboard bool
-	// ToolOptions is what PreInstall and PostInstall receive as ctx.options.
+	// Name keeps the installation under this name, as InstallAs does.
+	Name Version
+	// ToolOptions is what PreInstall and PostInstall receive as ctx.options. A
+	// reinstall repeats the options in the receipt instead, if it has them.
 	ToolOptions map[string]string
 }
 
@@ -400,7 +403,7 @@ func (b *impl) InstallResolved(version Version, reinstall bool) (Version, error)
 // InstallResolvedWithOptions installs version according to opts and returns the
 // resolved version on disk.
 func (b *impl) InstallResolvedWithOptions(version Version, opts InstallOptions) (Version, error) {
-	return b.install(version, "", opts)
+	return b.install(version, opts.Name, opts)
 }
 
 // InstallAs installs version as a second copy of it, kept under name, which is what
@@ -484,6 +487,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
 	plain := CheckPathElement("version", string(version)) == nil
 	if reinstall && name == "" && plain {
+		if receipt, err := readReceipt(b.packagePath(version)); err == nil && receipt != nil && receipt.Options != nil {
+			opts.ToolOptions = receipt.Options
+		}
 		if receipt := b.copyReceipt(version); receipt != nil {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
@@ -882,7 +888,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
-	b.recordInstall(version, key, installInfo, installedPackage, newDirPath)
+	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath)
 	if err := os.Remove(markerPath); err != nil {
 		return "", fmt.Errorf("finish installation: %w", err)
 	}
@@ -1089,7 +1095,7 @@ func (b *impl) nameTakenError(name Version) error {
 // recordInstall leaves the receipt of a finished installation in its version
 // directory. A receipt only informs later checks, so failing to write one is
 // logged and never fails the installation.
-func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, packagePath string) {
+func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, options map[string]string, packagePath string) {
 	receipt := b.newReceipt(version, OriginInstalled)
 	receipt.Requested = string(requested)
 	// A copy kept under a name records the version the request resolved to.
@@ -1100,6 +1106,9 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	for _, addition := range info.Addition {
 		receipt.Sources = append(receipt.Sources, receiptSource(addition))
 	}
+	// Recorded even when there are none, which a receipt of an older vfox cannot say.
+	receipt.Options = map[string]string{}
+	maps.Copy(receipt.Options, options)
 	mainPath := ""
 	if main := installed[b.sdkName()]; main != nil {
 		mainPath = main.Path

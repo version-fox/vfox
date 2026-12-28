@@ -46,7 +46,7 @@ function PLUGIN:PreInstall(ctx) record("PreInstall", ctx.options) return {versio
 function PLUGIN:PostInstall(ctx) record("PostInstall", ctx.options) end
 `
 
-func TestInstallAllPassesToolOptionsToTheInstallHooks(t *testing.T) {
+func TestInstallPassesToolOptionsToTheInstallHooks(t *testing.T) {
 	const none = "PreInstall: \nPostInstall: \n"
 	for _, tc := range []struct {
 		name, global, project string
@@ -76,6 +76,18 @@ func TestInstallAllPassesToolOptionsToTheInstallHooks(t *testing.T) {
 			name:    "a tool spelled with capitals",
 			project: `Alpha = { version = "1.0.0", vendor = "acme" }`,
 			args:    []string{"install", "--all", "--yes"},
+			want:    "PreInstall: vendor=acme\nPostInstall: vendor=acme\n",
+		},
+		{
+			name:    "the entry of the project that the version is read from",
+			project: `alpha = { version = "1.0.0", vendor = "acme", unlink = true }`,
+			args:    []string{"install", "alpha"},
+			want:    "PreInstall: vendor=acme\nPostInstall: vendor=acme\n",
+		},
+		{
+			name:    "that entry for a copy too",
+			project: `alpha = { version = "1.0.0", vendor = "acme" }`,
+			args:    []string{"install", "--as", "mine", "alpha"},
 			want:    "PreInstall: vendor=acme\nPostInstall: vendor=acme\n",
 		},
 		{
@@ -121,5 +133,67 @@ beta = { version = "1.0.0", flavor = "zts" }
 	want := "PreInstall: vendor=acme\nPostInstall: vendor=acme\nPreInstall: flavor=zts\nPostInstall: flavor=zts\n"
 	if got := readFile(t, filepath.Join(f.work, "hooks")); got != want {
 		t.Errorf("options the hooks received:\n%swant:\n%s", got, want)
+	}
+}
+
+// A reinstall makes the variant that is installed again, whatever .vfox.toml says by
+// then, and records the same options, so that the next one does too.
+func TestReinstallRepeatsTheRecordedOptions(t *testing.T) {
+	const (
+		acme = "PreInstall: vendor=acme\nPostInstall: vendor=acme\n"
+		none = "PreInstall: \nPostInstall: \n"
+	)
+	for _, tc := range []struct {
+		name            string
+		install         []string
+		reinstall, want string
+	}{
+		{"install --all", []string{"install", "--all", "--yes"}, "alpha@1.0.0", acme},
+		{"install --as", []string{"install", "--as", "mine", "alpha"}, "alpha@mine", acme},
+		{"the version comes from the entry again", []string{"install", "alpha"}, "alpha", acme},
+		{"installed without options", []string{"install", "alpha@1.0.0"}, "alpha", none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", optionsPlugin)
+			config := filepath.Join(f.work, ".vfox.toml")
+			hooks := filepath.Join(f.work, "hooks")
+			must(t, os.WriteFile(config, []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\" }\n"), 0644))
+			f.run(t, tc.install...).mustSucceed(t, tc.name)
+			must(t, os.WriteFile(config, []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"other\" }\n"), 0644))
+
+			for range 2 {
+				must(t, os.Remove(hooks))
+				f.run(t, "install", "--reinstall", tc.reinstall).mustSucceed(t, "install --reinstall")
+				if got := readFile(t, hooks); got != tc.want {
+					t.Fatalf("options the hooks received:\n%swant:\n%s", got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A receipt that says nothing about options is from an older vfox. Only then does a
+// reinstall take them from the entry, if that is where the version comes from.
+func TestReinstallWithoutRecordedOptions(t *testing.T) {
+	for _, tc := range []struct{ arg, want string }{
+		{"alpha", "PreInstall: vendor=acme\nPostInstall: vendor=acme\n"},
+		{"alpha@1.0.0", "PreInstall: \nPostInstall: \n"},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", optionsPlugin)
+			f.run(t, "install", "alpha@1.0.0").mustSucceed(t, "install")
+			receipt := filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", ".vfox-receipt.json")
+			must(t, os.WriteFile(receipt, []byte(`{"schema":1,"sdk":"alpha","version":"1.0.0","origin":"installed"}`), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\" }\n"), 0644))
+			hooks := filepath.Join(f.work, "hooks")
+			must(t, os.Remove(hooks))
+
+			f.run(t, "install", "--reinstall", tc.arg).mustSucceed(t, "install --reinstall")
+			if got := readFile(t, hooks); got != tc.want {
+				t.Errorf("options the hooks received:\n%swant:\n%s", got, tc.want)
+			}
+		})
 	}
 }

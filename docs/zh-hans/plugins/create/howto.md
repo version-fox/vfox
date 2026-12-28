@@ -104,12 +104,13 @@ print(wrong(), right()) --- false true
 
 `ctx.installedSdks` 列出已安装的版本，以版本号为键，结构与 `PreUse` 中相同（用 `vfox install --as` 做出的副本不在其中）。另一个 `vfox` 此时正在安装或重新安装的版本也在其中；如果返回的是这样的版本，`vfox` 会等那次安装结束后再次调用 `PreInstall`。如果 `PreInstall` 运行期间另一次安装改变了这个列表，`vfox` 也会再次调用它，所以一次安装中 `PreInstall` 可能被调用不止一次。不要在其中做不能重复的事，例如下载或向用户提问：`vfox` 会下载它返回的内容。`PostInstall` 不能安装一个会被本插件的 `PreInstall` 映射到正在安装的版本上的版本：那次安装会等待运行它的这次安装，所以会立即失败并说明原因。在普通的 `vfox install` 中，如果返回的版本已经安装，`vfox` 会提示已安装，不再下载。插件更改了版本命名时，可以借此返回已有安装所用的名字，避免同一个版本以两个名字安装两次。`vfox install --as` 和 `vfox install --reinstall` 时该表为空，版本按输入的写法解析，副本或重新安装的版本的内容来自 `PreInstall` 为它返回的结果，与没有这个表时相同。插件不能返回副本的名字，`vfox` 会拒绝；`vfox install --as` 仍在制作该副本时也是如此。
 
-使用 `vfox install --all` 安装时，`ctx.options` 包含该工具在 `.vfox.toml` 中的[属性](../../guides/quick-start.md#tool-attributes)。例如对于 `alpha = { version = "1.0.0", flavor = "zts" }`，`ctx.options.flavor` 的值是 `"zts"`。`PostInstall` 会收到同样的表。
+`ctx.options` 包含提供版本的那个 `.vfox.toml` 条目的[属性](../../guides/quick-start.md#tool-attributes)：适用于 `vfox install --all`，以及由项目配置提供版本的 `vfox install alpha`。例如对于 `alpha = { version = "1.0.0", flavor = "zts" }`，`ctx.options.flavor` 的值是 `"zts"`。`PostInstall` 会收到同样的表。
 
 - 所有值都是字符串：`static = true` 会变成 `"true"`，`static = false` 会变成 `"false"`，而后者在 Lua 条件判断中为真。请直接比较：`ctx.options.static == "true"`。
 - 表中不包含 `version` 和 `unlink`。
-- 如果工具没有属性，或者安装不是由 `--all` 发起的（例如 `vfox install alpha@1.0.0` 或 `--reinstall`），该表为空。旧版 vfox 没有这个字段，请用 `local options = ctx.options or {}` 读取。
-- 选项不会改变版本的安装名称，`vfox` 也不会记录它们。
+- 如果工具没有属性，或者版本是直接输入的（例如 `vfox install alpha@1.0.0`），该表为空。旧版 vfox 没有这个字段，请用 `local options = ctx.options or {}` 读取。
+- `vfox` 会把选项记录在该版本的回执里，`vfox install --reinstall` 会再次传入记录的选项，不管 `.vfox.toml` 此时的内容如何。对于没有记录选项的版本（由旧版 `vfox` 安装），如果版本来自某个条目，则传入该条目的选项。
+- 选项不会改变版本的安装名称。
 
 ::: warning
 选项来自项目中的文件，而用户可能刚刚克隆了这个项目。在路径或 URL 中使用某个值之前请先检查，并且不要把它拼接到 shell 命令中。
