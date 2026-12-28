@@ -54,6 +54,11 @@ Every hook can read the current vfox runtime information from the global `RUNTIM
 `RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
 values specific to each hook.
 
+On Linux, `RUNTIME.envType` gives `"gnu"` or `"musl"` when vfox recognizes the interpreter of the host shell
+(or `/usr/bin/env` if the shell has none). On other systems, on older vfox, or when detection fails it is `nil`.
+Read the field directly: the host is probed only on first access, so `pairs(RUNTIME)` does not enumerate the
+field before a successful lookup. Keep any plugin-specific override ahead of this check.
+
 `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` are the GitHub web and API bases that the user's
 [`github.baseUrl`](../../guides/configuration.md#plugin-registry-address) selects, `https://github.com` and
 `https://api.github.com` when it is unset (also in `vfox plugin test` and `vfox plugin run`, which read no user
