@@ -93,7 +93,7 @@ type Sdk interface {
 	// links into it, are left, because an uninstall could not remove them. Uninstall removes them.
 	HasLeftovers(version Version) bool
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
-	// interrupted installation of one, or local files kept from a failed one.
+	// interrupted installation of one, or local files or a receipt kept from a failed one.
 	HasVersionDirs() bool
 	// Dependents returns the other installed versions that are linked into the directory of version,
 	// so that they stop working when it is uninstalled.
@@ -381,7 +381,7 @@ func (b *impl) Install(version Version) error {
 // the SDK modified itself in place. The version must be given exactly as it is
 // installed, and a linked version cannot be reinstalled because vfox does not
 // own its files. If the new installation fails the old one is gone, as with any
-// failed installation.
+// failed installation, but its receipt is kept for the next reinstall.
 func (b *impl) Reinstall(version Version) error {
 	_, err := b.InstallResolved(version, true)
 	return err
@@ -483,11 +483,16 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, so nothing is looked up under it: as a path it could reach outside of
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
 	plain := CheckPathElement("version", string(version)) == nil
+	var receipt *Receipt // of the version to reinstall
 	if reinstall && name == "" && plain {
-		if receipt, err := readReceipt(b.packagePath(version)); err == nil && receipt != nil && receipt.Options != nil {
+		var err error
+		if receipt, err = b.recordedReceipt(version); err != nil {
+			return "", fmt.Errorf("cannot reinstall %s: %w", b.Label(version), err)
+		}
+		if receipt != nil && receipt.Options != nil {
 			opts.ToolOptions = receipt.Options
 		}
-		if receipt := b.copyReceipt(version); receipt != nil {
+		if receipt.IsCopy() {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
 			// Marked as a copy, but the receipt that says what it is a copy of
@@ -786,6 +791,13 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
 		return "", err
+	}
+	// The receipt goes with the old directory, so it is kept beside it until there
+	// is a new one: a reinstall that fails can then be repeated.
+	if receipt != nil {
+		if err := b.keepReceipt(key, receipt); err != nil {
+			return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
+		}
 	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
@@ -1117,6 +1129,10 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	receipt.Facts = facts
 	if err := writeReceipt(packagePath, receipt); err != nil {
 		logger.Debugf("Failed to write the receipt of %s: %v\n", b.Label(version), err)
+		return
+	}
+	if err := os.Remove(b.keptReceiptPath(version)); err != nil && !os.IsNotExist(err) {
+		logger.Debugf("Failed to remove the kept receipt of %s: %v\n", b.Label(version), err)
 	}
 }
 
@@ -3409,7 +3425,7 @@ func (b *impl) HasVersionDirs() bool {
 	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
 		name := entry.Name()
 		return strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
-			strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".installing")
+			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt"))
 	})
 }
 

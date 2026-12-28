@@ -159,7 +159,7 @@ To check a build path before downloading, pass the version you will **return** t
 - Every value is a string: `static = true` arrives as `"true"`, and `static = false` as `"false"`, which is true in a Lua condition. Compare it: `ctx.options.static == "true"`.
 - `version` and `unlink` are not in the table.
 - The table is empty for a tool without attributes and for a version that was typed, such as `vfox install alpha@1.0.0`. On older vfox versions it is absent, so read it with `local options = ctx.options or {}`.
-- `vfox` records the options in the receipt of the version, and `vfox install --reinstall` passes the recorded ones again, whatever `.vfox.toml` says by then. For a version without recorded options, which an older `vfox` installed, it passes those of the entry if the version comes from one.
+- `vfox` records the options in the receipt of the version, and `vfox install --reinstall` passes the recorded ones again, whatever `.vfox.toml` says by then, also after a reinstall that failed. For a version without recorded options, which an older `vfox` installed, it passes those of the entry if the version comes from one.
 - Options do not change the name a version is installed under.
 
 ::: warning

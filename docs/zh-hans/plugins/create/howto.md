@@ -147,7 +147,7 @@ end
 - 所有值都是字符串：`static = true` 会变成 `"true"`，`static = false` 会变成 `"false"`，而后者在 Lua 条件判断中为真。请直接比较：`ctx.options.static == "true"`。
 - 表中不包含 `version` 和 `unlink`。
 - 如果工具没有属性，或者版本是直接输入的（例如 `vfox install alpha@1.0.0`），该表为空。旧版 vfox 没有这个字段，请用 `local options = ctx.options or {}` 读取。
-- `vfox` 会把选项记录在该版本的回执里，`vfox install --reinstall` 会再次传入记录的选项，不管 `.vfox.toml` 此时的内容如何。对于没有记录选项的版本（由旧版 `vfox` 安装），如果版本来自某个条目，则传入该条目的选项。
+- `vfox` 会把选项记录在该版本的回执里，`vfox install --reinstall` 会再次传入记录的选项，不管 `.vfox.toml` 此时的内容如何，上一次重新安装失败之后也是如此。对于没有记录选项的版本（由旧版 `vfox` 安装），如果版本来自某个条目，则传入该条目的选项。
 - 选项不会改变版本的安装名称。
 
 ::: warning

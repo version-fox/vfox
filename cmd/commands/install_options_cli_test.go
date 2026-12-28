@@ -17,14 +17,18 @@
 package commands
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
 
 // optionsPlugin writes the options that each install hook receives to the file
 // "hooks" in the project, one line per hook with the names sorted. A value that
-// is not a string is written with its type, and a missing table as "nil".
+// is not a string is written with its type, and a missing table as "nil". While
+// the project has a file "broken", PostInstall fails.
 const optionsPlugin = alphaPlugin + `
 local function record(hook, options)
   local entries = {}
@@ -43,7 +47,11 @@ local function record(hook, options)
 end
 function PLUGIN:Available(ctx) record("Available", ctx.options) return {{version="1.0.0"}} end
 function PLUGIN:PreInstall(ctx) record("PreInstall", ctx.options) return {version=ctx.version} end
-function PLUGIN:PostInstall(ctx) record("PostInstall", ctx.options) end
+function PLUGIN:PostInstall(ctx)
+  record("PostInstall", ctx.options)
+  local broken = io.open("broken", "r")
+  if broken ~= nil then broken:close() error("broken") end
+end
 `
 
 func TestInstallPassesToolOptionsToTheInstallHooks(t *testing.T) {
@@ -193,6 +201,123 @@ func TestReinstallWithoutRecordedOptions(t *testing.T) {
 			f.run(t, "install", "--reinstall", tc.arg).mustSucceed(t, "install --reinstall")
 			if got := readFile(t, hooks); got != tc.want {
 				t.Errorf("options the hooks received:\n%swant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+// A reinstall removes the old version, receipt included, before it has a new one. One
+// that fails has to leave enough for the next to make the same variant or copy.
+func TestReinstallRepeatsAfterAFailure(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		install []string
+	}{
+		{"1.0.0", []string{"install", "--all", "--yes"}},
+		{"mine", []string{"install", "--as", "mine", "alpha"}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", optionsPlugin)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\" }\n"), 0644))
+			f.run(t, tc.install...).mustSucceed(t, "install")
+			receipt := filepath.Join(f.shared, "cache", "alpha", "v-"+tc.version, ".vfox-receipt.json")
+			before := receiptWithoutTime(t, receipt)
+
+			broken := filepath.Join(f.work, "broken")
+			must(t, os.WriteFile(broken, nil, 0644))
+			for range 2 {
+				f.run(t, "install", "--reinstall", "alpha@"+tc.version).mustFail(t, "install --reinstall")
+			}
+			must(t, os.Remove(broken))
+			hooks := filepath.Join(f.work, "hooks")
+			must(t, os.Remove(hooks))
+			f.run(t, "install", "--reinstall", "alpha@"+tc.version).mustSucceed(t, "install --reinstall")
+
+			if got, want := readFile(t, hooks), "PreInstall: vendor=acme\nPostInstall: vendor=acme\n"; got != want {
+				t.Errorf("options the hooks received:\n%swant:\n%s", got, want)
+			}
+			if after := receiptWithoutTime(t, receipt); !reflect.DeepEqual(before, after) {
+				t.Errorf("receipt after the reinstall:\n%v\nwant:\n%v", after, before)
+			}
+			if kept := filepath.Join(f.shared, "cache", "alpha", ".v-"+tc.version+".receipt"); exists(kept) {
+				t.Errorf("%s is still there after the reinstall", kept)
+			}
+		})
+	}
+}
+
+func receiptWithoutTime(t *testing.T, path string) map[string]any {
+	t.Helper()
+	var receipt map[string]any
+	must(t, json.Unmarshal([]byte(readFile(t, path)), &receipt))
+	delete(receipt, "installedAt")
+	return receipt
+}
+
+// With the only other version gone, the directory of the SDK stays for the reinstall.
+func TestUninstallLeavesTheReceiptOfAFailedReinstall(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", optionsPlugin)
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\" }\n"), 0644))
+	f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all")
+	f.run(t, "install", "alpha@2.0.0").mustSucceed(t, "install")
+	broken := filepath.Join(f.work, "broken")
+	must(t, os.WriteFile(broken, nil, 0644))
+	f.run(t, "install", "--reinstall", "alpha@1.0.0").mustFail(t, "install --reinstall")
+	must(t, os.Remove(broken))
+	f.run(t, "uninstall", "alpha@2.0.0").mustSucceed(t, "uninstall")
+
+	hooks := filepath.Join(f.work, "hooks")
+	must(t, os.Remove(hooks))
+	f.run(t, "install", "--reinstall", "alpha@1.0.0").mustSucceed(t, "install --reinstall")
+	if got, want := readFile(t, hooks), "PreInstall: vendor=acme\nPostInstall: vendor=acme\n"; got != want {
+		t.Errorf("options the hooks received:\n%swant:\n%s", got, want)
+	}
+}
+
+// A version that is typed gets no options, so where the entry has some, the commands
+// that exec and doctor name are those that pass them.
+func TestInstallHintsPassTheToolOptions(t *testing.T) {
+	const typed, all = "vfox install alpha@1.0.0", "vfox install --all"
+	for _, tc := range []struct{ name, entry, want string }{
+		{"options", `{ version = "1.0.0", vendor = "acme" }`, all},
+		{"no options", `{ version = "1.0.0", unlink = true }`, typed},
+		{"a plain version", `"1.0.0"`, typed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", optionsPlugin)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+tc.entry+"\n"), 0644))
+
+			res := f.run(t, "exec", "alpha", "--", "alpha")
+			mustContain(t, "exec stderr", res.stderr, "Install it with '"+tc.want+"'")
+			mustContain(t, "doctor", f.run(t, "doctor").stdout, "sdk.not-installed", "fix: "+tc.want+"\n")
+
+			installs := filepath.Join(f.shared, "cache", "alpha")
+			must(t, os.MkdirAll(installs, 0755))
+			must(t, os.WriteFile(filepath.Join(installs, ".v-1.0.0.installing"), nil, 0600))
+			mustContain(t, "doctor", f.run(t, "doctor").stdout, "sdk.install-interrupted", "fix: "+tc.want+"\n")
+
+			// What was interrupted is a reinstall.
+			must(t, os.WriteFile(filepath.Join(installs, ".v-1.0.0.receipt"), []byte("{}"), 0644))
+			mustContain(t, "doctor", f.run(t, "doctor").stdout, "sdk.install-interrupted", "fix: vfox install --reinstall alpha@1.0.0\n")
+		})
+	}
+}
+
+// Where the file has to change before --all installs the right version, doctor says so
+// and names no command that would install another one.
+func TestDoctorNamesNoInstallThatDropsTheToolOptions(t *testing.T) {
+	for _, version := range []string{"v1.0.0", "work"} {
+		t.Run(version, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writeUserConfig(t, "aliases:\n  alpha:\n    work: 1.0.0\n")
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = \""+version+"\", vendor = \"acme\" }\n"), 0644))
+			out := f.run(t, "doctor").stdout
+			mustContain(t, "doctor", out, "sdk.not-installed", "version file must name 1.0.0")
+			if strings.Contains(out, "fix: vfox install") {
+				t.Errorf("doctor names an install:\n%s", out)
 			}
 		})
 	}

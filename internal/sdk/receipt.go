@@ -90,7 +90,11 @@ func receiptPath(packagePath string) string {
 
 // readReceipt returns (nil, nil) for a version that has no receipt.
 func readReceipt(packagePath string) (*Receipt, error) {
-	data, err := os.ReadFile(receiptPath(packagePath))
+	return readReceiptFile(receiptPath(packagePath))
+}
+
+func readReceiptFile(path string) (*Receipt, error) {
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -99,7 +103,7 @@ func readReceipt(packagePath string) (*Receipt, error) {
 	}
 	var receipt Receipt
 	if err := json.Unmarshal(data, &receipt); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", receiptPath(packagePath), err)
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return &receipt, nil
 }
@@ -135,6 +139,29 @@ func writeReceipt(packagePath string, receipt *Receipt) error {
 		return err
 	}
 	return nil
+}
+
+// keptReceiptPath is where a reinstall keeps the receipt of a version, beside its
+// directory, until the new installation has one.
+func (b *impl) keptReceiptPath(version Version) string {
+	return filepath.Join(b.InstallPath, ".v-"+string(version)+".receipt")
+}
+
+func (b *impl) keepReceipt(version Version, receipt *Receipt) error {
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(b.keptReceiptPath(version), data, 0644)
+}
+
+// recordedReceipt returns the receipt of version, or else the one that a reinstall
+// which did not finish kept. It is nil when there is neither.
+func (b *impl) recordedReceipt(version Version) (*Receipt, error) {
+	if receipt, err := readReceipt(b.packagePath(version)); err == nil && receipt != nil {
+		return receipt, nil
+	}
+	return readReceiptFile(b.keptReceiptPath(version))
 }
 
 // sanitizeSourceURL drops what must not be stored: credentials, tokens in the

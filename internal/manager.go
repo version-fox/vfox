@@ -153,6 +153,21 @@ func (m *Manager) ResolveVersionAndOptions(sdkName string, version sdk.Version) 
 	return version, nil, nil
 }
 
+// VersionWithOptions returns the version that `vfox install --all` installs for
+// sdkName, if its entry has options, and "" otherwise. `vfox install <sdk>@<version>`
+// passes none, so it is not the command to suggest for that version.
+func (m *Manager) VersionWithOptions(sdkName string) sdk.Version {
+	chain, err := m.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	if err != nil {
+		return ""
+	}
+	config, _, ok := chain.GetToolConfig(sdkName)
+	if !ok || len(sdk.ToolOptions(config.Attr)) == 0 {
+		return ""
+	}
+	return sdk.Version(config.Version)
+}
+
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {
 	return m.lookupSdkWithInstall(name, autoConfirm, "Use the -y flag to automatically install plugins in non-interactive environments")
 }

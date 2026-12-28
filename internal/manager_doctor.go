@@ -82,7 +82,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		meta := s.Metadata()
 		findings = append(findings, pluginFindings(meta)...)
 
-		opts := sdk.DiagnoseOptions{Version: version}
+		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name)}
 		// Only the version in effect can be shadowed in a way that matters.
 		if version != "" {
 			opts.PathFor = version
@@ -96,7 +96,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
-			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
+			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, opts.WithOptions, sdkFindings)...)
 			if opts.PathFor != "" {
 				findings = append(findings, m.dependencyFindings(s, required)...)
 			}
@@ -290,8 +290,9 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 // installed, so the shell uses inUse, the installed version of a lower scope
 // that `vfox env` falls back to, or none at all. A version that is already
 // reported among found, such as a dangling link, is left to that finding, whose
-// fix is the right one: installing it again may not even be possible.
-func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
+// fix is the right one: installing it again may not even be possible. withOptions
+// is DiagnoseOptions.WithOptions.
+func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse, withOptions sdk.Version, found []sdk.Finding) []sdk.Finding {
 	if required == nil {
 		return nil
 	}
@@ -354,12 +355,22 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 		} else {
 			msg += "." + advice
 		}
-		if reported {
+		// With options, the way to install it is --all once the file names it.
+		if reported || version == withOptions {
 			fix = nil
 		}
 		return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg, Fix: fix}}
 	}
 	advice, fix := versionAdvice(s, name, scope, version)
+	if version == withOptions && len(fix) > 0 {
+		// A typed install would leave the options out. --all installs what the file
+		// names, which has to change first if vfox drops a leading v from it.
+		if fix[0] == fmt.Sprintf("vfox install %s@%s", name, version) {
+			fix = []string{"vfox install --all"}
+		} else {
+			fix = nil
+		}
+	}
 	return []sdk.Finding{{
 		ID:       sdk.FindingNotInstalled,
 		Severity: sdk.SeverityWarn,

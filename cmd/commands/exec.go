@@ -533,7 +533,11 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		// cannot be read, keeps its own error. GetRuntimePackage returns that error,
 		// not ErrRuntimeNotFound, where it was refused a look.
 		if sdkSpec.Version == "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, sdk.ErrRuntimeNotFound)) {
-			return nil, "", notInstalledError(sdkSpec.Name, string(resolvedVersion), installedVersionNames(sdkSource))
+			command := installCommandFor(sdkSpec.Name, string(resolvedVersion))
+			if resolvedVersion == manager.VersionWithOptions(sdkSpec.Name) {
+				command = "vfox install --all"
+			}
+			return nil, "", notInstalledError(sdkSpec.Name, string(resolvedVersion), command, installedVersionNames(sdkSource))
 		}
 		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
@@ -546,15 +550,14 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 }
 
 // notInstalledError is what exec says about a version from .vfox.toml that is not
-// installed. The command is named only for text an install can act on, as for a
-// legacy version file (installCommandLeadsOut). An install does not always settle
-// the file: `1` can land as 1.0.0, and a version from .vfox.toml is used as
+// installed. command installs it, and is named only for text an install can act on,
+// as for a legacy version file (installCommandLeadsOut). An install does not always
+// settle the file: `1` can land as 1.0.0, and a version from .vfox.toml is used as
 // written. So the message carries the other way out too, as the legacy one does.
 // It says "the file" and no name: the version can come from vfox.toml, and a new
 // .vfox.toml beside that one would hide it.
-func notInstalledError(sdkName, version string, installed []string) error {
+func notInstalledError(sdkName, version, command string, installed []string) error {
 	if installCommandLeadsOut(version) {
-		command := installCommandFor(sdkName, version)
 		if len(installed) > 0 {
 			return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
 				sdkName, version, command, strings.Join(installed, ", "))
