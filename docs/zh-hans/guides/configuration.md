@@ -116,7 +116,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
 ::: warning
-`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件的地址，以及下载插件和插件在 GitHub 上的 SDK 归档的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，其签名不会被验证，且同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源。vfox 绝不会把 `GITHUB_TOKEN` 发送到镜像源，但插件可以读取该变量并发送到任何地方，因此也请只添加你信任的插件。如果插件没有返回校验和，SDK 归档不会被校验；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
+`github.baseUrl` 决定了 `vfox upgrade` 下载新版本二进制文件的地址，以及下载插件和插件在 GitHub 上的 SDK 归档的地址。如果注册表的 manifest 中包含 `sha256`，插件的 zip 文件会据此进行校验；`vfox upgrade` 会将归档文件的 SHA-256 与同一版本的 `checksums.txt` 进行比对，如果不一致，镜像源没有提供 `checksums.txt`，或者该文件中没有该归档文件的条目，则停止升级。但该文件同样来自这个镜像源，且只有安装了 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 时才会验证其签名（参见 [Upgrade](../usage/core-commands.md#upgrade)）。同时支持 `http://` 和 `https://`，因此请只将其设置为你信任的镜像源。vfox 绝不会把 `GITHUB_TOKEN` 发送到镜像源，但插件可以读取该变量并发送到任何地方，因此也请只添加你信任的插件。如果插件没有返回校验和，SDK 归档不会被校验；如果在共享的 `config.yaml` 中设置了该值，它会对该 `VFOX_HOME` 的所有用户生效。
 :::
 
 ## 缓存
