@@ -311,33 +311,51 @@ func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
 // With a shared VFOX_HOME the plugin can come from another user, and then this
 // user's .legacy_filenames does not name it.
 func TestLegacyFilesWorkForAPluginAnotherUserAdded(t *testing.T) {
-	f := newCLIFixtureWithoutRegistryGuard(t, true)
-	source := filepath.Join(f.root, "legacy.lua")
-	must(t, os.WriteFile(source, []byte(legacyPlugin), 0644))
-	other := *f
-	other.root = filepath.Join(f.root, "other")
-	other.userHome = filepath.Join(other.root, ".vfox")
-	must(t, os.MkdirAll(other.userHome, 0755))
-	other.run(t, "add", "--source", source, "legacy").mustSucceed(t, "add as the other user")
+	for layout, files := range map[string]map[string]string{
+		"main.lua": {"main.lua": legacyPlugin},
+		"metadata.lua and hooks": {
+			"metadata.lua":          `PLUGIN = {name="legacy", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0", legacyFilenames={".legacy-version"}}`,
+			"hooks/available.lua":   `function PLUGIN:Available(ctx) return {{version="1.0.0"}} end`,
+			"hooks/pre_install.lua": `function PLUGIN:PreInstall(ctx) return {version=ctx.version} end`,
+			"hooks/env_keys.lua":    `function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end`,
+			"hooks/parse_legacy_file.lua": `function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local version = f:read("*l")
+  f:close()
+  return {version=version}
+end`,
+		},
+	} {
+		t.Run(layout, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, true)
+			source := filepath.Join(f.root, "legacy.zip")
+			writePluginZip(t, source, files)
+			other := *f
+			other.root = filepath.Join(f.root, "other")
+			other.userHome = filepath.Join(other.root, ".vfox")
+			must(t, os.MkdirAll(other.userHome, 0755))
+			other.run(t, "add", "--source", source, "legacy").mustSucceed(t, "add as the other user")
 
-	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
-	legacy := f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
-	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nlegacy = \"1.0.0\"\n"), 0644))
-	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
+			f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+			legacy := f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nlegacy = \"1.0.0\"\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
 
-	for _, user := range []*cliFixture{f, &other} {
-		for _, args := range [][]string{nil, {"legacy"}} {
-			entries, code := currentJSON(t, user, args...)
-			if code != 0 {
-				t.Fatalf("current %v exited with %d", args, code)
+			for _, user := range []*cliFixture{f, &other} {
+				for _, args := range [][]string{nil, {"legacy"}} {
+					entries, code := currentJSON(t, user, args...)
+					if code != 0 {
+						t.Fatalf("current %v exited with %d", args, code)
+					}
+					mustReport(t, fmt.Sprintf("current %v", args), entries["legacy"], currentVersion{
+						SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
+						Installed: true, Active: stringPointer("2.0.0"),
+					})
+				}
+				mustContain(t, "env --json", user.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
+					mustJSONString(t, filepath.Join(legacy, "bin")))
 			}
-			mustReport(t, fmt.Sprintf("current %v", args), entries["legacy"], currentVersion{
-				SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
-				Installed: true, Active: stringPointer("2.0.0"),
-			})
-		}
-		mustContain(t, "env --json", user.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
-			mustJSONString(t, filepath.Join(legacy, "bin")))
+		})
 	}
 }
 
