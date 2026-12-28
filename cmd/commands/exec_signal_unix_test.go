@@ -100,8 +100,6 @@ func execSignalExitCode(waitErr error) int {
 	return exitErr.ExitCode()
 }
 
-// On Unix vfox replaces itself with the command: the command has vfox's PID,
-// and a SIGTERM sent to vfox reaches the command once and only once.
 // vfox builds its own PATH and adds it to the inherited environment, so the
 // command would see two PATH entries if exec passed both through.
 func TestExecGivesTheCommandOnePath(t *testing.T) {
@@ -143,6 +141,8 @@ func TestExecGivesTheCommandOnePath(t *testing.T) {
 	}
 }
 
+// On Unix vfox replaces itself with the command: the command has vfox's PID,
+// and a SIGTERM sent to vfox reaches the command once and only once.
 func TestExecReplacesVfoxWithTheCommand(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
