@@ -26,7 +26,7 @@ import (
 // Based on https://github.com/direnv/direnv/blob/master/internal/cmd/shell_bash.go
 const bashHook = `
 {{.EnvContent}}
-
+` + msysSessionDir + `
 export __VFOX_PID=$$;
 export __VFOX_SHELL='bash';
 
@@ -68,6 +68,24 @@ if [[ "$_vfox_exit_trap" != *_vfox_cleanup* ]]; then
   fi
 fi
 unset _vfox_exit_trap
+`
+
+// msysSessionDir names the session directory after the Windows PID of the shell
+// in Git Bash and other MSYS2 or Cygwin shells, the only ones with a winpid file.
+// There $(vfox activate bash) runs vfox under a process of its own, which ends
+// with the substitution. vfox names the directory after that process, so the
+// cleanup of another shell would delete it the next day under a running session.
+// A shell started from one with a Windows PID, such as PowerShell, keeps the
+// directory of that shell, and what "vfox use -s" selected there, while it runs.
+// Reading /proc/self with a builtin starts no process, and is right in a subshell.
+const msysSessionDir = `
+{{if not .SharesParentSession}}
+if [[ -r /proc/self/winpid ]]; then
+  read -r _vfox_winpid < /proc/self/winpid;
+  export __VFOX_CURTMPPATH="${__VFOX_CURTMPPATH%-*}-$_vfox_winpid";
+  unset _vfox_winpid;
+fi
+{{end}}
 `
 
 type bash struct{}
