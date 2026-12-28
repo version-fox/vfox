@@ -234,9 +234,10 @@ func verifyArchive(c *http.Client, archivePath, archiveURL, tag string) error {
 // verifySignature lets cosign check that the release workflow of vfox signed
 // checksums, the checksums.txt of the release. It puts the files for cosign in dir.
 func verifySignature(c *http.Client, dir, releaseURL, tag string, checksums []byte) error {
+	// This vfox is newer than the releases without a bundle, so only a mirror that
+	// wants to skip the signature check can call one of them the latest.
 	if util.CompareVersion(strings.TrimPrefix(tag, "v"), firstBundledRelease) < 0 {
-		fmt.Printf("%s has no %s, so only the SHA-256 of the archive was checked.\n", tag, checksumsBundleFile)
-		return nil
+		return fmt.Errorf("%s is not signed: releases before v%s have no %s", tag, firstBundledRelease, checksumsBundleFile)
 	}
 	// A release without the bundle is refused even when there is no cosign to read it.
 	bundle, err := fetchReleaseFile(c, releaseURL+checksumsBundleFile)

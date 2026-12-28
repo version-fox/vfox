@@ -503,7 +503,8 @@ func TestVerifyArchiveChecksTheSignature(t *testing.T) {
 		{"no cosign", "v1.0.10", "bundle", "", "cosign is not on PATH", nil},
 		{"no bundle", "v1.0.10", "", "0", "", []string{"no signature for checksums.txt", "404 Not Found"}},
 		{"no bundle and no cosign", "v2.0.0", "", "", "", []string{"no signature for checksums.txt", "404 Not Found"}},
-		{"release from before the bundles", "v1.0.8", "", "1", "v1.0.8 has no checksums.txt.sigstore.json", nil},
+		{"release from before the bundles", "v1.0.8", "", "", "", []string{"v1.0.8 is not signed"}},
+		{"old tag with a bundle", "v1.0.8", "bundle", "0", "", []string{"v1.0.8 is not signed"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -552,7 +553,7 @@ func TestVerifyArchiveChecksTheSignature(t *testing.T) {
 			mustContain(t, "output", string(output), tt.wantOutput)
 
 			args, readErr := os.ReadFile(argsFile)
-			if runs := tt.cosign != "" && tt.bundle != ""; runs != (readErr == nil) {
+			if runs := tt.cosign != "" && tt.bundle != "" && tt.tag != "v1.0.8"; runs != (readErr == nil) {
 				t.Fatalf("cosign ran: %t, want %t", readErr == nil, runs)
 			}
 			if readErr != nil {
