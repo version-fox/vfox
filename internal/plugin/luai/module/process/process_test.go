@@ -37,10 +37,13 @@ import (
 const childMode = "VFOX_TEST_PROCESS_CHILD"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(childMode) != "" {
-		if len(os.Args) < 2 { // running the tests here would start this child again, without end
-			os.Exit(99)
-		}
+	marked := os.Getenv(childMode) != ""
+	hasMode := len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") // go test passes only flags
+	// A child that lost its arguments or its env must not run the tests again, without end.
+	if marked != hasMode {
+		os.Exit(99)
+	}
+	if marked {
 		child(os.Args[1], os.Args[2:])
 		os.Exit(0)
 	}
