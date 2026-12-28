@@ -19,70 +19,36 @@
 package commands
 
 import (
-	"os"
 	"os/exec"
-	"os/signal"
+	"strings"
 	"syscall"
-	"time"
 )
 
-// startAndWaitExec starts the command and forwards termination signals to it.
-// SIGINT and SIGQUIT already reach the command when the terminal sends them to
-// the foreground process group, so vfox only keeps waiting for those.
+// startAndWaitExec replaces vfox with the command, so the command has vfox's
+// PID and receives signals once, with the exit status and the ignored signals
+// it would have without vfox. It does not return on success.
 func startAndWaitExec(execCmd *exec.Cmd) error {
-	var watched []os.Signal
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
-		if !signal.Ignored(sig) {
-			watched = append(watched, sig)
-		}
-	}
-	signals := make(chan os.Signal, len(watched))
-	if len(watched) > 0 {
-		signal.Notify(signals, watched...)
-		defer signal.Stop(signals)
-	}
-
-	if err := execCmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		for {
-			select {
-			case sig := <-signals:
-				if sig == syscall.SIGTERM || sig == syscall.SIGHUP {
-					_ = execCmd.Process.Signal(sig)
-				}
-			case <-done:
-				return
-			}
-		}
-	}()
-	return execCmd.Wait()
+	argv := append([]string{execCmd.Path}, execCmd.Args[1:]...)
+	return syscall.Exec(execCmd.Path, argv, dedupEnv(execCmd.Environ()))
 }
 
-func shouldMirrorExecSignal(sig syscall.Signal) bool {
-	return sig == syscall.SIGINT
-}
-
-// Replaced in tests so the branches that cannot end vfox can be exercised.
-var (
-	execProcessID     = os.Getpid
-	execSignalIgnored = signal.Ignored
-	execKill          = syscall.Kill
-	execReRaiseDelay  = time.Sleep
-)
-
-func reRaiseExecSignal(sig syscall.Signal) bool {
-	pid := execProcessID()
-	if pid == 1 || execSignalIgnored(sig) {
-		return false
+// dedupEnv keeps the last value of each variable, as os/exec does, so the
+// command sees the PATH that exec built and not the one it inherited.
+func dedupEnv(env []string) []string {
+	at := make(map[string]int, len(env))
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			out = append(out, kv)
+			continue
+		}
+		if i, seen := at[key]; seen {
+			out[i] = kv
+			continue
+		}
+		at[key] = len(out)
+		out = append(out, kv)
 	}
-	signal.Reset(sig)
-	if err := execKill(pid, sig); err != nil {
-		return false
-	}
-	execReRaiseDelay(time.Second)
-	return true
+	return out
 }

@@ -387,5 +387,5 @@ func TestExecEndsLikeTheCommand(t *testing.T) {
 	}
 	must(t, os.WriteFile(bad, []byte("garbage"), 0755))
 	r = f.run(t, "exec", "alpha@1.0.0", "--", bad).mustFail(t, "exec of a file that is not a program")
-	mustContain(t, "exec of a file that is not a program", r.stderr, "fork/exec "+bad)
+	mustContain(t, "exec of a file that is not a program", r.stderr, "exec "+bad)
 }

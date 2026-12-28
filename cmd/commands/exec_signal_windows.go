@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"syscall"
 )
 
 func startAndWaitExec(execCmd *exec.Cmd) error {
@@ -30,12 +29,4 @@ func startAndWaitExec(execCmd *exec.Cmd) error {
 	signal.Notify(signals, os.Interrupt)
 	defer signal.Stop(signals)
 	return execCmd.Run()
-}
-
-func shouldMirrorExecSignal(syscall.Signal) bool {
-	return false
-}
-
-func reRaiseExecSignal(syscall.Signal) bool {
-	return false
 }

@@ -29,6 +29,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -330,6 +331,9 @@ func runCommand(t *testing.T, cmd *exec.Cmd) cliResult {
 			t.Fatalf("%v: %v", cmd.Args, err)
 		}
 		result.code = exitErr.ExitCode()
+		if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			result.code = 128 + int(status.Signal())
+		}
 	}
 	result.stdout, result.stderr = stdout.String(), stderr.String()
 	return result

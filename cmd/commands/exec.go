@@ -141,10 +141,6 @@ func execCmd(ctx context.Context, cmd *cli.Command) error {
 		return showExecHelp(cmd)
 	}
 	err = executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
-	var signalExit *signaledExecExit
-	if errors.As(err, &signalExit) {
-		_ = reRaiseExecSignal(signalExit.signal)
-	}
 	return err
 }
 
@@ -465,14 +461,23 @@ func executeInVfoxEnvWithSeparator(sdkSpecs []execSDKSpec, command string, cmdAr
 	if err != nil {
 		return fmt.Errorf("failed to create sdk manager: %w", err)
 	}
-	defer manager.Close()
+	closed := false
+	closeManager := func() {
+		if !closed {
+			closed = true
+			manager.Close()
+		}
+	}
+	defer closeManager()
 
 	envMap, err := resolveExecCommandEnv(manager, sdkSpecs, hasSeparator)
 	if err != nil {
 		return err
 	}
 
-	err = executeCommand(command, cmdArgs, envMap)
+	// On Unix the command replaces this process, so the manager is closed
+	// before it starts rather than by the deferred Close, which would not run.
+	err = executeCommand(command, cmdArgs, envMap, closeManager)
 	var notFoundErr *execCommandNotFoundError
 	if err != nil && len(sdkSpecs) > 0 && errors.As(err, &notFoundErr) {
 		if hasSeparator && len(sdkSpecs) > 1 && sdkSpecs[len(sdkSpecs)-1].Version == "" && strings.HasPrefix(command, "-") {
@@ -793,7 +798,7 @@ func applyExecSystemPaths(runtimeEnvContext *env.RuntimeEnvContext, sdkEnvs *env
 }
 
 // executeCommand executes a command in the specified environment
-func executeCommand(command string, args []string, envMap map[string]string) error {
+func executeCommand(command string, args []string, envMap map[string]string, beforeExec ...func()) error {
 	// Build environment variable array
 	envVars := os.Environ()
 
@@ -844,19 +849,12 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
 
+	for _, fn := range beforeExec {
+		fn()
+	}
 	// Start process and wait
 	return commandExit(startAndWaitExec(execCmd))
 }
-
-// signaledExecExit is a command killed by a signal that vfox should re-raise
-// after its own cleanup, so a surrounding shell sees the same signal.
-type signaledExecExit struct {
-	signal syscall.Signal
-	code   int
-}
-
-func (e *signaledExecExit) Error() string { return "" }
-func (e *signaledExecExit) ExitCode() int { return e.code }
 
 // commandExit makes vfox end the way the command did. How the command failed is
 // not an error of vfox, so nothing is printed for it. A command that a signal
@@ -868,11 +866,7 @@ func commandExit(err error) error {
 	}
 	code := exitErr.ExitCode()
 	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		sig := status.Signal()
-		code = 128 + int(sig)
-		if shouldMirrorExecSignal(sig) {
-			return &signaledExecExit{signal: sig, code: code}
-		}
+		code = 128 + int(status.Signal())
 	}
 	return cli.Exit("", code)
 }
