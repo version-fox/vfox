@@ -21,7 +21,7 @@ vfox use [--global --project --session] <sdk-name>[@<version>]   Use the specifi
 vfox unuse [--global --project --session] <sdk-name>   Unset the version of SDK from specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment
 vfox exec <sdk-name>[@<version>] <command> [args...]         Execute a command in vfox managed environment for a single SDK
-vfox list [<sdk-name>]              List all installed versions of SDK
+vfox list [--json] [<sdk-name>]     List all installed versions of SDK
 vfox current [<sdk-name>]           Show the current version of SDK
 vfox include-path <sdk-name>[@<version>]  Show the include directory of an SDK version, as its plugin reports it
 vfox lib-path <sdk-name>[@<version>]      Show the lib directory of an SDK version, as its plugin reports it

@@ -97,6 +97,8 @@ func TestPluginOutputStaysOutOfShellCode(t *testing.T) {
 	for _, args := range [][]string{
 		{"current", "--json"},
 		{"current", "--json", "noisy"},
+		{"list", "--json"},
+		{"list", "--json", "noisy"},
 		{"info", "--json", "noisy"},
 		{"info", "--json", "noisy@1.0.0"},
 		{"doctor", "--json"},

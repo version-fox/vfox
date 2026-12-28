@@ -34,13 +34,41 @@ var List = &cli.Command{
 	Aliases:   []string{"ls"},
 	Usage:     "List all versions of the target SDK",
 	ArgsUsage: "[<sdk-name>]",
-	Action:    listCmd,
-	Category:  CategorySDK,
+	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:  "json",
+			Usage: "Output the versions as JSON",
+		},
+	},
+	Action:   listCmd,
+	Category: CategorySDK,
+}
+
+// listedSDK is an added SDK in `vfox list --json`, with its installed versions
+// in the order of the text output.
+type listedSDK struct {
+	SDK      string          `json:"sdk"`
+	Versions []listedVersion `json:"versions"`
+}
+
+// listedVersion is an installed version in `vfox list --json`: what its label
+// says in the text output. The current version is left to `vfox current --json`.
+type listedVersion struct {
+	Version  string     `json:"version"`
+	Origin   sdk.Origin `json:"origin"`
+	Target   *string    `json:"target"`   // where a linked version leads to
+	Resolved *string    `json:"resolved"` // the version a copy made with install --as is a copy of
+	Aliases  []string   `json:"aliases"`
 }
 
 func listCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Len() > 1 {
 		return cli.Exit("usage: vfox list [<sdk>]", 1)
+	}
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load goes to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
 	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
@@ -53,6 +81,9 @@ func listCmd(ctx context.Context, cmd *cli.Command) error {
 		if err != nil {
 			return err
 		}
+		if cmd.Bool("json") {
+			return writeInstalledSdks(cmd, allSdk, manager.AliasesFor)
+		}
 		if len(allSdk) == 0 {
 			return fmt.Errorf("you don't have any sdk installed yet")
 		}
@@ -62,6 +93,9 @@ func listCmd(ctx context.Context, cmd *cli.Command) error {
 	source, err := manager.LookupSdk(sdkName)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+	}
+	if cmd.Bool("json") {
+		return writeInstalledSdks(cmd, []sdk.Sdk{source}, manager.AliasesFor)
 	}
 	current := currentVersionForSDK(manager, sdkName, source)
 	list := source.InstalledList()
@@ -95,14 +129,53 @@ func aliasesByVersion(aliases map[string]string) map[string][]string {
 // versionLabel is how `vfox list` shows a version: its name, where it is linked
 // to if it is a link, and the aliases it has.
 func versionLabel(s sdk.Sdk, version sdk.Version, aliases map[string][]string) string {
-	origin, target, resolved := sdk.OriginInstalled, "", ""
-	if installation, err := s.Installation(version); err == nil {
-		origin, target = installation.Origin, installation.Target
-		if installation.Receipt != nil {
-			resolved = installation.Receipt.Resolved
-		}
-	}
+	origin, target, resolved := versionSource(s, version)
 	return formatVersionLabel(version, origin, target, resolved, aliases[string(version)])
+}
+
+// versionSource is how a version got here, where it leads to if it is a link, and
+// the version its receipt says it resolved to, which is "" when there is none.
+func versionSource(s sdk.Sdk, version sdk.Version) (origin sdk.Origin, target, resolved string) {
+	installation, err := s.Installation(version)
+	if err != nil {
+		return sdk.OriginInstalled, "", ""
+	}
+	if installation.Receipt != nil {
+		resolved = installation.Receipt.Resolved
+	}
+	return installation.Origin, installation.Target, resolved
+}
+
+// listedVersionOf holds what formatVersionLabel shows: a target only for a linked
+// version, and a resolved version only when it differs from the name.
+func listedVersionOf(s sdk.Sdk, version sdk.Version, aliases map[string][]string) listedVersion {
+	origin, target, resolved := versionSource(s, version)
+	listed := listedVersion{Version: string(version), Origin: origin, Aliases: []string{}}
+	if origin == sdk.OriginLinked && target != "" {
+		listed.Target = &target
+	}
+	if resolved != "" && resolved != string(version) {
+		listed.Resolved = &resolved
+	}
+	listed.Aliases = append(listed.Aliases, aliases[string(version)]...)
+	return listed
+}
+
+// writeInstalledSdks prints the SDKs with their installed versions as JSON.
+// aliasesFor returns the aliases of an SDK as alias -> version.
+func writeInstalledSdks(cmd *cli.Command, sdks []sdk.Sdk, aliasesFor func(sdkName string) map[string]string) error {
+	listed := make([]listedSDK, 0, len(sdks))
+	for _, s := range sdks {
+		entry := listedSDK{SDK: s.Metadata().Name, Versions: []listedVersion{}}
+		aliases := aliasesByVersion(aliasesFor(entry.SDK))
+		for _, version := range s.InstalledList() {
+			entry.Versions = append(entry.Versions, listedVersionOf(s, version, aliases))
+		}
+		listed = append(listed, entry)
+	}
+	return writeJSON(cmd, struct {
+		SDKs []listedSDK `json:"sdks"`
+	}{SDKs: listed})
 }
 
 // formatVersionLabel shows a copy made with install --as next to the version it is a
