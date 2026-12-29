@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -504,6 +505,9 @@ func TestInstalledAsReportsAVersionThatCannotBeUsed(t *testing.T) {
 	}
 
 	t.Run("an SDK directory that cannot be read", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows says that a directory which is a file does not exist")
+		}
 		s := newTestSDK(t, &testPlugin{})
 		if err := os.MkdirAll(filepath.Dir(s.InstallPath), 0755); err != nil {
 			t.Fatal(err)

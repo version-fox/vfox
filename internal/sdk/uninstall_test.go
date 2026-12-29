@@ -1305,6 +1305,9 @@ func TestLeftoversThatCannotBeRead(t *testing.T) {
 		}},
 		{"the global links", "could not read the global links: ", func(t *testing.T, s *impl) {
 			links := s.envContext.GetLinkDirPathByScope(env.Global)
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows says that a directory which is a file does not exist")
+			}
 			mustRemove(t, links)
 			mustWrite(t, links, "not a directory")
 		}},
@@ -1330,6 +1333,9 @@ func TestLeftoversThatCannotBeRead(t *testing.T) {
 	}
 
 	t.Run("the SDK directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows says that a directory which is a file does not exist")
+		}
 		s := installedSDK(t)
 		mustRemove(t, s.InstallPath)
 		mustWrite(t, s.InstallPath, "not a directory")
