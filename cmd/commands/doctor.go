@@ -21,12 +21,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -113,9 +119,10 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if len(legacyFindings) > 0 {
-		sdk.ApplyIgnore(legacyFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
-		findings = append(findings, legacyFindings...)
+	extraFindings := append(unreadableConfigFindings(manager), legacyFindings...)
+	if len(extraFindings) > 0 {
+		sdk.ApplyIgnore(extraFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+		findings = append(findings, extraFindings...)
 		sdk.SortFindings(findings)
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
@@ -134,6 +141,114 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return cli.Exit("", 1)
 	}
 	return nil
+}
+
+var tomlLinePattern = regexp.MustCompile(`toml: line (\d+)`)
+
+// unreadableConfigFindings checks each version-file scope independently so one
+// broken file never hides the others from `vfox doctor`.
+func unreadableConfigFindings(manager *internal.Manager) []sdk.Finding {
+	ctx := manager.RuntimeEnvContext
+	if ctx == nil || ctx.PathMeta == nil {
+		return nil
+	}
+	var findings []sdk.Finding
+	seenPaths := make(map[string]bool, 3)
+	var seenInfos []os.FileInfo
+	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
+		dir := configScopeDir(ctx, scope)
+		if dir == "" {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		if seenPaths[dir] {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil {
+			dup := false
+			for _, prev := range seenInfos {
+				if os.SameFile(prev, info) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seenInfos = append(seenInfos, info)
+		}
+		seenPaths[dir] = true
+
+		if _, err := pathmeta.LoadConfig(dir); err != nil {
+			absPath := dir
+			var cfgErr *pathmeta.ConfigFileError
+			if errors.As(err, &cfgErr) {
+				absPath = cfgErr.Path
+			}
+			if abs, absErr := filepath.Abs(absPath); absErr == nil {
+				absPath = abs
+			}
+			reason := configErrorReason(err)
+			findings = append(findings, sdk.Finding{
+				ID:       sdk.FindingConfigUnreadable,
+				Severity: sdk.SeverityError,
+				Message:  fmt.Sprintf("The %s version file %s cannot be read: %s. vfox env, use and exec fail here until it is fixed.", scope.String(), absPath, reason),
+				Detail:   map[string]string{"scope": scope.String(), "path": absPath},
+				Fix:      []string{configErrorFix(err, reason, absPath)},
+			})
+		}
+	}
+	return findings
+}
+
+func configScopeDir(ctx *env.RuntimeEnvContext, scope env.UseScope) string {
+	switch scope {
+	case env.Global:
+		return ctx.PathMeta.User.Home
+	case env.Session:
+		return ctx.PathMeta.Working.SessionSdkDir
+	case env.Project:
+		return ctx.PathMeta.Working.Directory
+	default:
+		return ""
+	}
+}
+
+func configErrorReason(err error) string {
+	var cfgErr *pathmeta.ConfigFileError
+	if errors.As(err, &cfgErr) {
+		err = cfgErr.Err
+	}
+	text := err.Error()
+	for _, prefix := range []string{"failed to parse vfox.toml: ", "failed to read vfox.toml: "} {
+		text = strings.TrimPrefix(text, prefix)
+	}
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+	text = strings.Join(strings.Fields(text), " ")
+	const maxLen = 200
+	runes := []rune(text)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen]) + "..."
+	}
+	return text
+}
+
+func configErrorFix(err error, reason, absPath string) string {
+	if m := tomlLinePattern.FindStringSubmatch(reason); len(m) == 2 {
+		return fmt.Sprintf("correct line %s of %s", m[1], absPath)
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Sprintf("check permissions of %s", absPath)
+	}
+	return fmt.Sprintf("fix or remove %s", absPath)
 }
 
 // splitDoctorSpec reads [<sdk>[@<version>]]. The version is returned as typed;
