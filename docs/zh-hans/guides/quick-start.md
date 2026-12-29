@@ -155,7 +155,15 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 sha256sum --check --ignore-missing checksums.txt
 ```
 
-如果系统中没有 `sha256sum`，请使用 `shasum -a 256`，选项相同。在 PowerShell 中，请自行将 `Get-FileHash <file>` 的输出与该条目进行比对，不区分大小写。
+只有输出中包含 `<file>: OK` 这一行时，才表示校验通过。在 macOS 上，如果没有找到任何文件（例如下载的文件被重命名），该命令也会成功退出，且没有任何输出。
+
+如果系统中没有 `sha256sum`，请使用 `shasum -a 256`，选项相同。Alpine 等系统使用 BusyBox 的 `sha256sum`，它不支持这些选项，请运行：
+
+```shell
+grep ' <file>$' checksums.txt | sha256sum -c
+```
+
+在 PowerShell 中，请自行将 `Get-FileHash <file>` 的输出与该条目进行比对，不区分大小写。
 
 然后检查 `checksums.txt` 是否由 vfox 的发布工作流签名。这需要 2.4.2 或更高版本的 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)，适用于 v1.0.10 及更高版本：
 

@@ -155,7 +155,15 @@ Compare the file with its line in `checksums.txt`:
 sha256sum --check --ignore-missing checksums.txt
 ```
 
-If your system has no `sha256sum`, use `shasum -a 256` with the same options. In PowerShell, compare the output of `Get-FileHash <file>` with the line yourself; upper and lower case do not matter.
+The check passed only if the output has the line `<file>: OK`. On macOS, the command also succeeds, without output, when it finds none of the files, for example because the download was renamed.
+
+If your system has no `sha256sum`, use `shasum -a 256` with the same options. On Alpine and other systems with the `sha256sum` of BusyBox, which does not have these options, run:
+
+```shell
+grep ' <file>$' checksums.txt | sha256sum -c
+```
+
+In PowerShell, compare the output of `Get-FileHash <file>` with the line yourself; upper and lower case do not matter.
 
 Then check that the vfox release workflow signed `checksums.txt`. This needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or later, and works for v1.0.10 and later:
 
