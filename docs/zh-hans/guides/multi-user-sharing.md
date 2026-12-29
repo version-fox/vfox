@@ -183,7 +183,9 @@ sudo chmod 644 /opt/vfox/config.yaml
 | **完全自定义** | 创建 `~/.vfox/config.yaml`，设置所有项 | 少数用户需要完全自定义 |
 
 ::: tip 💡 配置合并规则
-用户配置的优先级高于共享配置。用户文件中声明的配置段（如 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile`、`cache` 或 `security`）会整体替换对应的共享配置段，即使使用的是默认值。该配置段中省略的配置项不会继承共享配置的值。例如，如果在用户文件中设置 `proxy.enable: true`，并且仍想使用公司的代理，还需要重复填写共享配置中的 `proxy.url`。如需继承整个共享配置段，请在用户文件中省略该配置段。
+用户配置的优先级高于共享配置。用户文件中声明的 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile`、`cache`、`security` 或 `github` 配置段会整体替换对应的共享配置段，即使使用的是默认值。该配置段中省略的配置项不会继承共享配置的值。例如，如果在用户文件中设置 `proxy.enable: true`，并且仍想使用公司的代理，还需要重复填写共享配置中的 `proxy.url`。如需继承整个共享配置段，请在用户文件中省略该配置段；显式设置 `github: {baseUrl: ""}` 则会使用 vfox 默认的 GitHub 地址，而不是共享配置中的镜像。
+
+当用户分别设置了非空的 `storage.sdkPath` 或 `registry.address` 时，`storage` 和 `registry` 也会整体替换对应的共享配置段。如果省略该配置项或将其设为空字符串（例如 `storage: {sdkPath: ""}` 或 `registry: {address: ""}`），则会继承对应的共享配置段。
 
 其他配置有各自的合并规则。例如，`plugin.http` 按非零值逐项合并，`aliases` 则保留两个文件中的条目，冲突时以用户配置为准。有关修改或取消设置配置项的更多信息，请参阅[配置说明](./configuration.md)。
 

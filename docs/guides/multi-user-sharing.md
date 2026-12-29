@@ -183,7 +183,9 @@ Users can choose from the following three options based on their needs:
 | **Full customization** | Create `~/.vfox/config.yaml` with all items | Few users needing complete customization |
 
 ::: tip 💡 Configuration Merge Rules
-Your configuration takes precedence over shared configuration. A section such as `path`, `diagnostics`, `proxy`, `gitignore`, `legacyVersionFile`, `cache` or `security` in your file replaces the corresponding shared section as a whole, even if you use default values. Keys omitted from that section do not inherit their shared values. For example, if you set `proxy.enable: true` in your file, also repeat the shared `proxy.url` if you want to use the company proxy. Leave the entire section out of your file to inherit it.
+Your configuration takes precedence over shared configuration. A declared `path`, `diagnostics`, `proxy`, `gitignore`, `legacyVersionFile`, `cache`, `security` or `github` section in your file replaces the corresponding shared section as a whole, even if you use default values. Keys omitted from that section do not inherit their shared values. For example, if you set `proxy.enable: true` in your file, also repeat the shared `proxy.url` if you want to use the company proxy. Leave the entire section out of your file to inherit it; an explicit `github: {baseUrl: ""}` uses vfox's default GitHub address instead of the shared mirror.
+
+`storage` and `registry` also replace the shared section as a whole when the user sets a non-empty `storage.sdkPath` or `registry.address`, respectively. If that key is omitted or empty, as in `storage: {sdkPath: ""}` or `registry: {address: ""}`, the shared section is inherited instead.
 
 Other settings have their own merge rules: for example, `plugin.http` merges individual non-zero values, and `aliases` keeps entries from both files, with the user's entries winning on conflicts. See [configuration](./configuration.md) for more about changing or unsetting your settings.
 
