@@ -820,3 +820,108 @@ func TestUninstallChangesNothingWhenTheConfigCannotBeWritten(t *testing.T) {
 		})
 	}
 }
+
+// Uninstalling a version of a plugin whose Lua code no longer loads still removes
+// the version directory, aliases and links (and skips PreUninstall with a warning),
+// while refusing to drop the global version when other versions exist because none
+// can take over without the plugin.
+func TestUninstallOfAPluginThatDoesNotLoad(t *testing.T) {
+	t.Run("non-global version and alias", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+		f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+		f.run(t, "alias", "set", "alpha", "next", "2.0.0").mustSucceed(t, "alias set")
+		f.writePlugin(t, "alpha", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "alpha@next").mustSucceed(t, "uninstall alpha@next").output()
+		mustContain(t, "uninstall", out, "PreUninstall hook was skipped", "Uninstalled", "Removed the alias(es) next")
+		if exists(filepath.Join(f.shared, "cache", "alpha", "v-2.0.0")) {
+			t.Error("v-2.0.0 is still on disk")
+		}
+		if !exists(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")) {
+			t.Error("v-1.0.0 was removed")
+		}
+		mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
+	})
+
+	t.Run("sole global version", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.run(t, "use", "-g", "alpha@1.0.0").mustSucceed(t, "use -g alpha@1.0.0")
+		f.writePlugin(t, "alpha", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "alpha@v1.0.0").mustSucceed(t, "uninstall alpha@v1.0.0").output()
+		mustContain(t, "uninstall", out, "PreUninstall hook was skipped", "Uninstalled", "Unset")
+		if exists(filepath.Join(f.shared, "cache", "alpha")) {
+			t.Error("SDK install directory is still on disk after removing its last version")
+		}
+		mustNotContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), "alpha")
+		if env.IsDirSymlink(filepath.Join(f.userHome, "sdks", "alpha")) {
+			t.Error("global link of alpha is still there")
+		}
+	})
+
+	t.Run("global version with another version installed refuses and names unuse", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+		f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+		f.run(t, "use", "-g", "alpha@2.0.0").mustSucceed(t, "use -g alpha@2.0.0")
+		f.writePlugin(t, "alpha", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall global version with fallback").output()
+		mustContain(t, "uninstall", out, "vfox unuse -g alpha", "nothing was removed")
+		if !exists(filepath.Join(f.shared, "cache", "alpha", "v-2.0.0")) {
+			t.Error("v-2.0.0 was removed")
+		}
+		mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "2.0.0"`)
+	})
+
+	t.Run("aliased plugin", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		src := filepath.Join(t.TempDir(), "demo.lua")
+		must(t, os.WriteFile(src, []byte(strings.ReplaceAll(alphaPlugin, `name="alpha"`, `name="demo"`)), 0644))
+		f.run(t, "add", "--source", src, "--alias", "myalias").mustSucceed(t, "add --alias myalias")
+		runtimeDir := filepath.Join(f.shared, "cache", "myalias", "v-1.0.0", "demo-1.0.0", "bin")
+		must(t, os.MkdirAll(runtimeDir, 0755))
+		f.run(t, "use", "-g", "myalias@1.0.0").mustSucceed(t, "use -g myalias@1.0.0")
+		f.writePlugin(t, "myalias", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "myalias@1.0.0").mustSucceed(t, "uninstall myalias@1.0.0").output()
+		mustContain(t, "uninstall", out, "PreUninstall hook was skipped", "Uninstalled", "Unset")
+		if exists(filepath.Join(f.shared, "cache", "myalias")) {
+			t.Error("aliased SDK install directory is still on disk")
+		}
+		mustNotContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), "myalias")
+		if env.IsDirSymlink(filepath.Join(f.userHome, "sdks", "myalias")) {
+			t.Error("global link of myalias is still there")
+		}
+	})
+
+	t.Run("linked version skips PreUninstall warning and keeps target", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		target := f.external(t, "alphatool")
+		f.run(t, "link", "alpha@sys", target).mustSucceed(t, "link alpha@sys")
+		f.writePlugin(t, "alpha", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "alpha@sys").mustSucceed(t, "uninstall linked alpha@sys").output()
+		mustContain(t, "uninstall", out, "Unlinked")
+		mustNotContain(t, "uninstall", out, "PreUninstall hook was skipped")
+		if !exists(target) {
+			t.Error("linked target was deleted")
+		}
+	})
+
+	t.Run("missing and invalid plugins still fail", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		out := f.run(t, "uninstall", "nosuch@1.0.0").mustFail(t, "uninstall missing plugin").output()
+		mustContain(t, "uninstall missing", out, "nosuch not supported")
+		out = f.run(t, "uninstall", "../alpha@1.0.0").mustFail(t, "uninstall invalid plugin").output()
+		mustContain(t, "uninstall invalid", out, "not supported")
+	})
+}

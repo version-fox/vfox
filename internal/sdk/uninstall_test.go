@@ -990,3 +990,67 @@ func TestUninstallRefusesAPathVersionBehindABrokenLink(t *testing.T) {
 		t.Errorf("a folder outside the SDK is gone: %v", statErr)
 	}
 }
+
+// Uninstalling the sole global version of an unloaded SDK warns that registry
+// entries could not be removed, because only the plugin's EnvKeys knows them.
+// A non-global version prints no registry warning, and uninstalling a global
+// version while another version is installed refuses without changing anything.
+func TestUninstallOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
+	t.Run("sole global version warns about registry and PreUninstall", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustMakeGlobal(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := s.globalVersion(); got != "" {
+			t.Errorf("global version = %q, want empty", got)
+		}
+		if got := out.String(); !strings.Contains(got, "were left there") || !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want registry and PreUninstall warnings", got)
+		}
+	})
+
+	t.Run("non-global version does not warn about registry", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := out.String(); strings.Contains(got, "were left there") {
+			t.Errorf("non-global uninstall warned about registry: %q", got)
+		}
+		if got := out.String(); !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want PreUninstall skipped warning", got)
+		}
+	})
+
+	t.Run("global version with fallback refuses without changes", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustInstall(t, s, "2.0.0")
+		mustMakeGlobal(t, s, "2.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		err := unloaded.Uninstall("2.0.0", "1.0.0")
+		if err == nil || !strings.Contains(err.Error(), "vfox unuse -g "+strings.ToLower(s.Name)) {
+			t.Fatalf("Uninstall(2.0.0, 1.0.0) = %v, want refusal naming vfox unuse -g", err)
+		}
+		if got := s.globalVersion(); got != "2.0.0" {
+			t.Errorf("global version = %q, want 2.0.0 unchanged", got)
+		}
+		if !s.CheckRuntimeExist("2.0.0") {
+			t.Error("2.0.0 was removed despite refusal")
+		}
+	})
+}

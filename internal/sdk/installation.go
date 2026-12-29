@@ -91,9 +91,42 @@ func (b *impl) sdkName() string {
 	return b.Name
 }
 
+// mainRuntimeName returns the runtime directory prefix for version. When the
+// plugin did not load (e.g. an aliased plugin whose PLUGIN.name is unknown),
+// it falls back to the receipt or the on-disk `<name>-<version>` directory.
+func (b *impl) mainRuntimeName(version Version) string {
+	if b.loaded() {
+		return b.sdkName()
+	}
+	pkgDir := b.packagePath(version)
+	suffix := "-" + string(version)
+	if _, err := os.Lstat(filepath.Join(pkgDir, b.Name+suffix)); err == nil {
+		return b.Name
+	}
+	if receipt, err := readReceipt(pkgDir); err == nil && receipt != nil && receipt.SDK != "" {
+		if _, err := os.Lstat(filepath.Join(pkgDir, receipt.SDK+suffix)); err == nil {
+			return receipt.SDK
+		}
+	}
+	entries, err := os.ReadDir(pkgDir)
+	if err == nil {
+		for _, entry := range entries {
+			name, ok := strings.CutSuffix(entry.Name(), suffix)
+			if !ok || !plugin.IsValidName(name) || strings.HasPrefix(name, additionRuntimePrefix) {
+				continue
+			}
+			p := filepath.Join(pkgDir, entry.Name())
+			if info, err := os.Stat(p); (err == nil && info.IsDir()) || env.IsDirSymlink(p) {
+				return name
+			}
+		}
+	}
+	return b.Name
+}
+
 // mainRuntimePath is where the main runtime of a version lives (or is linked).
 func (b *impl) mainRuntimePath(version Version) string {
-	return filepath.Join(b.packagePath(version), b.sdkName()+"-"+string(version))
+	return filepath.Join(b.packagePath(version), b.mainRuntimeName(version)+"-"+string(version))
 }
 
 // brokenLink reports whether the main runtime is a link whose target is gone.
