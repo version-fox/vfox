@@ -158,20 +158,21 @@ func TestResolveRequestFailsAsInstallDoes(t *testing.T) {
 		}
 	}
 	tests := []struct {
-		name   string
-		result *plugin.PreInstallHookResult
-		err    error
-		want   string
+		name       string
+		result     *plugin.PreInstallHookResult
+		err        error
+		want       string
+		unresolved bool // the plugin did not say which version it is
 	}{
-		{"the hook fails", nil, refused, "plugin [PreInstall] method error: no such release"},
-		{"the hook returns nothing", nil, plugin.ErrNoResultProvide, "no installable runtime provided"},
-		{"no result", nil, nil, "no information about the current version"},
-		{"no package", &plugin.PreInstallHookResult{}, nil, "no information about the current version"},
-		{"no version", result(""), nil, "plugin [PreInstall] method error: no version number provided"},
+		{"the hook fails", nil, refused, "plugin [PreInstall] method error: no such release", true},
+		{"the hook returns nothing", nil, plugin.ErrNoResultProvide, "no installable runtime provided", true},
+		{"no result", nil, nil, "no information about the current version", true},
+		{"no package", &plugin.PreInstallHookResult{}, nil, "no information about the current version", true},
+		{"no version", result(""), nil, "plugin [PreInstall] method error: no version number provided", true},
 		{"a version that is a path", result("x/.."), nil,
-			`plugin [PreInstall] method error: invalid version "x/..": it must not be ".", ".." or contain '/' or '\'`},
+			`plugin [PreInstall] method error: invalid version "x/..": it must not be ".", ".." or contain '/' or '\'`, false},
 		{"an addition that is a path", result("1.1.0", &plugin.PreInstallPackageItem{Name: "..", Version: "1"}), nil,
-			`plugin [PreInstall] method error: invalid addition name "..": it must not be ".", ".." or contain '/' or '\'`},
+			`plugin [PreInstall] method error: invalid addition name "..": it must not be ".", ".." or contain '/' or '\'`, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,8 +189,12 @@ func TestResolveRequestFailsAsInstallDoes(t *testing.T) {
 				t.Errorf("ResolveRequest(1): %v does not wrap the error of the hook", err)
 			}
 			mustLeaveFiles(t, s, before)
-			if err := s.Install("1"); err == nil || err.Error() != tt.want {
+			err = s.Install("1")
+			if err == nil || err.Error() != tt.want {
 				t.Errorf("Install(1): %v; want the error %s", err, tt.want)
+			}
+			if unresolved := (*UnresolvedRequestError)(nil); errors.As(err, &unresolved) != tt.unresolved {
+				t.Errorf("Install(1): %T; want an UnresolvedRequestError: %v", err, tt.unresolved)
 			}
 		})
 	}

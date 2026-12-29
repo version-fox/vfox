@@ -164,6 +164,28 @@ func (b *impl) dropKeptReceipt(version Version) error {
 	return nil
 }
 
+// keptReceiptLeft reports whether the receipt that a reinstall kept is all there is of
+// version, because the reinstall failed or is only starting.
+func (b *impl) keptReceiptLeft(version Version) bool {
+	_, err := os.Lstat(b.keptReceiptPath(version))
+	return err == nil && !b.HasVersion(version)
+}
+
+// deleteKeptReceipt deletes what keptReceiptLeft reports. An installation holds the lock
+// of its version as long as it can need the receipt.
+func (b *impl) deleteKeptReceipt(version Version) error {
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	if err != nil {
+		return fmt.Errorf("cannot delete the receipt kept of %s: %w", b.Label(version), err)
+	}
+	if b.keptReceiptLeft(version) {
+		if err = b.dropKeptReceipt(version); err != nil {
+			err = filesLeftError(b.Label(version), b.keptReceiptPath(version), err)
+		}
+	}
+	return errors.Join(err, lock.Close())
+}
+
 // recordedReceipt returns the receipt of version, or else the one that a reinstall
 // which did not finish kept. It is nil when there is neither.
 func (b *impl) recordedReceipt(version Version) (*Receipt, error) {

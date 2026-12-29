@@ -98,9 +98,10 @@ type Sdk interface {
 	// the stricter question, whether the version can be used.
 	HasVersion(version Version) bool
 	// HasLeftovers reports whether files of a version that is not installed any more, or global
-	// links into it, are left, because an uninstall could not remove them. Uninstall removes them.
+	// links into it, are left, because an uninstall could not remove them, or the receipt that a
+	// reinstall which failed kept. Uninstall removes them.
 	HasLeftovers(version Version) (bool, error)
-	// UnfinishedUninstalls returns the versions for which HasLeftovers is true.
+	// UnfinishedUninstalls returns the versions of which an uninstall left files or global links.
 	UnfinishedUninstalls() ([]Version, error)
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
 	// interrupted installation of one, or local files or a receipt kept from a failed one.
@@ -1827,7 +1828,8 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 			return fmt.Errorf("could not read the global links: %w", err)
 		}
 		files := b.leftovers(version)
-		if linksLeft || len(files) > 0 {
+		receiptLeft := b.keptReceiptLeft(version)
+		if linksLeft || len(files) > 0 || receiptLeft {
 			// The removal takes the lock of the installation root, so it does
 			// not race with a migration that moves the root.
 			rootLock, lockErr := b.claimRootLock()
@@ -1838,6 +1840,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 				err = b.removeLinksTo(version)
 			}
 			err = errors.Join(err, b.deleteLeftovers(version, files))
+			if receiptLeft {
+				err = errors.Join(err, b.deleteKeptReceipt(version))
+			}
 			if err == nil {
 				pterm.Printf("Removed what was left of %s.\n", label)
 			}
@@ -1995,6 +2000,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 	}
 	leftErr := errors.Join(linkErr, b.deleteLeftovers(version, paths))
+	// So does a receipt that a reinstall kept, unless another one is starting.
+	if b.keptReceiptLeft(version) {
+		if err := b.deleteKeptReceipt(version); !IsInstallLockHeld(err) {
+			leftErr = errors.Join(leftErr, err)
+		}
+	}
 	switch {
 	case leftErr != nil:
 		pterm.Printf("%s is no longer installed.\n", label)
@@ -3698,12 +3709,13 @@ func (b *impl) HasVersion(version Version) bool {
 	return false
 }
 
-// HasLeftovers reports whether an uninstall of version left files or links of it.
+// HasLeftovers reports whether an uninstall of version left files or links of it, or a
+// failed reinstall its receipt.
 func (b *impl) HasLeftovers(version Version) (bool, error) {
 	if version == "" {
 		return false, nil
 	}
-	if len(b.leftovers(version)) > 0 {
+	if len(b.leftovers(version)) > 0 || b.keptReceiptLeft(version) {
 		return true, nil
 	}
 	entry, err := b.globalEntry()

@@ -442,6 +442,20 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 			must(t, os.Rename(filepath.Join(dir, ".vfox-receipt.json"), filepath.Join(filepath.Dir(dir), ".v-3.3.0.receipt")))
 			must(t, os.WriteFile(marker(f, "3.3.0"), nil, 0644))
 		}},
+		{name: "failed reinstallation", damage: func(t *testing.T, f *cliFixture) {
+			f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
+			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "install --reinstall")
+			delete(f.env, "THETA_URL")
+			if exists(f.thetaDir("3.3.0")) {
+				t.Fatal("the failed reinstallation left the version directory")
+			}
+		}},
+		{name: "failed reinstallation of another name", usable: true, damage: func(t *testing.T, f *cliFixture) {
+			f.run(t, "install", "--reinstall", "theta@3.3.0").mustSucceed(t, "install --reinstall")
+			f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
+			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "a second install --reinstall")
+			delete(f.env, "THETA_URL")
+		}},
 		{name: "the files are gone", damage: func(t *testing.T, f *cliFixture) {
 			must(t, os.RemoveAll(filepath.Join(f.thetaDir("3.3.0"), "theta-3.3.0")))
 		}},
@@ -505,6 +519,43 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 				t.Error("uninstall removed the version that works")
 			}
 		})
+	}
+}
+
+// uninstall by version is the way out after a reinstallation that failed, for a user who
+// does not want that version any more.
+func TestUninstallAfterAFailedReinstallation(t *testing.T) {
+	f := newChannelFixture(t, false)
+	fail := func() {
+		t.Helper()
+		f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
+		f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "install --reinstall")
+		delete(f.env, "THETA_URL")
+	}
+	f.channel(t, "3.2.0")
+	f.channel(t, "3.3.0")
+	fail()
+	f.run(t, "uninstall", "theta@stable").mustFail(t, "uninstall theta@stable")
+
+	r := f.run(t, "uninstall", "theta@3.3.0").mustSucceed(t, "uninstall theta@3.3.0")
+	mustContain(t, "uninstall", r.stdout, "Removed what was left of theta@3.3.0.")
+	r = f.run(t, "use", "-g", "theta@stable").mustSucceed(t, "use theta@stable")
+	mustNotContain(t, "use", r.output(), "is not complete")
+	f.run(t, "uninstall", "theta@stable").mustSucceed(t, "uninstall theta@stable")
+
+	// The directory of the SDK goes too, unless local files were kept in it.
+	dir := filepath.Dir(f.thetaDir("3.3.0"))
+	if exists(dir) {
+		t.Errorf("%s is still there", dir)
+	}
+	f.channel(t, "3.3.0")
+	fail()
+	local := filepath.Join(dir, "kept-3.3.0-1", "file")
+	must(t, os.MkdirAll(filepath.Dir(local), 0755))
+	must(t, os.WriteFile(local, []byte("mine"), 0644))
+	f.run(t, "uninstall", "theta@3.3.0").mustSucceed(t, "uninstall theta@3.3.0")
+	if got := readFile(t, local); got != "mine" {
+		t.Errorf("the local file holds %q", got)
 	}
 }
 
@@ -591,17 +642,55 @@ func TestASecondUninstallOfAnAliasThatLeftLinks(t *testing.T) {
 }
 
 func TestUninstallByNameSeesAVersionDirectoryThatIsALink(t *testing.T) {
-	f := newChannelFixture(t, false)
-	f.channel(t, "3.2.0")
-	f.channel(t, "3.3.0")
-	moved := filepath.Join(f.root, "moved")
-	must(t, os.Rename(f.thetaDir("3.3.0"), moved))
-	linkDirectory(t, moved, f.thetaDir("3.3.0"))
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, moved string)
+		reason string // of a refusal
+	}{
+		{"it works", func(t *testing.T, moved string) {}, " is a link"},
+		{"it leads nowhere", func(t *testing.T, moved string) {
+			must(t, os.Rename(moved, moved+"-away"))
+		}, " is a link, and there is no receipt behind it"},
+		{"nothing is in it", func(t *testing.T, moved string) {
+			must(t, os.RemoveAll(moved))
+			must(t, os.Mkdir(moved, 0755))
+		}, " is a link, and there is no receipt behind it"},
+		{"its receipt is empty", func(t *testing.T, moved string) {
+			must(t, os.WriteFile(filepath.Join(moved, ".vfox-receipt.json"), []byte("null"), 0644))
+		}, " is a link: "},
+		{"its receipt leads nowhere", func(t *testing.T, moved string) {
+			if runtime.GOOS == "windows" {
+				t.Skip("needs a symbolic link")
+			}
+			receipt := filepath.Join(moved, ".vfox-receipt.json")
+			must(t, os.Rename(receipt, receipt+"-away"))
+			must(t, os.Symlink(receipt+"-gone", receipt))
+		}, " is a link: "},
+		{"it is from before receipts existed", func(t *testing.T, moved string) {
+			must(t, os.Remove(filepath.Join(moved, ".vfox-receipt.json")))
+		}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newChannelFixture(t, false)
+			f.channel(t, "3.2.0")
+			f.channel(t, "3.3.0")
+			moved := filepath.Join(f.root, "moved")
+			must(t, os.Rename(f.thetaDir("3.3.0"), moved))
+			linkDirectory(t, moved, f.thetaDir("3.3.0"))
+			tt.change(t, moved)
 
-	r := f.run(t, "uninstall", "theta@stable").mustFail(t, "uninstall")
-	mustContain(t, "uninstall", r.stderr, f.thetaDir("3.3.0")+" is a link")
-	if got := f.thetaVersions(t); got != "3.2.0 3.3.0" {
-		t.Errorf("uninstall left %q, want both versions", got)
+			r := f.run(t, "uninstall", "theta@stable")
+			want := "3.2.0 3.3.0"
+			if tt.reason == "" {
+				r.mustSucceed(t, "uninstall")
+				want = "3.3.0"
+			} else {
+				mustContain(t, "uninstall", r.mustFail(t, "uninstall").stderr, f.thetaDir("3.3.0")+tt.reason)
+			}
+			if got := f.thetaVersions(t); got != want {
+				t.Errorf("uninstall left %q, want %q", got, want)
+			}
+		})
 	}
 }
 

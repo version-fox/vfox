@@ -102,7 +102,7 @@ func (b *impl) InstalledAs(names ...Version) ([]Version, error) {
 	installed, err := Installations(b)
 	unknown := append([]error{err}, b.unusableAs(requests)...)
 	for _, inst := range installed {
-		if err := receiptProblem(inst); err != nil && !b.isCopy(inst.Version) {
+		if err := receiptProblem(inst.PackagePath, inst.Receipt, inst.ReceiptErr); err != nil && !b.isCopy(inst.Version) {
 			unknown = append(unknown, fmt.Errorf("cannot read the receipt of %s: %w", b.Label(inst.Version), err))
 		}
 	}
@@ -112,16 +112,17 @@ func (b *impl) InstalledAs(names ...Version) ([]Version, error) {
 	return RequestedAs(installed, requests...), err
 }
 
-// receiptProblem says why the receipt of inst tells nothing, though there is one. Every
-// receipt has a schema, so one without it (null or {}) is damaged, and a link to nowhere
-// does not make a version one from before receipts existed.
-func receiptProblem(inst *Installation) error {
-	if inst.ReceiptErr != nil {
-		return inst.ReceiptErr
+// receiptProblem says why what readReceipt returned for packagePath, receipt and err,
+// tells nothing, though there is a receipt. Every receipt has a schema, so one without it
+// (null or {}) is damaged, and a link to nowhere does not make a version one from before
+// receipts existed.
+func receiptProblem(packagePath string, receipt *Receipt, err error) error {
+	if err != nil {
+		return err
 	}
-	path := receiptPath(inst.PackagePath)
-	if inst.Receipt != nil {
-		if inst.Receipt.Schema == 0 {
+	path := receiptPath(packagePath)
+	if receipt != nil {
+		if receipt.Schema == 0 {
 			return fmt.Errorf("%s is empty", path)
 		}
 		return nil
@@ -140,7 +141,7 @@ func incompleteError(label string) error {
 // which an uninstall left files or global links (see HasLeftovers).
 func (b *impl) UnfinishedUninstalls() ([]Version, error) {
 	entries, err := os.ReadDir(b.InstallPath)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	links, err := b.linksOfScope(env.Global)
@@ -181,7 +182,8 @@ func (b *impl) UnfinishedUninstalls() ([]Version, error) {
 
 // unusableAs returns an error for each version on disk that InstalledList leaves out
 // and that was, or may have been, installed as one of names: one whose directory cannot
-// be entered, and one whose installation did not finish or lost its files.
+// be entered, one whose directory is a link, and one whose installation or
+// reinstallation did not finish or lost its files.
 func (b *impl) unusableAs(names []Version) []error {
 	entries, err := os.ReadDir(b.InstallPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -198,14 +200,16 @@ func (b *impl) unusableAs(names []Version) []error {
 			if entry.IsDir() {
 				found[Version(version)] = true
 			} else if env.IsDirSymlink(path) {
-				// The version works, but InstalledList skips a directory that is a link.
-				if receipt, err := readReceipt(path); err != nil || receipt != nil && !receipt.IsCopy() && slices.Contains(names, Version(receipt.Requested)) {
-					errs = append(errs, fmt.Errorf("%s is a link", path))
+				if err := b.linkedDirError(Version(version), path, names); err != nil {
+					errs = append(errs, err)
 				}
 			}
 		} else if version, ok := strings.CutPrefix(entry.Name(), "."+packageInstalledPrefix); ok {
-			if version, ok = strings.CutSuffix(version, ".installing"); ok && version != "" {
-				found[Version(version)] = true
+			// A reinstallation that failed leaves only the receipt it kept.
+			for _, suffix := range []string{".installing", ".receipt"} {
+				if version, ok := strings.CutSuffix(version, suffix); ok && version != "" {
+					found[Version(version)] = true
+				}
 			}
 		}
 	}
@@ -228,6 +232,28 @@ func (b *impl) unusableAs(names []Version) []error {
 		}
 	}
 	return errs
+}
+
+// linkedDirError is unusableAs for a version whose directory, path, is a link. Such a
+// version can work, but InstalledList skips it. One that does not work, for example
+// because its disk is not mounted, may have been installed as any name.
+func (b *impl) linkedDirError(version Version, path string, names []Version) error {
+	if _, err := os.Lstat(b.copyMarkerPath(version)); err == nil {
+		return nil // a copy is selected by its own name only
+	}
+	receipt, err := readReceipt(path)
+	if err := receiptProblem(path, receipt, err); err != nil {
+		return fmt.Errorf("%s is a link: %w", path, err)
+	}
+	switch {
+	case receipt == nil && b.CheckRuntimeExist(version):
+		return nil // from before receipts existed
+	case receipt == nil:
+		return fmt.Errorf("%s is a link, and there is no receipt behind it", path)
+	case !receipt.IsCopy() && slices.Contains(names, Version(receipt.Requested)):
+		return fmt.Errorf("%s is a link", path)
+	}
+	return nil
 }
 
 // Installation describes an installed version.
