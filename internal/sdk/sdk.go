@@ -57,6 +57,11 @@ const (
 type InstallOptions struct {
 	Reinstall   bool
 	NoClipboard bool
+	// Name keeps the installation under this name, as InstallAs does.
+	Name Version
+	// ToolOptions is what PreInstall and PostInstall receive as ctx.options. A
+	// reinstall repeats the options in the receipt instead, if it has them.
+	ToolOptions map[string]string
 }
 
 // Sdk interface defines the methods for managing software development kits (SDKs).
@@ -88,7 +93,7 @@ type Sdk interface {
 	// links into it, are left, because an uninstall could not remove them. Uninstall removes them.
 	HasLeftovers(version Version) bool
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
-	// interrupted installation of one, or local files kept from a failed one.
+	// interrupted installation of one, or local files or a receipt kept from a failed one.
 	HasVersionDirs() bool
 	// Dependents returns the other installed versions that are linked into the directory of version,
 	// so that they stop working when it is uninstalled.
@@ -376,7 +381,7 @@ func (b *impl) Install(version Version) error {
 // the SDK modified itself in place. The version must be given exactly as it is
 // installed, and a linked version cannot be reinstalled because vfox does not
 // own its files. If the new installation fails the old one is gone, as with any
-// failed installation.
+// failed installation, but its receipt is kept for the next reinstall.
 func (b *impl) Reinstall(version Version) error {
 	_, err := b.InstallResolved(version, true)
 	return err
@@ -395,7 +400,7 @@ func (b *impl) InstallResolved(version Version, reinstall bool) (Version, error)
 // InstallResolvedWithOptions installs version according to opts and returns the
 // resolved version on disk.
 func (b *impl) InstallResolvedWithOptions(version Version, opts InstallOptions) (Version, error) {
-	return b.install(version, "", opts)
+	return b.install(version, opts.Name, opts)
 }
 
 // InstallAs installs version as a second copy of it, kept under name, which is what
@@ -420,7 +425,7 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // looked at either: the hook is also called for a version that is installed. The request
 // is passed on as it is, so for a copy give the version it was made from, not its name.
 func (b *impl) ResolveRequest(request Version) (Version, error) {
-	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{})
+	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, nil)
 	if err != nil {
 		return "", err
 	}
@@ -431,10 +436,11 @@ func (b *impl) ResolveRequest(request Version) (Version, error) {
 // returns. The name is that of the copy install is making, or empty; label is what the
 // debug log calls the request. It writes nothing, but the plugin can do anything, so call
 // it without a lock.
-func (b *impl) callPreInstall(version, name Version, label string, installedSdks map[string]*plugin.InstalledPackageItem) (*plugin.PreInstallHookResult, error) {
+func (b *impl) callPreInstall(version, name Version, label string, installedSdks map[string]*plugin.InstalledPackageItem, options map[string]string) (*plugin.PreInstallHookResult, error) {
 	ctx := &plugin.PreInstallHookCtx{
 		Version:       string(version),
 		InstalledSdks: installedSdks,
+		Options:       options,
 		// A copy has a fixed destination. Otherwise the path depends on the
 		// version PreInstall will return, not the request it received.
 		InstallPathFor: func(resolved string) (string, error) {
@@ -477,8 +483,16 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, so nothing is looked up under it: as a path it could reach outside of
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
 	plain := CheckPathElement("version", string(version)) == nil
+	var receipt *Receipt // of the version to reinstall
 	if reinstall && name == "" && plain {
-		if receipt := b.copyReceipt(version); receipt != nil {
+		var err error
+		if receipt, err = b.recordedReceipt(version); err != nil {
+			return "", fmt.Errorf("cannot reinstall %s: %w", b.Label(version), err)
+		}
+		if receipt != nil && receipt.Options != nil {
+			opts.ToolOptions = receipt.Options
+		}
+		if receipt.IsCopy() {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
 		} else if b.isCopy(version) {
 			// Marked as a copy, but the receipt that says what it is a copy of
@@ -605,7 +619,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			installedSdks, installing = b.preInstallList()
 		}
 		var err error
-		installInfo, err = b.callPreInstall(version, name, label, installedSdks)
+		installInfo, err = b.callPreInstall(version, name, label, installedSdks, opts.ToolOptions)
 		if err != nil {
 			return "", err
 		}
@@ -778,6 +792,16 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
 		return "", err
 	}
+	// The receipt goes with the old directory, so it is kept beside it until there
+	// is a new one: a reinstall that fails can then be repeated. Any other
+	// installation replaces what a kept receipt describes.
+	if receipt != nil {
+		if err := b.keepReceipt(key, receipt); err != nil {
+			return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
+		}
+	} else if err := b.dropKeptReceipt(key); err != nil {
+		return "", fmt.Errorf("cannot install %s: %w", label, err)
+	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
 	// Keep the marker outside the payload so failed cleanup cannot erase it
@@ -863,6 +887,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
+		Options:  opts.ToolOptions,
 	}
 	if b.plugin.HasFunction("PostInstall") {
 		logger.Debugf("Running post-installation steps...\n")
@@ -875,7 +900,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
-	b.recordInstall(version, key, installInfo, installedPackage, newDirPath)
+	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath)
 	if err := os.Remove(markerPath); err != nil {
 		return "", fmt.Errorf("finish installation: %w", err)
 	}
@@ -1082,7 +1107,7 @@ func (b *impl) nameTakenError(name Version) error {
 // recordInstall leaves the receipt of a finished installation in its version
 // directory. A receipt only informs later checks, so failing to write one is
 // logged and never fails the installation.
-func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, packagePath string) {
+func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, options map[string]string, packagePath string) {
 	receipt := b.newReceipt(version, OriginInstalled)
 	receipt.Requested = string(requested)
 	// A copy kept under a name records the version the request resolved to.
@@ -1093,6 +1118,9 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	for _, addition := range info.Addition {
 		receipt.Sources = append(receipt.Sources, receiptSource(addition))
 	}
+	// Recorded even when there are none, which a receipt of an older vfox cannot say.
+	receipt.Options = map[string]string{}
+	maps.Copy(receipt.Options, options)
 	mainPath := ""
 	if main := installed[b.sdkName()]; main != nil {
 		mainPath = main.Path
@@ -1104,6 +1132,10 @@ func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstall
 	receipt.Facts = facts
 	if err := writeReceipt(packagePath, receipt); err != nil {
 		logger.Debugf("Failed to write the receipt of %s: %v\n", b.Label(version), err)
+		return
+	}
+	if err := b.dropKeptReceipt(version); err != nil {
+		logger.Debugf("%s: %v\n", b.Label(version), err)
 	}
 }
 
@@ -3396,7 +3428,7 @@ func (b *impl) HasVersionDirs() bool {
 	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
 		name := entry.Name()
 		return strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
-			strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".installing")
+			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt"))
 	})
 }
 

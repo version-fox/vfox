@@ -188,7 +188,7 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				version = latestVersion
 			}
 
-			resolvedVersion, err := manager.ResolveVersion(sdkMetadata.Name, version)
+			resolvedVersion, options, err := manager.ResolveVersionAndOptions(sdkMetadata.Name, version)
 			if err != nil {
 				// The workspace config is shared by every argument: report the
 				// error once and stop instead of trying the remaining SDKs.
@@ -223,12 +223,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 				if reinstall || named || !sdkSource.CheckRuntimeExist(resolvedVersion) {
 					noteMissingDependencies(manager, name, sdkSource)
 				}
-				var installed sdk.Version
-				if named {
-					installed, err = sdkSource.InstallAs(resolvedVersion, sdk.Version(asName))
-				} else {
-					installed, err = sdkSource.InstallResolved(resolvedVersion, reinstall)
-				}
+				installed, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{
+					Reinstall:   reinstall,
+					Name:        sdk.Version(asName),
+					ToolOptions: options,
+				})
 				if err != nil {
 					errorStore.AddAndShow(name, err)
 					continue
@@ -284,7 +283,7 @@ func installAll(autoConfirm bool) error {
 	}
 	defer manager.Close()
 
-	plugins, sdks, err := notInstalled(manager)
+	plugins, sdks, options, err := notInstalled(manager)
 	if err != nil {
 		return err
 	}
@@ -394,7 +393,7 @@ func installAll(autoConfirm bool) error {
 			failures = append(failures, fmt.Sprintf("%s: %s", sdkVersion, err))
 			continue
 		}
-		err = lookupSdk.Install(sdk.Version(version))
+		_, err = lookupSdk.InstallResolvedWithOptions(sdk.Version(version), sdk.InstallOptions{ToolOptions: options[sdkName]})
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %s", sdkVersion, err))
 			continue
@@ -424,7 +423,9 @@ func installAll(autoConfirm bool) error {
 	return refusal
 }
 
-func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]string, err error) {
+// notInstalled returns the plugins and SDK versions that are missing, and the
+// options of each SDK from the entry that sets its version.
+func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]string, options map[string]map[string]string, err error) {
 	envContext := manager.RuntimeEnvContext
 
 	// Load configs from all scopes with priority: Global < Session < Project
@@ -441,12 +442,13 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 		for _, name := range names {
 			spellings := slices.DeleteFunc(slices.Clone(names), func(other string) bool { return !strings.EqualFold(other, name) })
 			if slices.ContainsFunc(spellings, func(other string) bool { return tools[other] != tools[name] }) {
-				return nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(spellings, ", ")), 1)
+				return nil, nil, nil, cli.Exit(fmt.Sprintf("conflicting tool keys differing only in case: %s", strings.Join(spellings, ", ")), 1)
 			}
 		}
 	}
 
 	sdks = make(map[string]string)
+	options = make(map[string]map[string]string)
 	toolNames := chain.ToolNames()
 	for i, name := range toolNames {
 		toolNames[i] = strings.ToLower(name)
@@ -464,6 +466,10 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 			continue
 		}
 
+		if config, _, ok := chain.GetToolConfig(name); ok {
+			options[name] = sdk.ToolOptions(config.Attr)
+		}
+
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
 			if !pluginReadDone {
@@ -472,7 +478,7 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 			}
 			for _, entry := range pluginEntries {
 				if strings.EqualFold(entry.Name(), name) && entry.Name() != name {
-					return nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
+					return nil, nil, nil, cli.Exit(fmt.Sprintf("plugin named %s already exists", entry.Name()), 1)
 				}
 			}
 			// Plugin not installed: queue both the plugin and its SDK version so

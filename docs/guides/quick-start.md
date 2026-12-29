@@ -385,6 +385,20 @@ vfox use -p --unlink nodejs@20.9.0
 **Note**: After using `--unlink`, the Project scope downgrades to Session scope (configuration recorded in .vfox.toml but without creating symlinks). **We strongly recommend keeping the default behavior** (creating symlinks).
 :::
 
+#### Tool attributes {#tool-attributes}
+
+A tool in `.vfox.toml` can also be a table, with the version and attributes for its plugin:
+
+```toml
+[tools]
+nodejs = "20.9.0"
+alpha = { version = "1.0.0", flavor = "zts" }
+```
+
+`vfox install --all` passes the attributes to the plugin when it installs the version, and so does `vfox install alpha`, which takes the version from the project. Which attributes have an effect depends on the plugin, so see its documentation. If several scopes set the tool, only the attributes of the entry that sets the version are used.
+
+`vfox` records the attributes in the receipt of the installed version (`.vfox-receipt.json`), which other users of the computer can read, so do not put a token or a password there. `vfox install --reinstall` uses the recorded attributes again. To install the version with other ones, uninstall it first.
+
 ---
 
 ### Session (Session Scope)

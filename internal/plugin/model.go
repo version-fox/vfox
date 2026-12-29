@@ -106,6 +106,10 @@ type PreInstallHookCtx struct {
 	// --as or Sdk.ResolveRequest it is empty, so that the version is resolved as it
 	// was typed.
 	InstalledSdks map[string]*InstalledPackageItem `json:"installedSdks"`
+	// Options holds the attributes of the .vfox.toml entry that the version comes
+	// from, and for a reinstall those in the receipt. It is empty for a version that
+	// was typed and for Sdk.ResolveRequest.
+	Options map[string]string `json:"options"`
 	// InstallPathFor predicts the main runtime path for a resolved version.
 	InstallPathFor func(version string) (string, error) `json:"-"`
 }
@@ -130,6 +134,7 @@ type PreUseHookResult struct {
 type PostInstallHookCtx struct {
 	RootPath string                           `json:"rootPath"`
 	SdkInfo  map[string]*InstalledPackageItem `json:"sdkInfo"`
+	Options  map[string]string                `json:"options"` // as in PreInstallHookCtx
 }
 
 // InstalledPackageItem represents the installed SDK base information to export to the plugins.

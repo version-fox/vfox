@@ -131,19 +131,41 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 // when version is empty. A project config that cannot be read is returned as
 // an error rather than treated as having no version.
 func (m *Manager) ResolveVersion(sdkName string, version sdk.Version) (sdk.Version, error) {
+	resolved, _, err := m.ResolveVersionAndOptions(sdkName, version)
+	return resolved, err
+}
+
+// ResolveVersionAndOptions is ResolveVersion that also returns the options of the
+// project entry when the version comes from it. A version that is given has none.
+func (m *Manager) ResolveVersionAndOptions(sdkName string, version sdk.Version) (sdk.Version, map[string]string, error) {
 	if version == "" {
 		// when version is empty, try to get version from workspace config
 		workspaceConfig, err := m.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project)
 		if err != nil {
-			return "", fmt.Errorf("failed to load workspace config: %w", err)
+			return "", nil, fmt.Errorf("failed to load workspace config: %w", err)
 		}
 
 		logger.Debugf("workspace config: %+v\n", workspaceConfig.GetAllTools())
-		if v, ok := workspaceConfig.Tools.GetVersion(sdkName); ok {
-			return sdk.Version(v), nil
+		if config, ok := workspaceConfig.Tools.Get(sdkName); ok {
+			return sdk.Version(config.Version), sdk.ToolOptions(config.Attr), nil
 		}
 	}
-	return version, nil
+	return version, nil, nil
+}
+
+// VersionWithOptions returns the version that `vfox install --all` installs for
+// sdkName, if its entry has options, and "" otherwise. `vfox install <sdk>@<version>`
+// passes none, so it is not the command to suggest for that version.
+func (m *Manager) VersionWithOptions(sdkName string) sdk.Version {
+	chain, err := m.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project)
+	if err != nil {
+		return ""
+	}
+	config, _, ok := chain.GetToolConfig(sdkName)
+	if !ok || len(sdk.ToolOptions(config.Attr)) == 0 {
+		return ""
+	}
+	return sdk.Version(config.Version)
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {

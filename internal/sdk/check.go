@@ -39,6 +39,9 @@ type DiagnoseOptions struct {
 	// sits in front of the other installed versions does not matter. Empty
 	// means every version that is looked at.
 	PathFor Version
+	// WithOptions is the version whose .vfox.toml entry has options, or empty. A
+	// typed install would leave them out.
+	WithOptions Version
 }
 
 // Diagnose reports what looks wrong with the installed versions. It only
@@ -101,6 +104,11 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		}
 		f := b.newFinding(version, FindingInstallInterrupted, SeverityWarn, label+" was not installed completely: an installation was interrupted.")
 		f.Fix = []string{"vfox install " + label}
+		if _, err := os.Stat(b.keptReceiptPath(version)); err == nil {
+			f.Fix = []string{"vfox install --reinstall " + label}
+		} else if version == opts.WithOptions {
+			f.Fix = []string{"vfox install --all"}
+		}
 		return []Finding{f}
 	}
 

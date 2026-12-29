@@ -142,6 +142,9 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 		}
 	}
 
+	if err := b.dropKeptReceipt(version); err != nil {
+		return fmt.Errorf("cannot link %s: %w", label, err)
+	}
 	if err := os.MkdirAll(packagePath, pathmeta.ReadWriteAuth); err != nil {
 		return fmt.Errorf("create %s: %w", packagePath, err)
 	}
