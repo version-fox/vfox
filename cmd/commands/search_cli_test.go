@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -257,7 +259,7 @@ function PLUGIN:Available(ctx)
   }
 end
 function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
-function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 `
 
 const richSearchJSON = `{
@@ -274,13 +276,47 @@ const richSearchJSON = `{
               "version": "11.1.0"
             }
           ],
-          "installed": false
+          "installed": true
         },
         {
           "version": "1.1.0",
           "note": null,
           "additions": [],
           "installed": true
+        },
+        {
+          "version": "1.0.0",
+          "note": null,
+          "additions": [],
+          "installed": false
+        }
+      ]
+    }
+  ]
+}
+`
+
+const aliasedSearchJSON = `{
+  "sdks": [
+    {
+      "sdk": "rich-dev",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "note": "LTS",
+          "additions": [
+            {
+              "name": "beta",
+              "version": "11.1.0"
+            }
+          ],
+          "installed": false
+        },
+        {
+          "version": "1.1.0",
+          "note": null,
+          "additions": [],
+          "installed": false
         },
         {
           "version": "1.0.0",
@@ -297,8 +333,11 @@ const richSearchJSON = `{
 func TestSearchJSON(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "rich", richSearchPlugin)
+	// 2.0.0 is linked (counts as installed), 1.1.0 is installed normally, and
+	// 1.0.0 only has a copy named "db" made with install --as (leaves 1.0.0 uninstalled).
+	f.run(t, "link", "rich@2.0.0", f.external(t, "richtool")).mustSucceed(t, "link rich@2.0.0")
 	f.installOnDisk(t, "rich", "1.1.0", "richtool")
-	f.installOnDisk(t, "rich", "1.0.0", "richtool")
+	f.run(t, "install", "--as", "db", "rich@1.0.0").mustSucceed(t, "install --as db rich@1.0.0")
 
 	for _, noColor := range []string{"-", "1"} {
 		f.env["NO_COLOR"] = noColor
@@ -317,6 +356,23 @@ func TestSearchJSON(t *testing.T) {
 			if strings.Contains(got, "\x1b") {
 				t.Errorf("%s (NO_COLOR %s) contains an ESC byte: %q", name, noColor, got)
 			}
+		}
+	}
+
+	// An added alias of the same plugin reports its alias as "sdk" and checks its
+	// own installed versions independently from the original SDK.
+	src := filepath.Join(t.TempDir(), "rich.lua")
+	must(t, os.WriteFile(src, []byte(richSearchPlugin), 0644))
+	f.run(t, "add", "--source", src, "--alias", "rich-dev").mustSucceed(t, "add --alias rich-dev")
+	f.run(t, "install", "rich-dev@1.0.0").mustSucceed(t, "install rich-dev@1.0.0")
+	for _, args := range [][]string{
+		{"search", "--json", "rich-dev"},
+		{"search", "RICH-DEV", "--json"},
+	} {
+		name := strings.Join(args, " ")
+		got := f.run(t, args...).mustSucceed(t, name).stdout
+		if got != aliasedSearchJSON {
+			t.Errorf("%s = %s\nwant %s", name, got, aliasedSearchJSON)
 		}
 	}
 }

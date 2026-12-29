@@ -15,7 +15,7 @@ vfox search [options] <sdk-name> [...optionArgs]
 
 **选项**
 
-- `--json`: 以 JSON 输出可用版本，不打开交互式选择器。
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 以 JSON 输出可用版本，不打开交互式选择器。
 
 在 `--` 之前，`-h`、`-help`、`-debug` 和 `-json` 无论在什么位置都由 vfox 读取。它们也可以写成两个 `-`，或者带值，例如 `--debug=false` 或 `--json=false`。第一个其他参数是 SDK 名称。除了 `-h`、`-help`、`-debug` 和 `-json`，SDK 名称之后的参数都会传给插件，包括 `-v` 和 `--version`。`--` 之后的参数都会传给插件，但如果 SDK 名称在 `--` 之后，它仍然是 SDK 名称。SDK 名称不能以 `-` 开头。
 
