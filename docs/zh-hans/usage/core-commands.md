@@ -373,6 +373,7 @@ vfox ls [options] [<sdk-name>]
 **选项**
 
 - `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
+- `--outdated`: 查看正在使用的版本是否落后，不安装任何内容；与 `--json` 同用时以 JSON 输出。
 
 用 [`vfox link`](#link) 登记的版本会标注 `(linked → <路径>)`，有 [别名](#alias) 的版本会显示别名：
 
@@ -401,6 +402,54 @@ $ vfox list java
 ```
 
 `origin` 是 `installed` 或 `linked`，`target` 是链接的版本所指向的位置。`resolved` 只对用 [`vfox install --as`](#install) 创建的副本有值，即该副本所复制的版本。没有安装任何版本的 SDK 的 `versions` 为 `[]`，没有添加任何 SDK 时输出为 `{"sdks": []}`，这两种情况的退出状态都是 `0`。SDK 不存在时会报错，退出状态为 `1`，标准输出为空。JSON 中不包含哪个版本是当前版本，这由 [`vfox current --json`](#current) 报告。
+
+`vfox list --outdated` 检查当前目录中生效的每个 SDK 的版本，即 `vfox env` 放到 `PATH` 上的那个版本，并列出需要关注的版本：
+
+```shell
+$ vfox list --outdated
+SDK    INSTALLED  REQUESTED  WANTED  LATEST  SCOPE    STATUS
+alpha  1.2.0      1          1.3.0   2.1.0   project  outdated
+beta   2.0.0      2.0.0      -       2.2.0   global   newer
+gamma  17-system  -          -       -       global   unchecked (linked)
+Checked 4 versions in effect: 1 outdated, 1 newer, 1 not checked, 1 current.
+```
+
+| 列（JSON 键） | 含义 |
+| :------------ | :--- |
+| `INSTALLED`（`installed`） | 生效的版本。 |
+| `REQUESTED`（`requested`） | 安装时使用的请求，例如 `1`。 |
+| `WANTED`（`wanted`） | 插件现在把该请求解析到的版本；精确版本显示 `-`。 |
+| `LATEST`（`latest`） | 插件列出的第一个非预发布版本，与 `vfox install <sdk-name>@latest` 所用的相同。 |
+| `SCOPE`（`scope`） | 生效版本的设置位置：`project`、`session` 或 `global`。 |
+| `STATUS`（`status`） | 见下表。 |
+
+| 状态（`status`） | 含义 |
+| :--------------- | :--- |
+| `outdated` | 该请求现在会解析到更新的版本。用 `vfox install <sdk-name>@<requested>` 安装它，再用 [`vfox use`](#use) 选用。如果工具带有[属性](../guides/quick-start.md#tool-attributes)，请在 `.vfox.toml` 中设置新版本并运行 `vfox install --all`，这样插件才能收到这些属性。 |
+| `newer` | 所请求的版本已经是最新，或者是精确版本，并且存在更新的发行版。 |
+| `unchecked` | `vfox` 无法比较，会显示原因：链接的版本、用 `vfox install --as` 做的副本、没有回执的版本、无法排序的名称、数字之后仍有差异的名称（例如两家厂商的版本），或插件出错。 |
+
+状态为 `current` 的版本会计入总数，但不列出。
+
+`vfox list --outdated` 不安装任何内容，也不修改版本文件或回执。它会向插件询问每个版本，因此命令可能需要联网；版本列表来自 `vfox search` 使用的缓存。
+
+::: tip
+`latest` 的准确程度取决于插件列出版本的顺序。
+:::
+
+`system`，以及没有已安装的生效版本的 SDK，不会出现在表中。指定的 SDK 没有这样的版本时，提示信息输出到 stderr。
+
+使用 `--json` 时，输出为对象，各键的顺序为 `sdk`、`installed`、`requested`、`wanted`、`latest`、`scope`、`status` 和 `reason`。下面的示例给出上面的三行，没有内容的地方为 `null`。`reason` 只在 `unchecked` 时有值；没有需要关注的版本时输出 `{"sdks": []}`。无论有没有输出行，退出状态都是 `0`，因此脚本应读取 `status`。
+
+```json
+{
+  "sdks": [
+    {"sdk": "alpha", "installed": "1.2.0", "requested": "1", "wanted": "1.3.0", "latest": "2.1.0", "scope": "project", "status": "outdated", "reason": null},
+    {"sdk": "beta", "installed": "2.0.0", "requested": "2.0.0", "wanted": null, "latest": "2.2.0", "scope": "global", "status": "newer", "reason": null},
+    {"sdk": "gamma", "installed": "17-system", "requested": null, "wanted": null, "latest": null, "scope": "global", "status": "unchecked", "reason": "linked"}
+  ]
+}
+```
 
 ## Link
 

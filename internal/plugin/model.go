@@ -108,7 +108,7 @@ type PreInstallHookCtx struct {
 	InstalledSdks map[string]*InstalledPackageItem `json:"installedSdks"`
 	// Options holds the attributes of the .vfox.toml entry that the version comes
 	// from, and for a reinstall those in the receipt. It is empty for a version that
-	// was typed and for Sdk.ResolveRequest.
+	// was typed. Sdk.ResolveRequest passes the ones it is given.
 	Options map[string]string `json:"options"`
 	// InstallPathFor predicts the main runtime path for a resolved version.
 	InstallPathFor func(version string) (string, error) `json:"-"`

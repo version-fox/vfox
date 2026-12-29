@@ -39,6 +39,26 @@ func TestCompareInstalledOrdersSuffixes(t *testing.T) {
 	}
 }
 
+func TestVersionSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		ok         bool
+	}{
+		{"1.2.0", "", true},
+		{"v1.2.0", "", true},
+		{"21.0.9+10-amzn", "+-amzn", true},
+		{"21.0.12.1+1-amzn", "+-amzn", true},
+		{"2.0.0-rc1", "-rc", true},
+		{"OTP-29.1.2", "", false},
+		{"", "", false},
+	} {
+		got, ok := VersionSuffix(tc.name)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("VersionSuffix(%q) = %q, %t; want %q, %t", tc.name, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestExtendsVersion(t *testing.T) {
 	for _, tc := range []struct {
 		version, prefix string

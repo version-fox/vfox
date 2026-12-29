@@ -102,7 +102,7 @@ func TestResolveRequestReturnsTheVersionWithoutInstallingIt(t *testing.T) {
 			before := filesOf(t, s)
 			for _, r := range requests {
 				seen, p.preInstallCalls = nil, 0
-				got, err := s.ResolveRequest(r.request)
+				got, err := s.ResolveRequest(r.request, nil)
 				if err != nil || got != r.want {
 					t.Errorf("ResolveRequest(%s) = %q, %v; want %s", r.request, got, err, r.want)
 				}
@@ -132,7 +132,7 @@ func TestResolveRequestPredictsTheInstallPath(t *testing.T) {
 		_, invalidErr = ctx.InstallPathFor(ctx.Version)
 		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "1.1.0"}}, nil
 	}
-	if _, err := s.ResolveRequest("lts/*"); err != nil {
+	if _, err := s.ResolveRequest("lts/*", nil); err != nil {
 		t.Fatalf("ResolveRequest(lts/*): %v", err)
 	}
 	if invalidErr == nil {
@@ -180,7 +180,7 @@ func TestResolveRequestFailsAsInstallDoes(t *testing.T) {
 			}}
 			s := newTestSDK(t, p)
 			before := filesOf(t, s)
-			got, err := s.ResolveRequest("1")
+			got, err := s.ResolveRequest("1", nil)
 			if err == nil || err.Error() != tt.want || got != "" {
 				t.Fatalf("ResolveRequest(1) = %q, %v; want the error %s", got, err, tt.want)
 			}
@@ -205,7 +205,7 @@ func TestResolveRequestIsNotMappedToAnInstallation(t *testing.T) {
 	if got, err := s.InstallResolved("29.1.2", false); err != nil || got != "OTP-29.1.2" {
 		t.Fatalf("InstallResolved(29.1.2) = %q, %v; want OTP-29.1.2", got, err)
 	}
-	if got, err := s.ResolveRequest("29.1.2"); err != nil || got != "29.1.2" {
+	if got, err := s.ResolveRequest("29.1.2", nil); err != nil || got != "29.1.2" {
 		t.Errorf("ResolveRequest(29.1.2) = %q, %v; want 29.1.2", got, err)
 	}
 }
@@ -223,7 +223,7 @@ func TestResolveRequestOfACopy(t *testing.T) {
 		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "3.12.8"}}, nil
 	}
 	before := filesOf(t, s)
-	got, err := s.ResolveRequest(Version(s.copyReceipt("3.12-db").Requested))
+	got, err := s.ResolveRequest(Version(s.copyReceipt("3.12-db").Requested), nil)
 	if err != nil || got != "3.12.8" {
 		t.Errorf("ResolveRequest = %q, %v; want 3.12.8", got, err)
 	}
@@ -255,7 +255,24 @@ func TestResolveRequestTakesNoLock(t *testing.T) {
 	if err := s.Install("1.1.0"); !IsInstallLockHeld(err) {
 		t.Fatalf("Install(1.1.0) = %v, want it refused because of a lock", err)
 	}
-	if got, err := s.ResolveRequest("1.1.0"); err != nil || got != "1.1.0" {
+	if got, err := s.ResolveRequest("1.1.0", nil); err != nil || got != "1.1.0" {
 		t.Errorf("ResolveRequest(1.1.0) = %q, %v; want 1.1.0", got, err)
+	}
+}
+
+// ResolveRequest gives the plugin the options it is called with, as ctx.options.
+func TestResolveRequestPassesTheOptions(t *testing.T) {
+	p := (&testPlugin{}).withCommand(t, "tool")
+	s := newTestSDK(t, p)
+	var seen map[string]string
+	p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		seen = ctx.Options
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "1.1.0"}}, nil
+	}
+	if _, err := s.ResolveRequest("1", map[string]string{"flavor": "zts"}); err != nil {
+		t.Fatalf("ResolveRequest(1): %v", err)
+	}
+	if seen["flavor"] != "zts" {
+		t.Errorf("PreInstall was given options %v, want flavor=zts", seen)
 	}
 }

@@ -71,7 +71,7 @@ type Sdk interface {
 	InstallResolved(version Version, reinstall bool) (Version, error)                 // Install and report the version that ended up on disk
 	InstallResolvedWithOptions(version Version, opts InstallOptions) (Version, error) // InstallResolved with explicit behavior options
 	InstallAs(version Version, name Version) (Version, error)                         // Install version as a second copy kept under name
-	ResolveRequest(request Version) (Version, error)                                  // The version PreInstall resolves a request to, without installing it
+	ResolveRequest(request Version, options map[string]string) (Version, error)       // The version PreInstall resolves a request to, without installing it
 	Uninstall(version Version, fallbacks ...Version) error                            // Uninstall a runtime; the first usable fallback takes over as global
 	Available(args []string) ([]*AvailableRuntimePackage, error)                      // List available runtime of the SDK
 	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
@@ -424,8 +424,10 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // was typed and not to an installation under another name. What is installed is not
 // looked at either: the hook is also called for a version that is installed. The request
 // is passed on as it is, so for a copy give the version it was made from, not its name.
-func (b *impl) ResolveRequest(request Version) (Version, error) {
-	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, nil)
+// The options are the tool attributes the plugin gets as ctx.options, such as those in the
+// receipt of an installed version.
+func (b *impl) ResolveRequest(request Version, options map[string]string) (Version, error) {
+	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, options)
 	if err != nil {
 		return "", err
 	}

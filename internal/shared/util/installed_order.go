@@ -81,6 +81,24 @@ func CompareInstalled(a, b string) int {
 	return compareSuffix(sa, sb)
 }
 
+// VersionSuffix returns the text that follows the numbers of a version name, without
+// the digits in it: "+-amzn" for 21.0.9+10-amzn, "" for 1.2.0. Names whose text differs
+// can be different builds, such as those of two vendors: CompareInstalled still orders
+// them, but that does not say that one replaces the other. ok is false for a name that
+// does not start with a number.
+func VersionSuffix(name string) (text string, ok bool) {
+	_, suffix, ok := splitVersionName(name)
+	if !ok {
+		return "", false
+	}
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, suffix), true
+}
+
 // suffixParts matches the runs of digits and the runs of anything else.
 var suffixParts = regexp.MustCompile(`[0-9]+|[^0-9]+`)
 

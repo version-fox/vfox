@@ -374,6 +374,7 @@ vfox ls [options] [<sdk-name>]
 **Options**
 
 - `--json`: Output the versions as JSON, for editors and other tools.
+- `--outdated`: Show which of the versions in use are behind, without installing anything. Add `--json` to get the result as JSON.
 
 Versions registered with [`vfox link`](#link) are marked `(linked → <path>)`, and versions that have an [alias](#alias) show it:
 
@@ -402,6 +403,54 @@ With `--json`, every added SDK is listed with its installed versions, in the ord
 ```
 
 `origin` is `installed` or `linked`, and `target` is where a linked version leads to. `resolved` is set for a copy made with [`vfox install --as`](#install): it is the version the copy was made of. An SDK without installed versions has `"versions": []`, and without any SDK added the output is `{"sdks": []}`; both exit with `0`. An SDK that is not known is an error, with exit status `1` and nothing on stdout. The JSON does not tell which version is current: [`vfox current --json`](#current) does.
+
+`vfox list --outdated` checks the version of each SDK that is in effect in the current directory, the one `vfox env` puts on `PATH`, and lists those that need a look:
+
+```shell
+$ vfox list --outdated
+SDK    INSTALLED  REQUESTED  WANTED  LATEST  SCOPE    STATUS
+alpha  1.2.0      1          1.3.0   2.1.0   project  outdated
+beta   2.0.0      2.0.0      -       2.2.0   global   newer
+gamma  17-system  -          -       -       global   unchecked (linked)
+Checked 4 versions in effect: 1 outdated, 1 newer, 1 not checked, 1 current.
+```
+
+| Column (JSON key) | Meaning |
+| :---------------- | :------ |
+| `INSTALLED` (`installed`) | The version in effect. |
+| `REQUESTED` (`requested`) | What it was installed from, such as `1`. |
+| `WANTED` (`wanted`) | What the plugin resolves that request to now, `-` for an exact version. |
+| `LATEST` (`latest`) | The first version the plugin lists that is not a pre-release, as for `vfox install <sdk-name>@latest`. |
+| `SCOPE` (`scope`) | Where the version in effect is set: `project`, `session` or `global`. |
+| `STATUS` (`status`) | See the table below. |
+
+| Status (`status`) | Meaning |
+| :---------------- | :------ |
+| `outdated` | What was asked for resolves to a newer version now. `vfox install <sdk-name>@<requested>` installs it, and [`vfox use`](#use) selects it. For a tool with [attributes](../guides/quick-start.md#tool-attributes), set the new version in `.vfox.toml` and run `vfox install --all`, so that the plugin gets them. |
+| `newer` | What was asked for is up to date, or is an exact version, and a newer release exists. |
+| `unchecked` | `vfox` cannot compare, and the reason is shown: a linked version, a copy made with `vfox install --as`, a version without a receipt, names that cannot be ordered or that differ after the numbers, such as those of two vendors, or an error of the plugin. |
+
+A version that is `current` is counted and not listed.
+
+Nothing is installed, and no version file or receipt is changed. The plugin is asked for each version, so the command can use the network. The list of versions comes from the cache that `vfox search` uses.
+
+::: tip
+`latest` is only as good as the order in which the plugin lists its versions.
+:::
+
+`system`, and an SDK with no installed version in effect, have no row. For a named SDK without one, a message goes to stderr.
+
+With `--json`, the rows come as objects with the keys in the order `sdk`, `installed`, `requested`, `wanted`, `latest`, `scope`, `status` and `reason`. The example shows the three rows above, with `null` where there is nothing. `reason` is set for `unchecked` only, and when nothing needs a look the output is `{"sdks": []}`. The exit status is `0` with or without rows, so a script reads `status`.
+
+```json
+{
+  "sdks": [
+    {"sdk": "alpha", "installed": "1.2.0", "requested": "1", "wanted": "1.3.0", "latest": "2.1.0", "scope": "project", "status": "outdated", "reason": null},
+    {"sdk": "beta", "installed": "2.0.0", "requested": "2.0.0", "wanted": null, "latest": "2.2.0", "scope": "global", "status": "newer", "reason": null},
+    {"sdk": "gamma", "installed": "17-system", "requested": null, "wanted": null, "latest": null, "scope": "global", "status": "unchecked", "reason": "linked"}
+  ]
+}
+```
 
 ## Link
 
