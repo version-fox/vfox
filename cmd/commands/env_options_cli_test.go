@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,7 +156,9 @@ func TestUsePassesTheOptionsOfTheEntryItWrites(t *testing.T) {
 			f.writeTools(t, f.userHome, `alpha = { version = "1.0.0", mirror = "m" }`)
 			f.writeTools(t, f.work, `alpha = { version = "1.0.0", flavor = "zts", unlink = true }`)
 			f.run(t, "use", tc.scope, "alpha@2.0.0").mustSucceed(t, "use")
-			if got := f.hooksRun(t); got != tc.want {
+			// On Windows, -g also runs EnvKeys for the version it replaces.
+			got := strings.Join(slices.Compact(strings.SplitAfter(f.hooksRun(t), "\n")), "")
+			if got != tc.want {
 				t.Errorf("hooks:\n%swant:\n%s", got, tc.want)
 			}
 		})
