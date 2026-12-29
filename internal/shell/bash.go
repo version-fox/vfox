@@ -32,6 +32,8 @@ export __VFOX_SHELL='bash';
 
 _vfox_hook() {
   local previous_exit_status=$?;
+  local _vfox_int_trap;
+  _vfox_int_trap="$(trap -p SIGINT)";
   trap -- '' SIGINT;
   {{if .EnablePidCheck}}
   # Check if PID changed (e.g., in tmux new pane)
@@ -40,7 +42,8 @@ _vfox_hook() {
   fi
   {{end}}
   eval "$({{.SelfPath}} env -s bash)";
-  trap - SIGINT;
+  # trap -p prints a command to restore the trap, or nothing for the default.
+  eval "${_vfox_int_trap:-trap - SIGINT}";
   return $previous_exit_status;
 };
 if ! [[ "${PROMPT_COMMAND[*]:-}" =~ _vfox_hook ]]; then

@@ -222,9 +222,8 @@ func TestBashZshPathExportMeansTheValue(t *testing.T) {
 	}
 }
 
-// TestBashZshActivationKeepsTheExitTrap has Bash and Zsh activate vfox after an
-// EXIT trap was set, as a .bashrc or .zshrc may do, and checks that both the
-// trap and vfox's cleanup run when the shell exits.
+// TestBashZshActivationKeepsTheExitTrap checks that activation and the prompt
+// hook preserve user traps and that vfox's cleanup runs when the shell exits.
 func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Bash and Zsh activation is tested with native shells on Unix")
@@ -257,6 +256,7 @@ func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
 			{"no trap", "", `eval "$1"; eval "$1"`, "cleanup\n"},
 			{"trap", "", `trap 'echo "it'\''s $?"' EXIT; eval "$1"; eval "$1"`, "it's 3\ncleanup\n"},
 			{"trap that ends in a comment", "", `trap 'echo user # done' EXIT; eval "$1"; eval "$1"`, "user\ncleanup\n"},
+			{"interrupt after prompt", "", `trap 'echo Five more minutes, Dad' INT; eval "$1"; _vfox_hook; kill -s INT $$`, "Five more minutes, Dad\ncleanup\n"},
 			// Without __VFOX_PID, Zsh runs the whole script again.
 			{"activated from scratch again", "", `eval "$1"; unset __VFOX_PID; eval "$1"`, "cleanup\n"},
 			// A subshell must not run the trap of its parent.

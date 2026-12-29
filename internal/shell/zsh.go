@@ -37,6 +37,7 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
   export __VFOX_SHELL='zsh';
 
   _vfox_hook() {
+    setopt localoptions localtraps;
     trap -- '' SIGINT;
     {{if .EnablePidCheck}}
     # Check if PID changed (e.g., in tmux new pane)
@@ -45,7 +46,6 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
     fi
     {{end}}
     eval "$({{.SelfPath}} env -s zsh)";
-    trap - SIGINT;
   }
   typeset -ag precmd_functions;
   if [[ -z "${precmd_functions[(r)_vfox_hook]+1}" ]]; then
