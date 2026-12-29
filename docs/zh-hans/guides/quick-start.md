@@ -147,7 +147,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 ### 检查下载的文件 {#check-download}
 
-安装脚本会自动校验归档文件。如需检查从 [Releases](https://github.com/version-fox/vfox/releases) 页面下载的 `.tar.gz`、`.zip`、`.deb` 或 `.rpm` 文件，请将同一版本的 `checksums.txt` 和 `checksums.txt.sigstore.json` 下载到同一目录，并在该目录中运行以下命令。`checksums.txt` 中不包含 `setup` 安装器和 `.msixbundle` 安装包。
+安装脚本会自动校验归档文件；如果 `PATH` 中有 cosign，还会检查 `checksums.txt` 的签名。如需检查从 [Releases](https://github.com/version-fox/vfox/releases) 页面下载的 `.tar.gz`、`.zip`、`.deb` 或 `.rpm` 文件，请将同一版本的 `checksums.txt` 和 `checksums.txt.sigstore.json` 下载到同一目录，并在该目录中运行以下命令。`checksums.txt` 中不包含 `setup` 安装器和 `.msixbundle` 安装包。
 
 将文件与 `checksums.txt` 中对应的条目进行比对：
 

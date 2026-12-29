@@ -147,7 +147,7 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 
 ### Check a Download {#check-download}
 
-The install script checks the archive for you. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
+The install script checks the archive for you, and also the signature of `checksums.txt` when cosign is on `PATH`. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
 
 Compare the file with its line in `checksums.txt`:
 
