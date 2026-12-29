@@ -664,6 +664,8 @@ vfox upgrade
 
 从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。`vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请参见[检查下载的文件](../guides/quick-start.md#check-download)。
 
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> 当最新版本比当前运行的版本更旧时（例如配置的镜像同步滞后），`vfox upgrade` 会保持 `vfox` 不变并给出提示，而不会安装更旧的版本。v1.1.1 仍会安装旧版本。
+
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 在 vfox 管理的环境中执行命令。
