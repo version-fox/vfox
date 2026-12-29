@@ -63,7 +63,7 @@ var Exec = &cli.Command{
 	Name:            execCommandName,
 	Aliases:         []string{execCommandAlias},
 	Usage:           "Execute a command in vfox managed environment",
-	ArgsUsage:       "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...]",
+	ArgsUsage:       "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...] | -- <command> [args...]",
 	Description:     "The first '--' always separates SDK specs from the command. If <command> itself takes '--', pass '--' before <command>, for example: vfox exec nodejs@24.14.0 -- npm run build -- --watch",
 	SkipFlagParsing: true,
 	ShellComplete:   completeExec,
@@ -249,8 +249,13 @@ func parseExecInvocation(args []string) ([]execSDKSpec, string, []string, error)
 	if separatorIndex := slices.Index(args, "--"); separatorIndex >= 0 {
 		sdkArgs := args[:separatorIndex]
 		commandArgs := args[separatorIndex+1:]
-		if len(sdkArgs) == 0 || len(commandArgs) == 0 {
+		if len(commandArgs) == 0 {
 			return nil, "", nil, execUsageError()
+		}
+		if len(sdkArgs) == 0 {
+			// No SDK is named, so the command runs with the versions the
+			// version files configure, as `vfox env` reads them.
+			return nil, commandArgs[0], commandArgs[1:], nil
 		}
 
 		sdkSpecs := make([]execSDKSpec, 0, len(sdkArgs))
@@ -310,6 +315,7 @@ func parseExecSDKSpec(arg string) (execSDKSpec, error) {
 func execUsageLine() string {
 	return "usage: vfox exec <sdk>[@<version>]... -- <command> [args...]\n" +
 		"       vfox exec <sdk>[@<version>] <command> [args...]\n" +
+		"       vfox exec -- <command> [args...]\n" +
 		"The first '--' always separates SDK specs from the command. If <command> itself takes '--', pass '--' before <command> (for example: vfox exec nodejs@24.14.0 -- npm run build -- --watch).\n" +
 		"Example: vfox exec nodejs@24.14.0 golang@1.25.6 -- npm install -g pnpm"
 }
@@ -351,12 +357,21 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	restore := redirectStdoutToStderr()
 	defer restore()
 
+	fromConfig := len(sdkSpecs) == 0
+	if fromConfig {
+		configured, err := configuredExecSDKSpecs(manager)
+		if err != nil {
+			return nil, err
+		}
+		sdkSpecs = configured
+	}
+
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
 	selected := make(map[string]env.ExecSelection, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
 		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
-			if hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
+			if !fromConfig && hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
 				return nil, fmt.Errorf("%w\nnote: arguments before the first '--' are read as SDK names, so %q was treated as an SDK", err, sdkSpec.Name)
 			}
 			return nil, err
@@ -395,6 +410,26 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	maps.Copy(outer, selected)
 	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
+}
+
+// configuredExecSDKSpecs names every tool the version files configure, in the
+// order `vfox env` reads them, so `vfox exec -- cmd` runs the way an activated
+// shell would. Each name keeps an empty version, so resolveExecSDKVersion picks
+// the configured one the way `vfox exec <sdk>` does.
+func configuredExecSDKSpecs(manager *internal.Manager) ([]execSDKSpec, error) {
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config: %w", err)
+	}
+	names := chain.ToolNames()
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no SDK is configured. Please use 'vfox use' to set a version first")
+	}
+	specs := make([]execSDKSpec, 0, len(names))
+	for _, name := range names {
+		specs = append(specs, execSDKSpec{Name: name})
+	}
+	return specs, nil
 }
 
 // selectExecDependencies returns the environments of the SDKs that the plugins of

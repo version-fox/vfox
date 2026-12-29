@@ -118,6 +118,13 @@ func TestParseExecInvocationPreservesCommandFlagsWithoutSeparator(t *testing.T) 
 				wantCommand: "-",
 				wantArgs:    []string{"arg"},
 			},
+			{
+				name:        "separator with no sdk reads the configured tools",
+				args:        []string{"--", "etcd", "--version"},
+				wantSpecs:   nil,
+				wantCommand: "etcd",
+				wantArgs:    []string{"--version"},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				specs, cmdName, cmdArgs, err := parseExecInvocation(tc.args)
@@ -150,7 +157,6 @@ func TestParseExecInvocationPreservesCommandFlagsWithoutSeparator(t *testing.T) 
 			{name: "leading --version flag", args: []string{"--version"}, wantErrContains: "usage: vfox exec"},
 			{name: "leading flag before --", args: []string{"--version", "etcd", "--", "echo"}, wantErrContains: "--version"},
 			{name: "flag in sdk list before --", args: []string{"etcd@3.5.12", "-v", "--", "etcd"}, wantErrContains: "-v"},
-			{name: "separator with no sdk", args: []string{"--", "etcd"}, wantErrContains: "usage: vfox exec"},
 			{name: "separator with no command", args: []string{"etcd@3.5.12", "--"}, wantErrContains: "usage: vfox exec"},
 			{name: "two sdk specs without separator", args: []string{"etcd@3.5.12", "golang@1.25.6", "etcd"}, wantErrContains: "multiple SDKs require '--'"},
 		} {

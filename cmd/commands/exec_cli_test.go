@@ -356,6 +356,69 @@ func TestExecSkipsANonExecutableSDKCommand(t *testing.T) {
 	mustContain(t, "system command stdout", res.stdout, "cmd-stdout")
 }
 
+// `vfox exec -- cmd` runs with every tool the version files configure, as an
+// activated shell would (#1254).
+func TestExecWithoutSDKNamesUsesTheConfiguredTools(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nplain = \"1.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of the project's first tool")
+	f.runProcess(t, "exec", "--", "plaintool").mustSucceed(t, "exec of the project's second tool")
+}
+
+// A tool named only by the project's legacy version file is configured too, as
+// `vfox env` reads it.
+func TestExecWithoutSDKNamesReadsLegacyVersionFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of a tool named by .tool-versions")
+}
+
+// Each tool runs the version its highest-priority scope names, as `vfox exec
+// <sdk>` picks it: the project's file wins over the global one.
+func TestExecWithoutSDKNamesUsesTheScopePrecedence(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphaone")
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatwo")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatwo").mustSucceed(t, "exec of the project's version")
+	f.runHere(t, "exec", "--", "alphaone").mustFail(t, "exec of the global version the project overrides")
+}
+
+func TestExecWithoutSDKNamesNeedsAConfiguredTool(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with nothing configured")
+	mustContain(t, "exec with nothing configured", res.stderr, "vfox use")
+}
+
+// A configured version that is not installed fails the run and installs nothing:
+// a CI step that asked for the project's tools must not fall through to another
+// version on PATH.
+func TestExecWithoutSDKNamesDoesNotInstallAMissingVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nplain = \"1.0.0\"\n"), 0644))
+
+	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured version that is not installed")
+	mustContain(t, "exec with a configured version that is not installed", res.stderr, "plain@1.0.0")
+
+	entries, err := os.ReadDir(filepath.Join(f.shared, "cache", "plain"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("exec installed %v for plain, want nothing installed", entries)
+	}
+}
+
 // A script that runs a command through exec sees what it would see without
 // vfox: the command's own output and the exit status a shell would give.
 func TestExecEndsLikeTheCommand(t *testing.T) {

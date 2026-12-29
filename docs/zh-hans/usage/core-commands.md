@@ -804,9 +804,13 @@ vfox exec <sdk-name>[@<version>]... -- <command> [args...]
 
 vfox exec <sdk-name>[@<version>] <command> [args...]
 
+vfox exec -- <command> [args...]
+
 vfox x <sdk-name>[@<version>]... -- <command> [args...]
 
 vfox x <sdk-name>[@<version>] <command> [args...]
+
+vfox x -- <command> [args...]
 ```
 
 `sdk-name`: SDK 名称
@@ -816,6 +820,8 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 只指定单个 SDK 且 `<command>` 及其参数中不包含 `--` 时可以省略 `--`，跟在 `<command>` 之后的标志（如 `--version`、`--help`）会直接透传给 `<command>`。`exec` 自身的前置标志（`--help`/`-h`/`-help` 与 `--debug`/`-debug`）必须放在 `<sdk-name>` 之前（`--debug`/`-debug` 也可放在 SDK 与 `<command>` 或 `--` 之间）；`-v`、`-V` 和 `--version` 属于根命令选项，如需查看 `vfox` 版本请运行 `vfox --version`。但无论是带 `--` 还是不带 `--` 的调用，末尾用于 Shell 补全探测的 `--generate-shell-completion` 都会由 `vfox` 拦截并返回空输出，不会运行 `<command>`；使用 `--` 的形式也不再将该探测参数交给目标命令响应。如果目标工具自身需要接收 `--generate-shell-completion` 参数，可通过 Shell 包装调用，例如：`vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`。
 
 第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。 <Badge type="tip" text=">= 1.0.7" vertical="middle" /> 多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
+
+不指定 SDK 时，`vfox exec -- <command>` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 会使用版本文件配置的每个 SDK 运行：全局、会话、项目文件以及项目的旧版版本文件，顺序与优先级和 `vfox env` 读取的一致。每个 SDK 使用其最高优先级作用域指定的版本，与不带版本的 `vfox exec <sdk-name>` 相同；设为 `system` 的 SDK 交给 `PATH`。已配置的版本尚未安装、或 SDK 的插件尚未添加时，命令以退出码 1 失败，既不安装也不添加任何内容；没有配置任何 SDK 时，错误信息会提示使用 `vfox use`。如果未安装的版本来自旧版版本文件，`exec` 会按下方提示回退到已安装的版本并运行命令。
 
 如果某个 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)其他 SDK，`exec` 会把它们加在您指定的 SDK 之后，使用 `vfox env` 在此处会使用的版本。`exec` 不会安装它们：没有已安装的版本生效时，会在 stderr 上说明，然后照常运行命令。设为 `system` 的依赖交给 `PATH`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
@@ -869,6 +875,9 @@ vfox exec maven@3.9.1 -- mvn clean install
 
 # 使用别名 x（exec 的简写）
 vfox x maven@3.9.1 -- mvn clean
+
+# 使用版本文件配置的 SDK 运行命令
+vfox exec -- npm test
 
 ```
 

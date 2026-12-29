@@ -72,7 +72,7 @@ var argumentsOfCommand = map[string]string{
 	"doctor":       "[<sdk>[@<version>]]",
 	"migrate":      "<path>",
 	"prune":        "[<sdk>...]",
-	"exec":         "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...]",
+	"exec":         "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...] | -- <command> [args...]",
 }
 
 // commandsWithoutArguments take no argument, so their USAGE line ends with the
