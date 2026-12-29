@@ -141,14 +141,16 @@ vfox install --yes --all
 **用法**
 
 ```shell
-vfox use [options] <sdk-name>[@<version>]
+vfox use [options] <sdk-name>[@<version>]...
 
-vfox u [options] <sdk-name>[@<version>]
+vfox u [options] <sdk-name>[@<version>]...
 ```
 
 `sdk-name`: SDK 名称
 
 `version`[可选]: 使用 指定版本运行时。如不传， 则下拉选择。
+
+多个 SDK <Badge type="tip" text=">= 1.1.2" vertical="middle" />：`use` 可以接受一个列表，按顺序在同一个作用域中选择每个 SDK。其中一个失败时，其余的仍会生效，命令会列出失败的项并以状态码 1 退出。使用列表时不会询问版本：未指定版本的 SDK 使用项目所选的版本，如果没有则失败。同一个 SDK 的两个版本会在做任何更改之前被拒绝。
 
 **选项**
 
@@ -166,6 +168,7 @@ vfox u [options] <sdk-name>[@<version>]
 
 ```shell
 vfox use -g nodejs@20.0.0
+vfox use -p nodejs@20.0.0 golang@1.23.0   # 在当前目录中选择两个 SDK
 vfox use -s nodejs@system   # 当前 shell 使用 vfox 之外 PATH 上的 nodejs
 ```
 
@@ -815,7 +818,7 @@ vfox x maven@3.9.1 -- mvn clean
 
 ## Shell 补全 {#completion}
 
-加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令的第一个参数中的 SDK：
+加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令的第一个参数中的 SDK（`use` 的每个参数都可以补全）：
 
 | 命令 | 按 Tab 时提供的内容 |
 |---|---|

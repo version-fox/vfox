@@ -140,14 +140,16 @@ Set the runtime version.
 **Usage**
 
 ```shell
-vfox use [options] <sdk-name>[@<version>]
+vfox use [options] <sdk-name>[@<version>]...
 
-vfox u [options] <sdk-name>[@<version>]
+vfox u [options] <sdk-name>[@<version>]...
 ```
 
 `sdk-name`: SDK name
 
 `version`[optional]: Use the specified version of the runtime. If not passed, you can select it from the list.
+
+Several SDKs <Badge type="tip" text=">= 1.1.2" vertical="middle" />: `use` takes a list and selects each SDK in the same scope, in order. If one fails, the others are still selected, and the command names the failures and exits with status 1. A list never asks for a version: without one, an SDK takes the version the project selects, and fails if there is none. Two versions of one SDK are refused before anything changes.
 
 **Options**
 
@@ -166,6 +168,7 @@ The version `system` takes the SDK out of vfox in that scope, as in asdf and mis
 
 ```shell
 vfox use -g nodejs@20.0.0
+vfox use -p nodejs@20.0.0 golang@1.23.0   # both for the current directory
 vfox use -s nodejs@system   # this shell uses the nodejs on PATH outside vfox
 ```
 
@@ -815,7 +818,7 @@ The `exec` command sets the correct environment variables (such as PATH, JAVA_HO
 
 ## Shell completion {#completion}
 
-With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDK a command takes as its first argument:
+With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDK a command takes as its first argument (`use`: as any argument):
 
 | Command | What Tab offers |
 |---|---|

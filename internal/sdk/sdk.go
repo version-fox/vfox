@@ -77,6 +77,7 @@ type Sdk interface {
 	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
 	UseWithConfig(version Version, scope env.UseScope, unlink bool) error             // Use with link configuration
+	UseWithoutShell(version Version, scope env.UseScope, unlink bool) error           // The same without the new shell where there is no hook
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)                      // Prepare config/link cleanup phases for removing scopes
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
@@ -2416,6 +2417,20 @@ func ScopeWithoutHook(scope env.UseScope) (env.UseScope, error) {
 // UseWithConfig uses a version with custom link configuration
 // unlink: if true, disables link for project scope (downgrade to session scope)
 func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
+	if err := b.UseWithoutShell(version, scope, unlink); err != nil {
+		return err
+	}
+	// In non-hook environment, spawn a new shell so the user can use the new version immediately
+	if !env.IsHookEnv() {
+		return OpenShell()
+	}
+	return nil
+}
+
+// UseWithoutShell is UseWithConfig for a caller that uses several SDKs: without
+// the hook it opens no shell, which would hold up the next SDK until the user
+// leaves it. The caller opens one with OpenShell after the last SDK.
+func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool) error {
 	logger.Debugf("Use SDK version: %s, scope: %v, unlink: %v\n", string(version), scope, unlink)
 
 	// Verify hook environment is available
@@ -2428,25 +2443,19 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 	}
 
 	if version == SystemVersion {
-		if err := b.useSystem(scope); err != nil {
-			return err
-		}
-	} else {
-		resolvedVersion, err := b.resolveInstalled(version, scope)
-		if err != nil {
-			return err
-		}
-
-		if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
-			return err
-		}
+		return b.useSystem(scope)
 	}
-
-	// In non-hook environment, spawn a new shell so the user can use the new version immediately
-	if !hookEnv {
-		return openShell(os.Getppid())
+	resolvedVersion, err := b.resolveInstalled(version, scope)
+	if err != nil {
+		return err
 	}
-	return nil
+	return b.useInHook(resolvedVersion, scope, unlink, hookEnv)
+}
+
+// OpenShell opens the shell vfox was started from once more, with the versions
+// just selected in effect, and waits for it to exit.
+func OpenShell() error {
+	return openShell(os.Getppid())
 }
 
 // useSystem writes SystemVersion to the config of scope. Nothing is installed

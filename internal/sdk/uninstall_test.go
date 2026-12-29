@@ -1200,3 +1200,31 @@ func TestUninstallOfAnUnloadedSdkFindsRuntimeDirectory(t *testing.T) {
 		}
 	})
 }
+
+// Without the hook, use opens a new shell on Windows and waits for it. A caller
+// that uses several SDKs opens it itself, after the last one.
+func TestUseWithoutShellLeavesTheShellToTheCaller(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("use needs the hook on this system")
+	}
+	s := installedSDK(t)
+	opened := stubShellAndRegistry(t)
+	capturePterm(t)
+	t.Setenv(env.HookFlag, "")
+
+	for _, version := range []Version{"1.0.0", SystemVersion} {
+		*opened = 0
+		if err := s.UseWithoutShell(version, env.Global, false); err != nil {
+			t.Fatalf("UseWithoutShell(%s, global): %v", version, err)
+		}
+		if *opened != 0 {
+			t.Errorf("UseWithoutShell(%s) opened %d shells, want none", version, *opened)
+		}
+		if err := s.UseWithConfig(version, env.Global, false); err != nil {
+			t.Fatalf("UseWithConfig(%s, global): %v", version, err)
+		}
+		if *opened != 1 {
+			t.Errorf("UseWithConfig(%s) opened %d shells, want one", version, *opened)
+		}
+	}
+}

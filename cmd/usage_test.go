@@ -61,7 +61,7 @@ var argumentsOfCommand = map[string]string{
 	"uninstall":    "<sdk>@<version>...",
 	"unuse":        "<sdk>...",
 	"update":       "[<plugin-name>]",
-	"use":          "<sdk-name>[@<version>]",
+	"use":          "<sdk-name>[@<version>]...",
 	"current":      "[<sdk-name>]",
 	"activate":     "<shell> [<config-dir>]",
 	"info":         "<sdk>[@<version>]",
