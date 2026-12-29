@@ -34,7 +34,7 @@ var Uninstall = &cli.Command{
 	Aliases:       []string{"un"},
 	Usage:         "Uninstall one or more SDK versions",
 	ArgsUsage:     "<sdk>@<version>...",
-	ShellComplete: completeSdkArg(sdkArg{versions: true}),
+	ShellComplete: completeSdkArg(sdkArg{versions: true, several: true}),
 	Action:        uninstallCmd,
 	Category:      CategorySDK,
 }

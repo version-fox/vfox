@@ -53,7 +53,7 @@ var Prune = &cli.Command{
 			Usage:   "Remove the versions without asking",
 		},
 	},
-	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	ShellComplete: completeSdkArg(sdkArg{name: true, several: true}),
 	Action:        pruneCmd,
 	Category:      CategorySDK,
 }

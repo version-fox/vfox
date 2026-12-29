@@ -65,8 +65,9 @@ var Install = &cli.Command{
 			Usage: "Install the version as a second copy under this name, so that the same version can be installed more than once, for example python@3.12 --as 3.12-db",
 		},
 	},
-	Action:   installCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, available: true, several: true}),
+	Action:        installCmd,
+	Category:      CategorySDK,
 }
 
 func installCmd(ctx context.Context, cmd *cli.Command) error {

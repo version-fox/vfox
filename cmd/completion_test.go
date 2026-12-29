@@ -216,6 +216,8 @@ func TestFishCompletion(t *testing.T) {
 		{name: "SDK name", line: "vfox use al", want: "alpha", absent: []string{"help"}},
 		{name: "SDK version", line: "vfox use --global alpha@", want: "alpha@1.1.0", absent: []string{"alpha", "alpha@1.0.0$(touch evaluated)"}},
 		{name: "SDK alias", line: "vfox uninstall alpha@w", want: "alpha@work"},
+		{name: "SDK to install", line: "vfox install alpha@l", want: "alpha@latest", absent: []string{"help"}},
+		{name: "second SDK", line: "vfox uninstall alpha@1.1.0 alpha@", want: "alpha@work", absent: []string{"alpha@1.1.0"}},
 		{name: "flag value", line: "vfox doctor --ignore b", want: "bin/", absent: []string{"alpha"}},
 		{name: "after the first exec SDK", line: "vfox exec alpha@1.1.0 b", want: "bin/", absent: []string{"alpha"}},
 		{name: "after separator", line: "vfox exec nodejs -- echo --", noCalls: true},
@@ -374,6 +376,8 @@ _vfox`,
 				{args: []string{"use", "al"}, want: "alpha", absent: []string{"help"}},
 				{args: []string{"use", "--global", "alpha@"}, want: "alpha@1.1.0"},
 				{args: []string{"uninstall", "alpha@w"}, want: "alpha@work"},
+				{args: []string{"install", "alpha@l"}, want: "alpha@latest", absent: []string{"help"}},
+				{args: []string{"uninstall", "alpha@1.1.0", "alpha@"}, want: "alpha@work", absent: []string{"alpha@1.1.0"}},
 				{args: []string{"--debug", "alias", "unset", "al"}, want: "alpha"},
 			}, shell.extraCases...)
 			for _, tt := range cases {
@@ -602,6 +606,8 @@ $cases = [ordered]@{
     'sdk-after-flag'         = 'vfox use --global al'
     'sdk-version'            = 'vfox uninstall alpha@1'
     'sdk-plugin'             = 'vfox alias set al'
+    'sdk-install'            = 'vfox install al'
+    'sdk-second'             = 'vfox uninstall alpha@1.1.0 al'
     'flag-value'             = 'vfox doctor --ignore al'
     'exec-command'           = 'vfox exec alpha@1.1.0 al'
 }
@@ -743,6 +749,8 @@ func TestPowerShellCompletion(t *testing.T) {
 						{name: "sdk-after-flag", want: []string{"alpha", "alpha@1.1.0", "alpha@work", "alpha@system"}},
 						{name: "sdk-version", want: []string{"alpha@1.1.0"}},
 						{name: "sdk-plugin", want: []string{"alpha"}},
+						{name: "sdk-install", want: []string{"alpha", "alpha@latest"}},
+						{name: "sdk-second", want: []string{"alpha@work"}},
 						{name: "flag-value", absent: []string{"alpha", "alpha@1.1.0"}},
 						{name: "exec-command", absent: []string{"alpha", "alpha@1.1.0"}},
 					} {

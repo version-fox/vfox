@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -794,4 +795,35 @@ func restoreEnv(t *testing.T, key string) {
 			os.Unsetenv(key)
 		}
 	})
+}
+
+func TestCachedAvailableVersionsLeavesOutAnExpiredResult(t *testing.T) {
+	meta := &pathmeta.PathMeta{}
+	meta.Shared.Plugins = t.TempDir()
+	runtimeEnvContext := &env.RuntimeEnvContext{UserConfig: &config.Config{Cache: &config.Cache{AvailableHookDuration: cache.Duration(time.Hour)}}, PathMeta: meta}
+	pluginDir := filepath.Join(meta.Shared.Plugins, "p")
+	if err := os.Mkdir(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	value, err := cache.NewValue([]*AvailableRuntimePackage{{AvailableRuntime: &AvailableRuntime{Version: "1.0.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		expire cache.ExpireTime
+		want   []Version
+	}{
+		{expire: cache.ExpireTime(time.Hour), want: []Version{"1.0.0"}},
+		{expire: cache.NeverExpired, want: []Version{"1.0.0"}},
+		{expire: cache.ExpireTime(-time.Hour)},
+	} {
+		fc := cache.EmptyFileCache(availableCachePath(pluginDir))
+		fc.Set(availableArgsKey(nil), value, tt.expire)
+		if err := fc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := CachedAvailableVersions(runtimeEnvContext, "p"); !slices.Equal(got, tt.want) {
+			t.Errorf("expiring in %v: got %q, want %q", time.Duration(tt.expire), got, tt.want)
+		}
+	}
 }

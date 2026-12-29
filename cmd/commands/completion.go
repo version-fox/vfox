@@ -28,15 +28,17 @@ import (
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
-// sdkArg says what shell completion offers for the first argument of a command.
+// sdkArg says what shell completion offers for the SDK arguments of a command.
 type sdkArg struct {
 	name          bool // <sdk>
 	versions      bool // <sdk>@<version>, installed versions and aliases
 	system        bool // <sdk>@system
 	installedOnly bool // only SDKs with an installed version
+	available     bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
+	several       bool // every argument is an SDK, not only the first
 }
 
-// completeSdkArg completes a flag, or the first argument of a command as arg says.
+// completeSdkArg completes a flag, or the SDK arguments of a command as arg says.
 // A shell asks at every Tab and offers what is printed: it reads directories and the
 // config only, loads no plugin, writes nothing and reports no error.
 func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
@@ -55,7 +57,12 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 			}
 		}
 		// Commands that skip flag parsing have their flags among the arguments.
-		if slices.ContainsFunc(cmd.Args().Slice(), func(word string) bool { return !strings.HasPrefix(word, "-") }) {
+		given := slices.DeleteFunc(cmd.Args().Slice(), func(word string) bool { return strings.HasPrefix(word, "-") })
+		if len(given) > 0 && !arg.several {
+			return
+		}
+		// install --all takes no SDK, and install --as takes one.
+		if arg.available && (cmd.Bool("all") || cmd.IsSet("as") && len(given) > 0) {
 			return
 		}
 		manager, err := internal.NewReadOnlySdkManager()
@@ -64,7 +71,9 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 		}
 		defer manager.Close()
 		for _, candidate := range sdkCandidates(manager, arg) {
-			_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
+			if !slices.Contains(given, candidate) {
+				_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
+			}
 		}
 	}
 }
@@ -117,6 +126,12 @@ func sdkCandidates(manager *internal.Manager, arg sdkArg) []string {
 					candidates = append(candidates, name+"@"+alias)
 				}
 			}
+		}
+		if arg.available {
+			for _, version := range sdk.CachedAvailableVersions(manager.RuntimeEnvContext, name) {
+				candidates = append(candidates, name+"@"+string(version))
+			}
+			candidates = append(candidates, name+"@latest")
 		}
 		if arg.system {
 			candidates = append(candidates, name+"@"+string(sdk.SystemVersion))

@@ -783,16 +783,19 @@ vfox x maven@3.9.1 -- mvn clean
 
 ## Shell 补全 {#completion}
 
-加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令的第一个参数中的 SDK：
+加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK：
 
 | 命令 | 按 Tab 时提供的内容 |
 |---|---|
 | `use` | 有已安装版本的 SDK、它们的已安装版本和别名，以及 `<sdk>@system` |
 | `exec` | 有已安装版本的 SDK、它们的已安装版本和别名 |
+| `install` | 已添加的插件、`vfox search <sdk>` 最近一次查到的版本，以及 `<sdk>@latest` |
 | `uninstall` | 已安装的版本和别名 |
 | `info`、`doctor`、`include-path`、`lib-path` | 已添加的插件、已安装的版本和别名 |
 | `unuse`、`list`、`current`、`search`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
 
 例如，输入 `vfox use nodejs@` 后按 Tab，会列出 Node.js 的已安装版本。
 
-补全只提供本机已有的内容：不运行插件，也不联网获取任何数据。它不会为 `install` 提供 SDK 或版本，也不会为 `add` 提供插件。名称中含有字母、数字、`.`、`_`、`+` 和 `-` 以外字符的版本不会出现在补全中。
+`install`、`uninstall`、`unuse`、`remove` 和 `prune` 接受多个 SDK，按 Tab 可以逐个补全；其他命令只补全第一个参数。
+
+补全只提供本机已有的内容：不运行插件，也不联网获取任何数据。对于 `install`，只有在 `vfox search <sdk>` 的结果仍在[缓存](../guides/configuration.md#缓存)有效期内时才会提供版本。它不会提供尚未添加的插件。名称中含有字母、数字、`.`、`_`、`+` 和 `-` 以外字符的版本不会出现在补全中。
