@@ -538,6 +538,7 @@ vfox c
 **Options**
 
 - `--json`: Output the versions as JSON, for editors and other tools.
+- `--long`: Show the scope and the file that select each version. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 The current version of an SDK is the version your project, session and global settings ask for first, project first, when it is installed. The project's legacy version files, such as `.nvmrc`, count for the SDKs that `.vfox.toml` does not name, as they do for `vfox env`. A version counts as installed only under its own name: `"1"` is not installed when only `1.0.0` is. A blank version (empty, or only spaces) configures nothing, so the scope below it decides. Version files that cannot be read configure nothing either.
 
@@ -556,17 +557,26 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+With `--long`, the text also names the scope and the file to edit:
+
+```shell
+$ vfox current --long
+golang -> 1.23.0 (global, /home/user/.vfox/.vfox.toml)
+ninja -> N/A (1.11.1 in project scope, not installed, /home/user/app/.vfox.toml)
+nodejs -> 22.1.0 (project, /home/user/app/.nvmrc)
+```
+
 With `--json`, every added SDK is listed, with `null` where there is nothing to report:
 
 ```json
 {
   "sdks": [
-    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "installed": false, "active": "1.12.1"}
+    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "source": "/home/user/app/.vfox.toml", "installed": false, "active": "1.12.1"}
   ]
 }
 ```
 
-`required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
+`required` is the version asked for first and `scope` where it is set (`project`, `session` or `global`). `source` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> is the absolute path of the file it comes from: a `.vfox.toml`, `vfox.toml`, `.tool-versions` or legacy version file. A `.tool-versions` is named when it is the file that was read; once `vfox` has made a `.vfox.toml` from it, that file is named. `installed` tells whether `required` is installed, and `active` is the version `vfox env` puts on `PATH`: the first installed version among those asked for. Without any SDK added, the output is `{"sdks": []}`.
 
 When the version asked for first is `system`, `vfox current` shows `system`, and with `--json` it reports `"required": "system"`, `"installed": false` and `"active": null`; this counts as a current version.
 

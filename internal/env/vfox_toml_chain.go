@@ -32,10 +32,12 @@ type chainItem struct {
 	scope  UseScope
 }
 
-// ScopedToolConfig bundles a tool configuration with its scope.
+// ScopedToolConfig bundles a tool configuration with its scope and the file it
+// was read from.
 type ScopedToolConfig struct {
 	Config *pathmeta.ToolConfig
 	Scope  UseScope
+	Source string
 }
 
 // VfoxTomlChain is a chain of VfoxToml configs, supporting multi-config merging
@@ -142,9 +144,14 @@ func (c *VfoxTomlChain) GetToolConfigsByPriority(name string) []ScopedToolConfig
 		if !ok {
 			continue
 		}
+		source := config.Source
+		if source == "" {
+			source = item.config.ReadFrom
+		}
 		result = append(result, ScopedToolConfig{
 			Config: config,
 			Scope:  item.scope,
+			Source: source,
 		})
 	}
 	return result

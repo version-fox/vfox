@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,7 +85,7 @@ file:close()
 		t.Fatalf("current exited with %d", code)
 	}
 	mustReport(t, "current", all["legacy"], currentVersion{
-		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"),
+		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".legacy-version")),
 		Installed: true, Active: stringPointer("1.0.0"),
 	})
 	if got := readFile(t, filepath.Join(f.work, "loads")); got != "x" {
@@ -112,7 +113,7 @@ function PLUGIN:ParseLegacyFile(ctx) return {version="1.0.0"} end
 		t.Fatalf("current plaİn returned %v, exit %d", entries, code)
 	}
 	mustReport(t, "current plaİn", entries["plain"], currentVersion{
-		SDK: "plain", Required: stringPointer("1.0.0"), Scope: stringPointer("project"),
+		SDK: "plain", Required: stringPointer("1.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".plain-version")),
 		Installed: true, Active: stringPointer("1.0.0"),
 	})
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -146,7 +147,7 @@ func TestCurrentFollowsAnInstalledLegacyVersion(t *testing.T) {
 		t.Errorf("current legacy --json exited with %d, want 0", code)
 	}
 	mustReport(t, "current legacy --json", entries["legacy"], currentVersion{
-		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"), Installed: true, Active: stringPointer("1.0.0"),
+		SDK: "legacy", Required: stringPointer("1.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".legacy-version")), Installed: true, Active: stringPointer("1.0.0"),
 	})
 	mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
 		mustJSONString(t, filepath.Join(legacy, "bin")))
@@ -169,7 +170,7 @@ func TestCurrentNamesALegacyVersionThatIsNotInstalled(t *testing.T) {
 		t.Errorf("current legacy --json exited with %d, want 1: the required version is not installed", code)
 	}
 	want := currentVersion{
-		SDK: "legacy", Required: stringPointer("3.0.0"), Scope: stringPointer("project"), Installed: false, Active: stringPointer("2.0.0"),
+		SDK: "legacy", Required: stringPointer("3.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".legacy-version")), Installed: false, Active: stringPointer("2.0.0"),
 	}
 	mustReport(t, "current legacy --json", entries["legacy"], want)
 
@@ -194,9 +195,100 @@ func TestCurrentDoesNotTakeAPrefixForAnInstalledVersion(t *testing.T) {
 		t.Errorf("current alpha --json exited with %d, want 1", code)
 	}
 	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
-		SDK: "alpha", Required: stringPointer("1"), Scope: stringPointer("project"), Installed: false,
+		SDK: "alpha", Required: stringPointer("1"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".vfox.toml")), Installed: false,
 	})
 	mustNotContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout, `"alpha"`)
+}
+
+// currentText is the output of `vfox current`, without colors.
+func currentText(t *testing.T, f *cliFixture, args ...string) string {
+	t.Helper()
+	r := f.run(t, append([]string{"current"}, args...)...)
+	return colorSequence.ReplaceAllString(r.output(), "")
+}
+
+// --long and --json name the file the version comes from. Without --long the text
+// does not.
+func TestCurrentNamesTheFileOfTheVersion(t *testing.T) {
+	session := func(f *cliFixture) string { return filepath.Join(f.userHome, "tmp", "test-session") }
+	for name, test := range map[string]struct {
+		dir     func(f *cliFixture) string
+		file    string
+		content string
+		sdk     string
+		scope   string
+	}{
+		".vfox.toml": {func(f *cliFixture) string { return f.work }, ".vfox.toml", "[tools]\nalpha = \"1.0.0\"\n", "alpha", "project"},
+		"vfox.toml":  {func(f *cliFixture) string { return f.work }, "vfox.toml", "[tools]\nalpha = \"1.0.0\"\n", "alpha", "project"},
+		"global":     {func(f *cliFixture) string { return f.userHome }, ".vfox.toml", "[tools]\nalpha = \"1.0.0\"\n", "alpha", "global"},
+		"session":    {session, ".vfox.toml", "[tools]\nalpha = \"1.0.0\"\n", "alpha", "session"},
+		"legacy":     {func(f *cliFixture) string { return f.work }, ".legacy-version", "1.0.0\n", "legacy", "project"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "legacy", legacyPlugin)
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+			source := filepath.Join(test.dir(f), test.file)
+			must(t, os.MkdirAll(filepath.Dir(source), 0755))
+			must(t, os.WriteFile(source, []byte(test.content), 0644))
+
+			missing := fmt.Sprintf("(1.0.0 in %s scope, not installed", test.scope)
+			mustContain(t, "current --long", currentText(t, f, "--long"), fmt.Sprintf("%s -> N/A %s, %s)", test.sdk, missing, source))
+			mustContain(t, "current --long <sdk>", currentText(t, f, "--long", test.sdk), fmt.Sprintf("no current version of %s %s, %s)", test.sdk, missing, source))
+			mustContain(t, "current", currentText(t, f), fmt.Sprintf("%s -> N/A %s)", test.sdk, missing))
+			mustContain(t, "current <sdk>", currentText(t, f, test.sdk), missing+")")
+
+			f.installOnDisk(t, test.sdk, "1.0.0", test.sdk+"tool")
+			mustContain(t, "current --long", currentText(t, f, "--long"),
+				fmt.Sprintf("%s -> 1.0.0 (%s, %s)\n", test.sdk, test.scope, source), "plain -> N/A \n")
+			mustContain(t, "current --long <sdk>", currentText(t, f, "--long", test.sdk), fmt.Sprintf("-> 1.0.0 (%s, %s)\n", test.scope, source))
+			mustContain(t, "current", currentText(t, f), test.sdk+" -> 1.0.0\n")
+			mustContain(t, "current <sdk>", currentText(t, f, test.sdk), "-> 1.0.0\n")
+
+			entries, _ := currentJSON(t, f)
+			mustReport(t, "current --json", entries[test.sdk], currentVersion{
+				SDK: test.sdk, Required: stringPointer("1.0.0"), Scope: stringPointer(test.scope), Source: stringPointer(source),
+				Installed: true, Active: stringPointer("1.0.0"),
+			})
+			mustReport(t, "current --json", entries["plain"], currentVersion{SDK: "plain"})
+		})
+	}
+}
+
+// A .tool-versions is the source as long as it is the file that was read: once
+// when it is migrated to .vfox.toml, and always when that cannot be written.
+func TestCurrentNamesTheToolVersionsThatWasRead(t *testing.T) {
+	source := func(t *testing.T, f *cliFixture) string {
+		t.Helper()
+		entries, _ := currentJSON(t, f, "alpha")
+		if entries["alpha"].Source == nil {
+			t.Fatalf("alpha = %+v, want a source", entries["alpha"])
+		}
+		return *entries["alpha"].Source
+	}
+	t.Run("migrated", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
+		for _, want := range []string{".tool-versions", ".vfox.toml"} {
+			if got := source(t, f); got != filepath.Join(f.work, want) {
+				t.Errorf("source = %q, want the %s of the project", got, want)
+			}
+		}
+	})
+	t.Run("read-only directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("POSIX chmod 0555 does not block owner writes on Windows or root")
+		}
+		f := newCLIFixture(t, false)
+		must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
+		must(t, os.Chmod(f.work, 0555))
+		t.Cleanup(func() { _ = os.Chmod(f.work, 0755) })
+		for range 2 {
+			if got := source(t, f); got != filepath.Join(f.work, ".tool-versions") {
+				t.Errorf("source = %q, want the .tool-versions of the project", got)
+			}
+		}
+	})
 }
 
 // Every key is there, null when there is nothing to report, and an empty list
@@ -206,7 +298,7 @@ func TestCurrentJSONSchema(t *testing.T) {
 	r := f.run(t, "current", "--json").mustSucceed(t, "current --json")
 	var data map[string][]map[string]any
 	must(t, json.Unmarshal([]byte(r.stdout), &data))
-	want := map[string]any{"sdk": "alpha", "required": nil, "scope": nil, "installed": false, "active": nil}
+	want := map[string]any{"sdk": "alpha", "required": nil, "scope": nil, "source": nil, "installed": false, "active": nil}
 	found := false
 	for _, entry := range data["sdks"] {
 		if entry["sdk"] == "alpha" {
@@ -300,7 +392,7 @@ func TestCurrentSkipsABlankVersionForTheOneBelow(t *testing.T) {
 				t.Errorf("current alpha --json exited with %d, want 0", code)
 			}
 			mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
-				SDK: "alpha", Required: stringPointer("1.0.0"), Scope: stringPointer("global"), Installed: true, Active: stringPointer("1.0.0"),
+				SDK: "alpha", Required: stringPointer("1.0.0"), Scope: stringPointer("global"), Source: stringPointer(filepath.Join(f.userHome, ".vfox.toml")), Installed: true, Active: stringPointer("1.0.0"),
 			})
 			mustContain(t, "env --json", f.run(t, "env", "--json").mustSucceed(t, "env --json").stdout,
 				mustJSONString(t, filepath.Join(alpha, "bin")))
@@ -348,7 +440,7 @@ end`,
 						t.Fatalf("current %v exited with %d", args, code)
 					}
 					mustReport(t, fmt.Sprintf("current %v", args), entries["legacy"], currentVersion{
-						SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
+						SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".legacy-version")),
 						Installed: true, Active: stringPointer("2.0.0"),
 					})
 				}
@@ -377,7 +469,7 @@ func TestLegacyFilesAskOnlyThePluginsThatHaveThem(t *testing.T) {
 		mustNotContain(t, "env stderr", f.run(t, "env", "-s", "bash").mustSucceed(t, "env").stderr, "noise:")
 		entries, _ := currentJSON(t, f)
 		mustReport(t, "current", entries["legacy"], currentVersion{
-			SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"),
+			SDK: "legacy", Required: stringPointer("2.0.0"), Scope: stringPointer("project"), Source: stringPointer(filepath.Join(f.work, ".legacy-version")),
 		})
 		mustReport(t, "current", entries["legacy-bak"], currentVersion{SDK: "legacy-bak"})
 	})

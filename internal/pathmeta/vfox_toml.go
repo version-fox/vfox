@@ -50,6 +50,9 @@ type ToolVersions map[string]string
 type ToolConfig struct {
 	Version string
 	Attr    Attr // Additional attributes (e.g., vendor, dist)
+	// Source is the file the version comes from when that is not the config file
+	// itself: a legacy version file such as .nvmrc. It is never saved.
+	Source string
 }
 
 // UnmarshalTOML custom unmarshaling to support both simple and complex formats
@@ -272,6 +275,9 @@ type VfoxToml struct {
 	// Path is the config file's own path (empty for new configs). It is never read from the file:
 	// the file belongs to the project, and a path key in it must not choose where Save writes.
 	Path string `toml:"-"`
+	// ReadFrom is the file the tools were read from (empty if there was none).
+	// It differs from Path, where Save writes, for a config made from .tool-versions.
+	ReadFrom string `toml:"-"`
 	// ModTime is the modification time of the file in nanoseconds, from just
 	// before it was read (0 if there was no file). A change written after that
 	// gets a later time, so a state that stores this one sees the change.

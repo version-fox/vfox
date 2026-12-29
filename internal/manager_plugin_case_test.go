@@ -283,7 +283,12 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 	}
 	versions := map[string]string{}
 	var failures []string
-	report := func(name, version string) { versions[name] = version }
+	report := func(name, version, path string) {
+		if path != filepath.Join(project, ".samplerc") {
+			t.Errorf("path of %s = %q, want the .samplerc of the project", name, path)
+		}
+		versions[name] = version
+	}
 	observe := func(name string, err error) {
 		var fileErr *sdk.LegacyFileError
 		if !errors.As(err, &fileErr) || fileErr.Filename != ".samplerc" {

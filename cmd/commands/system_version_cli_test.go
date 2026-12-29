@@ -59,6 +59,7 @@ func TestUseSystemInTheSessionKeepsTheGlobalVersionOffPath(t *testing.T) {
 	}
 	mustReport(t, "current alpha --json", entries["alpha"], currentVersion{
 		SDK: "alpha", Required: stringPointer("system"), Scope: stringPointer("session"),
+		Source: stringPointer(filepath.Join(f.userHome, "tmp", "test-session", ".vfox.toml")),
 	})
 
 	out = f.run(t, "unuse", "-s", "alpha").mustSucceed(t, "unuse -s alpha").output()
