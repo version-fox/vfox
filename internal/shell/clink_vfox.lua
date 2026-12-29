@@ -155,7 +155,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         "unuse" .. vfox_unuse,
         "info" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--format", "-f", "--help", "-h"),
         "remove" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--yes", "-y", "--help", "-h"),
-        "search" .. vfox_sdk,
+        "search" .. vfox_list,
         "update" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--all", "-a", "--help", "-h"),
         "available" .. vfox_help,
         "upgrade" .. vfox_help,

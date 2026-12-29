@@ -7,19 +7,51 @@ View for all available versions of the specified SDK.
 **Usage**
 
 ```shell
-vfox search <sdk-name> [...optionArgs]
+vfox search [options] <sdk-name> [...optionArgs]
 ```
 
 `sdk-name`: SDK name, such as `nodejs`, `custom-node`.
 `optionArgs`: Arguments for the plugin's `Available` hook, such as `--no-cache`. Whether they do anything depends on the plugin.
 
-Before a `--`, vfox reads `-h`, `-help` and `-debug` as its own options wherever they are. Each one also works with two dashes and with a value, such as `--debug=false`. The first other argument is the SDK name. Apart from `-h`, `-help` and `-debug`, every argument after the SDK name goes to the plugin, `-v` and `--version` included. After a `--`, every argument goes to the plugin, except the SDK name when it comes after the `--`. The SDK name cannot start with a dash.
+**Options**
+
+- `--json`: Output the available versions as JSON, without opening the interactive picker.
+
+Before a `--`, vfox reads `-h`, `-help`, `-debug` and `-json` as its own options wherever they are. Each one also works with two dashes and with a value, such as `--debug=false` or `--json=false`. The first other argument is the SDK name. Apart from `-h`, `-help`, `-debug` and `-json`, every argument after the SDK name goes to the plugin, `-v` and `--version` included. After a `--`, every argument goes to the plugin, except the SDK name when it comes after the `--`. The SDK name cannot start with a dash.
 
 ```shell
 vfox search clang --no-cache
 vfox search clang -- --help   # --help goes to the plugin
 vfox search -- clang --help   # clang is the SDK name, --help goes to the plugin
 ```
+
+With `--json`, the available versions are printed in the order returned by the plugin, with `null` where there is no note:
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "versions": [
+        {
+          "version": "22.11.0",
+          "note": "LTS",
+          "additions": [{"name": "npm", "version": "10.9.0"}],
+          "installed": false
+        },
+        {
+          "version": "20.18.0",
+          "note": null,
+          "additions": [],
+          "installed": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+When the plugin returns no versions, `"versions"` is `[]` and the exit status is `0`. `--json` never prompts to add a missing plugin; a missing plugin or failed lookup exits with `1` and writes nothing to stdout.
 
 ::: warning Cache
 
