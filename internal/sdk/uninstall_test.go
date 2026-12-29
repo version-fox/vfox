@@ -1015,6 +1015,31 @@ func TestUninstallOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
 		}
 	})
 
+	t.Run("sole global version without registry does not warn about registry", func(t *testing.T) {
+		s := installedSDK(t)
+		stubShellAndRegistry(t)
+		oldEnabled := registryEnabled
+		registryEnabled = false
+		t.Cleanup(func() { registryEnabled = oldEnabled })
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustMakeGlobal(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := s.globalVersion(); got != "" {
+			t.Errorf("global version = %q, want empty", got)
+		}
+		if got := out.String(); strings.Contains(got, "were left there") || strings.Contains(got, "registry") {
+			t.Errorf("output = %q, want no registry warning when registryEnabled is false", got)
+		}
+		if got := out.String(); !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want PreUninstall skipped warning", got)
+		}
+	})
+
 	t.Run("non-global version does not warn about registry", func(t *testing.T) {
 		s := installedSDK(t)
 		removedFromRegistry(t)
@@ -1051,6 +1076,127 @@ func TestUninstallOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
 		}
 		if !s.CheckRuntimeExist("2.0.0") {
 			t.Error("2.0.0 was removed despite refusal")
+		}
+	})
+}
+
+// An unloaded SDK only knows its lower-case directory name, while the runtime
+// directory on disk keeps the spelling of PLUGIN.name (which may have capital
+// letters or differ from an alias). mainRuntimeName must return the on-disk
+// spelling so GetRuntimePackage and Uninstall succeed on case-insensitive file
+// systems as well as case-sensitive ones.
+func TestUninstallOfAnUnloadedSdkFindsRuntimeDirectory(t *testing.T) {
+	newNamedSDK := func(t *testing.T, sdkName, pluginName string) *impl {
+		t.Helper()
+		p := &testPlugin{
+			postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+				return writeTestCommandAt(filepath.Join(ctx.SdkInfo[pluginName].Path, "bin"), "tool")
+			},
+		}
+		s := newTestSDK(t, p)
+		s.Name = sdkName
+		s.InstallPath = filepath.Join(s.envContext.PathMeta.Shared.Installs, sdkName)
+		s.plugin.Name = pluginName
+		stubShellAndRegistry(t)
+		capturePterm(t)
+		return s
+	}
+
+	for _, withReceipt := range []bool{true, false} {
+		label := "capitalised PLUGIN.name with receipt"
+		if !withReceipt {
+			label = "capitalised PLUGIN.name without receipt"
+		}
+		t.Run(label, func(t *testing.T) {
+			s := newNamedSDK(t, "mytool", "MyTool")
+			mustInstall(t, s, "1.0.0")
+			mustMakeGlobal(t, s, "1.0.0")
+			pkgDir := s.packagePath("1.0.0")
+			if !withReceipt {
+				if err := os.Remove(receiptPath(pkgDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Plant an addition and an earlier-sorting directory so the lookup
+			// must prefer the case-folded SDK name rather than the first entry.
+			for _, extra := range []string{"add-extra-1.0.0", "aaa-1.0.0"} {
+				if err := os.MkdirAll(filepath.Join(pkgDir, extra), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "mytool"))
+			inst, err := unloaded.Installation("1.0.0")
+			if err != nil {
+				t.Fatalf("Installation(1.0.0) = %v", err)
+			}
+			if inst.Name != "MyTool" {
+				t.Errorf("Installation(1.0.0).Name = %q, want MyTool", inst.Name)
+			}
+			if err := unloaded.Uninstall("1.0.0"); err != nil {
+				t.Fatalf("Uninstall(1.0.0) = %v", err)
+			}
+			if got := s.globalVersion(); got != "" {
+				t.Errorf("global version = %q, want empty", got)
+			}
+			if s.CheckRuntimeExist("1.0.0") {
+				t.Error("1.0.0 is still installed")
+			}
+			if env.IsDirSymlink(filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "MyTool")) {
+				t.Error("global link MyTool is still present")
+			}
+		})
+	}
+
+	for _, withReceipt := range []bool{true, false} {
+		label := "aliased plugin with receipt"
+		if !withReceipt {
+			label = "aliased plugin without receipt"
+		}
+		t.Run(label, func(t *testing.T) {
+			s := newNamedSDK(t, "myalias", "Demo")
+			mustInstall(t, s, "1.0.0")
+			pkgDir := s.packagePath("1.0.0")
+			if withReceipt {
+				// Earlier-sorting directory verifies the receipt name is preferred.
+				if err := os.MkdirAll(filepath.Join(pkgDir, "aaa-1.0.0"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Remove(receiptPath(pkgDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "myalias"))
+			inst, err := unloaded.Installation("1.0.0")
+			if err != nil {
+				t.Fatalf("Installation(1.0.0) = %v", err)
+			}
+			if inst.Name != "Demo" {
+				t.Errorf("Installation(1.0.0).Name = %q, want Demo", inst.Name)
+			}
+			if err := unloaded.Uninstall("1.0.0"); err != nil {
+				t.Fatalf("Uninstall(1.0.0) = %v", err)
+			}
+			if s.CheckRuntimeExist("1.0.0") {
+				t.Error("1.0.0 is still installed")
+			}
+		})
+	}
+
+	t.Run("missing or empty version directory falls back to SDK name", func(t *testing.T) {
+		s := newNamedSDK(t, "mytool", "MyTool")
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "mytool")).(*impl)
+		if got := unloaded.mainRuntimeName("9.9.9"); got != "mytool" {
+			t.Errorf("mainRuntimeName(missing) = %q, want mytool", got)
+		}
+		emptyDir := unloaded.packagePath("8.8.8")
+		if err := os.MkdirAll(filepath.Join(emptyDir, "add-extra-8.8.8"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got := unloaded.mainRuntimeName("8.8.8"); got != "mytool" {
+			t.Errorf("mainRuntimeName(no candidates) = %q, want mytool", got)
 		}
 	})
 }

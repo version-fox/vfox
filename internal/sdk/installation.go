@@ -92,34 +92,44 @@ func (b *impl) sdkName() string {
 }
 
 // mainRuntimeName returns the runtime directory prefix for version. When the
-// plugin did not load (e.g. an aliased plugin whose PLUGIN.name is unknown),
-// it falls back to the receipt or the on-disk `<name>-<version>` directory.
+// plugin did not load (e.g. an aliased plugin or one whose PLUGIN.name uses
+// capital letters), it inspects the version directory so the returned name
+// matches the on-disk spelling even on case-insensitive file systems.
 func (b *impl) mainRuntimeName(version Version) string {
 	if b.loaded() {
 		return b.sdkName()
 	}
 	pkgDir := b.packagePath(version)
-	suffix := "-" + string(version)
-	if _, err := os.Lstat(filepath.Join(pkgDir, b.Name+suffix)); err == nil {
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
 		return b.Name
 	}
-	if receipt, err := readReceipt(pkgDir); err == nil && receipt != nil && receipt.SDK != "" {
-		if _, err := os.Lstat(filepath.Join(pkgDir, receipt.SDK+suffix)); err == nil {
-			return receipt.SDK
+	suffix := "-" + string(version)
+	var candidates []string
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), suffix)
+		if !ok || !plugin.IsValidName(name) || strings.HasPrefix(name, additionRuntimePrefix) {
+			continue
+		}
+		p := filepath.Join(pkgDir, entry.Name())
+		if info, err := os.Stat(p); (err == nil && info.IsDir()) || env.IsDirSymlink(p) {
+			candidates = append(candidates, name)
 		}
 	}
-	entries, err := os.ReadDir(pkgDir)
-	if err == nil {
-		for _, entry := range entries {
-			name, ok := strings.CutSuffix(entry.Name(), suffix)
-			if !ok || !plugin.IsValidName(name) || strings.HasPrefix(name, additionRuntimePrefix) {
-				continue
-			}
-			p := filepath.Join(pkgDir, entry.Name())
-			if info, err := os.Stat(p); (err == nil && info.IsDir()) || env.IsDirSymlink(p) {
+	for _, name := range candidates {
+		if strings.EqualFold(name, b.Name) {
+			return name
+		}
+	}
+	if receipt, err := readReceipt(pkgDir); err == nil && receipt != nil && receipt.SDK != "" {
+		for _, name := range candidates {
+			if strings.EqualFold(name, receipt.SDK) {
 				return name
 			}
 		}
+	}
+	if len(candidates) > 0 {
+		return candidates[0]
 	}
 	return b.Name
 }

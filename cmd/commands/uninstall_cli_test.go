@@ -880,6 +880,35 @@ func TestUninstallOfAPluginThatDoesNotLoad(t *testing.T) {
 		mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "2.0.0"`)
 	})
 
+	t.Run("capitalised PLUGIN.name", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		keepRegistry(t)
+		src := filepath.Join(t.TempDir(), "mytool.lua")
+		must(t, os.WriteFile(src, []byte(strings.ReplaceAll(alphaPlugin, `name="alpha"`, `name="MyTool"`)), 0644))
+		f.run(t, "add", "--source", src).mustSucceed(t, "add mytool")
+		for _, v := range []string{"1.0.0", "2.0.0"} {
+			must(t, os.MkdirAll(filepath.Join(f.shared, "cache", "mytool", "v-"+v, "MyTool-"+v, "bin"), 0755))
+		}
+		f.run(t, "use", "-g", "mytool@1.0.0").mustSucceed(t, "use -g mytool@1.0.0")
+		f.writePlugin(t, "mytool", "PLUGIN = {")
+
+		out := f.run(t, "uninstall", "mytool@2.0.0").mustSucceed(t, "uninstall non-global mytool@2.0.0").output()
+		mustContain(t, "uninstall non-global", out, "PreUninstall hook was skipped", "Uninstalled")
+		if exists(filepath.Join(f.shared, "cache", "mytool", "v-2.0.0")) {
+			t.Error("v-2.0.0 is still on disk")
+		}
+
+		out = f.run(t, "uninstall", "mytool@1.0.0").mustSucceed(t, "uninstall sole global mytool@1.0.0").output()
+		mustContain(t, "uninstall global", out, "PreUninstall hook was skipped", "Uninstalled", "Unset")
+		if exists(filepath.Join(f.shared, "cache", "mytool")) {
+			t.Error("mytool install directory is still on disk")
+		}
+		mustNotContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), "mytool")
+		if env.IsDirSymlink(filepath.Join(f.userHome, "sdks", "MyTool")) {
+			t.Error("global link of MyTool is still there")
+		}
+	})
+
 	t.Run("aliased plugin", func(t *testing.T) {
 		f := newCLIFixture(t, false)
 		keepRegistry(t)
