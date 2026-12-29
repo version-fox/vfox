@@ -196,6 +196,27 @@ func TestInfoKeepsPluginOutputOutOfJSON(t *testing.T) {
 	}
 }
 
+func TestInfoKeepsPluginOutputOutOfVersionPaths(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.writePlugin(t, "noisy", noisyPlugin)
+	home := f.installOnDisk(t, "noisy", "1.0.0")
+
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"info", "noisy@1.0.0"}, filepath.Dir(home) + "\n"},
+		{[]string{"info", "--format", "{{.Home}}", "noisy@1.0.0"}, home},
+		{[]string{"info", "noisy@missing"}, "notfound\n"},
+	} {
+		r := f.runProcess(t, tt.args...).mustSucceed(t, strings.Join(tt.args, " "))
+		if r.stdout != tt.want {
+			t.Errorf("%v stdout = %q, want %q", tt.args, r.stdout, tt.want)
+		}
+		mustContain(t, "stderr", r.stderr, "load print", "load io.write")
+	}
+}
+
 func TestInfoOfAnInstalledVersion(t *testing.T) {
 	f := newCLIFixture(t, false)
 	home := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
