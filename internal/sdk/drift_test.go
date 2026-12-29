@@ -92,6 +92,22 @@ func TestDiagnoseDrift(t *testing.T) {
 	}
 }
 
+// A fact is any text the plugin returns, so it is shortened by characters: half
+// of one would reach the terminal as broken text.
+func TestDiagnoseDriftShortensFactsByCharacter(t *testing.T) {
+	f := &facts{current: map[string]string{"channel": "稳定版本发布渠道"}}
+	s := installedSDK(t, withFacts(f))
+
+	f.current = map[string]string{"channel": "zażółć gęślą jaźń"}
+	drift := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingDrift)
+	if drift == nil {
+		t.Fatal("no sdk.drift finding")
+	}
+	if want := "channel: 稳定版本发布渠道 -> zażółć gęślą…"; !strings.Contains(drift.Message, want) {
+		t.Errorf("message %q lacks %q", drift.Message, want)
+	}
+}
+
 func TestDiagnoseDriftOfAFailingHook(t *testing.T) {
 	f := &facts{current: map[string]string{"head": "aaa"}}
 	p := (&testPlugin{fingerprint: func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
