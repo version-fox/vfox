@@ -721,8 +721,8 @@ func TestHasVersion(t *testing.T) {
 		t.Error("CheckRuntimeExist must stay the stricter question")
 	}
 	for version, want := range map[Version]bool{"gone": true, "1.2.3": false, "": false} {
-		if got := s.HasLeftovers(version); got != want {
-			t.Errorf("HasLeftovers(%q) = %v, want %v", version, got, want)
+		if got, err := s.HasLeftovers(version); err != nil || got != want {
+			t.Errorf("HasLeftovers(%q) = %v, %v, want %v", version, got, err, want)
 		}
 	}
 	// Leftovers do not change how a leading "v" is read.

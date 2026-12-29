@@ -519,7 +519,23 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			err = fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			// exec follows a channel, so the plugin is asked first. When it cannot say,
+			// for example without a network, a version installed as that name runs. An
+			// installation that fails later on is an error: the release is known then.
+			var unresolved *sdk.UnresolvedRequestError
+			if !errors.As(err, &unresolved) {
+				return nil, "", err
+			}
+			versions, unknown := sdkSource.InstalledAs(namesInstalledAs(manager, sdkSpec.Name, sdkSource, sdkSpec.Version)...)
+			if unknown != nil {
+				err = fmt.Errorf("%w; %w", err, unknown)
+			}
+			if len(versions) == 0 {
+				return nil, "", err
+			}
+			installedVersion = versions[0]
+			fmt.Fprintf(os.Stderr, "%v\nUsing the installed %s@%s, which was installed as %s\n", err, sdkSpec.Name, installedVersion, sdkSpec.Version)
 		}
 		resolvedVersion = installedVersion
 	}

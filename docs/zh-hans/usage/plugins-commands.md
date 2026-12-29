@@ -80,7 +80,7 @@ vfox info [options] <plugin-name>
 ```
 
 `plugin-name`: 插件名称， 如`nodejs`。
-`version`: 插件的特定版本。
+`version`: 插件的特定版本，或[安装时使用的名称](./core-commands.md#installed-as)，例如 `stable`。
 
 **选项**
 

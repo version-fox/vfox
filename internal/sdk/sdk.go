@@ -79,8 +79,6 @@ type Sdk interface {
 	Available(args []string) ([]*AvailableRuntimePackage, error)                      // List available runtime of the SDK
 	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
-	UseWithConfig(version Version, scope env.UseScope, unlink bool) error             // Use with link configuration
-	UseWithoutShell(version Version, scope env.UseScope, unlink bool) error           // The same without the new shell where there is no hook
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)                      // Prepare config/link cleanup phases for removing scopes
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
@@ -89,19 +87,33 @@ type Sdk interface {
 	MatchInstalledVersion(version Version) Version                                    // The same without the PreUse hook of the plugin
 	InstalledList() []Version
 
+	// UseWithConfig is Use with link configuration. When version is not installed, the newest
+	// version that was installed as one of installedAs is used (see InstalledAs).
+	UseWithConfig(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error
+	// UseWithoutShell is the same without the new shell where there is no hook.
+	UseWithoutShell(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error
+
 	// HasVersion reports whether anything is on disk under the version's name, whole or not: an
 	// installation, a link whose target is gone, an interrupted installation. CheckRuntimeExist is
 	// the stricter question, whether the version can be used.
 	HasVersion(version Version) bool
 	// HasLeftovers reports whether files of a version that is not installed any more, or global
 	// links into it, are left, because an uninstall could not remove them. Uninstall removes them.
-	HasLeftovers(version Version) bool
+	HasLeftovers(version Version) (bool, error)
+	// UnfinishedUninstalls returns the versions for which HasLeftovers is true.
+	UnfinishedUninstalls() ([]Version, error)
 	// HasVersionDirs reports whether the directory of the SDK holds a version, usable or not, or an
 	// interrupted installation of one, or local files or a receipt kept from a failed one.
 	HasVersionDirs() bool
 	// Dependents returns the other installed versions that are linked into the directory of version,
 	// so that they stop working when it is uninstalled.
 	Dependents(version Version) []Version
+
+	// InstalledAs returns the installed versions that were installed as one of names, such as stable,
+	// newest first. Copies made with InstallAs are left out, and there are none when something is on
+	// disk under one of names. The error says which other versions may have been, because they cannot
+	// be read or are not complete, and comes with the versions that were found.
+	InstalledAs(names ...Version) ([]Version, error)
 
 	// Installation describes an installed version: who owns it and what vfox recorded about it.
 	Installation(version Version) (*Installation, error)
@@ -442,6 +454,16 @@ func (b *impl) ResolveRequest(request Version) (Version, error) {
 	return Version(info.Version), nil
 }
 
+// UnresolvedRequestError is returned by an installation whose PreInstall hook failed or
+// gave no version for the request, so nothing was downloaded or changed.
+type UnresolvedRequestError struct {
+	Err error
+}
+
+func (e *UnresolvedRequestError) Error() string { return e.Err.Error() }
+
+func (e *UnresolvedRequestError) Unwrap() error { return e.Err }
+
 // callPreInstall asks the plugin to resolve version and checks the versions and names it
 // returns. The name is that of the copy install is making, or empty; label is what the
 // debug log calls the request. It writes nothing, but the plugin can do anything, so call
@@ -465,18 +487,22 @@ func (b *impl) callPreInstall(version, name Version, label string, installedSdks
 	logger.Debugf("Calling PreInstall hook for %s\n", label)
 	info, err := b.plugin.PreInstall(ctx)
 	if b.plugin.IsNoResultProvided(err) {
-		return nil, fmt.Errorf("no installable runtime provided")
+		return nil, &UnresolvedRequestError{Err: errors.New("no installable runtime provided")}
 	}
 	if err != nil {
 		logger.Debugf("PreInstall hook failed for %s: %v\n", label, err)
-		return nil, plugin.HookError("plugin [PreInstall] method error: ", err)
+		return nil, &UnresolvedRequestError{Err: plugin.HookError("plugin [PreInstall] method error: ", err)}
 	}
 	if info == nil || info.PreInstallPackageItem == nil {
-		return nil, fmt.Errorf("no information about the current version")
+		return nil, &UnresolvedRequestError{Err: errors.New("no information about the current version")}
 	}
 	info.Name = b.plugin.Name
 	if err := checkPreInstallPaths(info); err != nil {
-		return nil, fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		err = fmt.Errorf("plugin [PreInstall] method error: %w", err)
+		if info.Version == "" {
+			err = &UnresolvedRequestError{Err: err}
+		}
+		return nil, err
 	}
 	return info, nil
 }
@@ -2646,8 +2672,9 @@ func ScopeWithoutHook(scope env.UseScope) (env.UseScope, error) {
 
 // UseWithConfig uses a version with custom link configuration
 // unlink: if true, disables link for project scope (downgrade to session scope)
-func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
-	if err := b.UseWithoutShell(version, scope, unlink); err != nil {
+// installedAs: names to look up in the receipts when version is not installed
+func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error {
+	if err := b.UseWithoutShell(version, scope, unlink, installedAs...); err != nil {
 		return err
 	}
 	// In non-hook environment, spawn a new shell so the user can use the new version immediately
@@ -2660,7 +2687,7 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 // UseWithoutShell is UseWithConfig for a caller that uses several SDKs: without
 // the hook it opens no shell, which would hold up the next SDK until the user
 // leaves it. The caller opens one with OpenShell after the last SDK.
-func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool) error {
+func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error {
 	logger.Debugf("Use SDK version: %s, scope: %v, unlink: %v\n", string(version), scope, unlink)
 
 	// Verify hook environment is available
@@ -2676,6 +2703,17 @@ func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool)
 		return b.useSystem(scope)
 	}
 	resolvedVersion, err := b.resolveInstalled(version, scope)
+	if notExists := (*VersionNotExistsError)(nil); errors.As(err, &notExists) {
+		versions, unknown := b.InstalledAs(installedAs...)
+		if len(versions) > 0 {
+			resolvedVersion, err = versions[0], nil
+			if unknown != nil {
+				pterm.Printf("%s\n", pterm.LightYellow(fmt.Sprintf("Using %s, although %v", b.Label(resolvedVersion), unknown)))
+			}
+		} else if unknown != nil {
+			err = fmt.Errorf("%w; %w", err, unknown)
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -3661,20 +3699,22 @@ func (b *impl) HasVersion(version Version) bool {
 }
 
 // HasLeftovers reports whether an uninstall of version left files or links of it.
-func (b *impl) HasLeftovers(version Version) bool {
+func (b *impl) HasLeftovers(version Version) (bool, error) {
 	if version == "" {
-		return false
+		return false, nil
 	}
 	if len(b.leftovers(version)) > 0 {
-		return true
+		return true, nil
 	}
-	// Uninstall returns the errors.
 	entry, err := b.globalEntry()
 	if err != nil {
-		return false
+		return false, fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
 	}
 	left, err := b.linksLeft(version, entry)
-	return err == nil && left
+	if err != nil {
+		return false, fmt.Errorf("could not read the global links: %w", err)
+	}
+	return left, nil
 }
 
 // HasVersionDirs reports whether the directory of the SDK holds a version, usable

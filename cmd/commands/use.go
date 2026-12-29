@@ -138,7 +138,10 @@ func useSdk(manager *internal.Manager, sdkArg string, scope env.UseScope, unlink
 	// Resolve version (with interactive prompt if needed). The system version is
 	// not installed, so there is nothing to resolve.
 	resolvedVersion := version
+	var installedAs []sdk.Version
 	if version != sdk.SystemVersion {
+		// Only a typed name is looked up in the receipts, not one from a version file.
+		installedAs = namesInstalledAs(manager, name, sdkSource, version)
 		resolvedVersion, err = resolveVersion(sdkSource, manager, version, name, !list)
 		if err != nil {
 			return err
@@ -149,7 +152,7 @@ func useSdk(manager *internal.Manager, sdkArg string, scope env.UseScope, unlink
 	if list {
 		use = sdkSource.UseWithoutShell
 	}
-	if err := use(resolvedVersion, scope, unlink); err != nil {
+	if err := use(resolvedVersion, scope, unlink, installedAs...); err != nil {
 		return err
 	}
 	warnScopeShadowed(manager, sdkSource, scope)

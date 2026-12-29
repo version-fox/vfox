@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -71,12 +72,84 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
 	resolvedVersion := manager.ResolveVersionName(name, source, typedVersion)
-	// Files and links left of a version that is gone are found under the name as
-	// typed, but only when nothing is installed under that name or without its "v".
-	if !source.HasVersion(resolvedVersion) && source.HasLeftovers(typedVersion) {
-		resolvedVersion = typedVersion
+	if !source.HasVersion(resolvedVersion) {
+		// Files and links left of a version that is gone are found under the name as
+		// typed, but only when nothing is installed under that name or without its "v".
+		typedLeft, err := source.HasLeftovers(typedVersion)
+		if err != nil {
+			return err
+		}
+		resolvedLeft, err := source.HasLeftovers(resolvedVersion)
+		if err != nil {
+			return err
+		}
+		if typedLeft {
+			resolvedVersion = typedVersion
+		} else if !resolvedLeft {
+			resolvedVersion, err = onlyVersionInstalledAs(manager, name, source, typedVersion, resolvedVersion)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	return uninstallResolved(manager, name, source, resolvedVersion)
+}
+
+// onlyVersionInstalledAs returns the version to uninstall for a name that nothing is
+// installed under: the one that was installed as that name, or resolved when there is
+// none. As this version is deleted, it has to be the only one the name can stand for,
+// the one `vfox use` selects for it included, and nothing may be unknown.
+func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.Sdk, typed, resolved sdk.Version) (sdk.Version, error) {
+	names := namesInstalledAs(manager, name, source, typed)
+	matches, err := source.InstalledAs(names...)
+	refuse := func(err error) (sdk.Version, error) {
+		return "", fmt.Errorf("%s@%s was not uninstalled, name the version instead (%s@%s): %w", name, typed, name, matches[0], err)
+	}
+	if len(matches) == 0 {
+		if err != nil {
+			return "", fmt.Errorf("%s@%s is not installed; %w", name, resolved, err)
+		}
+		return resolved, nil
+	}
+	if err != nil {
+		return refuse(err)
+	}
+	selected, err := source.ResolveInstalledVersion(resolved)
+	if err != nil {
+		return refuse(err)
+	}
+	// The PreUse hook takes its time, and another process can install or uninstall a
+	// version meanwhile. Only one that still matches may go, never just the selected one.
+	again, err := source.InstalledAs(names...)
+	if err != nil {
+		return refuse(err)
+	}
+	if matches = again; len(matches) == 0 {
+		return resolved, nil
+	}
+	if !slices.Contains(matches, selected) && source.CheckRuntimeExist(selected) {
+		matches = append(matches, selected)
+	}
+	if len(matches) > 1 {
+		var versions []string
+		for _, version := range source.InstalledList() { // newest first
+			if slices.Contains(matches, version) {
+				versions = append(versions, string(version))
+			}
+		}
+		return "", cli.Exit(fmt.Sprintf("%s@%s matches several installed versions: %s. Uninstall one of them by its version.",
+			name, typed, strings.Join(versions, ", ")), 1)
+	}
+	// This may be the second try of an uninstall that left files. If the name was an
+	// alias then, that is gone, and the name must not turn to another version.
+	unfinished, err := source.UnfinishedUninstalls()
+	if err != nil {
+		return refuse(err)
+	}
+	if len(unfinished) > 0 {
+		return refuse(fmt.Errorf("files or links of %s@%s are left, uninstall %s@%s again to delete them", name, unfinished[0], name, unfinished[0]))
+	}
+	return matches[0], nil
 }
 
 // uninstallResolved removes an installed version and what must not outlive it:

@@ -885,7 +885,7 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 			mustMakeGlobal(t, s, "2.0.0")
 			tc.damage(t, s)
 
-			if s.HasLeftovers("2.0.0") {
+			if left, _ := s.HasLeftovers("2.0.0"); left {
 				t.Error("HasLeftovers(2.0.0) = true, want false")
 			}
 			err := s.Uninstall("2.0.0")

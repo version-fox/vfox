@@ -234,7 +234,11 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 		_, err = fmt.Fprintln(cmd.Writer, notFound)
 		return err
 	}
-	version = manager.ResolveVersionName(name, sdkSource, version)
+	version, err = installedVersionFor(manager, name, sdkSource, version)
+	if err != nil {
+		// info says notfound. The reason goes to stderr, for a script that reads stdout.
+		_, _ = fmt.Fprintln(cmd.ErrWriter, err)
+	}
 	installation, err := sdkSource.Installation(version)
 
 	if cmd.Bool("json") {
