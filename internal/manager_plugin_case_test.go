@@ -147,7 +147,7 @@ func TestPluginAddedWithCapitalLettersByAnOlderVfox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var parsed []string
-	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
 		parsed = append(parsed, name+"@"+version)
 	}); err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestRemoveKeepsTheLegacyFilesOfAPluginInAnotherCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	var parsed []string
-	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
 		parsed = append(parsed, name+"@"+version)
 	}); err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 	}
 	versions := map[string]string{}
 	var failures []string
-	report := func(name, version string) { versions[name] = version }
+	report := func(name, version, _ string) { versions[name] = version }
 	observe := func(name string, err error) {
 		var fileErr *sdk.LegacyFileError
 		if !errors.As(err, &fileErr) || fileErr.Filename != ".samplerc" {

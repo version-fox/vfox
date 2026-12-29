@@ -115,7 +115,7 @@ type Sdk interface {
 	// Detect lists SDKs on this machine that the plugin knows how to find and vfox did not install.
 	// The second result explains, one line each, what the plugin reported and vfox cannot use.
 	Detect() ([]DetectedRuntime, []string, error)
-	ParseLegacyFile(path string) (Version, error) // Parse legacy version file to get the runtime version
+	ParseLegacyFile(path string) (Version, string, error) // Parse legacy version file to get the runtime version and the file it is from
 	Current() Version
 	Metadata() *Metadata // Get the metadata of the SDK
 	// Hooks returns the optional hooks the plugin implements, in the order of plugin.OptionalHooks.
@@ -2880,14 +2880,14 @@ func (b *impl) Current() Version {
 }
 
 // ParseLegacyFile tries to parse legacy version files to get the Runtime version.
-// It returns the first valid version found.
-func (b *impl) ParseLegacyFile(path string) (Version, error) {
+// It returns the first valid version found, with the path of its file.
+func (b *impl) ParseLegacyFile(path string) (Version, string, error) {
 	legacyFilenames := b.plugin.LegacyFilenames
 	if len(legacyFilenames) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	if !b.plugin.HasFunction("ParseLegacyFile") {
-		return "", nil
+		return "", "", nil
 	}
 	for _, filename := range legacyFilenames {
 		legacyFilePath := filepath.Join(path, filename)
@@ -2897,7 +2897,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		// The path is handed to the plugin, which opens it. A link to a FIFO or to a
 		// device such as /dev/ptmx would make that read hang, or never end for /dev/zero.
 		if info, err := os.Stat(legacyFilePath); err == nil && !info.Mode().IsRegular() {
-			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
+			return "", "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
 		}
 		logger.Debugf("Parsing legacy file %s \n", legacyFilePath)
 		ctx := &plugin.ParseLegacyFileHookCtx{
@@ -2918,13 +2918,13 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		result, err := b.plugin.ParseLegacyFile(ctx)
 		if err != nil {
 			logger.Debugf("Parsing legacy file failed:%s , error:%v\n", legacyFilePath, err)
-			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
+			return "", "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
 		}
 		if result.Version != "" {
-			return Version(result.Version), nil
+			return Version(result.Version), legacyFilePath, nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 func (b *impl) Close() {

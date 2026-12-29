@@ -52,12 +52,15 @@ func TestSdkParseLegacyFile_UsesDeclaredLegacyFilenames(t *testing.T) {
 		plugin:     plug,
 	}
 
-	version, err := sdk.ParseLegacyFile(projectDir)
+	version, file, err := sdk.ParseLegacyFile(projectDir)
 	if err != nil {
 		t.Fatalf("parse legacy file: %v", err)
 	}
 	if version != "14.17.0" {
 		t.Fatalf("expected legacy file version 14.17.0, got %q", version)
+	}
+	if want := filepath.Join(projectDir, ".node-version"); file != want {
+		t.Errorf("legacy file = %q, want %q", file, want)
 	}
 }
 
@@ -90,7 +93,7 @@ func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
 		plugin:     plug,
 	}
 
-	version, err := sdk.ParseLegacyFile(projectDir)
+	version, _, err := sdk.ParseLegacyFile(projectDir)
 	var fileErr *LegacyFileError
 	if err == nil || !errors.As(err, &fileErr) || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
@@ -125,7 +128,7 @@ function PLUGIN:ParseLegacyFile(ctx) error("unsupported version format") end
 		t.Fatal(err)
 	}
 	s := &impl{Name: "fixture", envContext: envContext, plugin: plug}
-	version, err := s.ParseLegacyFile(projectDir)
+	version, _, err := s.ParseLegacyFile(projectDir)
 	var fileErr *LegacyFileError
 	if version != "" || !errors.As(err, &fileErr) {
 		t.Fatalf("parse result = %q, %v; want no version and a LegacyFileError", version, err)

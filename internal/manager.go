@@ -1293,19 +1293,19 @@ func (m *Manager) loadLegacyFileRecord() (*pathmeta.FileRecord, error) {
 	return mapFile, nil
 }
 
-// ParseLegacyFile reports legacy versions for all registered SDKs.
-func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version string)) error {
+// ParseLegacyFile reports legacy versions for all registered SDKs, each with the file it is from.
+func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version, file string)) error {
 	return m.ParseLegacyFileForSDK(dirPath, "", output)
 }
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
-func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
+func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version, file string)) error {
 	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, output, nil)
 }
 
 // ParseLegacyFileForSDKWithErrors also reports failures to an optional observer.
 // A failure for one SDK does not stop discovery for the others.
-func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version string), onError func(sdkname string, err error)) error {
+func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version, file string), onError func(sdkname string, err error)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1328,9 +1328,9 @@ func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output f
 			//The .tool-version in the current directory has the highest priority,
 			//checking to see if the version information in the legacy file exists in the former,
 			// and updating to the former record (Don’t fall into the file!) if it doesn't.
-			if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
+			if version, file, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 				logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
-				output(s.Metadata().Name, string(version))
+				output(s.Metadata().Name, string(version), file)
 			} else if err != nil && onError != nil {
 				onError(s.Metadata().Name, err)
 			}
