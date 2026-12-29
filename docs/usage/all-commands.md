@@ -10,6 +10,7 @@ vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  Show plugin info or SDK path with optional formatting
 vfox search [--json] <sdk-name> Search available versions of a SDK
+vfox latest <sdk-name>[@<request>]  Show the version that install would pick, without installing it
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  Remove the installed versions that nothing vfox knows of selects

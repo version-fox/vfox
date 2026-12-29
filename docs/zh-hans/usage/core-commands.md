@@ -75,6 +75,38 @@ vfox config cache.availableHookDuration 0
 如果本地没有安装 SDK，`search` 命令会询问是否从远端仓库检索插件并安装到本地；在非交互式终端中不会询问，而是提示先运行 `vfox add <plugin-name>`。
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+显示 `install` 会选择的版本，但不安装。
+
+**用法**
+
+```shell
+vfox latest <sdk-name>[@<request>]
+```
+
+`sdk-name`: SDK 名称。需要先添加插件，`latest` 不会添加插件。
+`request`: 与 `install` 的写法相同，例如 `22`。省略它或者写成 `latest` 时，显示没有标记为预发布的最新版本。
+
+```shell
+$ vfox latest nodejs
+24.1.0
+$ vfox latest nodejs@22
+22.16.0
+```
+
+标准输出只有版本号，脚本可以直接使用：
+
+```shell
+version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+其他内容（例如插件打印的内容）都写到标准错误。没有可用版本或者插件出错时，命令以状态码 1 退出，标准输出为空。
+
+::: tip
+省略 `request` 时，版本列表使用[与 `search` 相同的缓存](#search)；指定 `request` 时，每次都会调用插件。如果插件不解析部分版本号，就会原样返回，因此 `vfox latest <sdk-name>@22` 会显示 `22`，也就是 `vfox install <sdk-name>@22` 会尝试安装的版本。与 `install` 一样，不解析[别名](#alias)。
+:::
+
 ## Install
 
 将指定的 SDK 版本安装到您的计算机并缓存以供将来使用。
@@ -823,7 +855,7 @@ vfox x maven@3.9.1 -- mvn clean
 | `exec` | 有已安装版本的 SDK、它们的已安装版本和别名 |
 | `uninstall` | 已安装的版本和别名 |
 | `info`、`doctor`、`include-path`、`lib-path` | 已添加的插件、已安装的版本和别名 |
-| `unuse`、`list`、`current`、`search`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
+| `unuse`、`list`、`current`、`search`、`latest`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
 
 例如，输入 `vfox use nodejs@` 后按 Tab，会列出 Node.js 的已安装版本。
 

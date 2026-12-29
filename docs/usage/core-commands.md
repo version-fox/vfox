@@ -74,6 +74,38 @@ Select the target version, and press Enter to install quickly.
 If the plugin is not installed locally, `search` asks to fetch it from the remote repository and add it. In a non-interactive shell it does not ask: it stops and tells you to run `vfox add <plugin-name>` first.
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+Show the version that `install` would pick, without installing it.
+
+**Usage**
+
+```shell
+vfox latest <sdk-name>[@<request>]
+```
+
+`sdk-name`: SDK name. The plugin has to be added already: `latest` does not add it.
+`request`: What you would give `install`, such as `22`. Without it, or with `latest`, the command prints the newest version that is not marked as a pre-release.
+
+```shell
+$ vfox latest nodejs
+24.1.0
+$ vfox latest nodejs@22
+22.16.0
+```
+
+Only the version goes to standard output, so a script can use it as it is:
+
+```shell
+version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+Everything else, such as what a plugin prints, goes to standard error. When there is no version, or the plugin fails, the command exits with status 1 and prints nothing to standard output.
+
+::: tip
+Without a request, the list comes from the [same cache as `search`](#search). With one, vfox asks the plugin each time. A plugin that does not resolve partial versions returns the request itself, so `vfox latest <sdk-name>@22` prints `22`, which is what `vfox install <sdk-name>@22` would try. [Aliases](#alias) are not resolved, as in `install`.
+:::
+
 ## Install
 
 Install the specified SDK version to your computer and cache it for future use.
@@ -823,7 +855,7 @@ With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab complete
 | `exec` | SDKs with an installed version, their installed versions and aliases |
 | `uninstall` | Installed versions and aliases |
 | `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
-| `unuse`, `list`, `current`, `search`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
+| `unuse`, `list`, `current`, `search`, `latest`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
 
 For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
 
