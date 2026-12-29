@@ -554,9 +554,9 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path}} end
 		if requests.Load() != 1 {
 			t.Errorf("server saw %d requests, want 1", requests.Load())
 		}
-		for _, name := range []string{"v-1.0.0", ".v-1.0.0.installing"} {
-			if exists(filepath.Join(f.shared, "cache", "beta", name)) {
-				t.Errorf("the refused reinstall left %s", name)
+		for name, want := range map[string]bool{"v-1.0.0": true, ".v-1.0.0.installing": false, ".v-1.0.0.previous": false} {
+			if exists(filepath.Join(f.shared, "cache", "beta", name)) != want {
+				t.Errorf("after the refused reinstall, %s exists: %v, want %v", name, !want, want)
 			}
 		}
 	})

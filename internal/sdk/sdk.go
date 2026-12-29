@@ -380,8 +380,7 @@ func (b *impl) Install(version Version) error {
 // Reinstall replaces an installed version with a fresh copy, for example after
 // the SDK modified itself in place. The version must be given exactly as it is
 // installed, and a linked version cannot be reinstalled because vfox does not
-// own its files. If the new installation fails the old one is gone, as with any
-// failed installation, but its receipt is kept for the next reinstall.
+// own its files. If the new installation fails, the old one is put back.
 func (b *impl) Reinstall(version Version) error {
 	_, err := b.InstallResolved(version, true)
 	return err
@@ -483,6 +482,13 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, so nothing is looked up under it: as a path it could reach outside of
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
 	plain := CheckPathElement("version", string(version)) == nil
+	// A reinstall that was interrupted left the previous installation beside the
+	// directory of the version. It counts as installed, so it is put back first.
+	if name == "" && plain {
+		if err := b.recoverReinstall(version); err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
+		}
+	}
 	var receipt *Receipt // of the version to reinstall
 	if reinstall && name == "" && plain {
 		var err error
@@ -750,6 +756,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if rootErr != nil {
 			return "", rootErr
 		}
+		// The version PreInstall resolved to, or a reinstall that was interrupted
+		// since the start of this one, was not looked at yet.
+		if err := b.restorePrevious(key); err != nil {
+			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), lock.Close())
+		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
 		// Uninstall takes no SDK or version lock, only the root lock, so a
 		// version PreInstall was told is installed can be gone by now. The
@@ -792,9 +803,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
 		return "", err
 	}
-	// The receipt goes with the old directory, so it is kept beside it until there
-	// is a new one: a reinstall that fails can then be repeated. Any other
-	// installation replaces what a kept receipt describes.
+	// The receipt of the version is kept beside it until there is a new one: a
+	// reinstall that fails without a previous installation to go back to can then be
+	// repeated. Any other installation replaces what a kept receipt describes.
 	if receipt != nil {
 		if err := b.keepReceipt(key, receipt); err != nil {
 			return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
@@ -804,11 +815,20 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
+	// The old directory is only moved aside, so that it can be put back if the new
+	// installation fails. What an interrupted installation left is not worth that.
+	setAside := false
+	if reinstall && !b.hasPendingInstall(key) {
+		var err error
+		if setAside, err = b.setAside(key); err != nil {
+			return "", errors.Join(fmt.Errorf("cannot reinstall %s, it was left as it is: its directory could not be moved aside: %w", label, err), b.dropKeptReceipt(key))
+		}
+	}
 	// Keep the marker outside the payload so failed cleanup cannot erase it
 	// before removing files still held open by a child process on Windows.
 	markerPath := b.installMarkerPath(key)
 	if err := os.WriteFile(markerPath, nil, 0600); err != nil {
-		return "", fmt.Errorf("mark installation in progress: %w", err)
+		return "", errors.Join(fmt.Errorf("mark installation in progress: %w", err), b.restorePrevious(key))
 	}
 	// Ordinary errors clean up immediately. Process termination leaves the
 	// marker behind and releases the OS lock; the next attempt can retry.
@@ -822,6 +842,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 					return
 				}
 				installErr = errors.Join(installErr, fmt.Errorf("local files that could not be moved back were kept in %s:\n%w", kept, err))
+			}
+			if setAside {
+				installErr = errors.Join(installErr, b.restorePrevious(key))
+				return
 			}
 			if err := util.RemoveTree(newDirPath); err != nil {
 				installErr = errors.Join(installErr, fmt.Errorf("clean incomplete installation: %w", err))
@@ -905,6 +929,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		return "", fmt.Errorf("finish installation: %w", err)
 	}
 	success = true
+	if setAside {
+		b.discardPrevious(key)
+	}
 	pterm.Printf("Install %s success! \n", pterm.LightGreen(label))
 	logger.Debugf("SDK %s installed successfully\n", label)
 	useCommand := fmt.Sprintf("vfox use %s", label)
@@ -1574,6 +1601,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// of the SDK.
 	if err := CheckPathElement("version", string(version)); err != nil {
 		return err
+	}
+
+	// A reinstall that was interrupted left the previous installation beside the
+	// directory of the version. It is put back, so that it is removed like any other.
+	if err := b.recoverReinstall(version); err != nil {
+		return fmt.Errorf("cannot uninstall %s: %w", label, err)
 	}
 
 	// Without the global config there is no telling whether it names the version, or
@@ -3393,7 +3426,7 @@ func (b *impl) HasVersion(version Version) bool {
 	if version == "" {
 		return false
 	}
-	for _, path := range []string{b.packagePath(version), b.installMarkerPath(version)} {
+	for _, path := range []string{b.packagePath(version), b.installMarkerPath(version), b.previousPath(version)} {
 		if _, err := os.Lstat(path); err == nil {
 			return true
 		}
@@ -3428,7 +3461,7 @@ func (b *impl) HasVersionDirs() bool {
 	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
 		name := entry.Name()
 		return strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
-			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt"))
+			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt") || strings.HasSuffix(name, ".previous"))
 	})
 }
 
