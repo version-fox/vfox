@@ -101,6 +101,28 @@ With `--all`, `--yes` still refuses to add plugins that are not added yet; run `
 
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+Show the version that an install would give, without installing it.
+
+**Usage**
+
+```shell
+vfox latest <sdk-name>[@<version>]
+```
+
+Without `@<version>`, or with `@latest`, it is the version that `vfox install <sdk-name>@latest` installs: the first one the plugin lists that is not marked as a pre-release. With `@<version>`, it is the version the plugin resolves the request to now, whatever is installed. A plugin that does not resolve partial versions returns the request itself, so `vfox latest <sdk-name>@22` can print `22`.
+
+```shell
+$ vfox latest nodejs
+24.12.0
+$ vfox latest nodejs@22
+22.21.1
+$ version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+Only the version goes to standard output. If there is none, if the plugin is not added or if the request is `system`, the command prints an error to standard error and exits with `1`. As for `vfox install`, [aliases](#alias) are not resolved.
+
 ## Use
 
 Set the runtime version.
@@ -791,7 +813,7 @@ With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab complete
 | `exec` | SDKs with an installed version, their installed versions and aliases |
 | `uninstall` | Installed versions and aliases |
 | `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
-| `unuse`, `list`, `current`, `search`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
+| `unuse`, `list`, `current`, `latest`, `search`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
 
 For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
 

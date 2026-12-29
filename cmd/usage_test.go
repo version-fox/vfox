@@ -67,6 +67,7 @@ var argumentsOfCommand = map[string]string{
 	"info":         "<sdk>[@<version>]",
 	"include-path": "<sdk>[@<version>]",
 	"lib-path":     "<sdk>[@<version>]",
+	"latest":       "<sdk>[@<version>]",
 	"link":         "<sdk>@<version> <path> | --detect <sdk>",
 	"doctor":       "[<sdk>[@<version>]]",
 	"migrate":      "<path>",

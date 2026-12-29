@@ -102,6 +102,28 @@ vfox install --yes --all
 
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+显示执行安装时会得到的版本，但不安装。
+
+**用法**
+
+```shell
+vfox latest <sdk-name>[@<version>]
+```
+
+不带 `@<version>` 或使用 `@latest` 时，显示 `vfox install <sdk-name>@latest` 会安装的版本，即插件列出的第一个没有标记为预发布的版本。带 `@<version>` 时，显示插件目前把该请求解析成的版本，与已安装的版本无关。不解析部分版本号的插件会原样返回请求，因此 `vfox latest <sdk-name>@22` 可能输出 `22`。
+
+```shell
+$ vfox latest nodejs
+24.12.0
+$ vfox latest nodejs@22
+22.21.1
+$ version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+标准输出中只有版本号。没有可用版本、没有添加该插件或请求的是 `system` 时，命令会在标准错误中显示错误，并以 `1` 退出。与 `vfox install` 一样，这里不解析[别名](#alias)。
+
 ## Use
 
 设置运行时版本
@@ -791,7 +813,7 @@ vfox x maven@3.9.1 -- mvn clean
 | `exec` | 有已安装版本的 SDK、它们的已安装版本和别名 |
 | `uninstall` | 已安装的版本和别名 |
 | `info`、`doctor`、`include-path`、`lib-path` | 已添加的插件、已安装的版本和别名 |
-| `unuse`、`list`、`current`、`search`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
+| `unuse`、`list`、`current`、`latest`、`search`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
 
 例如，输入 `vfox use nodejs@` 后按 Tab，会列出 Node.js 的已安装版本。
 
