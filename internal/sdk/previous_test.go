@@ -29,7 +29,6 @@ import (
 	"testing"
 
 	"github.com/version-fox/vfox/internal/config"
-	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
@@ -102,10 +101,8 @@ func TestFailedReinstallKeepsTheInstallation(t *testing.T) {
 			s := newTestSDK(t, p)
 			s.envContext.UserConfig.Proxy = config.EmptyProxy
 			note := installWithNote(t, s, "1.0.0")
-			t.Setenv(env.HookFlag, "bash") // so that nothing is handed over to a new shell
-			if err := s.UseWithConfig("1.0.0", env.Global, false); err != nil {
-				t.Fatal(err)
-			}
+			stubShellAndRegistry(t)
+			mustMakeGlobal(t, s, "1.0.0")
 			before, err := readReceipt(s.packagePath("1.0.0"))
 			if err != nil || before == nil {
 				t.Fatalf("receipt = %+v, err = %v", before, err)
