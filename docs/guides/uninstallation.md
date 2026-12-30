@@ -278,6 +278,22 @@ vfox --version
 
 Both commands should return "command not found" or similar error messages.
 
+PowerShell and cmd have no `which`. In PowerShell, use:
+
+```powershell
+Get-Command vfox
+# or
+vfox --version
+```
+
+In cmd, use:
+
+```cmd
+where vfox
+```
+
+`Get-Command` should report that the term is not recognized, `where` should report that it could not find files for the given pattern, and `vfox --version` should fail to start.
+
 ## Troubleshooting
 
 ### vfox command still works after uninstallation
