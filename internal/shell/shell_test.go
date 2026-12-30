@@ -329,6 +329,53 @@ func TestZshActivateWithNounset(t *testing.T) {
 	}
 }
 
+// TestBashPosixActivationDoesNotRunADashTrap activates bash --posix. With no
+// EXIT trap, trap -p prints a handler of "-", which must not run on exit. An
+// existing trap still runs, and then the cleanup.
+func TestBashPosixActivationDoesNotRunADashTrap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bash activation is tested with a native shell on Unix")
+	}
+	binary, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash is not installed")
+	}
+	vfox := filepath.Join(t.TempDir(), "vfox")
+	if err := os.WriteFile(vfox, []byte("#!/bin/sh\n[ \"$2\" != --cleanup ] || echo cleanup\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hook, err := Bash.Activate(ActivateConfig{SelfPath: vfox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(hook, `== "-"`) {
+		t.Fatalf("bash hook does not treat a handler of - as no trap:\n%s", hook)
+	}
+	var script strings.Builder
+	if err := template.Must(template.New("bash").Parse(hook)).Execute(&script, map[string]any{
+		"SelfPath": vfox, "EnvContent": "", "EnablePidCheck": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, program, want string
+	}{
+		{"no trap", `eval "$1"`, "cleanup\n"},
+		{"trap", `trap 'echo user' EXIT; eval "$1"`, "user\ncleanup\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			command := exec.Command(binary, "--norc", "--noprofile", "--posix", "-c", tt.program, "bash", script.String())
+			out, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bash --posix: %v\n%s", err, out)
+			}
+			if string(out) != tt.want {
+				t.Errorf("output = %q, want %q", out, tt.want)
+			}
+		})
+	}
+}
+
 func TestNewShell(t *testing.T) {
 	tests := []struct {
 		name      string
