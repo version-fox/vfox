@@ -452,6 +452,8 @@ end
 
 返回 SDK 的目录（也就是 `EnvKeys` 里 `ctx.path` 期望的那个目录）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它可以包含字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`。已经链接或已经安装的条目、名字是该 SDK 别名的条目，以及路径位于 `vfox` 自己目录（已安装的版本、`sdks` 链接、插件）内的条目，`vfox` 会自动跳过。
 
+[`vfox.managers`](../library/managers.md) 可以列出 mise、asdf、Scoop、Homebrew 和 nvm 安装的版本，钩子无需了解它们的目录结构。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 **位置**: `hooks/detect.lua`
 
 ```lua

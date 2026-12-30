@@ -541,6 +541,40 @@ assert(version.has_prefix(versions[1].version, "3.14"))`)
 	}
 }
 
+// A plugin test gives vfox.managers its variables too, and none of the host's.
+func TestDevelopmentManagersModule(t *testing.T) {
+	host := t.TempDir()
+	t.Setenv("ASDF_DATA_DIR", host)
+	fake := t.TempDir()
+	for _, path := range []string{filepath.Join(host, "installs", "alpha", "1.0.0"), filepath.Join(fake, "installs", "alpha", "2.0.0")} {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:Available(ctx)
+  local items = {}
+  for _, i in ipairs(require("vfox.managers").installs({ asdf = { "alpha" } })) do
+    table.insert(items, { version = i.name })
+  end
+  return items
+end`)
+	for name, tc := range map[string]struct{ options, want string }{
+		"variable of the test": {fmt.Sprintf("{ env = { ASDF_DATA_DIR = %q } }", fake), `#versions == 1 and versions[1].version == "2.0.0"`},
+		"no variable":          {"", "#versions == 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := writePluginFile(t, dir, "tests/managers_test.lua", `
+local versions = require("vfox.test").load(`+tc.options+`):Available({})
+assert(`+tc.want+`)`)
+			if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentHTTPDeadline(t *testing.T) {
 	for _, method := range []string{"get", "head", "download_file"} {
 		for _, stallBody := range []bool{false, true} {

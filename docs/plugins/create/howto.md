@@ -476,6 +476,8 @@ Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name 
 written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and
 `-`, and must not be `latest`. Entries that are already linked or installed, whose name is an alias of the SDK, or whose path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), are skipped by `vfox`.
 
+[`vfox.managers`](../library/managers.md) lists what mise, asdf, Scoop, Homebrew and nvm installed, so the hook does not have to know their directories. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 **Location**: `hooks/detect.lua`
 
 ```lua
