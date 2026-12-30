@@ -145,7 +145,7 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 ## Cache Settings
 
 `vfox` caches non-empty results of the `search` command (`Available` hook) by default to reduce network requests. The
-default cache time is `12h`. Empty results and searches with plugin arguments are not cached.
+default cache time is `12h`. Empty results and searches with plugin arguments are not cached. Neither are searches of a plugin whose directory is a link, made by `vfox add --link` or by hand. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning Special Value
 

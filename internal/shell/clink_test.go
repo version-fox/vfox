@@ -429,7 +429,9 @@ func TestClinkCompletions(t *testing.T) {
 
 		{"vfox add ", clinkPlugins},
 		{"vfox add d", []string{"dotnet-core"}},
-		{"vfox add -", []string{"--source", "-s", "--alias", "--replace", "--help", "-h"}},
+		{"vfox add -", []string{"--source", "-s", "--alias", "--replace", "--link", "--help", "-h"}},
+		{"vfox add --link ", clinkDirectories},
+		{"vfox add --link vfox-a", []string{"vfox-alpha\\"}},
 
 		{"vfox config ", []string{"proxy.url", "proxy.enable", "storage.sdkPath", "registry.address"}},
 		{"vfox config proxy", []string{"proxy.url", "proxy.enable"}},

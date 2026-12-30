@@ -62,7 +62,7 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 	if args.Len() == 1 {
 		pluginName := args.First()
 		normalizedName := strings.ToLower(pluginName)
-		if plugin.IsValidName(normalizedName) && !util.FileExists(plugin.DirPath(manager.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)) {
+		if plugin.IsValidName(normalizedName) && !plugin.IsAdded(plugin.DirPath(manager.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)) {
 			return internal.NotFoundError{Msg: fmt.Sprintf("%s not installed", pluginName)}
 		}
 	}

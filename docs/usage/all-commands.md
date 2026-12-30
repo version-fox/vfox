@@ -7,6 +7,7 @@ vfox add <plugin-name> [<plugin-name>...]  Add one or more registry plugins; exi
 vfox add --alias <alias> <plugin-name>  Add one registry plugin under an alias.
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  Add a plugin from a .lua file or .zip archive.
 vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]  Replace an added plugin and keep its installed versions.
+vfox add --link <dir> [<plugin-name>]  Use the plugin in a directory in place.
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox update --check <sdk-name> | --all  Show which plugins have a newer release, without updating them

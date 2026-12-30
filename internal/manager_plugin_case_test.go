@@ -374,3 +374,46 @@ func TestAddConcurrentPluginsPreservesLegacyRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestAddLinkConcurrentPluginsPreservesLegacyRecords(t *testing.T) {
+	f := newManagerFixture(t)
+	names := []string{"pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"}
+	start := make(chan struct{})
+	linkErrs := make(chan error, len(names))
+	for _, name := range names {
+		checkout := t.TempDir()
+		if err := os.WriteFile(filepath.Join(checkout, "main.lua"), []byte(legacyPlugin), 0644); err != nil {
+			t.Fatal(err)
+		}
+		m := &Manager{
+			RuntimeEnvContext: &env.RuntimeEnvContext{
+				UserConfig:        &config.Config{},
+				CurrentWorkingDir: f.RuntimeEnvContext.CurrentWorkingDir,
+				PathMeta:          f.meta,
+				RuntimeVersion:    RuntimeVersion,
+			},
+			openSdks: make(map[string]sdk.Sdk),
+		}
+		t.Cleanup(m.Close)
+		go func() {
+			<-start
+			linkErrs <- m.AddLink(checkout, name)
+		}()
+	}
+	close(start)
+	for range names {
+		if err := <-linkErrs; err != nil {
+			t.Errorf("concurrent AddLink: %v", err)
+		}
+	}
+
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if record.Record[name] != "true" {
+			t.Errorf(".legacy_filenames lost %s: %v", name, record.Record)
+		}
+	}
+}

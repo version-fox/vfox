@@ -109,6 +109,16 @@ In both `vfox plugin test` and `vfox plugin run`, give `PreInstall` an `installP
 
 `run` allows real HTTP and retains the real environment by default; `--offline` rejects HTTP. `--json` writes only the typed result to stdout. Void hooks and hooks that provide no result produce `null`. Unknown result fields are discarded by the normal codec. Lua prints, standard output writes, download progress (drawn only when stderr is a terminal or `VFOX_PROGRESS` is set), `os.execute` output and the inherited output of `process.run` go to stderr. Errors go to stderr and cause a nonzero exit. Without `--json`, the result is indented and prefixed with the hook name.
 
+## Use the plugin from its checkout <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#use-the-plugin-from-its-checkout}
+
+To run `install`, `use` and `env` with the code you are editing, link the checkout instead of adding a zip of it:
+
+```shell
+vfox add --link .
+```
+
+An edit applies on the next command, `vfox search` included. `vfox remove` deletes the link and the versions installed with the plugin, never a file of the checkout. See [`vfox add`](../../usage/plugins-commands.md#link-a-plugin-checkout).
+
 ## Execution boundaries and CI
 
 `--timeout` must be positive. It defaults to 30 seconds per test file and 60 seconds per `run`, covering Lua execution, `os.sleep` and built-in HTTP, including response bodies and downloads. It also ends a program that `process.run` started; what that program started is killed with it only if `process.run` has a `timeout`. It does not guarantee termination of other external processes or other blocking native operations.

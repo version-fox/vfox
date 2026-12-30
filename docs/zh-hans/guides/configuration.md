@@ -135,7 +135,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 ## 缓存
 
-`vfox` 默认缓存 `search` 命令的非空结果，以减少网络请求次数。默认缓存时间为 `12h`。空结果不缓存，带插件参数的 `search` 不使用缓存。
+`vfox` 默认缓存 `search` 命令的非空结果，以减少网络请求次数。默认缓存时间为 `12h`。空结果不缓存，带插件参数的 `search` 不使用缓存。如果插件目录是链接（无论由 `vfox add --link` 创建还是手动创建），对该插件的 `search` 也不使用缓存。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning 特殊值
 

@@ -151,7 +151,15 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
                         return res
                     end,
                 })
-                :addflags("--source", "-s", "--alias", "--replace", "--help", "-h"),
+                :addflags(
+                    "--source",
+                    "-s",
+                    "--alias",
+                    "--replace",
+                    "--link" .. clink.argmatcher():addarg(clink.dirmatches),
+                    "--help",
+                    "-h"
+                ),
         "use" .. vfox_use,
         "u" .. vfox_use,
         "unuse" .. vfox_unuse,
