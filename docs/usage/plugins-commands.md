@@ -141,6 +141,8 @@ vfox update --check <plugin-name> # show whether there is a newer release
 vfox update --check --all # check all installed plugins
 ```
 
+A plugin whose directory is a link is not updated: `vfox update --all` skips it and `vfox update <plugin-name>` leaves the link in place and exits with an error. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 **Options**
 
 - `-a, --all`: Update all installed plugins.

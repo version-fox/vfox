@@ -141,6 +141,8 @@ vfox update --check <plugin-name> # 查看是否有新版本
 vfox update --check --all # 检查所有已安装插件
 ```
 
+目录为链接的插件不会被更新：`vfox update --all` 会将其跳过，`vfox update <plugin-name>` 会保留该链接并返回错误。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 **选项**
 
 - `-a, --all`：更新所有已安装插件。

@@ -449,6 +449,13 @@ func (m *Manager) Update(pluginName string) error {
 		return fmt.Errorf("%s plugin not installed", pluginName)
 	}
 	sdkMetadata := source.Metadata()
+	// Updating would replace the link with a copy of the release.
+	if path := sdkMetadata.PluginInstalledPath; env.IsDirSymlink(path) {
+		if loadErr != nil {
+			return fmt.Errorf("%s plugin does not load, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, path), loadErr)
+		}
+		return fmt.Errorf("%s plugin not updated, its directory %s is a link, update the plugin it leads to", pluginName, path)
+	}
 	pterm.Printf("Checking plugin manifest...\n")
 	pluginMetadata := sdkMetadata.PluginMetadata
 	downloadUrl, manifest, err := m.findUpdate(pluginName, pluginMetadata)

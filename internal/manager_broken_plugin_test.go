@@ -247,6 +247,23 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 		}
 	})
 
+	t.Run("in the registry and a link", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		f.RuntimeEnvContext.UserConfig = userConfig
+		dir := linkPluginDir(t, f, "demo")
+		_, loadErr := f.LookupSdk("demo")
+		err := f.Update("demo")
+		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") || strings.Contains(err.Error(), "vfox add") {
+			t.Errorf("Update error = %v, want it to name the link and not vfox add, which refuses it", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), loadErr.Error()) {
+			t.Errorf("Update error = %v, want it to say why the plugin does not load: %v", err, loadErr)
+		}
+		if !env.IsDirSymlink(dir) {
+			t.Error("Update replaced the link")
+		}
+	})
+
 	t.Run("record cannot be read", func(t *testing.T) {
 		f := setupBrokenPlugin(t, "legacy", "demo")
 		f.RuntimeEnvContext.UserConfig = userConfig
