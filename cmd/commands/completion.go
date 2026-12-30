@@ -28,15 +28,17 @@ import (
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
-// sdkArg says what shell completion offers for the first argument of a command.
+// sdkArg says what shell completion offers for an argument of a command: the first
+// one, or each one with list.
 type sdkArg struct {
 	name          bool // <sdk>
 	versions      bool // <sdk>@<version>, installed versions and aliases
 	system        bool // <sdk>@system
 	installedOnly bool // only SDKs with an installed version
+	list          bool // later arguments too, without the SDKs already given
 }
 
-// completeSdkArg completes a flag, or the first argument of a command as arg says.
+// completeSdkArg completes a flag, or the arguments of a command that arg says.
 // A shell asks at every Tab and offers what is printed: it reads directories and the
 // config only, loads no plugin, writes nothing and reports no error.
 func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
@@ -55,7 +57,8 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 			}
 		}
 		// Commands that skip flag parsing have their flags among the arguments.
-		if slices.ContainsFunc(cmd.Args().Slice(), func(word string) bool { return !strings.HasPrefix(word, "-") }) {
+		given := slices.DeleteFunc(cmd.Args().Slice(), func(word string) bool { return strings.HasPrefix(word, "-") })
+		if len(given) > 0 && !arg.list {
 			return
 		}
 		manager, err := internal.NewReadOnlySdkManager()
@@ -63,7 +66,14 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 			return
 		}
 		defer manager.Close()
+		for i, word := range given {
+			name, _ := parseSdkArg(word)
+			given[i] = strings.ToLower(name)
+		}
 		for _, candidate := range sdkCandidates(manager, arg) {
+			if name, _ := parseSdkArg(candidate); slices.Contains(given, name) {
+				continue
+			}
 			_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
 		}
 	}
