@@ -158,15 +158,17 @@ func useSdk(manager *internal.Manager, sdkArg string, scope env.UseScope, unlink
 
 // checkUseList refuses a list that cannot be what the user meant, before
 // anything changes: a version typed as an argument of its own, and two versions
-// of one SDK.
+// of one SDK. After an SDK without a version, any name that is not an added
+// plugin counts as a version, because it can be one such as stable or lts.
 func checkUseList(args []string) error {
 	const usage = "usage: vfox use <sdk>[@<version>]..."
-	var added []string // the plugins, read when an argument looks like a version
+	var added []string // the plugins, read when an argument may be a version
 	for i, arg := range args {
 		if name, _ := parseSdkArg(arg); name == "" {
 			return cli.Exit(usage, 1)
 		}
-		if !looksLikeVersion(arg) {
+		followsBareName := i > 0 && !strings.Contains(args[i-1], "@")
+		if strings.Contains(arg, "@") || !followsBareName && !looksLikeVersion(arg) {
 			continue
 		}
 		if added == nil {
@@ -182,7 +184,7 @@ func checkUseList(args []string) error {
 			continue
 		}
 		message := usage
-		if i > 0 && !strings.Contains(args[i-1], "@") {
+		if followsBareName {
 			message += fmt.Sprintf("\nIf %s is a version, use %s@%s", arg, args[i-1], arg)
 		}
 		return cli.Exit(message, 1)
@@ -206,7 +208,7 @@ var versionLikePattern = regexp.MustCompile(`^(?i:v?[0-9].*|latest|system)$`)
 // looksLikeVersion reports whether arg reads as a version and not as an SDK. A
 // plugin can still have such a name, v8 for one.
 func looksLikeVersion(arg string) bool {
-	return !strings.Contains(arg, "@") && versionLikePattern.MatchString(arg)
+	return versionLikePattern.MatchString(arg)
 }
 
 // warnScopeShadowed says so when the version just written to scope is not the one

@@ -34,6 +34,9 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		{[]string{"use", "-g", "alpha", "v2"}, "If v2 is a version, use alpha@v2", nil},
 		{[]string{"use", "-g", "alpha", "latest"}, "If latest is a version, use alpha@latest", nil},
 		{[]string{"use", "-g", "plain@1.0.0", "alpha", "2.0.0"}, "If 2.0.0 is a version, use alpha@2.0.0", nil},
+		// The name of a version, which reads like an SDK that is not added.
+		{[]string{"use", "-g", "alpha", "stable"}, "If stable is a version, use alpha@stable", nil},
+		{[]string{"use", "-g", "plain@1.0.0", "alpha", "lts"}, "If lts is a version, use alpha@lts", nil},
 		{[]string{"use", "-g", "2.0.0", "alpha@1.0.0"}, "usage: vfox use", []string{"If "}},
 		{[]string{"use", "-g", "alpha@1.0.0", "@2.0.0"}, "usage: vfox use", []string{"If "}},
 		// Without the --, the flag parser stops at an empty argument.

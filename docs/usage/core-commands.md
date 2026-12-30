@@ -149,7 +149,7 @@ vfox u [options] <sdk-name>[@<version>]...
 
 `version`[optional]: Use the specified version of the runtime. If not passed, you can select it from the list.
 
-Several SDKs <Badge type="tip" text=">= 1.1.2" vertical="middle" />: `use` takes a list and selects each SDK in the same scope, in order. If one fails, the others are still selected, and the command names the failures and exits with status 1. A list never asks for a version: without one, an SDK takes the version the project selects, and fails if there is none. Two versions of one SDK are refused before anything changes.
+Several SDKs <Badge type="tip" text=">= 1.1.2" vertical="middle" />: `use` takes a list and selects each SDK in the same scope, in order. If one fails, the others are still selected, and the command names the failures and exits with status 1. A list never asks for a version: without one, an SDK takes the version the project selects, and fails if there is none. Two versions of one SDK are refused before anything changes. So is a name without a version that follows another one and is not an added plugin, such as `lts` in `vfox use nodejs lts`: it is probably a version, to be written as `nodejs@lts`.
 
 **Options**
 

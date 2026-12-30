@@ -78,6 +78,11 @@ func TestUseListGoesOnAfterAFailure(t *testing.T) {
 			"Could not use missing@1: missing not supported, error: missing not installed\n" +
 				"Could not use alpha@9.9.9: alpha@9.9.9 is not installed\nfailed to use: missing@1, alpha@9.9.9\n",
 		},
+		{
+			// After an SDK with a version, a bare name is not a version typed apart.
+			[]string{"plain@1.0.0", "missing"},
+			"Could not use missing: missing not supported, error: missing not installed\nfailed to use: missing\n",
+		},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			f := newUseListFixture(t)
@@ -91,6 +96,8 @@ func TestUseListGoesOnAfterAFailure(t *testing.T) {
 			config := readFile(t, f.scopeConfig("-p"))
 			mustContain(t, "project config", config, `plain = "1.0.0"`)
 			mustNotContain(t, "project config", config, "alpha", "missing")
+			// The project selects plain now, so prune has to know it.
+			mustKnow(t, f, f.work)
 		})
 	}
 }
@@ -197,9 +204,18 @@ func TestUseListWithoutTheHook(t *testing.T) {
 	// See TestUseWithoutTheHookSaysNothingAboutScopes.
 	cmd := f.command(ctx, "cmd", slices.Concat([]string{"/c", exe, "-test.run=TestCLIProcess", "--"}, args)...)
 	cmd.Env = append(cmd.Env, "VFOX_TEST_CLI=1")
-	out := runCommand(t, cmd).mustSucceed(t, "use without the hook").output()
+	r := runCommand(t, cmd).mustSucceed(t, "use without the hook")
+	out := r.output()
 	if got := strings.Count(out, "Switching to global scope"); got != 1 {
 		t.Errorf("the switch to the global scope was announced %d times, want once:\n%s", got, out)
 	}
 	mustContain(t, "global config", readFile(t, f.scopeConfig("-g")), `alpha = "2.0.0"`, `plain = "1.0.0"`)
+	// The new shell is a cmd without /c, which prints its banner when it starts.
+	const banner = "Microsoft Windows ["
+	if got := strings.Count(r.stdout, banner); got != 1 {
+		t.Errorf("use opened %d shells, want one:\n%s", got, r.stdout)
+	}
+	if strings.Index(r.stdout, banner) < strings.LastIndex(r.stdout, "Now using") {
+		t.Errorf("use opened the shell before the last SDK:\n%s", r.stdout)
+	}
 }
