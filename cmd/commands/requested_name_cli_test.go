@@ -260,6 +260,22 @@ func TestUseDoesNotLookUpTheNameInAVersionFile(t *testing.T) {
 	f.run(t, "use", "-s", "theta@stable").mustSucceed(t, "use -s theta@stable")
 }
 
+func TestUseListAcceptsTheNameAVersionWasInstalledAs(t *testing.T) {
+	f := newChannelFixture(t, false)
+	f.channel(t, "3.2.0")
+	f.channel(t, "3.10.0")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+
+	f.run(t, "use", "-p", "theta@stable", "plain@1.0.0").mustSucceed(t, "use -p theta@stable plain@1.0.0")
+	config := readFile(t, filepath.Join(f.work, ".vfox.toml"))
+	mustContain(t, "the version file", config, `theta = "3.10.0"`, `plain = "1.0.0"`)
+
+	// The name in the version file is not typed, so it is not looked up in a list either.
+	writeTools(t, f.work, "theta", "stable")
+	r := f.run(t, "use", "-g", "theta", "plain@1.0.0").mustFail(t, "use -g theta plain@1.0.0")
+	mustContain(t, "use", r.stderr, "theta@stable is not installed", "failed to use: theta\n")
+}
+
 func TestUseReportsAFailingPreUseForARequestedName(t *testing.T) {
 	f := newChannelFixture(t, true)
 	f.channel(t, "3.2.0")
