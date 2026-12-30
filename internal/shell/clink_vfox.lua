@@ -103,7 +103,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
 
     local vfox_sdk = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--help", "-h")
     local vfox_search = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--help", "-h")
-    local vfox_list = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--outdated", "--help", "-h")
+    local vfox_list =
+        clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--outdated", "--help", "-h")
     local vfox_use = clink
         .argmatcher()
         :nofiles()
