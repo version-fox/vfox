@@ -38,6 +38,8 @@ sudo chmod 2775 /opt/vfox
 sudo usermod -a -G vfox username
 ```
 
+After `usermod`, each user must log out and back in before running commands that access the shared directory. A running shell does not pick up the new group membership.
+
 **Security Notes on Permissions**:
 
 While you could use `sudo chmod 1777 /opt/vfox` to allow all users read/write access, this has security risks:
@@ -76,6 +78,8 @@ Set-Acl $vfoxPath $acl
 </Tabs>
 
 ### 2. Configure Each User
+
+> **Important:** <Badge type="tip" text=">= 1.1.2" vertical="middle" /> every user who installs SDKs or adds plugins must run with `umask 002` (add `umask 002` to `~/.bashrc`/`~/.zshrc`, or `umask 002` in fish config) so directories vfox creates under the shared `VFOX_HOME` are group-writable (`0777 & ~umask` = `0775`). With the default `umask 022` they stay owner-writable only (`0755`) and other group members get `permission denied` when installing, reinstalling or adding plugins.
 
 Each user who wants to use vfox needs to set the `VFOX_HOME` environment variable:
 
@@ -246,13 +250,17 @@ Before vfox 1.0.0, the user directory was named `.version-fox`, not `.vfox`. If 
 # 1. Create shared directory
 sudo mkdir -p /opt/vfox
 sudo groupadd vfox
+sudo usermod -a -G vfox "$USER"
 sudo chgrp vfox /opt/vfox
 sudo chmod 2775 /opt/vfox
 
+# Log out and back in after usermod before creating or moving files below
 # 2. Move existing SDK installations and plugins
 mkdir -p /opt/vfox/cache /opt/vfox/plugin
 mv ~/.vfox/cache/* /opt/vfox/cache/
 mv ~/.vfox/plugin/* /opt/vfox/plugin/
+sudo chgrp -R vfox /opt/vfox
+sudo find /opt/vfox -type d -exec chmod g+rwxs {} +
 
 # 3. Set VFOX_HOME
 export VFOX_HOME=/opt/vfox

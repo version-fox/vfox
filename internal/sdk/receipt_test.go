@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,12 +92,25 @@ func TestReceiptIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
-func TestWriteReceiptReplacesAtomically(t *testing.T) {
+func TestWriteReceiptReplacesExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	for _, head := range []string{"one", "two"} {
+		if head == "two" {
+			if err := os.Chmod(receiptPath(dir), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := writeReceipt(dir, &Receipt{Schema: receiptSchema, Facts: map[string]string{"head": head}}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	info, err := os.Stat(receiptPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
+		got := info.Mode().Perm()
+		t.Errorf("receipt mode = %04o, want 0644 after replacing an owner-only receipt", got)
 	}
 	receipt, err := readReceipt(dir)
 	if err != nil || receipt.Facts["head"] != "two" {
@@ -118,6 +132,31 @@ func TestWriteReceiptReplacesAtomically(t *testing.T) {
 func TestWriteReceiptFailsInAMissingDirectory(t *testing.T) {
 	if err := writeReceipt(filepath.Join(t.TempDir(), "missing"), &Receipt{}); err == nil {
 		t.Error("writing into a directory that does not exist must fail")
+	}
+}
+
+func TestKeepReceiptReplacesAnOwnerOnlyFile(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	if err := os.MkdirAll(s.InstallPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := s.keptReceiptPath("1.0")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.keepReceipt("1.0", &Receipt{Schema: receiptSchema}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
+		got := info.Mode().Perm()
+		t.Errorf("kept receipt mode = %04o, want 0644", got)
 	}
 }
 

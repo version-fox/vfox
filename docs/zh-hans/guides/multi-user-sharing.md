@@ -38,6 +38,8 @@ sudo chmod 2775 /opt/vfox
 sudo usermod -a -G vfox username
 ```
 
+运行 `usermod` 后，每个用户都必须注销并重新登录，之后才能运行访问共享目录的命令。当前 shell 不会自动获得新的组成员身份。
+
 **关于权限的安全性说明**：
 
 虽然也可以使用 `sudo chmod 1777 /opt/vfox` 让所有用户可读写，但这存在安全隐患：
@@ -76,6 +78,8 @@ Set-Acl $vfoxPath $acl
 </Tabs>
 
 ### 2. 配置每个用户
+
+> **重要：** <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 每个安装 SDK 或添加插件的用户都必须使用 `umask 002`（将 `umask 002` 加入 `~/.bashrc`/`~/.zshrc`，fish 用户加入其配置文件），这样 vfox 在共享 `VFOX_HOME` 下创建的目录才是组可写的（`0777 & ~umask` = `0775`）。使用默认 `umask 022` 时目录仅所有者可写（`0755`），其他组成员在安装、重装或添加插件时会遇到 `permission denied`。
 
 每个需要使用 vfox 的用户都需要设置 `VFOX_HOME` 环境变量：
 
@@ -246,13 +250,17 @@ vfox 1.0.0 之前，用户目录名称是 `.version-fox`，而非 `.vfox`。如�
 # 1. 创建共享目录
 sudo mkdir -p /opt/vfox
 sudo groupadd vfox
+sudo usermod -a -G vfox "$USER"
 sudo chgrp vfox /opt/vfox
 sudo chmod 2775 /opt/vfox
 
+# usermod 后请先注销并重新登录，再执行下面的 mkdir/mv 命令
 # 2. 移动现有的 SDK 安装和插件
 mkdir -p /opt/vfox/cache /opt/vfox/plugin
 mv ~/.vfox/cache/* /opt/vfox/cache/
 mv ~/.vfox/plugin/* /opt/vfox/plugin/
+sudo chgrp -R vfox /opt/vfox
+sudo find /opt/vfox -type d -exec chmod g+rwxs {} +
 
 # 3. 设置 VFOX_HOME
 export VFOX_HOME=/opt/vfox

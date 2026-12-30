@@ -17,6 +17,8 @@
 package sdk
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +37,7 @@ import (
 // attempt breaks off, the next one asks only for the rest, provided the server
 // can tell that the file is still the same.
 type archiveDownload struct {
+	dirMode     os.FileMode
 	client      *http.Client
 	req         *http.Request
 	url         *url.URL
@@ -133,7 +136,7 @@ func (d *archiveDownload) isRest(resp *http.Response) bool {
 // start creates an empty file for a response with the whole archive.
 func (d *archiveDownload) start(resp *http.Response) error {
 	d.discard()
-	if err := os.MkdirAll(d.installPath, 0755); err != nil {
+	if err := os.MkdirAll(d.installPath, d.dirMode); err != nil {
 		return err
 	}
 	fileName := filepath.Base(d.url.Path)
@@ -150,7 +153,7 @@ func (d *archiveDownload) start(resp *http.Response) error {
 	// version, so two versions whose archives have the same name can download
 	// at once, and a file left by an earlier download is never written over.
 	removeStaleDownloads(d.installPath)
-	dir, err := os.MkdirTemp(d.installPath, downloadDirPrefix)
+	dir, err := mkdirTempWithMode(d.installPath, downloadDirPrefix, d.dirMode)
 	if err != nil {
 		return err
 	}
@@ -160,6 +163,25 @@ func (d *archiveDownload) start(resp *http.Response) error {
 		d.validator = resumeValidator(resp)
 	}
 	return nil
+}
+
+// mkdirTempWithMode creates a unique directory with the requested mode subject
+// to the process umask. os.MkdirTemp always creates private 0700 directories,
+// which prevents other members of a shared VFOX_HOME from reading a download.
+func mkdirTempWithMode(parent, prefix string, mode os.FileMode) (string, error) {
+	for range 100 {
+		var suffix [12]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return "", err
+		}
+		path := filepath.Join(parent, prefix+hex.EncodeToString(suffix[:]))
+		if err := os.Mkdir(path, mode.Perm()); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("create temporary directory in %s: %w", parent, os.ErrExist)
 }
 
 // save appends body to the file.

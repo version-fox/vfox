@@ -49,13 +49,23 @@ type DecompressOption func(*entryTimes)
 
 // KeepModTimes gives files and directories the modification time the archive
 // stores for them, as tar -x does, instead of the time of the extraction.
+func WithDirMode(mode os.FileMode) DecompressOption { return func(t *entryTimes) { t.dirMode = mode } }
+
+func (t *entryTimes) mode() os.FileMode {
+	if t.dirMode != 0 {
+		return t.dirMode
+	}
+	return 0755
+}
+
 func KeepModTimes(t *entryTimes) { t.keep = true }
 
 // entryTimes sets the modification times of extracted entries. A time that
 // cannot be set does not fail the extraction.
 type entryTimes struct {
-	keep bool
-	dirs []dirTime
+	dirMode os.FileMode
+	keep    bool
+	dirs    []dirTime
 }
 
 type dirTime struct {
@@ -107,8 +117,8 @@ type hardlink struct {
 // a file. The links are made through an os.Root, which refuses a name or a
 // target that leaves dest through one of those symlinks. The files that
 // setAside moved for the links are removed once the links are made.
-func createHardLinks(dest string, links []hardlink, asides []string) error {
-	if err := linkAll(dest, links); err != nil {
+func createHardLinks(dest string, links []hardlink, asides []string, mode os.FileMode) error {
+	if err := linkAll(dest, links, mode); err != nil {
 		return err
 	}
 	for _, aside := range asides {
@@ -119,7 +129,7 @@ func createHardLinks(dest string, links []hardlink, asides []string) error {
 	return nil
 }
 
-func linkAll(dest string, links []hardlink) error {
+func linkAll(dest string, links []hardlink, mode os.FileMode) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -137,7 +147,7 @@ func linkAll(dest string, links []hardlink) error {
 		if err != nil {
 			return err
 		}
-		if err := root.MkdirAll(filepath.Dir(newname), 0755); err != nil {
+		if err := root.MkdirAll(filepath.Dir(newname), mode); err != nil {
 			return err
 		}
 		// Like GNU tar, skip a hard link to itself, which tar writes when it
@@ -252,7 +262,7 @@ loop:
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := os.MkdirAll(target, g.mode()); err != nil {
 					return err
 				}
 			}
@@ -261,7 +271,7 @@ loop:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
-			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			_ = os.MkdirAll(filepath.Dir(target), g.mode())
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -285,7 +295,7 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	err = writeTarSymlinks(dest, symlinks)
+	err = writeTarSymlinks(dest, symlinks, g.mode())
 	if err != nil {
 		return err
 	}
@@ -293,7 +303,7 @@ loop:
 	// another name, with its target read from the directory the new name is in
 	// rather than the one the link was written to. The walk finds those names on
 	// disk like any other link.
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+	if err := createHardLinks(dest, hardlinks, asides, g.mode()); err != nil {
 		return err
 	}
 	if err := verifyLinksWithinDest(dest, pre); err != nil {
@@ -355,7 +365,7 @@ loop:
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := os.MkdirAll(target, g.mode()); err != nil {
 					return err
 				}
 			}
@@ -364,7 +374,7 @@ loop:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
-			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			_ = os.MkdirAll(filepath.Dir(target), g.mode())
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -388,7 +398,7 @@ loop:
 			hardlinks = append(hardlinks, hardlink{oldname, target})
 		}
 	}
-	err = writeTarSymlinks(dest, symlinks)
+	err = writeTarSymlinks(dest, symlinks, g.mode())
 	if err != nil {
 		return err
 	}
@@ -396,7 +406,7 @@ loop:
 	// another name, with its target read from the directory the new name is in
 	// rather than the one the link was written to. The walk finds those names on
 	// disk like any other link.
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+	if err := createHardLinks(dest, hardlinks, asides, g.mode()); err != nil {
 		return err
 	}
 	if err := verifyLinksWithinDest(dest, pre); err != nil {
@@ -459,7 +469,7 @@ loop:
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := os.MkdirAll(target, b.mode()); err != nil {
 					return err
 				}
 			}
@@ -468,7 +478,7 @@ loop:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
-			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			_ = os.MkdirAll(filepath.Dir(target), b.mode())
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -492,7 +502,7 @@ loop:
 		}
 	}
 
-	err = writeTarSymlinks(dest, symlinks)
+	err = writeTarSymlinks(dest, symlinks, b.mode())
 	if err != nil {
 		return err
 	}
@@ -500,7 +510,7 @@ loop:
 	// another name, with its target read from the directory the new name is in
 	// rather than the one the link was written to. The walk finds those names on
 	// disk like any other link.
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+	if err := createHardLinks(dest, hardlinks, asides, b.mode()); err != nil {
 		return err
 	}
 	if err := verifyLinksWithinDest(dest, pre); err != nil {
@@ -567,7 +577,7 @@ loop:
 		switch header.Typeflag {
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
-				if err := os.MkdirAll(target, 0755); err != nil {
+				if err := os.MkdirAll(target, z.mode()); err != nil {
 					return err
 				}
 			}
@@ -576,7 +586,7 @@ loop:
 			if asides, err = setAside(target, hardlinks, asides); err != nil {
 				return err
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(target), z.mode()); err != nil {
 				return err
 			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
@@ -602,7 +612,7 @@ loop:
 		}
 	}
 
-	err = writeTarSymlinks(dest, symlinks)
+	err = writeTarSymlinks(dest, symlinks, z.mode())
 	if err != nil {
 		return err
 	}
@@ -610,7 +620,7 @@ loop:
 	// another name, with its target read from the directory the new name is in
 	// rather than the one the link was written to. The walk finds those names on
 	// disk like any other link.
-	if err := createHardLinks(dest, hardlinks, asides); err != nil {
+	if err := createHardLinks(dest, hardlinks, asides, z.mode()); err != nil {
 		return err
 	}
 	if err := verifyLinksWithinDest(dest, pre); err != nil {
@@ -1068,7 +1078,7 @@ func verifyLinksWithinDest(dest string, pre map[string]destLink) error {
 // writeTarSymlinks creates the symbolic links collected while walking a tar
 // archive. A link whose target resolves outside dest is refused, because a
 // later write through it would land outside the destination.
-func writeTarSymlinks(dest string, symlinks []symlink) error {
+func writeTarSymlinks(dest string, symlinks []symlink, mode os.FileMode) error {
 	created := make(map[symlink]bool, len(symlinks))
 	for _, s := range symlinks {
 		// tar lists a symlink once for each time it is named. The first one
@@ -1082,7 +1092,7 @@ func writeTarSymlinks(dest string, symlinks []symlink) error {
 		}
 		dir := filepath.Dir(s.newname)
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
-			if err := os.MkdirAll(dir, 0755); err != nil {
+			if err := os.MkdirAll(dir, mode); err != nil {
 				return err
 			}
 		}
@@ -1243,7 +1253,7 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 		if err != nil {
 			return fmt.Errorf("%s: reading symlink target: %v", f.Name, err)
 		}
-		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
+		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String()), z.mode()); err != nil {
 			return err
 		}
 		return nil
@@ -1274,11 +1284,11 @@ func isSymlink(fi os.FileInfo) bool {
 	return fi.Mode()&os.ModeSymlink != 0
 }
 
-func writeNewSymbolicLink(dest string, fpath string, target string) error {
+func writeNewSymbolicLink(dest string, fpath string, target string, mode os.FileMode) error {
 	if err := ensureSymlinkTargetWithinDest(dest, fpath, target); err != nil {
 		return err
 	}
-	err := os.MkdirAll(filepath.Dir(fpath), 0755)
+	err := os.MkdirAll(filepath.Dir(fpath), mode)
 	if err != nil {
 		return fmt.Errorf("%s: making directory for file: %v", fpath, err)
 	}
@@ -1402,7 +1412,7 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 		if err != nil {
 			return fmt.Errorf("%s: reading symlink target: %v", f.Name, err)
 		}
-		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String())); err != nil {
+		if err := writeNewSymbolicLink(dest, fpath, strings.TrimSpace(buf.String()), s.mode()); err != nil {
 			return err
 		}
 		return nil

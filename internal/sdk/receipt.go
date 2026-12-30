@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -108,7 +109,8 @@ func readReceiptFile(path string) (*Receipt, error) {
 	return &receipt, nil
 }
 
-// writeReceipt replaces the receipt atomically, so a reader never sees half of one.
+// writeReceipt writes a complete temporary receipt before replacing the old one,
+// so a reader sees either a complete receipt or no receipt, never a partial one.
 func writeReceipt(packagePath string, receipt *Receipt) error {
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
@@ -134,6 +136,10 @@ func writeReceipt(packagePath string, receipt *Receipt) error {
 		cleanup()
 		return err
 	}
+	if err := removeBeforeWrite(receiptPath(packagePath)); err != nil {
+		cleanup()
+		return err
+	}
 	if err := os.Rename(tmpName, receiptPath(packagePath)); err != nil {
 		cleanup()
 		return err
@@ -152,7 +158,40 @@ func (b *impl) keepReceipt(version Version, receipt *Receipt) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(b.keptReceiptPath(version), data, 0644)
+	return writeFileReplacing(b.keptReceiptPath(version), data, 0644)
+}
+
+func removeBeforeWrite(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("cannot replace %s: it is a directory", path)
+	}
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return nil
+}
+
+func writeFileReplacing(path string, data []byte, mode fs.FileMode) error {
+	if err := removeBeforeWrite(path); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		return err
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return errors.Join(err, fmt.Errorf("remove file with incorrect mode: %w", removeErr))
+		}
+		return err
+	}
+	return nil
 }
 
 // dropKeptReceipt removes what keepReceipt kept, which no longer describes version

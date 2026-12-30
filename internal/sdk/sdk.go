@@ -654,7 +654,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		typed = name
 	}
 	if (named || plain) && (b.hasPendingInstall(typed) || b.installationRunning(typed)) {
-		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock)
+		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
@@ -787,7 +787,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
-		sdkLock, err = waitForInstallLock(filepath.Join(b.InstallPath, sdkInstallLockName), func() {
+		sdkLock, err = waitForInstallLock(filepath.Join(b.InstallPath, sdkInstallLockName), b.envContext.PathMeta.Shared.DirAuth(), func() {
 			pterm.Printf("Waiting for another installation of %s to finish...\n", b.Name)
 		})
 		if errors.Is(err, errInstallLockStillHeld) {
@@ -850,7 +850,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			continue
 		}
 		hadRootLock := rootLock != nil
-		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock)
+		lock, err = acquireInstallLock(b.versionLockPath(key), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 		// The version lock is what the installation holds from the claim on,
 		// so the root lock can go: a migration that starts now finds the
 		// version lock, as one that starts later during the download does.
@@ -983,7 +983,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 				}
 				return
 			}
-			if err := moves.undo(newDirPath); err != nil {
+			if err := moves.undo(newDirPath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 				kept, keepErr := b.keepLocalFiles(key)
 				if keepErr != nil {
 					installErr = errors.Join(installErr, fmt.Errorf("%s holds local files that could not be moved back; move them out first, the next install of %s deletes them:\n%w", newDirPath, label, errors.Join(err, keepErr)))
@@ -1008,7 +1008,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// directory cannot be entered and while the copy is being installed. Installing
 	// a version under the name of a copy that is gone drops a mark it left.
 	if named {
-		if err := os.WriteFile(b.copyMarkerPath(key), nil, 0644); err != nil {
+		if err := writeFileReplacing(b.copyMarkerPath(key), nil, 0644); err != nil {
 			return "", fmt.Errorf("mark copy: %w", err)
 		}
 	} else if !preserveExisting {
@@ -1126,6 +1126,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
+	b.inheritSharedGroup(newDirPath)
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
 	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
@@ -1320,7 +1321,7 @@ func (b *impl) waitForInstallation(requested string, version Version) error {
 	if inPostInstallOf(path) {
 		return fmt.Errorf("cannot install %s: it resolves to %s, and this install runs in the PostInstall of %s, so it would wait for itself", requested, label, label)
 	}
-	lock, err := waitForInstallLock(path, func() {
+	lock, err := waitForInstallLock(path, b.envContext.PathMeta.Shared.DirAuth(), func() {
 		pterm.Printf("Waiting for the installation of %s to finish...\n", label)
 	})
 	if errors.Is(err, errInstallLockStillHeld) {
@@ -1502,7 +1503,7 @@ type localMove struct {
 // undo puts the sources back, the last one first, because one may have been taken out
 // of another. It never replaces what is at the old path by now. An error means that
 // dir, the version directory, still holds the only copy of a source.
-func (m localMoves) undo(dir string) error {
+func (m localMoves) undo(dir string, mode os.FileMode) error {
 	var errs []error
 	kept := func(path, source string, err error) {
 		if rel, relErr := filepath.Rel(dir, path); relErr == nil {
@@ -1536,7 +1537,7 @@ func (m localMoves) undo(dir string) error {
 			continue
 		}
 		// If this fails, so do the moves.
-		_ = os.MkdirAll(filepath.Dir(back[0].Dst), pathmeta.ReadWriteAuth)
+		_ = os.MkdirAll(filepath.Dir(back[0].Dst), mode)
 		done, err := util.MoveAll(back)
 		for _, move := range back[len(done):] {
 			kept(move.Src, move.Dst, err)
@@ -1570,7 +1571,7 @@ const keptPrefix = "kept-"
 // keepLocalFiles moves the directory of version out of the way of the next
 // installation and returns where it is.
 func (b *impl) keepLocalFiles(version Version) (string, error) {
-	dir, err := os.MkdirTemp(b.InstallPath, keptPrefix+string(version)+"-")
+	dir, err := mkdirTempWithMode(b.InstallPath, keptPrefix+string(version)+"-", b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return "", err
 	}
@@ -1579,7 +1580,17 @@ func (b *impl) keepLocalFiles(version Version) (string, error) {
 	if err := os.Rename(path, kept); err != nil {
 		return "", errors.Join(err, os.Remove(dir))
 	}
+	b.inheritSharedGroup(dir)
 	return kept, nil
+}
+
+func (b *impl) inheritSharedGroup(path string) {
+	if !b.envContext.PathMeta.Shared.Separate {
+		return
+	}
+	if err := util.InheritGroup(path, b.InstallPath); err != nil {
+		logger.Debugf("Failed to inherit the group of %s on %s: %v\n", b.InstallPath, path, err)
+	}
 }
 
 // moveLocalFile checks the local source and moves it, and adds what it moved to moves.
@@ -1718,9 +1729,9 @@ func (b *impl) fetchAndVerifyRemoteFile(info *plugin.PreInstallPackageItem, lock
 	return filePath, nil
 }
 
-func unpackOrMoveRemoteFile(filePath, targetPath string) error {
+func unpackOrMoveRemoteFile(filePath, targetPath string, dirMode os.FileMode) error {
 	defer removeDownload(filePath)
-	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
+	decompressor := util.NewDecompressor(filePath, util.KeepModTimes, util.WithDirMode(dirMode))
 	if decompressor == nil {
 		// If it is not a compressed file, move file to the corresponding sdk directory,
 		// and the rest be handled by the PostInstall function.
@@ -1745,7 +1756,7 @@ func (b *impl) moveRemoteFileWithLocked(info *plugin.PreInstallPackageItem, targ
 	if err != nil {
 		return err
 	}
-	return unpackOrMoveRemoteFile(filePath, targetPath)
+	return unpackOrMoveRemoteFile(filePath, targetPath, b.envContext.PathMeta.Shared.DirAuth())
 }
 
 func (b *impl) unpackStagedSdk(info *plugin.PreInstallPackageItem, stagedPath, sdkDestPath string) (string, error) {
@@ -1756,7 +1767,7 @@ func (b *impl) unpackStagedSdk(info *plugin.PreInstallPackageItem, stagedPath, s
 			return "", fmt.Errorf("failed to create directory, err:%w", err)
 		}
 	}
-	if err := unpackOrMoveRemoteFile(stagedPath, sdkDestPath); err != nil {
+	if err := unpackOrMoveRemoteFile(stagedPath, sdkDestPath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 		return "", err
 	}
 	return sdkDestPath, nil
@@ -1814,7 +1825,7 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 
 	path := sdkDestPath
 	if !util.FileExists(path) {
-		if err := os.MkdirAll(path, pathmeta.ReadWriteAuth); err != nil {
+		if err := os.MkdirAll(path, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 			return "", fmt.Errorf("failed to create directory, err:%w", err)
 		}
 	}
@@ -3959,7 +3970,7 @@ func (b *impl) download(label string, u *url.URL, headers map[string]string, fro
 	retry := util.Retry{Retries: retries, Wait: wait, Notify: func(reason string, pause time.Duration, attempt, attempts int) {
 		_, _ = fmt.Fprintf(os.Stderr, "%s: %s, trying again in %s (attempt %d of %d)\n", label, reason, pause, attempt, attempts)
 	}}
-	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath}
+	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath, dirMode: b.envContext.PathMeta.Shared.DirAuth()}
 	// A plugin that asks for a range of its own gets the answer to that.
 	d.fromZero = fromZero || req.Header.Get("Range") != "" || req.Header.Get("If-Range") != ""
 	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {

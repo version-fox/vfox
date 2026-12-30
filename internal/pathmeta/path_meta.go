@@ -24,6 +24,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ type UserPaths struct {
 }
 
 type SharedPaths struct {
+	Separate bool   // Shared root differs from per-user directory
 	Root     string // /opt/vfox or C:\Program Files\vfox (from VFOX_ROOT or default)
 	Installs string // ${SharedRoot}/installs (SDK unique install location)
 	Plugins  string // ${SharedRoot}/plugins (plugins)
@@ -83,7 +85,23 @@ const (
 	symlinkSdkDirPrefix = "sdks"
 
 	ReadWriteAuth = 0755 // can write and read
+
+	// SharedDirAuth is used for directories under the shared VFOX_HOME.
+	// Requesting 0777 lets the process umask decide the effective mode:
+	// umask 022 keeps the historical 0755, while umask 002 (required for
+	// multi-user sharing, see the multi-user guide) yields group-writable
+	// 0775 so other group members can install, reinstall and add plugins.
+	SharedDirAuth = 0777
 )
+
+// DirAuth returns mode for directories under shared root. Only a separate
+// shared root is loosened; per-user layout keeps ReadWriteAuth.
+func (s SharedPaths) DirAuth() os.FileMode {
+	if s.Separate {
+		return SharedDirAuth
+	}
+	return ReadWriteAuth
+}
 
 // IsVfoxRelatedPath checks if the given path is related to vfox
 func IsVfoxRelatedPath(path string) bool {
@@ -156,14 +174,62 @@ func sameDir(a, b string) bool {
 		return false
 	}
 	infoA, errA := os.Stat(a)
-	if errA != nil || !infoA.IsDir() {
-		return false
-	}
 	infoB, errB := os.Stat(b)
-	if errB != nil || !infoB.IsDir() {
+	if errA == nil && errB == nil {
+		return infoA.IsDir() && infoB.IsDir() && os.SameFile(infoA, infoB)
+	}
+	if (errA != nil && !errors.Is(errA, fs.ErrNotExist)) ||
+		(errB != nil && !errors.Is(errB, fs.ErrNotExist)) {
 		return false
 	}
-	return os.SameFile(infoA, infoB)
+	resolvedA, okA := resolveDirPath(a)
+	resolvedB, okB := resolveDirPath(b)
+	if !okA || !okB {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(resolvedA, resolvedB)
+	}
+	return resolvedA == resolvedB
+}
+
+// resolveDirPath resolves every existing path component, then appends the
+// missing components. This lets sameDir compare roots before either is created.
+func resolveDirPath(path string) (string, bool) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	current := filepath.Clean(abs)
+	var missing []string
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return "", false
+			}
+			resolved, err := filepath.EvalSymlinks(current)
+			if err != nil {
+				return "", false
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), true
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", false
+		}
+		if _, err := os.Lstat(current); err == nil {
+			return "", false
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
+	}
 }
 
 // ReadPathMeta works out the paths of NewPathMeta without creating any of them.
@@ -188,6 +254,7 @@ func ReadPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 			Projects: filepath.Join(vfoxUserHome, projectsFilePrefix),
 		},
 		Shared: SharedPaths{
+			Separate: !sameDir(sharedRoot, vfoxUserHome),
 			Root:     sharedRoot,
 			Installs: filepath.Join(sharedRoot, installedDirPrefix),
 			Plugins:  filepath.Join(sharedRoot, pluginDirPrefix),
@@ -229,7 +296,7 @@ func NewPathMeta(userHome, sharedRoot, currentDir string, pid int) *PathMeta {
 	}
 	if util.FileExists(meta.Shared.Root) {
 		for _, dir := range []string{meta.Shared.Installs, meta.Shared.Plugins} {
-			if err := os.Mkdir(dir, ReadWriteAuth); err != nil && !errors.Is(err, fs.ErrExist) {
+			if err := os.Mkdir(dir, meta.Shared.DirAuth()); err != nil && !errors.Is(err, fs.ErrExist) {
 				logger.Debugf("create shared directory %s failed: %v\n", dir, err)
 			}
 		}
@@ -312,7 +379,7 @@ func (p *PathMeta) ApplyStoragePath(storagePath string) error {
 	p.Shared.Installs = filepath.Join(storagePath)
 
 	// Ensure the directory exists
-	if err := os.MkdirAll(p.Shared.Installs, ReadWriteAuth); err != nil {
+	if err := os.MkdirAll(p.Shared.Installs, p.Shared.DirAuth()); err != nil {
 		return fmt.Errorf("failed to create storage directory: %w", err)
 	}
 

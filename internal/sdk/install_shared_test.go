@@ -42,7 +42,7 @@ func TestInstallAndUninstallRefuseWhileTheRootLockIsHeld(t *testing.T) {
 	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
 	mustInstall(t, s, "1.0")
 
-	held, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
+	held, err := acquireInstallLock(s.rootLockPath(), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestTheRootLockKeepsOutOnlyAMigration(t *testing.T) {
 
 	// The claim of another installation or uninstallation in the root holds
 	// the lock shared: installs and uninstalls go ahead.
-	held, err := acquireInstallLock(s.rootLockPath(), sharedLock)
+	held, err := acquireInstallLock(s.rootLockPath(), sharedLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestTheRootLockKeepsOutOnlyAMigration(t *testing.T) {
 	}
 
 	// A migration holds the lock exclusively: an install is refused.
-	migrating, err := acquireInstallLock(s.rootLockPath(), exclusiveLock)
+	migrating, err := acquireInstallLock(s.rootLockPath(), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,12 +191,12 @@ func TestLockFilesThatCannotBeWrittenStillLock(t *testing.T) {
 		t.Fatalf("reinstall of 1.0 with read-only locks: %v", err)
 	}
 	// A read-only lock still keeps a second installation out.
-	held, err := acquireInstallLock(locks[0], exclusiveLock)
+	held, err := acquireInstallLock(locks[0], exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held.Close()
-	if second, err := acquireInstallLock(locks[0], exclusiveLock); err == nil {
+	if second, err := acquireInstallLock(locks[0], exclusiveLock, 0755); err == nil {
 		_ = second.Close()
 		t.Fatal("a read-only lock was taken twice")
 	}
@@ -658,7 +658,7 @@ func TestInstallOfPreInstallResolvedAlreadyInstalledVersionSucceedsOnReadOnlyRoo
 		basePreInstall := p.preInstall
 		p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
 			var err error
-			held, err = acquireInstallLock(s.rootLockPath(), exclusiveLock)
+			held, err = acquireInstallLock(s.rootLockPath(), exclusiveLock, 0755)
 			if err != nil {
 				return nil, err
 			}

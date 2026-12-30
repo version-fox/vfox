@@ -32,15 +32,15 @@ import (
 
 // AcquireInstallLock takes a non-blocking exclusive lock on path.
 // Closing the returned file releases the lock.
-func AcquireInstallLock(path string) (*os.File, error) {
-	return acquireInstallLock(path, exclusiveLock)
+func AcquireInstallLock(path string, dirMode os.FileMode) (*os.File, error) {
+	return acquireInstallLock(path, exclusiveLock, dirMode)
 }
 
 // AcquireInstallLockShared takes a non-blocking shared lock on path, which
 // another shared holder can take at the same time and only an exclusive one
 // keeps out. Closing the returned file releases it.
-func AcquireInstallLockShared(path string) (*os.File, error) {
-	return acquireInstallLock(path, sharedLock)
+func AcquireInstallLockShared(path string, dirMode os.FileMode) (*os.File, error) {
+	return acquireInstallLock(path, sharedLock, dirMode)
 }
 
 // IsInstallLockHeld reports whether an error from AcquireInstallLock means
@@ -99,8 +99,8 @@ func tryLockInstallFile(file *os.File, mode filelock.Mode) error {
 // acquireInstallLock serializes attempts across SDK instances and processes.
 // The file is kept after Close: unlinking it could let another process lock a
 // different inode. Closing the descriptor (including process exit) releases it.
-func acquireInstallLock(path string, mode filelock.Mode) (*os.File, error) {
-	file, err := openInstallLock(path)
+func acquireInstallLock(path string, mode filelock.Mode, dirMode os.FileMode) (*os.File, error) {
+	file, err := openInstallLock(path, dirMode)
 	if err != nil {
 		return nil, err
 	}
@@ -111,8 +111,8 @@ func acquireInstallLock(path string, mode filelock.Mode) (*os.File, error) {
 	return file, nil
 }
 
-func openInstallLock(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+func openInstallLock(path string, dirMode os.FileMode) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
 		return nil, fmt.Errorf("create installation root: %w", err)
 	}
 	file, err := filelock.Open(path)
@@ -148,8 +148,8 @@ var (
 // holds while it runs: it waits up to installLockWait for that installation, and
 // calls waiting once when it starts to wait. Only a lock held by someone else is
 // waited for; any other error is returned at once.
-func waitForInstallLock(path string, waiting func()) (*os.File, error) {
-	file, err := openInstallLock(path)
+func waitForInstallLock(path string, dirMode os.FileMode, waiting func()) (*os.File, error) {
+	file, err := openInstallLock(path, dirMode)
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +333,8 @@ var openRootLockForCheck = os.Open
 // root it moved away from that names the root that replaced it. A root can be
 // moved on again, so the markers form a chain, which is followed to the final
 // root. Both are refused here rather than writing under the old root.
-func ClaimSdkRootLock(installRoot string) (*os.File, error) {
-	lock, err := acquireInstallLock(filepath.Join(installRoot, SdkRootLockName), sharedLock)
+func ClaimSdkRootLock(installRoot string, dirMode os.FileMode) (*os.File, error) {
+	lock, err := acquireInstallLock(filepath.Join(installRoot, SdkRootLockName), sharedLock, dirMode)
 	if err != nil {
 		if IsInstallLockHeld(err) {
 			return nil, fmt.Errorf("the installation root is locked, a migration of it may be running: %w", err)
@@ -378,7 +378,7 @@ func checkMigratingToSdkRoot(root string) error {
 // claimRootLock takes the shared lock of this SDK's installation root and
 // refuses when the root has been moved elsewhere.
 func (b *impl) claimRootLock() (*os.File, error) {
-	return ClaimSdkRootLock(b.envContext.PathMeta.Shared.Installs)
+	return ClaimSdkRootLock(b.envContext.PathMeta.Shared.Installs, b.envContext.PathMeta.Shared.DirAuth())
 }
 
 // claimRootLockForWrite is claimRootLock for operations that add or modify
@@ -389,7 +389,7 @@ func (b *impl) claimRootLock() (*os.File, error) {
 // claimRootLock so conflicting versions can still be removed.
 func (b *impl) claimRootLockForWrite() (*os.File, error) {
 	root := b.envContext.PathMeta.Shared.Installs
-	lock, err := ClaimSdkRootLock(root)
+	lock, err := ClaimSdkRootLock(root, 0755)
 	if err != nil {
 		return nil, err
 	}

@@ -251,7 +251,7 @@ func TestResolveRequestTakesNoLock(t *testing.T) {
 		filepath.Join(s.InstallPath, sdkInstallLockName),
 		s.versionLockPath("1.1.0"),
 	} {
-		lock, err := acquireInstallLock(path, exclusiveLock)
+		lock, err := acquireInstallLock(path, exclusiveLock, 0755)
 		if err != nil {
 			t.Fatal(err)
 		}

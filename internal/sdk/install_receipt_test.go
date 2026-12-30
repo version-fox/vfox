@@ -18,9 +18,11 @@ package sdk
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,6 +78,55 @@ func TestInstallWritesTheReceipt(t *testing.T) {
 	for _, entry := range entries {
 		if strings.HasSuffix(entry.Name(), ".tmp") {
 			t.Errorf("left a temporary file behind: %s", entry.Name())
+		}
+	}
+}
+
+func TestInstallRecreatesMarkersWithSharedModes(t *testing.T) {
+	p := (&testPlugin{}).withCommand(t, "tool")
+	s := newTestSDK(t, p)
+	if err := os.MkdirAll(s.InstallPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	key := Version("1.0-db")
+	if err := os.WriteFile(s.installMarkerPath(key), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.copyMarkerPath(key), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeMode := func(path string, want os.FileMode) error {
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		if got := info.Mode().Perm(); got != want {
+			return fmt.Errorf("%s mode = %04o, want %04o", filepath.Base(path), got, want)
+		}
+		return nil
+	}
+	originalPostInstall := p.postInstall
+	p.postInstall = func(ctx *plugin.PostInstallHookCtx) error {
+		if err := writeMode(s.installMarkerPath(key), 0600); err != nil {
+			return err
+		}
+		if err := writeMode(s.copyMarkerPath(key), 0644); err != nil {
+			return err
+		}
+		return originalPostInstall(ctx)
+	}
+	if _, err := s.InstallAs("1.0", key); err != nil {
+		t.Fatalf("InstallAs: %v", err)
+	}
+	for _, path := range []string{
+		s.copyMarkerPath(key),
+		receiptPath(s.packagePath(key)),
+	} {
+		if err := writeMode(path, 0644); err != nil {
+			t.Error(err)
 		}
 	}
 }

@@ -1,0 +1,118 @@
+//go:build !windows
+
+// Copyright 2026 vfox project contributors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package internal
+
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+
+	"github.com/version-fox/vfox/internal/config"
+)
+
+func TestAddAndInstallSharedDirectoriesRespectUmask(t *testing.T) {
+	old := syscall.Umask(002)
+	defer syscall.Umask(old)
+
+	localSource := filepath.Join(t.TempDir(), "local-sdk")
+	if err := os.MkdirAll(filepath.Join(localSource, "bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localSource, "bin", "local-tool"), []byte("local"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	zw := zip.NewWriter(&archive)
+	writer, err := zw.Create("runtime/bin/remote-tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("remote")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/multi.lua":
+			_, _ = fmt.Fprintf(w, `
+PLUGIN = {name="multi", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}, {version="2.0.0"}} end
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "1.0.0" then return {version=ctx.version, url=%q} end
+  return {version=ctx.version, url=%q}
+end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`, localSource, server.URL+"/runtime.zip")
+		case "/runtime.zip":
+			_, _ = w.Write(archive.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{Proxy: config.EmptyProxy}
+	if !f.meta.Shared.Separate {
+		t.Fatal("fixture shared root must be separate from the user directory")
+	}
+	if _, err := f.Add("multi", server.URL+"/multi.lua", ""); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	s, err := f.LookupSdk("multi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Install("1.0.0"); err != nil {
+		t.Fatalf("Install(local): %v", err)
+	}
+	if err := s.Install("2.0.0"); err != nil {
+		t.Fatalf("Install(archive): %v", err)
+	}
+
+	sharedDirs := []string{
+		f.meta.Shared.Installs,
+		f.meta.Shared.Plugins,
+		filepath.Join(f.meta.Shared.Plugins, "multi"),
+		filepath.Join(f.meta.Shared.Installs, "multi"),
+		filepath.Join(f.meta.Shared.Installs, "multi", "v-1.0.0"),
+		filepath.Join(f.meta.Shared.Installs, "multi", "v-1.0.0", "multi-1.0.0"),
+		filepath.Join(f.meta.Shared.Installs, "multi", "v-2.0.0"),
+		filepath.Join(f.meta.Shared.Installs, "multi", "v-2.0.0", "multi-2.0.0"),
+		filepath.Join(f.meta.Shared.Installs, "multi", "v-2.0.0", "multi-2.0.0", "bin"),
+	}
+	for _, dir := range sharedDirs {
+		info, err := os.Stat(dir)
+		if err != nil {
+			t.Errorf("stat %s: %v", dir, err)
+			continue
+		}
+		if got := info.Mode().Perm(); got != 0775 {
+			t.Errorf("%s mode = %04o, want 0775", dir, got)
+		}
+	}
+}
