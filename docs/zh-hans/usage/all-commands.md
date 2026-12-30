@@ -6,6 +6,7 @@ vfox available      List all available plugins
 vfox add <plugin-name> [<plugin-name>...]  从插件仓库安装一个或多个插件；任何一个安装失败都会返回非零退出码。
 vfox add --alias <alias> <plugin-name>  以别名安装仓库中的一个插件。
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  从 .lua 文件或 .zip 压缩包安装插件。
+vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]  替换已添加的插件，并保留已安装的版本。
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  显示插件信息或 SDK 路径，支持格式化选项

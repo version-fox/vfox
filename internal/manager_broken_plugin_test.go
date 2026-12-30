@@ -389,8 +389,8 @@ func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
 		}
 		for _, name := range []string{"demo", ""} {
 			_, err := f.Add(name, writeSource(t, fixed), "")
-			if err == nil || err.Error() != "plugin named demo already exists" {
-				t.Errorf("Add(%q) error = %v, want plugin named demo already exists", name, err)
+			if err == nil || !strings.HasPrefix(err.Error(), "plugin named demo already exists, use --replace") {
+				t.Errorf("Add(%q) error = %v, want it to say that demo exists and to name --replace", name, err)
 			}
 		}
 		if got := readPlugin(t, f, "demo"); got != installed {

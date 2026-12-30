@@ -26,21 +26,23 @@ vfox available
 vfox add <plugin-name> [<plugin-name>...]
 vfox add --alias <alias> <plugin-name>
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
+vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]
 ```
 
 `plugin-name`: 插件名称， 如`nodejs`。可以同时安装多个插件, 用空格分隔。
 
 插件名一律为小写：名称中的大写字母，无论来自 `plugin-name`、`--alias` 还是插件本身，添加时都会转为小写，例如 `vfox add --alias Node nodejs` 添加的是 `node`。
 
-已添加的插件不能重复添加，除非该插件无法加载（`vfox doctor` 会报告 `plugin.load-failed`）。以相同名称重新添加这样的插件会将其替换，并保留已安装的版本和当前选择的版本，而 `vfox remove` 会将它们删除。目录为链接的插件不会被替换。
+已添加的插件不能重复添加，除非使用 `--replace`，或者该插件无法加载（`vfox doctor` 会报告 `plugin.load-failed`）。以相同名称重新添加无法加载的插件会将其替换，并保留已安装的版本和当前选择的版本，而 `vfox remove` 会将它们删除。目录为链接的插件不会被替换。
 
 **选项**
 
 - `--alias`: 设置插件别名。以别名添加的插件是一个独立的 SDK：它的链接和 `PATH` 条目以别名命名，因此可以与以其他名称添加的同一插件同时使用。主运行时链接为 `sdks/<别名>`，插件安装的每个附加运行时链接为 `sdks/<别名>.<附加运行时名称>`。单纯改名也是如此：执行 `vfox add --alias node nodejs` 后，链接是 `sdks/node`，而不是 `sdks/nodejs`。
 - `-s, --source`: 从 `.lua` 文件或 `.zip` 压缩包安装插件。请传入本地文件路径（不是 `file://` URL），或使用 HTTP 或 HTTPS URL。扩展名必须是小写。不能直接安装插件目录；要运行其中的测试，请使用 `vfox plugin test <目录>`。
+- `--replace`: 如果插件已添加，则用仓库中的插件或 `--source` 指定的插件替换它；新插件的版本可以更旧、相同或更新。已安装和已链接的版本、当前选择的版本以及版本别名都会保留。如果新插件下载或校验失败，则保留原插件。旧版插件可能无法识别新版插件安装的内容。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning 注意
-`--alias` 和 `--source` 不支持在安装多个插件时使用。同时添加多个插件时，若有任意插件添加失败，命令会返回非零退出码。
+`--alias`、`--source` 和 `--replace` 不支持在安装多个插件时使用。同时添加多个插件时，若有任意插件添加失败，命令会返回非零退出码。
 :::
 
 **例子**
@@ -57,6 +59,12 @@ vfox add golang java nodejs
 
 ```shell
 vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
+```
+
+**换回旧版插件并保留已安装的版本**
+
+```shell
+vfox add --replace --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip nodejs
 ```
 
 ## Info

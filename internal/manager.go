@@ -217,7 +217,7 @@ func (m *Manager) lookupSdkWithInstall(name string, autoConfirm, nonInteractive 
 				return nil, err
 			}
 			logger.Debugf("Adding plugin: %s (downloadUrl=%s)\n", manifest.Name, util.RedactSourceURL(manifest.DownloadUrl))
-			if _, err = m.add(manifest.Name, "", "", manifest); err != nil {
+			if _, err = m.add(manifest.Name, "", "", manifest, false); err != nil {
 				return nil, err
 			}
 			return m.LookupSdk(manifest.Name)
@@ -892,12 +892,20 @@ func (m *Manager) matchPluginsDirMode(path string) {
 // A plugin that is installed but does not load is replaced: its installed
 // versions stay, which Remove would delete.
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
-	return m.add(pluginName, url, alias, nil)
+	return m.add(pluginName, url, alias, nil, false)
+}
+
+// AddOrReplace is Add, except that it also replaces a plugin that loads, with a
+// plugin of any version. The installed versions, the selections and the aliases
+// stay, and the old plugin does too if the new one cannot be added.
+func (m *Manager) AddOrReplace(pluginName, url, alias string) (string, error) {
+	return m.add(pluginName, url, alias, nil, true)
 }
 
 // add is Add for callers that may have fetched the registry manifest already.
-// A nil manifest is fetched when url is empty.
-func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest) (string, error) {
+// A nil manifest is fetched when url is empty. replaceLoaded allows it to
+// replace a plugin that loads.
+func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest, replaceLoaded bool) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
 
 	// Without a source the name picks the plugin in the registry; an empty one
@@ -934,12 +942,14 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	// so existing-plugin errors take precedence over read-only plugin/ probes.
 	dirChecked := false
 	replace := false
+	var loaded sdk.Sdk // the plugin to replace, nil if it does not load
 	if pname != "" {
 		pname = strings.ToLower(pname)
 		installPath = plugin.DirPath(pluginsDir, pname)
 		if util.FileExists(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
-			if err := m.checkReplaceable(pname, installPath); err != nil {
+			var err error
+			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
 				return "", err
 			}
 			replace = true
@@ -979,7 +989,8 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		installPath = plugin.DirPath(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
 		if util.FileExists(installPath) {
-			if err := m.checkReplaceable(pname, installPath); err != nil {
+			var err error
+			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
 				return "", err
 			}
 			replace = true
@@ -992,7 +1003,11 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	}
 	success := false
 	if replace {
-		pterm.Printf("The installed %s plugin does not load, replacing it. The installed versions are kept.\n", pterm.LightGreen(pname))
+		if loaded == nil {
+			pterm.Printf("The installed %s plugin does not load, replacing it. The installed versions are kept.\n", pterm.LightGreen(pname))
+		} else {
+			pterm.Printf("Replacing %s plugin %s with %s. Installed versions are kept.\n", pterm.LightGreen(pname), loaded.Metadata().PluginMetadata.Version, tempPlugin.Version)
+		}
 		finish, err := backupPluginDir(installPath)
 		if err != nil {
 			return "", err
@@ -1024,6 +1039,13 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		}
 	}
 	success = true
+	if loaded != nil {
+		// The next lookup loads the plugin that is there now.
+		m.mu.Lock()
+		delete(m.openSdks, pname)
+		m.mu.Unlock()
+		loaded.Close()
+	}
 
 	pterm.Println("Plugin info:")
 	pterm.Println("Name    ", "->", pterm.LightBlue(tempPlugin.Name))
@@ -1039,20 +1061,34 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 }
 
 // checkReplaceable returns nil if Add may replace the plugin installed as name
-// at installPath, which is so only when it does not load.
-func (m *Manager) checkReplaceable(name, installPath string) error {
+// at installPath: when it does not load, or when it does and replaceLoaded is
+// set. It returns the plugin if it loads, and nil otherwise.
+func (m *Manager) checkReplaceable(name, installPath string, replaceLoaded bool) (loaded sdk.Sdk, err error) {
 	_, loadErr, err := m.lookupRemovable(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if loadErr == nil || !m.isAddedPlugin(name, installPath) {
-		return fmt.Errorf("plugin named %s already exists", name)
+	isLink := env.IsDirSymlink(installPath)
+	if loadErr != nil {
+		if !m.isAddedPlugin(name, installPath) {
+			return nil, fmt.Errorf("plugin named %s already exists", name)
+		}
+		// Replacing would put a copy in the place of the link.
+		if isLink {
+			return nil, fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
+		}
+		return nil, nil
 	}
-	// Replacing would put a copy in the place of the link.
-	if env.IsDirSymlink(installPath) {
-		return fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
+	if replaceLoaded {
+		if isLink {
+			return nil, fmt.Errorf("plugin named %s already exists and is not replaced, %s is a link", name, installPath)
+		}
+		return m.LookupSdk(name)
 	}
-	return nil
+	if isLink {
+		return nil, fmt.Errorf("plugin named %s already exists", name)
+	}
+	return nil, fmt.Errorf("plugin named %s already exists, use --replace to replace it and keep its installed versions", name)
 }
 
 // pluginRepair says how to repair the plugin called name in the directory path
