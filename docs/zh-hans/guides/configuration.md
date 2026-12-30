@@ -39,6 +39,18 @@ legacyVersionFile:
 
 如果你想禁用此功能，可以使用命令：`vfox config legacyVersionFile.enable false`
 
+### `.tool-versions`
+
+`.tool-versions` 由 `vfox` 自己读取，不经过插件，上面的选项对它不起作用。
+
+如果目录里有 `.tool-versions`，但没有 `.vfox.toml` 或 `vfox.toml`，`vfox` 第一次读取该目录时，会在旁边新建一个 `.vfox.toml`，写入相同的工具和版本。`vfox current` 这类只显示信息的命令也会这样做。`.tool-versions` 保持不变。
+
+::: warning
+此后，`vfox` 在该目录中只读取 `.vfox.toml`。无论是你、同事、asdf 还是 mise 之后修改了 `.tool-versions`，都不会生效，除非你在 `.vfox.toml` 中做同样的修改，或者删除 `.vfox.toml`，让 `vfox` 重新复制一次。
+:::
+
+新建的 `.vfox.toml` 是普通的项目文件：可以提交它，也可以把它加入 `.gitignore`。如果不提交，每份检出的代码都会一直使用 `vfox` 在那里第一次读取 `.tool-versions` 时的版本。
+
 ## 代理设置
 
 ::: tip 注意
