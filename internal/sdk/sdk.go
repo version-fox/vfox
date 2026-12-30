@@ -3280,8 +3280,8 @@ func (b *impl) createDirSymlinks(runtime *Runtime, targetDir string) error {
 		return fmt.Errorf("failed to create SDK directory %s, err:%w", targetDir, err)
 	}
 
-	// Create the symlink (env.CreateDirSymlink will handle removing old symlink if needed).
-	return env.CreateDirSymlink(storedTarget, linkPath)
+	// Create the symlink (env.EnsureDirSymlink will handle removing old symlink if needed).
+	return env.EnsureDirSymlink(storedTarget, linkPath)
 }
 
 func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
