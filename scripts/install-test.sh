@@ -118,6 +118,7 @@ url="${*: -1}"
 case "$url" in
   */releases/latest) echo '  "tag_name": "v9.9.9",' ;;
   */checksums.txt) cat "$VFOX_TEST_RELEASE_DIR/checksums.txt" ;;
+  */checksums.txt.sigstore.json) echo '{}' ;;
   */releases/download/*)
     printf '%s\n' "${url##*/}" >>"$VFOX_TEST_DOWNLOADS_FILE"
     if [ "${VFOX_TEST_NO_ASSETS:-}" != 1 ] && [ -f "$VFOX_TEST_RELEASE_DIR/${url##*/}" ]; then
@@ -150,7 +151,13 @@ if [ "${1:-}" = "LONG_BIT" ]; then
 fi
 exec /usr/bin/getconf "$@"
 EOF
-chmod +x "$RELEASE_BIN_DIR/curl" "$RELEASE_BIN_DIR/uname" "$RELEASE_BIN_DIR/getconf"
+
+# Keeps a cosign of the machine away from the bundle above.
+cat >"$RELEASE_BIN_DIR/cosign" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$RELEASE_BIN_DIR/curl" "$RELEASE_BIN_DIR/uname" "$RELEASE_BIN_DIR/getconf" "$RELEASE_BIN_DIR/cosign"
 
 # install_release <uname -s> <uname -m> <$SHELL> [LONG_BIT]: runs the installer in an empty
 # directory. Sets INSTALL_STATUS, INSTALL_OUTPUT, INSTALLED, DOWNLOADS and
@@ -291,13 +298,14 @@ EOF
   mkdir -p "$RELEASE_DIR" "$TMP_ROOT/pack/${TAR_FILE%.tar.gz}" "$TMP_ROOT/tools"
   echo '{"tag_name": "v9.9.9"}' >"$RELEASE_DIR/latest"
   echo "Not Found" >"$RELEASE_DIR/not-found"
+  echo '{"bundle": 1}' >"$RELEASE_DIR/checksums.txt.sigstore.json"
   echo "new vfox" >"$TMP_ROOT/pack/${TAR_FILE%.tar.gz}/vfox"
   tar -czf "$RELEASE_DIR/$TAR_FILE" -C "$TMP_ROOT/pack" "${TAR_FILE%.tar.gz}"
   SHA256SUM="$(command -v sha256sum)"
   DIGEST="$("$SHA256SUM" "$RELEASE_DIR/$TAR_FILE" | cut -d ' ' -f 1)"
   OTHER_DIGEST="$(printf '%064d' 0)"
 
-  for tool in bash cat cut grep gzip mkdir mv rm sed tar tr; do
+  for tool in bash cat cut grep gzip mkdir mktemp mv rm sed tar tr; do
     ln -s "$(command -v "$tool")" "$TMP_ROOT/tools/$tool"
   done
   cat >"$TMP_ROOT/tools/uname" <<'EOF'
@@ -308,30 +316,46 @@ EOF
 #!/bin/bash
 [ "$1 $2" = "-a 256" ] && exec "$VFOX_TEST_SHA256SUM" "$3"
 EOF
-  chmod +x "$TMP_ROOT/tools/uname" "$TMP_ROOT/shasum"
+  # Records what it is asked to verify, and fails with VFOX_TEST_COSIGN_ERROR.
+  cat >"$TMP_ROOT/cosign" <<'EOF'
+#!/bin/bash
+set -eu
+printf '%s\n' "$@" >"$VFOX_TEST_COSIGN_ARGS_FILE"
+cat "$2" >"$VFOX_TEST_COSIGN_ARGS_FILE.checksums"
+cat "$4" >"$VFOX_TEST_COSIGN_ARGS_FILE.bundle"
+if [ -n "${VFOX_TEST_COSIGN_ERROR:-}" ]; then
+  echo "$VFOX_TEST_COSIGN_ERROR" >&2
+  exit 1
+fi
+EOF
+  chmod +x "$TMP_ROOT/tools/uname" "$TMP_ROOT/shasum" "$TMP_ROOT/cosign"
 
   # install_release <case> [<tool>...] sets CASE_DIR and returns the installer's status.
+  # VFOX_TEST_VERSION is passed on as --version.
   install_release() {
     CASE_DIR="$TMP_ROOT/$1"
     shift
-    mkdir -p "$CASE_DIR/work"
+    mkdir -p "$CASE_DIR/work" "$CASE_DIR/tmp"
     cp -R "$TMP_ROOT/tools" "$CASE_DIR/bin"
     ln -s "$@" "$CASE_DIR/bin/"
     (
       cd "$CASE_DIR/work"
       HOME="$CASE_DIR/home" \
         PATH="$CASE_DIR/bin" \
+        TMPDIR="$CASE_DIR/tmp" \
         GITHUB_TOKEN="" \
         VFOX_TEST_ARGS_FILE="$CASE_DIR/args" \
+        VFOX_TEST_COSIGN_ARGS_FILE="$CASE_DIR/cosign" \
         VFOX_TEST_RELEASE_DIR="$RELEASE_DIR" \
         VFOX_TEST_SHA256SUM="$SHA256SUM" \
-        bash "$REPO_ROOT/install.sh" --user >"$INSTALL_LOG" 2>&1
+        bash "$REPO_ROOT/install.sh" --user ${VFOX_TEST_VERSION:+"--version=$VFOX_TEST_VERSION"} >"$INSTALL_LOG" 2>&1
     )
   }
 
   expect_installed() {
     install_release "$@" || fail "$1: installer failed: $(cat "$INSTALL_LOG")"
     [ "$(cat "$CASE_DIR/home/.local/bin/vfox")" = "new vfox" ] || fail "$1: vfox was not installed"
+    [ -z "$(ls -A "$CASE_DIR/work")$(ls -A "$CASE_DIR/tmp")" ] || fail "$1: installer left files behind"
   }
 
   expect_refused() {
@@ -339,7 +363,7 @@ EOF
       fail "$1: installer accepted the archive"
     fi
     [ ! -e "$CASE_DIR/home" ] || fail "$1: installer touched the install directory"
-    [ -z "$(ls -A "$CASE_DIR/work")" ] || fail "$1: installer left files behind"
+    [ -z "$(ls -A "$CASE_DIR/work")$(ls -A "$CASE_DIR/tmp")" ] || fail "$1: installer left files behind"
   }
 
   expect_log() {
@@ -348,7 +372,73 @@ EOF
 
   printf '%s  %s\n' "$OTHER_DIGEST" "other.tar.gz" "$DIGEST" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
   expect_installed curl-sha256sum "$BIN_DIR/curl" "$SHA256SUM"
+  expect_log "cosign is not on PATH, so the signature of checksums.txt was not checked."
+  [ "$(grep -c "cosign" "$INSTALL_LOG")" = 1 ] || fail "installer mentions cosign more than once: $(cat "$INSTALL_LOG")"
   expect_installed wget-shasum "$BIN_DIR/wget" "$TMP_ROOT/shasum"
+
+  for downloader in curl wget; do
+    expect_installed "signed-$downloader" "$BIN_DIR/$downloader" "$SHA256SUM" "$TMP_ROOT/cosign"
+    expect_log "cosign verified the signature of checksums.txt."
+    cmp "$RELEASE_DIR/checksums.txt" "$CASE_DIR/cosign.checksums" || fail "cosign got another checksums.txt"
+    cmp "$RELEASE_DIR/checksums.txt.sigstore.json" "$CASE_DIR/cosign.bundle" || fail "cosign got another bundle"
+    [ "$(sed -e 2d -e 4d "$CASE_DIR/cosign")" = 'verify-blob
+--bundle
+--certificate-identity-regexp
+^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$
+--certificate-oidc-issuer
+https://token.actions.githubusercontent.com' ] || fail "cosign got other arguments: $(cat "$CASE_DIR/cosign")"
+  done
+
+  VFOX_TEST_COSIGN_ERROR="no matching signatures" expect_refused bad-signature "$BIN_DIR/curl" "$SHA256SUM" "$TMP_ROOT/cosign"
+  expect_log "cosign could not verify the signature of checksums.txt"
+  expect_log "no matching signatures"
+
+  VFOX_TEST_COSIGN_ERROR="bundle does not contain cert for verification" expect_refused old-cosign "$BIN_DIR/curl" "$SHA256SUM" "$TMP_ROOT/cosign"
+  expect_log "This cosign is too old to read the signature: use 2.4.2 or later."
+
+  # A signed release without its signature is refused, with and without cosign.
+  mv "$RELEASE_DIR/checksums.txt.sigstore.json" "$TMP_ROOT/bundle"
+  for downloader in curl wget; do
+    expect_refused "missing-signature-$downloader" "$BIN_DIR/$downloader" "$SHA256SUM"
+    expect_log "Failed to download https://github.com/version-fox/vfox/releases/download/v9.9.9/checksums.txt.sigstore.json"
+    expect_refused "missing-signature-cosign-$downloader" "$BIN_DIR/$downloader" "$SHA256SUM" "$TMP_ROOT/cosign"
+    expect_log "Failed to download https://github.com/version-fox/vfox/releases/download/v9.9.9/checksums.txt.sigstore.json"
+  done
+
+  # Releases before v1.0.10 have no bundle and are installed without it.
+  cp "$RELEASE_DIR/latest" "$RELEASE_DIR/checksums.txt" "$TMP_ROOT/"
+  while read -r version want; do
+    name="vfox_${version}_linux_x86_64"
+    mkdir "$TMP_ROOT/pack/$name"
+    cp "$TMP_ROOT/pack/${TAR_FILE%.tar.gz}/vfox" "$TMP_ROOT/pack/$name/"
+    tar -czf "$RELEASE_DIR/$name.tar.gz" -C "$TMP_ROOT/pack" "$name"
+    printf '{"tag_name": "v%s"}\n' "$version" >"$RELEASE_DIR/latest"
+    printf '%s  %s\n' "$("$SHA256SUM" "$RELEASE_DIR/$name.tar.gz" | cut -d ' ' -f 1)" "$name.tar.gz" >"$RELEASE_DIR/checksums.txt"
+    "expect_$want" "unsigned-$version" "$BIN_DIR/curl" "$SHA256SUM" "$TMP_ROOT/cosign"
+    if [ "$want" = installed ]; then
+      expect_log "vfox v$version has no checksums.txt.sigstore.json, so the signature of checksums.txt was not checked."
+    fi
+    [ ! -e "$CASE_DIR/cosign" ] || fail "unsigned-$version: cosign was run"
+
+    # The same release when --version names it, and when it names another one.
+    cp "$RELEASE_DIR/latest" "$RELEASE_DIR/v$version"
+    VFOX_TEST_VERSION="v$version" "expect_$want" "named-$version" "$BIN_DIR/curl" "$SHA256SUM"
+    mv "$RELEASE_DIR/v$version" "$RELEASE_DIR/v9.9.9"
+    VFOX_TEST_VERSION="9.9.9" expect_refused "other-$version" "$BIN_DIR/curl" "$SHA256SUM"
+    expect_log "Asked for vfox v9.9.9, but https://api.github.com answered with v$version."
+    rm "$RELEASE_DIR/v9.9.9"
+  done <<'EOF'
+0.5.6 installed
+0.10.12 installed
+1.0.0 installed
+1.0.8 installed
+1.0.10 refused
+1.0.11 refused
+1.1.0 refused
+10.0.1 refused
+EOF
+  mv "$TMP_ROOT/latest" "$TMP_ROOT/checksums.txt" "$RELEASE_DIR/"
+  mv "$TMP_ROOT/bundle" "$RELEASE_DIR/checksums.txt.sigstore.json"
 
   printf '%s *%s\n' "$DIGEST" "$TAR_FILE" >"$RELEASE_DIR/checksums.txt"
   expect_installed binary-mode "$BIN_DIR/curl" "$SHA256SUM"
