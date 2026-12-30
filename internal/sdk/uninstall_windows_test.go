@@ -26,14 +26,31 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/pterm/pterm"
 )
 
 func TestUninstallDoesNotRestoreVersionRemovedDuringRetry(t *testing.T) {
+	t.Run("switch", func(t *testing.T) {
+		testUninstallDuringRetry(t, "2.0.0", "Auto switch to the other version: test-sdk@2.0.0.")
+	})
+	t.Run("unset", func(t *testing.T) {
+		testUninstallDuringRetry(t, "", "Unset test-sdk successfully.")
+	})
+}
+
+func testUninstallDuringRetry(t *testing.T, fallback Version, wantMessage string) {
+	t.Helper()
 	s := installedSDK(t)
 	stubShellAndRegistry(t)
-	capturePterm(t)
-	mustInstall(t, s, "2.0.0")
+	out := capturePterm(t)
+	var fallbacks []Version
+	if fallback != "" {
+		mustInstall(t, s, fallback)
+		fallbacks = []Version{fallback}
+	}
 	mustMakeGlobal(t, s, "1.0.0")
+	out.Reset()
 	payload, err := os.Create(filepath.Join(s.packagePath("1.0.0"), "busy.exe"))
 	if err != nil {
 		t.Fatal(err)
@@ -42,10 +59,10 @@ func TestUninstallDoesNotRestoreVersionRemovedDuringRetry(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		first := make(chan error, 1)
-		go func() { first <- s.Uninstall("1.0.0", "2.0.0") }()
+		go func() { first <- s.Uninstall("1.0.0", fallbacks...) }()
 		synctest.Wait()
 
-		// The first uninstall switched the global version and is waiting
+		// The first uninstall released the global version and is waiting
 		// to retry the rename. Let a second uninstall win the rename.
 		if err := payload.Close(); err != nil {
 			t.Fatal(err)
@@ -56,8 +73,11 @@ func TestUninstallDoesNotRestoreVersionRemovedDuringRetry(t *testing.T) {
 		if err := <-first; !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "no longer installed") {
 			t.Errorf("first uninstall = %v, want the missing version reported", err)
 		}
-		if got := s.globalVersion(); got != "2.0.0" {
-			t.Errorf("global version = %q, want 2.0.0", got)
+		if got := s.globalVersion(); got != fallback {
+			t.Errorf("global version = %q, want %q", got, fallback)
+		}
+		if got := pterm.RemoveColorFromString(out.String()); strings.Count(got, wantMessage) != 1 {
+			t.Errorf("uninstall output = %q, want %q exactly once", got, wantMessage)
 		}
 	})
 }

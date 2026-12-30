@@ -1709,12 +1709,21 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
 
+	reportGlobalChange := func() {
+		if takesOver != "" {
+			pterm.Printf("Auto switch to the other version: %s.\n", b.Label(takesOver))
+			b.reportFindings(takesOver, env.IsHookEnv())
+		} else if isGlobal {
+			b.printUnset()
+		}
+	}
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
 	if err = util.RenameDir(path, removing); err != nil {
 		// Another uninstall can win the rename while we wait for a file to
 		// close. Do not point the global version back at a missing directory.
 		if errors.Is(err, os.ErrNotExist) {
+			reportGlobalChange()
 			return fmt.Errorf("%s is no longer installed%s: %w", label, hookRan, err)
 		}
 		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
@@ -1750,12 +1759,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	for _, dependent := range dependents {
 		pterm.Warning.Printf("%s no longer works: it is linked into the directory of %s.\n", b.Label(dependent), label)
 	}
-	if takesOver != "" {
-		pterm.Printf("Auto switch to the other version: %s.\n", b.Label(takesOver))
-		b.reportFindings(takesOver, env.IsHookEnv())
-	} else if isGlobal {
-		b.printUnset()
-	}
+	reportGlobalChange()
 	return leftErr
 }
 
