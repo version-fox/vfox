@@ -32,6 +32,7 @@ var Fish Shell = fish{}
 const fishHook = `
 {{.EnvContent}}
 
+` + fishSessionDir + `
 set -x -g __VFOX_PID %self;
 set -x -g __VFOX_SHELL 'fish';
 function __vfox_export_eval --on-event fish_prompt;
@@ -67,6 +68,23 @@ function cleanup_on_exit --on-process-exit %self
 
 	{{.SelfPath}} env --cleanup
 end;
+`
+
+// fishSessionDir names the session directory after the Windows PID of the fish
+// process in MSYS2 or Cygwin, the only shells with a winpid file. There the
+// activation runs vfox under a process of its own, which ends with the command,
+// so the directory is named after a process that has already ended. The cleanup
+// of another shell would then delete it the next day under a running session.
+// Fish keeps the PID of the shell in $fish_pid, not in /proc/self. A shell
+// started from one with a Windows PID keeps the directory of that shell.
+const fishSessionDir = `
+{{if not .SharesParentSession}}
+if test -r /proc/$fish_pid/winpid;
+  read -l _vfox_winpid < /proc/$fish_pid/winpid;
+  set -x -g __VFOX_CURTMPPATH (string replace -r -- '-[0-9]+$' "-$_vfox_winpid" "$__VFOX_CURTMPPATH");
+  set -e _vfox_winpid;
+end;
+{{end}}
 `
 
 func (sh fish) Activate(config ActivateConfig) (string, error) {
