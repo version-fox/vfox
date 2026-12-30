@@ -70,9 +70,16 @@ Types: deb
 URIs: https://apt.fury.io/versionfox/
 Suites: /
 Signed-By: /dev/null
+Trusted: yes
 EOF
-sudo apt-get update -o Acquire::AllowReleaseNoSignature=true -o Acquire::AllowInsecureRepositories=true
-sudo apt-get install vfox --allow-unauthenticated
+sudo apt-get update
+sudo apt-get install vfox
+```
+
+如果之前创建的 `versionfox.sources` 中没有 `Trusted: yes` 这一行，`sudo apt-get update` 会报错 `does not have a Release file`。请在现有文件中添加这一行：
+
+```shell
+echo "Trusted: yes" | sudo tee -a /etc/apt/sources.list.d/versionfox.sources
 ```
 
 </TabItem>

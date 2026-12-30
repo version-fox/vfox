@@ -70,9 +70,16 @@ Types: deb
 URIs: https://apt.fury.io/versionfox/
 Suites: /
 Signed-By: /dev/null
+Trusted: yes
 EOF
-sudo apt-get update -o Acquire::AllowReleaseNoSignature=true -o Acquire::AllowInsecureRepositories=true
-sudo apt-get install vfox --allow-unauthenticated
+sudo apt-get update
+sudo apt-get install vfox
+```
+
+If you created `versionfox.sources` earlier without the `Trusted: yes` line, `sudo apt-get update` fails with `does not have a Release file`. Add the line to the existing file:
+
+```shell
+echo "Trusted: yes" | sudo tee -a /etc/apt/sources.list.d/versionfox.sources
 ```
 
 </TabItem>
