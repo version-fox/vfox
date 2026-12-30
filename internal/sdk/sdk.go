@@ -1711,7 +1711,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
-	if err = os.Rename(path, removing); err != nil {
+	if err = util.RenameDir(path, removing); err != nil {
 		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
 	}
 

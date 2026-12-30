@@ -19,13 +19,39 @@
 package util
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "installed")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(src, "busy.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := RenameDir(src, filepath.Join(dir, "removing"))
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			t.Fatalf("RenameDir returned %v, want the Windows rename error", err)
+		}
+		if elapsed := time.Since(start); elapsed < RenameRetryTimeout || elapsed > RenameRetryTimeout+time.Second {
+			t.Fatalf("waited %s, want about %s", elapsed, RenameRetryTimeout)
+		}
+	})
+}
 
 func TestRenameMayBeBusy(t *testing.T) {
 	dir := t.TempDir()
