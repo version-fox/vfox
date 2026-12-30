@@ -227,15 +227,23 @@ func activationExecutable(self string) string {
 	if runtime.GOOS != "linux" {
 		return self
 	}
-	path, err := exec.LookPath("vfox")
-	if err != nil || !filepath.IsAbs(path) || path == self {
-		return self
-	}
 	current, err := os.Stat(self)
 	if err != nil {
 		return self
 	}
-	if candidate, err := os.Stat(path); err == nil && os.SameFile(current, candidate) {
+	sameExecutable := func(path string) bool {
+		if !filepath.IsAbs(path) || path == self {
+			return false
+		}
+		candidate, err := os.Stat(path)
+		return err == nil && os.SameFile(current, candidate)
+	}
+	// A saved vfox.nu calls its original link by absolute path, even if
+	// another vfox now comes first on PATH.
+	if path := os.Args[0]; sameExecutable(path) {
+		return path
+	}
+	if path, err := exec.LookPath("vfox"); err == nil && sameExecutable(path) {
 		return path
 	}
 	return self
