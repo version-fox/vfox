@@ -129,7 +129,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
             end,
             vfox_sdk_func,
         })
-        :addflags("--all", "-a", "--yes", "-y", "--reinstall", "--use", "-u", "--as", "--help", "-h")
+        :addflags("--all", "-a", "--yes", "-y", "--reinstall", "--use", "-u", "--as", "--locked", "--help", "-h")
 
     vfox:addarg(
         "add"

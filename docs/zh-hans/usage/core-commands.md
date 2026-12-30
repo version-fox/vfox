@@ -129,7 +129,8 @@ vfox i <sdk-name>@<version>
 - `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
 - `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
-- `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
+- `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 或 `--locked` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
+- `--locked` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 仅安装当前目录 `vfox.lock` 为本平台记录的版本，并在解压及执行 `PostInstall` 之前按锁定校验和校验每次下载。只读取当前目录的 `.vfox.toml`（或 `vfox.toml`）和 `vfox.lock`，从不写入 `vfox.lock`。在任何下载开始之前，如果缺少或无法读取锁文件、缺少工具或平台条目、版本不一致、同时使用 `--as`、手动输入了与锁定版本不同的版本号，或指定的工具仅存在于全局/会话作用域中，都会直接失败。`system` 和链接版本会附带提示跳过。已安装的版本会像 `vfox lock --check` 一样比对回执；如果有差异或缺少回执，会以状态码 1 退出并提示运行 `vfox install --reinstall --locked`。不比较 URL，因此镜像地址可继续使用。没有锁定校验和的来源会输出提示，并且仍受 `security.requireChecksum` 约束。
 
 ::: tip 命名副本
 `--as` 用于在已有某个版本的情况下再安装一份，例如一份 Python 3.12 用于 CUDA 开发，另一份用于数据库开发：
@@ -414,7 +415,7 @@ Differs from vfox.lock on linux/amd64: 1 of 1 tool.
 
 ::: warning vfox.lock 不做什么
 
-- 它不影响安装，也不会阻止安装。`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`，而 `vfox lock --check` 执行时版本已经安装完毕。
+- 不带 `--locked` 时，`vfox install`、`vfox use` 和 `vfox env` 都不读取 `vfox.lock`，而 `vfox lock --check` 执行时版本已经安装完毕。如需在解压前强制按锁文件校验，请使用 `vfox install --locked` <Badge type="tip" text=">= 1.1.2" vertical="middle" />。
 - 它记录插件提供的校验和，无法判断该校验和本身是否正确。
 - `plugin` 是插件自己声明的名称和版本，例如 `nodejs@0.5.6`。如果插件的副本被改动过，但名称和版本都没有变，`vfox.lock` 无法区分，因为 `vfox` 不记录插件文件的校验和。
 - `--check` 比较的是记录，而不是文件。它不反映安装之后被改动的文件。[`vfox doctor`](#doctor) 会检查其中一部分改动。
