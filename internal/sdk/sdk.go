@@ -159,8 +159,10 @@ type Removable interface {
 	CheckRuntimeExist(version Version) bool
 	InstalledList() []Version
 	HasVersion(version Version) bool
-	HasLeftovers(version Version) bool
+	HasLeftovers(version Version) (bool, error)
+	UnfinishedUninstalls() ([]Version, error)
 	HasVersionDirs() bool
+	InstalledAs(names ...Version) ([]Version, error)
 	Installation(version Version) (*Installation, error)
 	Metadata() *Metadata
 	Close()

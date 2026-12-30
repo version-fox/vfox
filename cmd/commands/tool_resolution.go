@@ -266,7 +266,7 @@ func effectiveToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string
 // the command line. An alias stands for its version and nothing else. With a leading
 // "v" there are two: `install --all` records the version as the file has it, and
 // `install <sdk>@<version>` without the "v".
-func namesInstalledAs(manager *internal.Manager, sdkName string, s sdk.Sdk, typed sdk.Version) []sdk.Version {
+func namesInstalledAs(manager *internal.Manager, sdkName string, s sdk.Removable, typed sdk.Version) []sdk.Version {
 	resolved := manager.ResolveVersionName(sdkName, s, typed)
 	_, aliased := manager.AliasesFor(sdkName)[string(typed)]
 	if aliased || resolved == typed || resolved != sdk.StripVersionPrefix(s, typed) {
@@ -279,7 +279,8 @@ func namesInstalledAs(manager *internal.Manager, sdkName string, s sdk.Sdk, type
 // line stands for, for the commands that only read it. When nothing is installed under
 // the name but a version was installed as it, that is the version `vfox use` selects.
 // Otherwise the name comes back as Manager.ResolveVersionName gives it. The error says
-// why vfox cannot tell; a version that is not installed is no error.
+// why vfox cannot tell; a version that is not installed is no error. The PreUse hook
+// can print, so the caller redirects stdout.
 func installedVersionFor(manager *internal.Manager, sdkName string, s sdk.Sdk, typed sdk.Version) (sdk.Version, error) {
 	version := manager.ResolveVersionName(sdkName, s, typed)
 	if s.CheckRuntimeExist(version) {
@@ -292,9 +293,7 @@ func installedVersionFor(manager *internal.Manager, sdkName string, s sdk.Sdk, t
 		}
 		return version, nil
 	}
-	restore := redirectStdoutToStderr() // the PreUse hook can print
 	selected, err := s.ResolveInstalledVersion(version)
-	restore()
 	if err != nil {
 		return version, fmt.Errorf("failed to resolve %s@%s: %w", sdkName, version, err)
 	}

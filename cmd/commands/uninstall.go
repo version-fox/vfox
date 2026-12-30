@@ -99,7 +99,7 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 // installed under: the one that was installed as that name, or resolved when there is
 // none. As this version is deleted, it has to be the only one the name can stand for,
 // the one `vfox use` selects for it included, and nothing may be unknown.
-func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.Sdk, typed, resolved sdk.Version) (sdk.Version, error) {
+func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.Removable, typed, resolved sdk.Version) (sdk.Version, error) {
 	names := namesInstalledAs(manager, name, source, typed)
 	matches, err := source.InstalledAs(names...)
 	refuse := func(err error) (sdk.Version, error) {
@@ -114,7 +114,12 @@ func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.S
 	if err != nil {
 		return refuse(err)
 	}
-	selected, err := source.ResolveInstalledVersion(resolved)
+	// Only a plugin that loads can say what `vfox use` selects.
+	loaded, err := manager.LookupSdk(name)
+	if err != nil {
+		return refuse(err)
+	}
+	selected, err := loaded.ResolveInstalledVersion(resolved)
 	if err != nil {
 		return refuse(err)
 	}

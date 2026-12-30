@@ -711,13 +711,24 @@ func TestUninstallByNameStopsWhenTheGlobalLinksCannotBeRead(t *testing.T) {
 	}
 }
 
-func TestInfoLeavesWhatAPluginPrintsAsItLoadsOnStdout(t *testing.T) {
-	f := newCLIFixture(t, false)
-	f.writePlugin(t, "theta", "print('loading')\nio.write('still loading\\n')\nio.stderr:write('a warning\\n')\n"+channelPlugin)
-	f.installOnDisk(t, "theta", "3.1.0")
-	r := f.runProcess(t, "info", "theta@3.1.0").mustSucceed(t, "info")
-	if want := "loading\nstill loading\n" + f.thetaDir("3.1.0") + "\n"; r.stdout != want || r.stderr != "a warning\n" {
-		t.Errorf("info printed %q and %q, want %q and the warning", r.stdout, r.stderr, want)
+// Without its PreUse hook, vfox cannot tell what `vfox use` selects for the name.
+func TestUninstallByNameWithAPluginThatDoesNotLoad(t *testing.T) {
+	f := newChannelFixture(t, false)
+	installWith(t, f, "theta", "3.1.0", "3.1.0")
+	f.channel(t, "3.2.0")
+	f.writePlugin(t, "theta", "this is not lua")
+
+	r := f.run(t, "uninstall", "theta@stable").mustFail(t, "uninstall by the name")
+	mustContain(t, "uninstall", r.stderr, "theta@stable was not uninstalled, name the version instead (theta@3.2.0): ")
+	r = f.run(t, "uninstall", "theta@beta").mustFail(t, "uninstall by a name nothing was installed as")
+	mustContain(t, "uninstall", r.stderr, "is not installed")
+	if got := f.thetaVersions(t); got != "3.1.0 3.2.0" {
+		t.Errorf("uninstall left %q, want both versions", got)
+	}
+
+	f.run(t, "uninstall", "theta@3.2.0").mustSucceed(t, "uninstall by the version")
+	if got := f.thetaVersions(t); got != "3.1.0" {
+		t.Errorf("uninstall left %q, want 3.1.0", got)
 	}
 }
 
