@@ -151,6 +151,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "current", want: added},
 		{args: "search", want: added},
 		{args: "search alpha"},
+		{args: "latest", want: added},
 		{args: "cd", want: added},
 		{args: "cd -p", want: added},
 		{args: "update", want: added},
