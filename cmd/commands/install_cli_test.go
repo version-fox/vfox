@@ -733,7 +733,7 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
 		}
 		mustContain(t, "preview", res.stdout, previewWants...)
-		mustContain(t, "refusal", res.stderr, "demo", "vfox add demo")
+		mustContain(t, "refusal", res.stderr, "demo", "vfox add demo", "--add-plugins")
 		assertNothingAdded(t, f)
 	})
 
@@ -904,6 +904,113 @@ func TestInstallAllRefusesToAddPluginsWithoutConfirmation(t *testing.T) {
 		mustContain(t, "install --all output", out, "Do you want to install these SDKs?", "demo@1.0.0")
 		if !exists(sdkDir(f)) {
 			t.Fatal("expected demo@1.0.0 to be installed in a terminal after vfox add demo")
+		}
+	})
+}
+
+// #1296: --add-plugins lets install --all add the plugins a project names from
+// the configured registry, without the plugin question.
+func TestInstallAllAddPluginsFlag(t *testing.T) {
+	srv := newInstallAllRegistry(t, map[string]string{
+		"demo": demoLoadPlugin,
+	})
+	newFixture := func(t *testing.T, tools string) *cliFixture {
+		t.Helper()
+		f := newCLIFixtureWithoutRegistryGuard(t, false)
+		f.writeUserConfig(t, "registry:\n  address: "+srv.URL+"\n")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\n"+tools), 0644))
+		return f
+	}
+	pluginDir := func(f *cliFixture) string { return filepath.Join(f.shared, "plugin", "demo") }
+	sdkDir := func(f *cliFixture) string { return filepath.Join(f.shared, "cache", "demo", "v-1.0.0", "demo-1.0.0") }
+	ranFile := func(f *cliFixture) string { return filepath.Join(f.root, "demo-plugin-ran.txt") }
+	previewWants := []string{"Plugin:", "demo", srv.URL + "/plugins/demo.lua", "runs its code", "SDK:", "demo@1.0.0"}
+	assertNothingAdded := func(t *testing.T, f *cliFixture) {
+		t.Helper()
+		for _, check := range []struct{ what, path string }{
+			{"plugin directory", pluginDir(f)},
+			{"SDK directory", sdkDir(f)},
+			{"load-time file", ranFile(f)},
+		} {
+			if exists(check.path) {
+				t.Errorf("%s %s exists after the refusal", check.what, check.path)
+			}
+		}
+	}
+
+	t.Run("with --yes adds the plugin and installs its SDK", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all", "--yes", "--add-plugins").mustSucceed(t, "install --all --yes --add-plugins")
+		mustContain(t, "preview", res.stdout, previewWants...)
+		mustNotContain(t, "question", res.stdout, "Do you want to add these plugins", "Do you want to install these SDKs?")
+		if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+			t.Fatal("expected demo plugin and demo@1.0.0 to be installed")
+		}
+		if !exists(ranFile(f)) {
+			t.Fatal("expected demo plugin code to run")
+		}
+	})
+
+	t.Run("without a terminal or --yes refuses and adds nothing", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all", "--add-plugins").mustFail(t, "install --all --add-plugins without a terminal")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "preview", res.stdout, previewWants...)
+		mustContain(t, "refusal", res.stderr, "Use the -y flag to automatically confirm installation in non-interactive environments")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("in a terminal adds without the plugin question and asks about the SDKs", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "\n")
+		res := f.run(t, "install", "--all", "--add-plugins").mustSucceed(t, "install --all --add-plugins in a terminal")
+		mustNotContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?")
+		mustContain(t, "question", res.stdout, "Do you want to install these SDKs?")
+		if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+			t.Fatal("expected demo plugin and demo@1.0.0 after answering the SDK question")
+		}
+	})
+
+	t.Run("in a terminal No to the SDK question adds nothing", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\n")
+		forceInteractiveTerminal(t, "n\n")
+		res := f.run(t, "install", "--all", "--add-plugins").mustSucceed(t, "install --all --add-plugins answered with n")
+		mustContain(t, "question", res.stdout, "Do you want to install these SDKs?")
+		mustNotContain(t, "question", res.stdout, "Do you want to add these plugins and run their code?")
+		assertNothingAdded(t, f)
+	})
+
+	t.Run("a name missing from the registry fails while the other tools install", func(t *testing.T) {
+		f := newFixture(t, "demo = \"1.0.0\"\nmissing = \"1.0.0\"\n")
+		res := f.run(t, "install", "--all", "--yes", "--add-plugins").mustFail(t, "install --all --yes --add-plugins with a missing plugin")
+		if res.code != 1 {
+			t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+		}
+		mustContain(t, "preview", res.stdout, "Plugin:", "demo", "missing", "not found in remote registry")
+		mustContain(t, "failure", res.stderr, "missing: not found in remote registry, please check the name")
+		mustNotContain(t, "failure", res.stderr, "demo: ")
+		if !exists(pluginDir(f)) || !exists(sdkDir(f)) {
+			t.Fatal("expected demo plugin and demo@1.0.0 to be installed")
+		}
+		if exists(filepath.Join(f.shared, "plugin", "missing")) {
+			t.Fatal("expected no plugin directory for a plugin the registry does not list")
+		}
+	})
+
+	t.Run("without --all is refused", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"install", "--add-plugins"},
+			{"install", "--add-plugins", "demo@1.0.0"},
+		} {
+			f := newFixture(t, "demo = \"1.0.0\"\n")
+			res := f.run(t, args...).mustFail(t, "install with --add-plugins but no --all")
+			if res.code != 1 {
+				t.Fatalf("exit code = %d, want 1\nstdout: %s\nstderr: %s", res.code, res.stdout, res.stderr)
+			}
+			mustContain(t, "refusal", res.stderr, "--add-plugins can only be used with --all")
+			assertNothingAdded(t, f)
 		}
 	})
 }

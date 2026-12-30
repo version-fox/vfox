@@ -93,8 +93,9 @@ vfox i <sdk-name>@<version>
 
 **选项**
 
-- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。
-- `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
+- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`（或传入 `--add-plugins`）；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。
+- `--add-plugins` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 与 `--all` 一起使用时，从 `registry.address` 配置的注册表添加版本文件中指定但尚未添加的插件，不再询问插件问题。未传入 `--yes` 时仍会询问是否安装 SDK。在非交互环境中未传入 `--yes` 时，`install --all` 仍会拒绝并提示使用 `--yes`。注册表中不存在的插件名会只让该插件失败，其他工具仍会安装，退出状态为 1。该标志只能与 `--all` 一起使用，并且是启用这一行为的唯一方式：项目文件无法开启它，也没有对应的 `config.yaml` 键或环境变量。
+- `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`，或在 `install --all` 中传入 `--add-plugins` 从配置的注册表添加它们。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
 - `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。
 - `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
@@ -130,7 +131,11 @@ vfox install --yes nodejs@20
 vfox install --yes --all
 ```
 
-配合 `--all` 使用时，`--yes` 仍会拒绝添加尚未添加的插件；请先对它们运行 `vfox add <name>`。
+配合 `--all` 使用时，`--yes` 仍会拒绝添加尚未添加的插件；请先对它们运行 `vfox add <name>`，或加上 `--add-plugins` 从配置的注册表添加它们。
+
+```shell
+vfox install --all --yes --add-plugins
+```
 
 :::
 
