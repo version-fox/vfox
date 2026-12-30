@@ -169,16 +169,22 @@ func (m *Manager) VersionWithOptions(sdkName string) sdk.Version {
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {
-	return m.lookupSdkWithInstall(name, autoConfirm, "Use the -y flag to automatically install plugins in non-interactive environments")
+	return m.lookupSdkWithInstall(name, autoConfirm, false, "Use the -y flag to automatically install plugins in non-interactive environments")
 }
 
 // LookupSdkForSearch preserves the interactive install prompt. In a
 // non-interactive shell, search can only suggest adding the plugin separately.
 func (m *Manager) LookupSdkForSearch(name string) (sdk.Sdk, error) {
-	return m.lookupSdkWithInstall(name, false, "Run 'vfox add <plugin-name>' first")
+	return m.lookupSdkWithInstall(name, false, false, "Run 'vfox add <plugin-name>' first")
 }
 
-func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInteractiveHint string) (sdk.Sdk, error) {
+// LookupSdkForSearchNonInteractive is LookupSdkForSearch without the interactive
+// install prompt, for machine-readable output such as `vfox search --json`.
+func (m *Manager) LookupSdkForSearchNonInteractive(name string) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, false, true, "Run 'vfox add <plugin-name>' first")
+}
+
+func (m *Manager) lookupSdkWithInstall(name string, autoConfirm, nonInteractive bool, nonInteractiveHint string) (sdk.Sdk, error) {
 	logger.Debugf("Looking up SDK with auto-install option: %s (autoConfirm=%v)\n", name, autoConfirm)
 
 	source, err := m.LookupSdk(name)
@@ -188,7 +194,7 @@ func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInterac
 
 			if autoConfirm {
 				fmt.Printf("[%s] not added yet, automatically proceeding with installation.\n", pterm.LightBlue(name))
-			} else if util.IsNonInteractiveTerminal() {
+			} else if nonInteractive || util.IsNonInteractiveTerminal() {
 				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. %s", name, nonInteractiveHint), 1)
 			} else {
 				fmt.Printf("[%s] not added yet, confirm that you want to use [%s]? \n", pterm.LightBlue(name), pterm.LightRed(name))

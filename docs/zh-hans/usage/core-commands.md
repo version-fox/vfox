@@ -7,19 +7,51 @@
 **用法**
 
 ```shell
-vfox search <sdk-name> [...optionArgs]
+vfox search [options] <sdk-name> [...optionArgs]
 ```
 
 `sdk-name`: 运行时名称， 如`nodejs`、`custom-node`。
 `optionArgs`: 传给插件 `Available` 钩子的参数，例如 `--no-cache`。是否生效取决于插件。
 
-在 `--` 之前，`-h`、`-help` 和 `-debug` 无论在什么位置都由 vfox 读取。它们也可以写成两个 `-`，或者带值，例如 `--debug=false`。第一个其他参数是 SDK 名称。除了 `-h`、`-help` 和 `-debug`，SDK 名称之后的参数都会传给插件，包括 `-v` 和 `--version`。`--` 之后的参数都会传给插件，但如果 SDK 名称在 `--` 之后，它仍然是 SDK 名称。SDK 名称不能以 `-` 开头。
+**选项**
+
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 以 JSON 输出可用版本，不打开交互式选择器。
+
+在 `--` 之前，`-h`、`-help`、`-debug` 和 `-json` 无论在什么位置都由 vfox 读取。它们也可以写成两个 `-`，或者带值，例如 `--debug=false` 或 `--json=false`。第一个其他参数是 SDK 名称。除了 `-h`、`-help`、`-debug` 和 `-json`，SDK 名称之后的参数都会传给插件，包括 `-v` 和 `--version`。`--` 之后的参数都会传给插件，但如果 SDK 名称在 `--` 之后，它仍然是 SDK 名称。SDK 名称不能以 `-` 开头。
 
 ```shell
 vfox search clang --no-cache
 vfox search clang -- --help   # --help 传给插件
 vfox search -- clang --help   # clang 是 SDK 名称，--help 传给插件
 ```
+
+使用 `--json` 时，会按插件返回的顺序输出可用版本，没有备注时 `note` 为 `null`：
+
+```json
+{
+  "sdks": [
+    {
+      "sdk": "nodejs",
+      "versions": [
+        {
+          "version": "22.11.0",
+          "note": "LTS",
+          "additions": [{"name": "npm", "version": "10.9.0"}],
+          "installed": false
+        },
+        {
+          "version": "20.18.0",
+          "note": null,
+          "additions": [],
+          "installed": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+插件未返回任何版本时，`"versions"` 为 `[]`，退出状态为 `0`。`--json` 不会询问是否添加未安装的插件；插件不存在或查询失败时退出状态为 `1`，标准输出为空。
 
 ::: warning 缓存
 

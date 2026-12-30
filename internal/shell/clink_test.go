@@ -417,7 +417,7 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox update ", clinkSdks},
 		{"vfox update -", []string{"--all", "-a", "--help", "-h"}},
 		{"vfox search ", clinkSdks},
-		{"vfox search -", []string{"--help", "-h"}},
+		{"vfox search -", []string{"--json", "--help", "-h"}},
 		{"vfox current ", clinkSdks},
 		{"vfox list ", clinkSdks},
 		{"vfox list -", []string{"--json", "--help", "-h"}},
