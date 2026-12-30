@@ -32,8 +32,9 @@ import (
 )
 
 type migratedVersion struct {
-	version sdk.Version
-	info    os.FileInfo
+	version  sdk.Version
+	info     os.FileInfo
+	previous bool
 }
 
 type migratedSDK struct {
@@ -45,6 +46,7 @@ type migratedSDK struct {
 type migrationOutcome struct {
 	source, dest string
 	sdks         []migratedSDK
+	fingerprints map[string]*sdk.MigrationFingerprint
 }
 
 func collectMigratedVersions(source, dest string, names []string) *migrationOutcome {
@@ -101,14 +103,36 @@ func (o *migrationOutcome) collectSDK(relDir string) {
 		return
 	}
 	item := migratedSDK{name: strings.ToLower(name), relDir: relDir}
+	// SameFile(info, info) resolves the lazily loaded Windows file identity
+	// now, rather than at repair time after the path may have been replaced.
 	for _, entry := range entries {
+		// A killed reinstall may have moved its last working version aside.
+		// Only restore it if the replacement is still absent or incomplete.
+		if v, ok := strings.CutPrefix(entry.Name(), ".v-"); ok {
+			if v, ok := strings.CutSuffix(v, ".previous"); ok && sdk.CheckPathElement("version", v) == nil &&
+				entry.IsDir() && !env.IsDirSymlink(filepath.Join(dir, entry.Name())) {
+				_, currentErr := os.Lstat(filepath.Join(dir, "v-"+v))
+				_, markerErr := os.Lstat(filepath.Join(dir, ".v-"+v+".installing"))
+				if os.IsNotExist(currentErr) || (currentErr == nil && markerErr == nil) {
+					if info, err := entry.Info(); err == nil && os.SameFile(info, info) {
+						item.versions = append(item.versions, migratedVersion{version: sdk.Version(v), info: info, previous: true})
+					} else {
+						pterm.Warning.Printf("Cannot inspect previous installation %s@%s: %v\n", name, v, err)
+					}
+				}
+			}
+			continue
+		}
 		v, ok := strings.CutPrefix(entry.Name(), "v-")
 		if !ok || v == "" || !entry.IsDir() || env.IsDirSymlink(filepath.Join(dir, entry.Name())) || sdk.CheckPathElement("version", v) != nil {
 			continue
 		}
+		if _, err := os.Lstat(filepath.Join(dir, ".v-"+v+".installing")); err == nil {
+			continue
+		}
 		info, err := entry.Info()
-		if err == nil {
-			item.versions = append(item.versions, migratedVersion{sdk.Version(v), info})
+		if err == nil && os.SameFile(info, info) {
+			item.versions = append(item.versions, migratedVersion{version: sdk.Version(v), info: info})
 		} else {
 			pterm.Warning.Printf("Cannot inspect moved version %s@%s: %v\n", name, v, err)
 		}
@@ -118,9 +142,77 @@ func (o *migrationOutcome) collectSDK(relDir string) {
 	}
 }
 
+// migrationFingerprints observes source installations before any migration
+// lock is held: Fingerprint, like PostMigrate, can execute other vfox commands.
+func (m *Manager) migrationFingerprints(dest string) map[string]*sdk.MigrationFingerprint {
+	source, err := absolutePath(m.RuntimeEnvContext.PathMeta.Shared.Installs)
+	if err != nil {
+		return nil
+	}
+	dest, err = absolutePath(dest)
+	if err != nil || sameFile(source, dest) || pathInside(source, dest) || pathInside(dest, source) {
+		return nil
+	}
+	if info, err := os.Stat(dest); err == nil && !info.IsDir() {
+		return nil
+	}
+	resolvedDest, _, err := resolvePath(dest)
+	if err != nil || checkDestinationNotLinkDir(m.RuntimeEnvContext.PathMeta, dest, resolvedDest) != nil ||
+		prepareUserConfig(m.RuntimeEnvContext.PathMeta.User.Config, dest) != nil {
+		return nil
+	}
+	root, err := os.Stat(source)
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(source)
+	if err != nil {
+		return nil
+	}
+	times := entryTimes{mtime: root.ModTime(), atime: fileAtime(root)}
+	if current, err := os.Stat(source); err == nil && os.SameFile(root, current) && current.ModTime().Equal(times.mtime) && !times.atime.IsZero() && !fileAtime(current).Equal(times.atime) {
+		_ = preserveEntryTimes(source, times, false) // Best-effort read-only preflight.
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	snapshots := make(map[string]*sdk.MigrationFingerprint)
+	for _, item := range collectMigratedVersions(source, source, names).sdks {
+		path := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, item.name)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		instance, err := sdk.NewSdkAt(m.RuntimeEnvContext, path, filepath.Join(source, item.relDir))
+		if err != nil {
+			continue
+		}
+		for _, v := range item.versions {
+			if v.previous {
+				// Recover a killed reinstall while its original launcher paths
+				// still work. Native recovery takes its own locks and is
+				// independent of whether the later migration succeeds.
+				if !slices.Contains(instance.Hooks(), "PostMigrate") || !slices.Contains(instance.Hooks(), "Fingerprint") {
+					continue
+				}
+				if err := instance.RestorePreviousForMigration(v.version, v.info); err != nil {
+					continue // The post-move recovery will retry or warn.
+				}
+			}
+			if f := instance.CaptureMigrationFingerprint(v.version); f != nil {
+				snapshots[filepath.Join(item.relDir, "v-"+string(v.version))] = f
+			}
+		}
+		instance.Close()
+	}
+	return snapshots
+}
+
 func (m *Manager) postMigrate(o *migrationOutcome) {
 	// Build a new context instead of reusing a cached SDK bound to the old
-	// install root. Plugin loading, just like the hooks, occurs after commit.
+	// install root. Repair hooks run only after commit.
 	ctx := *m.RuntimeEnvContext
 	meta := *ctx.PathMeta
 	meta.Shared.Installs = o.dest
@@ -147,6 +239,12 @@ func repairMigratedSDK(o *migrationOutcome, item migratedSDK, source sdk.Sdk) {
 		rel := filepath.Join(item.relDir, "v-"+string(version.version))
 		// Other vfox commands are allowed during the hook phase. Refuse to
 		// repair a version whose directory was replaced or removed meanwhile.
+		if version.previous {
+			if err := source.RestorePreviousForMigration(version.version, version.info); err != nil {
+				pterm.Warning.Printf("Cannot restore moved previous installation %s@%s: %v; its repair was not run\n", item.name, version.version, err)
+				continue
+			}
+		}
 		current, err := os.Lstat(filepath.Join(o.dest, rel))
 		if err == nil && !os.SameFile(version.info, current) {
 			err = fmt.Errorf("installation changed after migration")
@@ -154,7 +252,7 @@ func repairMigratedSDK(o *migrationOutcome, item migratedSDK, source sdk.Sdk) {
 		label := item.name + "@" + string(version.version)
 		var refreshErr error
 		if err == nil {
-			err, refreshErr = source.PostMigrate(version.version, filepath.Join(o.source, rel))
+			err, refreshErr = source.PostMigrate(version.version, filepath.Join(o.source, rel), o.fingerprints[rel])
 		}
 		if err != nil {
 			pterm.Warning.Printf("%s could not be repaired after the move: %v\n", label, err)

@@ -24,6 +24,7 @@ import (
 
 	"github.com/pterm/pterm"
 
+	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -126,5 +127,39 @@ func (b *impl) recoverReinstall(version Version) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
+	return b.restorePrevious(version)
+}
+
+// RestorePreviousForMigration restores an interrupted reinstall before a migration
+// snapshot or repair hook. Identity is checked under the normal install locks.
+func (b *impl) RestorePreviousForMigration(version Version, expected os.FileInfo) (err error) {
+	if err := CheckPathElement("version", string(version)); err != nil {
+		return err
+	}
+	if expected == nil {
+		return fmt.Errorf("missing previous installation identity")
+	}
+	rootLock, err := b.claimRootLockForWrite()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, rootLock.Close()) }()
+	lock, err := AcquireInstallLock(b.versionLockPath(version))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	previous, err := os.Lstat(b.previousPath(version))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(expected, previous) || !previous.IsDir() || env.IsDirSymlink(b.previousPath(version)) {
+		return fmt.Errorf("previous installation changed after migration")
+	}
+	if _, err := os.Lstat(b.packagePath(version)); err == nil && !b.hasPendingInstall(version) {
+		return fmt.Errorf("installation changed after migration")
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return b.restorePrevious(version)
 }

@@ -460,9 +460,56 @@ func (b *impl) fingerprint(version Version, sdkInfo map[string]*plugin.Installed
 	return result.Facts, nil
 }
 
+// MigrationFingerprint captures the installation's facts while its original
+// paths still work. It is an in-memory observation, not a new receipt.
+type MigrationFingerprint struct {
+	info    os.FileInfo
+	receipt *Receipt
+	facts   map[string]string
+}
+
+// CaptureMigrationFingerprint runs outside migration locks. Missing receipts,
+// linked runtimes and unsuccessful fingerprints provide no usable snapshot.
+func (b *impl) CaptureMigrationFingerprint(version Version) *MigrationFingerprint {
+	if !b.plugin.HasFunction("PostMigrate") || !b.plugin.HasFunction("Fingerprint") || !b.CheckRuntimeExist(version) {
+		return nil
+	}
+	inst, err := b.Installation(version)
+	if err != nil || inst.Origin == OriginLinked || inst.Receipt == nil {
+		return nil
+	}
+	info, err := os.Lstat(inst.PackagePath)
+	if err != nil || !info.IsDir() || env.IsDirSymlink(inst.PackagePath) {
+		return nil
+	}
+	facts, err := b.fingerprint(version, sdkInfoOf(inst.RuntimePackage), inst.Path)
+	if err != nil {
+		return nil
+	}
+	snapshot := &MigrationFingerprint{info: info, receipt: inst.Receipt, facts: facts}
+	if !snapshot.Matches(inst.PackagePath) {
+		return nil
+	}
+	return snapshot
+}
+
+// Matches is checked again after the source migration locks are acquired,
+// before any entry is moved. Do not reuse facts for a replaced installation.
+func (f *MigrationFingerprint) Matches(path string) bool {
+	if f == nil {
+		return false
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(f.info, current) || !current.ModTime().Equal(f.info.ModTime()) {
+		return false
+	}
+	receipt, err := readReceipt(path)
+	return err == nil && reflect.DeepEqual(f.receipt, receipt)
+}
+
 // PostMigrate runs only for a complete installation owned by vfox. Linked
 // runtimes belong to their owners and must never be repaired by a move.
-func (b *impl) PostMigrate(version Version, oldRootPath string) (repairErr, refreshErr error) {
+func (b *impl) PostMigrate(version Version, oldRootPath string, snapshot *MigrationFingerprint) (repairErr, refreshErr error) {
 	if !b.plugin.HasFunction("PostMigrate") || !b.CheckRuntimeExist(version) {
 		return nil, nil
 	}
@@ -477,12 +524,21 @@ func (b *impl) PostMigrate(version Version, oldRootPath string) (repairErr, refr
 	if err != nil {
 		return err, nil
 	}
+	if !os.SameFile(original, original) {
+		return fmt.Errorf("cannot identify installation before PostMigrate"), nil
+	}
 	receipt, receiptErr := readReceipt(inst.PackagePath)
 	info := sdkInfoOf(inst.RuntimePackage)
 	var before map[string]string
 	var beforeErr error
 	if receiptErr == nil && receipt != nil && b.plugin.HasFunction("Fingerprint") {
-		before, beforeErr = b.fingerprint(version, info, inst.Path)
+		if snapshot != nil && reflect.DeepEqual(snapshot.receipt, receipt) {
+			before = snapshot.facts
+		} else {
+			// A resumed migration or an installation changed after the
+			// preflight may have no trustworthy old-root observation.
+			before, beforeErr = b.fingerprint(version, info, inst.Path)
+		}
 	}
 	if err := b.plugin.PostMigrate(&plugin.PostMigrateHookCtx{
 		RootPath: inst.PackagePath, OldRootPath: oldRootPath, SdkInfo: info,
@@ -497,9 +553,6 @@ func (b *impl) PostMigrate(version Version, oldRootPath string) (repairErr, refr
 	}
 	if receipt == nil || !b.plugin.HasFunction("Fingerprint") {
 		return nil, nil
-	}
-	if beforeErr != nil {
-		return nil, fmt.Errorf("fingerprint before repair: %w", beforeErr)
 	}
 	// Acquire locks only for the receipt update, not while PostMigrate runs.
 	rootLock, err := b.claimRootLockForWrite()
@@ -532,6 +585,15 @@ func (b *impl) PostMigrate(version Version, oldRootPath string) (repairErr, refr
 	facts, err := b.fingerprint(version, info, inst.Path)
 	if err != nil {
 		return nil, fmt.Errorf("fingerprint after repair: %w", err)
+	}
+	if beforeErr != nil {
+		// If the repaired runtime still reports exactly the receipt's facts,
+		// there is nothing to refresh. Never adopt changed facts without a
+		// successful pre-repair observation.
+		if maps.Equal(receipt.Facts, facts) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("fingerprint before repair: %w", beforeErr)
 	}
 	// Refresh only facts known to have changed during the repair. Don't hide
 	// drift which was already present, or erase facts that are now unreadable.

@@ -216,7 +216,7 @@ type payloadLinkChange struct {
 // optional PostMigrate hook of each moved installation, outside the locks.
 func (m *Manager) MigrateSdkPath(dest string) error {
 	var outcome *migrationOutcome
-	err := m.migrateSdkPath(dest, &outcome)
+	err := m.migrateSdkPath(dest, &outcome, m.migrationFingerprints(dest))
 	// migrateSdkPath has returned, including the deferred release of every
 	// migration lock. Hooks can now invoke other vfox commands safely.
 	if outcome != nil {
@@ -225,7 +225,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	return err
 }
 
-func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome) error {
+func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome, fingerprints map[string]*sdk.MigrationFingerprint) error {
 	meta := m.RuntimeEnvContext.PathMeta
 	source, err := absolutePath(meta.Shared.Installs)
 	if err != nil {
@@ -426,6 +426,13 @@ func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome) error 
 		return err
 	}
 	defer func() { closeInstallLocks(locks) }()
+	// Reject a snapshot if another command replaced the source installation
+	// between the unlocked fingerprint and acquiring the migration locks.
+	for rel, snapshot := range fingerprints {
+		if !snapshot.Matches(filepath.Join(source, rel)) {
+			delete(fingerprints, rel)
+		}
+	}
 
 	// Windows refuses to rename or delete a directory while any open handle
 	// exists inside it, including our own lock handle. After verifying no lock
@@ -619,6 +626,7 @@ func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome) error 
 	// destination still carries its in-progress marker. Restoring the scan's
 	// directory access times preserves the migration's metadata guarantees.
 	candidateOutcome := collectMigratedVersions(source, dest, append(append([]string(nil), names...), prevRenamed...))
+	candidateOutcome.fingerprints = fingerprints
 	if err := ctx.Err(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}

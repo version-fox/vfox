@@ -133,7 +133,9 @@ type Sdk interface {
 	Installation(version Version) (*Installation, error)
 	// PostMigrate lets the plugin repair its files after the install root has moved.
 	// A receipt refresh error is separate from a failed repair.
-	PostMigrate(version Version, oldRootPath string) (repairErr, refreshErr error)
+	PostMigrate(version Version, oldRootPath string, snapshot *MigrationFingerprint) (repairErr, refreshErr error)
+	CaptureMigrationFingerprint(version Version) *MigrationFingerprint
+	RestorePreviousForMigration(version Version, expected os.FileInfo) error
 	// ReportedPath returns the directory the plugin's Paths hook reports under name for an installed
 	// version, such as "include" or "lib", or "" when it reports none.
 	ReportedPath(version Version, name string) (string, error)

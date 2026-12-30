@@ -346,3 +346,107 @@ func TestRunningReinstallIsNotRecovered(t *testing.T) {
 		t.Error("the reinstall did not finish")
 	}
 }
+
+func TestRestorePreviousForMigration(t *testing.T) {
+	for _, mode := range []string{"absent", "partial", "finished", "changed", "locked"} {
+		t.Run(mode, func(t *testing.T) {
+			sdk := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+			version := Version("1.0.0")
+			mustInstall(t, sdk, version)
+			pkg, previous := sdk.packagePath(version), sdk.previousPath(version)
+			if err := os.Rename(pkg, previous); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !os.SameFile(info, info) {
+				t.Fatal("could not capture identity")
+			}
+			if mode == "partial" || mode == "finished" {
+				if err := os.Mkdir(pkg, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "partial" {
+					if err := os.WriteFile(sdk.installMarkerPath(version), nil, 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if mode == "changed" {
+				if err := os.Rename(previous, previous+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(previous, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "locked" {
+				lock, err := AcquireInstallLock(sdk.versionLockPath(version))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = lock.Close() }()
+			}
+			err = sdk.RestorePreviousForMigration(version, info)
+			if mode == "finished" || mode == "changed" || mode == "locked" {
+				if err == nil {
+					t.Fatal("unsafe restore was accepted")
+				}
+				if !exists(previous) {
+					t.Fatal("previous version was removed")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exists(previous) || !sdk.CheckRuntimeExist(version) || exists(sdk.installMarkerPath(version)) {
+				t.Fatal("previous version did not recover cleanly")
+			}
+		})
+	}
+}
+
+func TestRestorePreviousForMigrationRefusesMissingIdentityAndLocks(t *testing.T) {
+	for _, mode := range []string{"invalid version", "missing identity", "missing previous", "root lock"} {
+		t.Run(mode, func(t *testing.T) {
+			sdk := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+			version := Version("1.0.0")
+			mustInstall(t, sdk, version)
+			pkg := sdk.packagePath(version)
+			previous := sdk.previousPath(version)
+			info, err := os.Lstat(pkg)
+			if err != nil || !os.SameFile(info, info) {
+				t.Fatalf("capture identity: %v", err)
+			}
+			if mode == "invalid version" {
+				version = Version("../outside")
+			}
+			if mode == "missing identity" {
+				info = nil
+			}
+			if mode == "root lock" {
+				if err := os.Rename(pkg, previous); err != nil {
+					t.Fatal(err)
+				}
+				lock, err := AcquireInstallLock(sdk.rootLockPath())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = lock.Close() }()
+			}
+			if err := sdk.RestorePreviousForMigration(version, info); err == nil {
+				t.Fatal("unsafe or unavailable previous installation accepted")
+			}
+			if mode == "root lock" {
+				if !exists(previous) || exists(pkg) {
+					t.Fatal("locked installation changed")
+				}
+			} else if !exists(pkg) {
+				t.Fatal("existing installation changed")
+			}
+		})
+	}
+}

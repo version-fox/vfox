@@ -18,6 +18,7 @@ package commands
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -734,10 +735,14 @@ func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
 		name                   string
 		invalidReceipt         bool
 		fingerprintBeforeFails bool
+		constantFact           bool
+		interruptedReinstall   bool
 		fingerprintAfterFails  bool
 		receiptChange          string
 	}{
-		{name: "before fingerprint fails", fingerprintBeforeFails: true},
+		{name: "changed fact needs old path", fingerprintBeforeFails: true},
+		{name: "unchanged fact needs old path", fingerprintBeforeFails: true, constantFact: true},
+		{name: "interrupted reinstall needs old path", fingerprintBeforeFails: true, interruptedReinstall: true},
 		{name: "invalid receipt", invalidReceipt: true},
 		{name: "after fingerprint fails", fingerprintAfterFails: true},
 		{name: "receipt removed by hook", receiptChange: "remove"},
@@ -758,6 +763,7 @@ func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(main, "bin", commandFile("alphatool")), []byte(launcher), 0755))
 			f.env["VFOX_FAIL_BEFORE_FINGERPRINT"] = strconv.FormatBool(tc.fingerprintBeforeFails)
 			f.env["VFOX_FAIL_AFTER_FINGERPRINT"] = strconv.FormatBool(tc.fingerprintAfterFails)
+			f.env["VFOX_CONSTANT_FACT"] = strconv.FormatBool(tc.constantFact)
 			f.env["VFOX_RECEIPT_CHANGE"] = tc.receiptChange
 			f.writePlugin(t, "alpha", alphaPlugin+`
 local function read(path)
@@ -774,6 +780,7 @@ function PLUGIN:Fingerprint(ctx)
     if os.getenv("VFOX_FAIL_AFTER_FINGERPRINT") == "true" then error("after fingerprint failed") end
   end
   if os.getenv("VFOX_FAIL_BEFORE_FINGERPRINT") == "true" then read(launcherPath) end
+  if os.getenv("VFOX_CONSTANT_FACT") == "true" then return {facts={version="1.0.0"}} end
   return {facts={launcher=launcherPath}}
 end
 function PLUGIN:PostMigrate(ctx)
@@ -801,6 +808,13 @@ end
 			originalReceipt := readFile(t, receiptPath)
 			before := f.run(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "SDK executable before migration").output()
 			mustContain(t, "original launcher output", before, "payload")
+			if tc.interruptedReinstall {
+				versionDir := filepath.Dir(main)
+				sdkDir := filepath.Dir(versionDir)
+				must(t, os.Rename(versionDir, filepath.Join(sdkDir, ".v-1.0.0.previous")))
+				must(t, os.Mkdir(versionDir, 0755))
+				must(t, os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644))
+			}
 			dest := filepath.Join(f.root, "moved")
 			out := f.run(t, "migrate", dest).mustSucceed(t, "repair with receipt warning").output()
 			moved := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
@@ -822,16 +836,69 @@ end
 					t.Fatalf("replacement receipt was overwritten: %v", facts)
 				}
 			default:
-				if got := readFile(t, movedReceipt); got != originalReceipt {
-					t.Fatal("receipt changed even though refresh failed")
+				if tc.fingerprintBeforeFails && !tc.constantFact {
+					facts := receiptWithoutTime(t, movedReceipt)["facts"].(map[string]any)
+					if got, ok := facts["launcher"].(string); !ok || !sameLinkTarget(got, filepath.Join(moved, "payload")) {
+						t.Errorf("launcher fact was not refreshed: %v", facts)
+					}
+				} else if got := readFile(t, movedReceipt); got != originalReceipt {
+					t.Fatal("receipt changed when no refresh was needed or possible")
 				}
 			}
-			mustContain(t, "receipt-only warning", out, "alpha@1.0.0", "receipt could not be refreshed")
+			if tc.fingerprintBeforeFails {
+				mustNotContain(t, "successful refresh", out, "receipt could not be refreshed")
+				doctor := f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor after repair").output()
+				mustNotContain(t, "no repair-induced drift", doctor, "sdk.drift")
+				t.Logf("doctor after repair:\n%s", doctor)
+			} else {
+				mustContain(t, "receipt-only warning", out, "alpha@1.0.0", "receipt could not be refreshed")
+			}
 			mustNotContain(t, "successful repair", out, "could not be repaired", "vfox install --reinstall alpha@1.0.0")
 			after := f.run(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "SDK remains executable").output()
 			mustContain(t, "repaired launcher output", after, "payload")
 			t.Logf("migration output:\n%s", out)
 			t.Logf("launcher output before=%q after=%q", strings.TrimSpace(before), strings.TrimSpace(after))
+		})
+	}
+}
+
+// The previous installation left by a killed reinstall needs the same repair
+// as an ordinary version, even if a partial replacement directory also moved.
+func TestMigratePostMigrateInterruptedReinstall(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			stubInstallRootRewrite(t)
+			old := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			must(t, os.WriteFile(filepath.Join(old, "VERSION"), []byte(old), 0644))
+			f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+			versionDir := filepath.Dir(old)
+			sdkDir := filepath.Dir(versionDir)
+			must(t, os.Rename(versionDir, filepath.Join(sdkDir, ".v-1.0.0.previous")))
+			if partial {
+				must(t, os.MkdirAll(versionDir, 0755))
+				must(t, os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644))
+			}
+			f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local main = ctx.sdkInfo.alpha.path
+  local file = assert(io.open(main .. "/VERSION", "w"))
+  assert(file:write(main))
+  assert(file:close())
+end
+`)
+			dest := filepath.Join(f.root, "moved")
+			out := f.run(t, "migrate", dest).mustSucceed(t, "migrate interrupted reinstall").output()
+			newMain := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+			if !exists(filepath.Join(newMain, "VERSION")) {
+				t.Fatalf("previous installation was not restored: %s", out)
+			}
+			if got := readFile(t, filepath.Join(newMain, "VERSION")); got != newMain {
+				t.Errorf("restored installation was not repaired: %q, want %q", got, newMain)
+			}
+			doctor := f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor restored version").output()
+			mustNotContain(t, "restored version", doctor, "sdk.drift")
+			mustNotContain(t, "repair warning", out, "could not be repaired", "receipt could not be refreshed")
 		})
 	}
 }

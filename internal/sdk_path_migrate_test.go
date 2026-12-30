@@ -18,6 +18,7 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -3319,5 +3320,113 @@ end
 				t.Fatalf("unrelated SDK repaired: %v", err)
 			}
 		})
+	}
+}
+
+// Exercise the manager's actual pre-move snapshot and previous-installation
+// handling in its own package, in addition to the CLI regressions.
+func TestMigrateFingerprintsAndPreviousInstallation(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	dest := filepath.Join(root, "moved")
+	old := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "original")
+	previous := writeFakeSdkVersion(t, installs, "alpha", "2.0.0", "previous")
+	m := migrateManager(t, installs)
+	plugins := filepath.Join(root, "plugins")
+	m.RuntimeEnvContext.PathMeta.Shared.Plugins = plugins
+	m.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+	dir := filepath.Join(plugins, "alpha")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	hook := `PLUGIN={name="alpha",version="1.0.0",description="test"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:Fingerprint(ctx)
+  local f=assert(io.open(ctx.path.."/keep.txt","r"))
+  local fact=f:read("*a")
+  f:close()
+  return {facts={launcher=fact}}
+end
+function PLUGIN:PostMigrate(ctx)
+  local item=ctx.sdkInfo.alpha
+  local f=assert(io.open(item.path.."/keep.txt","w"))
+  assert(f:write("repaired"))
+  assert(f:close())
+end
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte(hook), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, main := range []string{old, previous} {
+		fact, err := os.ReadFile(filepath.Join(main, "keep.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(filepath.Dir(main))
+		receipt := map[string]any{"schema": 1, "sdk": "alpha", "version": strings.TrimPrefix(name, "v-"), "origin": "installed", "facts": map[string]string{"launcher": string(fact)}}
+		data, err := json.Marshal(receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(filepath.Dir(main), ".vfox-receipt.json"), data, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prevDir := filepath.Dir(previous)
+	if err := os.Rename(prevDir, filepath.Join(filepath.Dir(prevDir), ".v-2.0.0.previous")); err != nil {
+		t.Fatal(err)
+	}
+	snapshots := m.migrationFingerprints(dest)
+	if snapshots[filepath.Join("alpha", "v-1.0.0")] == nil {
+		t.Fatal("source fingerprint not captured")
+	}
+	silenceInstallRootRewrite(t)
+	if err := m.MigrateSdkPath(dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		main := filepath.Join(dest, "alpha", "v-"+v, "alpha-"+v)
+		content, err := os.ReadFile(filepath.Join(main, "keep.txt"))
+		if err != nil || string(content) != "repaired" {
+			t.Fatalf("%s not repaired: %s %v", v, content, err)
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(main), ".vfox-receipt.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var receipt struct {
+			Facts map[string]string `json:"facts"`
+		}
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		if receipt.Facts["launcher"] != "repaired" {
+			t.Fatalf("%s receipt not refreshed: %v", v, receipt)
+		}
+	}
+}
+
+func TestMigrateSnapshotDoesNotIdentifyReplacementDirectory(t *testing.T) {
+	dest := t.TempDir()
+	main := writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "original")
+	pkg := filepath.Dir(main)
+	outcome := collectMigratedVersions(dest, dest, []string{"alpha"})
+	if len(outcome.sdks) != 1 || len(outcome.sdks[0].versions) != 1 {
+		t.Fatal("missing version snapshot")
+	}
+	if err := os.Rename(pkg, pkg+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := os.Lstat(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(outcome.sdks[0].versions[0].info, replacement) {
+		t.Fatal("replacement directory matched original snapshot")
 	}
 }
