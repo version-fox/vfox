@@ -246,9 +246,7 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 		var options map[string]string
 		if err == nil {
 			options = installation.Options()
-			// Not loadToolChain: info must not write a .vfox.toml or run ParseLegacyFile.
-			// A legacy version file has no options anyway.
-			if chain, err := manager.RuntimeEnvContext.ReadVfoxTomlChainByScopes(env.Global, env.Session, env.Project); err == nil {
+			if chain, err := readToolChainForSDK(manager, name, env.Global, env.Session, env.Project); err == nil {
 				if toolConfig, _, selected, ok := resolveInstalledToolConfig(chain, sdkSource, sdkSource.Metadata().Name); ok && selected == version {
 					options = sdk.ToolOptions(toolConfig.Attr)
 				}

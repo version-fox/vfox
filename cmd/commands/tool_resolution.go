@@ -45,18 +45,29 @@ func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.U
 }
 
 func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onError func(sdkName string, err error), scopes ...env.UseScope) (env.VfoxTomlChain, error) {
-	runtimeEnvContext := manager.RuntimeEnvContext
-	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
+	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
 		return chain, err
 	}
-
-	projectToml, ok := chain.GetTomlByScope(env.Project)
-	if !ok || projectToml == nil {
-		return chain, nil
-	}
-	addLegacyVersions(manager, projectToml, runtimeEnvContext.CurrentWorkingDir, name, onError)
+	addLegacyVersionsToChain(manager, chain, name, onError)
 	return chain, nil
+}
+
+// readToolChainForSDK is loadToolChainForSDK for a command that only reads: it does
+// not make a .vfox.toml from a .tool-versions.
+func readToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	chain, err := manager.RuntimeEnvContext.ReadVfoxTomlChainByScopes(scopes...)
+	if err != nil {
+		return chain, err
+	}
+	addLegacyVersionsToChain(manager, chain, name, nil)
+	return chain, nil
+}
+
+func addLegacyVersionsToChain(manager *internal.Manager, chain env.VfoxTomlChain, name string, onError func(sdkName string, err error)) {
+	if projectToml, ok := chain.GetTomlByScope(env.Project); ok && projectToml != nil {
+		addLegacyVersions(manager, projectToml, manager.RuntimeEnvContext.CurrentWorkingDir, name, onError)
+	}
 }
 
 // addLegacyVersions gives the legacy version files in dir a chance to set the tools

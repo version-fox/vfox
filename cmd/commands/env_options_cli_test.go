@@ -214,27 +214,59 @@ func TestDoctorAndInfoPassToolOptions(t *testing.T) {
 }
 
 // Scripts and editors call `info --json` to read, so it must not make a .vfox.toml
-// from a .tool-versions, nor run ParseLegacyFile for a tool that no file names.
+// from a .tool-versions.
 func TestInfoLeavesTheVersionFilesAlone(t *testing.T) {
 	f := withEnvOptions(t, newCLIFixtureWithoutRegistryGuard(t, false))
-	f.writePlugin(t, "alpha", envOptionsPlugin+`
-PLUGIN.legacyFilenames = {".alpharc"}
-function PLUGIN:ParseLegacyFile(ctx) record("ParseLegacyFile", {}) return {version="1.0.0"} end
-`)
 	for _, dir := range []string{f.work, f.userHome} {
-		must(t, os.RemoveAll(filepath.Join(dir, ".vfox.toml")))
-		must(t, os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte("other 1.0.0\n"), 0644))
+		must(t, os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
 	}
-	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
-	must(t, os.WriteFile(filepath.Join(f.work, ".alpharc"), []byte("1.0.0"), 0644))
-
 	f.run(t, "info", "--json", "alpha@1.0.0").mustSucceed(t, "info")
 	for _, dir := range []string{f.work, f.userHome} {
 		if path := filepath.Join(dir, ".vfox.toml"); exists(path) {
 			t.Errorf("info created %s", path)
 		}
 	}
-	if got := f.hooksRun(t); got != "EnvKeys \n" {
-		t.Errorf("hooks:\n%swant only EnvKeys", got)
+}
+
+// A legacy version file has no options, but it decides which version is in effect, so
+// the entry of a lower scope does not count, for info as for env.
+func TestLegacyVersionFileHasNoToolOptions(t *testing.T) {
+	for _, tc := range []struct{ legacy, want string }{
+		{"1.0.0", "<>"},
+		{"2.0.0", "<mirror:receipt>"}, // 1.0.0 is not in effect
+	} {
+		t.Run(tc.legacy, func(t *testing.T) {
+			f := withEnvOptions(t, newCLIFixtureWithoutRegistryGuard(t, false))
+			f.writePlugin(t, "alpha", envOptionsPlugin+`
+PLUGIN.legacyFilenames = {".alpharc"}
+function PLUGIN:ParseLegacyFile(ctx)
+    local file = assert(io.open(ctx.filepath))
+    local version = file:read("*l")
+    file:close()
+    return {version = version}
+end
+`)
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".alpharc"), []byte(tc.legacy+"\n"), 0644))
+			f.writeTools(t, f.userHome, `alpha = { version = "1.0.0", flavor = "zts" }`)
+			data, err := json.Marshal(sdk.Receipt{Schema: 1, SDK: "alpha", Version: "1.0.0", Origin: sdk.OriginInstalled, Options: map[string]string{"mirror": "receipt"}})
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0", ".vfox-receipt.json"), data, 0644))
+
+			mustContain(t, "env", f.run(t, "env", "-s", "bash").stdout, "<>")
+			var info versionJSON
+			must(t, json.Unmarshal([]byte(f.run(t, "info", "--json", "alpha@1.0.0").mustSucceed(t, "info").stdout), &info))
+			if got := info.Env.Variables["ALPHA_OPTIONS"]; got != tc.want {
+				t.Errorf("info: ALPHA_OPTIONS = %q, want %q", got, tc.want)
+			}
+			f.hooksRun(t)
+			f.run(t, "doctor", "alpha@1.0.0")
+			if got, want := f.hooksRun(t), "EnvKeys "+strings.Trim(tc.want, "<>")+"\n"; !strings.Contains(got, want) || strings.Contains(got, "zts") {
+				t.Errorf("doctor hooks:\n%swant:\n%s", got, want)
+			}
+			if path := filepath.Join(f.work, ".vfox.toml"); exists(path) {
+				t.Errorf("created %s", path)
+			}
+		})
 	}
 }
