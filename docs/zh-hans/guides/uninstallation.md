@@ -278,6 +278,22 @@ vfox --version
 
 两个命令都应该返回"command not found"或类似的错误消息。
 
+PowerShell 和 cmd 没有 `which` 命令。在 PowerShell 中请使用：
+
+```powershell
+Get-Command vfox
+# 或
+vfox --version
+```
+
+在 cmd 中请使用：
+
+```cmd
+where vfox
+```
+
+`Get-Command` 应提示无法将该项识别为 cmdlet、函数、脚本文件或可运行程序的名称，`where` 应提示找不到符合指定模式的文件，`vfox --version` 应无法启动。
+
 ## 故障排除
 
 ### 卸载后 vfox 命令仍然有效
