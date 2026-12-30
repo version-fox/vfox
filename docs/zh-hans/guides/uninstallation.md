@@ -127,7 +127,7 @@ vfox unuse -g java
 vfox unuse -g nodejs
 ```
 
-把名称换成 `vfox list` 列出的 SDK。先删除 `~/.vfox` 会让这些条目指向一个已经不存在的目录。如果已经删过，请在 **系统属性** > **环境变量** 里，从用户 `Path` 中删除 `~\.vfox\sdks` 下的每一项，并删除旁边的 SDK 变量。
+把名称换成 `vfox list` 列出的 SDK。先删除 `~/.vfox` 会让这些条目指向一个已经不存在的目录。如果已经删过，请在 **系统属性** > **环境变量** 里，从用户 `Path` 中删除 `~\.vfox\sdks`（或 `~\.version-fox\sdks`）下的每一项，并删除值指向 `~\.vfox\sdks`（或 `~\.version-fox\sdks`）下的用户变量。
 
 ## 2. 卸载 vfox 二进制文件
 
@@ -290,4 +290,4 @@ vfox --version
 
 - 检查当前目录或主目录中是否有 `.vfox.toml` 文件
 - 按照上述步骤 3 中的说明删除 vfox 数据目录
-- 在 Windows 上，残留的是用户 `Path` 里 `~\.vfox\sdks` 下的 SDK 目录，以及 `vfox use -g` 写在旁边的变量（例如 `JAVA_HOME`）。`vfox` 还在时，`vfox unuse -g` 会移除它们。数据目录已经删除之后，请在 **系统属性** > **环境变量** 中手动删除这些条目
+- 在 Windows 上，残留的是用户 `Path` 里 `~\.vfox\sdks`（或 `~\.version-fox\sdks`）下的 SDK 目录，以及值指向 `~\.vfox\sdks`（或 `~\.version-fox\sdks`）下的用户变量（例如 `JAVA_HOME`）。`vfox` 还在时，`vfox unuse -g` 会移除它们。数据目录已经删除之后，请在 **系统属性** > **环境变量** 中手动删除这些条目

@@ -127,7 +127,7 @@ vfox unuse -g java
 vfox unuse -g nodejs
 ```
 
-Replace the names with the SDKs `vfox list` shows. Deleting `~/.vfox` first leaves those entries pointing at a directory that is gone. If that already happened, remove each entry under `~\.vfox\sdks` from the user `Path`, and remove the SDK variables next to it, in **System Properties** > **Environment Variables**.
+Replace the names with the SDKs `vfox list` shows. Deleting `~/.vfox` first leaves those entries pointing at a directory that is gone. If that already happened, remove each entry under `~\.vfox\sdks` (or `~\.version-fox\sdks`) from the user `Path`, and remove the user variables whose values point under `~\.vfox\sdks` (or `~\.version-fox\sdks`), in **System Properties** > **Environment Variables**.
 
 ## 2. Uninstall vfox Binary
 
@@ -290,4 +290,4 @@ Both commands should return "command not found" or similar error messages.
 
 - Check if you have a `.vfox.toml` file in your current directory or home directory
 - Remove the vfox data directory as described in step 3 above
-- On Windows, the leftover entries are the SDK directories under `~\.vfox\sdks` in the user `Path`, plus the variables `vfox use -g` wrote beside it (such as `JAVA_HOME`). `vfox unuse -g` removes them while `vfox` is still installed. After the data directory is gone, remove those entries by hand in **System Properties** > **Environment Variables**
+- On Windows, the leftover entries are the SDK directories under `~\.vfox\sdks` (or `~\.version-fox\sdks`) in the user `Path`, plus the user variables whose values point under `~\.vfox\sdks` (or `~\.version-fox\sdks`, such as `JAVA_HOME`). `vfox unuse -g` removes them while `vfox` is still installed. After the data directory is gone, remove those entries by hand in **System Properties** > **Environment Variables**
