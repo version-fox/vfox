@@ -8,6 +8,7 @@ vfox add --alias <alias> <plugin-name>  Add one registry plugin under an alias.
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  Add a plugin from a .lua file or .zip archive.
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
+vfox update --check <sdk-name> | --all  Show which plugins have a newer release, without updating them
 vfox info <sdk-name>[@<version>] [options]  Show plugin info or SDK path with optional formatting
 vfox search [--json] <sdk-name> Search available versions of a SDK
 vfox latest <sdk-name>[@<request>]  Show the version that install would pick, without installing it
