@@ -1,6 +1,6 @@
 # Archiver Library
 
-`vfox` provides a decompression tool that supports `tar.gz`, `tgz`, `tar.xz`, `tar.bz2`, `tar.zst`, `tzst`, `zip`, and `7z`. The extension must be in lower case, so `SDK.ZIP` is not recognised, and a plain `.tar` is not supported. In Lua scripts, you can
+`vfox` provides a decompression tool that supports `tar.gz`, `tgz`, `tar.xz`, `tar.bz2`, `zip`, and `7z`, plus `tar.zst` and `tzst` <Badge type="tip" text=">= 1.0.12" vertical="middle" />. The extension must be in lower case, so `SDK.ZIP` is not recognised, and a plain `.tar` is not supported. In Lua scripts, you can
 use `require("vfox.archiver")` to access it.
 
 **Usage**

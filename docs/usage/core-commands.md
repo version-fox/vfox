@@ -74,6 +74,38 @@ Select the target version, and press Enter to install quickly.
 If the plugin is not installed locally, `search` asks to fetch it from the remote repository and add it. In a non-interactive shell it does not ask: it stops and tells you to run `vfox add <plugin-name>` first.
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+Show the version that `install` would pick, without installing it.
+
+**Usage**
+
+```shell
+vfox latest <sdk-name>[@<request>]
+```
+
+`sdk-name`: SDK name. The plugin has to be added already: `latest` does not add it.
+`request`: What you would give `install`, such as `22`. Without it, or with `latest`, the command prints the newest version that is not marked as a pre-release.
+
+```shell
+$ vfox latest nodejs
+24.1.0
+$ vfox latest nodejs@22
+22.16.0
+```
+
+Only the version goes to standard output, so a script can use it as it is:
+
+```shell
+version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+Everything else, such as what a plugin prints, goes to standard error. When there is no version, or the plugin fails, the command exits with status 1 and prints nothing to standard output.
+
+::: tip
+Without a request, the list comes from the [same cache as `search`](#search). With one, vfox asks the plugin each time. A plugin that does not resolve partial versions returns the request itself, so `vfox latest <sdk-name>@22` prints `22`, which is what `vfox install <sdk-name>@22` would try. [Aliases](#alias) are not resolved, as in `install`.
+:::
+
 ## Install
 
 Install the specified SDK version to your computer and cache it for future use.
@@ -95,7 +127,7 @@ vfox i <sdk-name>@<version>
 - `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. If you answer no, `install --all` leaves out these plugins and their SDKs, names them, and still installs the SDKs of plugins that are already added. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added. The [attributes](../guides/quick-start.md#tool-attributes) of a tool are passed to its plugin, as they are by `vfox install <sdk-name>` when the project sets the version.
 - `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first.
 - `-u, --use`: Use the installed version in the current shell session, as `vfox use` would, so it needs an activated shell (`vfox activate`) the same way. Cannot be combined with `--all`, takes a version (no picker) and one version per SDK.
-- `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as. The plugin gets the [attributes](../guides/quick-start.md#tool-attributes) that the version was installed with.
+- `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as. The plugin gets the [attributes](../guides/quick-start.md#tool-attributes) that the version was installed with. If the reinstall fails, the installed version stays as it was; if it is interrupted, for example with Ctrl-C, the next `vfox install` or `vfox uninstall` of the version puts it back first. Until the reinstall is finished, both copies take up disk space. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--as <name>`: Install the version as a second copy under this name, so that the same version can be installed more than once. The name cannot be only digits and dots, such as `3.12` or `3.12.7`, since that reads as a version number, and it cannot be an [alias](#alias) of the SDK. Cannot be combined with `--all` or `--reinstall`, and takes one version. The note on named copies below explains it.
 
 ::: tip Named copies
@@ -460,7 +492,7 @@ vfox link --detect [-y] <sdk-name>
 **Options**
 
 - `-f, --force`: Point an already linked version to a different directory. A version that `vfox` installed itself is never replaced.
-- `--detect`: Ask the plugin to look for SDKs on this machine and link what it finds. The plugin must implement the [`Detect`](../plugins/create/howto.md#detect) hook.
+- `--detect`: Ask the plugin to look for SDKs on this machine and link what it finds. The plugin must implement the [`Detect`](../plugins/create/howto.md#detect) hook. If another manager reports a link such as `current`, vfox links the directory it points to at detection time. To follow `current` across upgrades, pass its path to `vfox link` explicitly. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: With `--detect`, link everything that was found without asking.
 
 **Examples**
@@ -697,6 +729,8 @@ Before it replaces anything, `vfox upgrade` compares the SHA-256 of the archive 
 
 Releases from v1.0.10 on have a signature file, `checksums.txt.sigstore.json`, and are refused when it is missing. `vfox upgrade` also refuses v1.0.8 and older, which are not signed this way. To check a download by hand, see [Check a Download](../guides/quick-start.md#check-download).
 
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> When the latest release is older than the running version, for example when a configured mirror lags behind, `vfox upgrade` leaves `vfox` unchanged and says so instead of installing the older release. v1.1.1 still installs it.
+
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 Execute a command in a vfox managed environment.
@@ -823,7 +857,7 @@ With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab complete
 | `exec` | SDKs with an installed version, their installed versions and aliases |
 | `uninstall` | Installed versions and aliases |
 | `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
-| `unuse`, `list`, `current`, `search`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
+| `unuse`, `list`, `current`, `search`, `latest`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
 
 For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
 

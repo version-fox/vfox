@@ -55,6 +55,7 @@ var argumentsOfCommand = map[string]string{
 	"cd":           "[<sdk-name>]",
 	"config":       "[<key>] [<value>]",
 	"install":      "<sdk-name>[@<version>]...",
+	"latest":       "<sdk>[@<request>]",
 	"list":         "[<sdk-name>]",
 	"remove":       "<plugin>...",
 	"search":       "<sdk-name> [...optionArgs]",

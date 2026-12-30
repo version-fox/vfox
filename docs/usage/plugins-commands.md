@@ -137,4 +137,23 @@ Update a specified or all plugin(s)
 ```shell
 vfox update <plugin-name>
 vfox update --all # update all installed plugins
+vfox update --check <plugin-name> # show whether there is a newer release
+vfox update --check --all # check all installed plugins
 ```
+
+A plugin whose directory is a link is not updated: `vfox update --all` skips it and `vfox update <plugin-name>` leaves the link in place and exits with an error. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+**Options**
+
+- `-a, --all`: Update all installed plugins.
+- `--check` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: Show the added version and the newer one, if there is one, without downloading or changing any plugin.
+
+```shell
+$ vfox update --check --all
+alpha     0.1.0    cannot check: no manifest (updateUrl)
+dev       0.1.0    skipped: its directory is a link
+golang    0.3.0    -> 0.4.0
+nodejs    0.5.0    latest
+```
+
+A plugin that does not load is listed with the version `unknown`. If a lookup fails, the other plugins are still checked and the exit status is 1. Otherwise it is 0, whether or not there is a newer release.

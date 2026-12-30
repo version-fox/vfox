@@ -27,14 +27,14 @@ import (
 )
 
 func TestWindowsPathFormatByShell(t *testing.T) {
-	for _, shell := range []string{"bash", "zsh", "pwsh", "clink", "nushell", ""} {
+	for _, shell := range []string{"bash", "zsh", "fish", "pwsh", "clink", "nushell", ""} {
 		t.Run(shell, func(t *testing.T) {
 			t.Setenv(HookFlag, shell)
 			paths := NewPaths(EmptyPaths)
 			paths.Add(`C:\Program Files\Git\bin`)
 			paths.Add(`D:\中文 目录\bin`)
 			want := `C:\Program Files\Git\bin;D:\中文 目录\bin`
-			if shell == "bash" || shell == "zsh" {
+			if shell == "bash" || shell == "zsh" || shell == "fish" {
 				want = "/c/Program Files/Git/bin:/d/中文 目录/bin"
 			}
 			if got := paths.String(); got != want {

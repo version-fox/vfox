@@ -75,6 +75,38 @@ vfox config cache.availableHookDuration 0
 如果本地没有安装 SDK，`search` 命令会询问是否从远端仓库检索插件并安装到本地；在非交互式终端中不会询问，而是提示先运行 `vfox add <plugin-name>`。
 :::
 
+## Latest <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#latest}
+
+显示 `install` 会选择的版本，但不安装。
+
+**用法**
+
+```shell
+vfox latest <sdk-name>[@<request>]
+```
+
+`sdk-name`: SDK 名称。需要先添加插件，`latest` 不会添加插件。
+`request`: 与 `install` 的写法相同，例如 `22`。省略它或者写成 `latest` 时，显示没有标记为预发布的最新版本。
+
+```shell
+$ vfox latest nodejs
+24.1.0
+$ vfox latest nodejs@22
+22.16.0
+```
+
+标准输出只有版本号，脚本可以直接使用：
+
+```shell
+version=$(vfox latest nodejs@22) && vfox install -y "nodejs@$version"
+```
+
+其他内容（例如插件打印的内容）都写到标准错误。没有可用版本或者插件出错时，命令以状态码 1 退出，标准输出为空。
+
+::: tip
+省略 `request` 时，版本列表使用[与 `search` 相同的缓存](#search)；指定 `request` 时，每次都会调用插件。如果插件不解析部分版本号，就会原样返回，因此 `vfox latest <sdk-name>@22` 会显示 `22`，也就是 `vfox install <sdk-name>@22` 会尝试安装的版本。与 `install` 一样，不解析[别名](#alias)。
+:::
+
 ## Install
 
 将指定的 SDK 版本安装到您的计算机并缓存以供将来使用。
@@ -96,7 +128,7 @@ vfox i <sdk-name>@<version>
 - `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。
 - `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
-- `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。
+- `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
 
 ::: tip 命名副本
@@ -459,7 +491,7 @@ vfox link --detect [-y] <sdk-name>
 **选项**
 
 - `-f, --force`: 把已经链接的版本指向另一个目录。`vfox` 自己安装的版本不会被替换。
-- `--detect`: 让插件在本机上查找 SDK，并把找到的链接进来。插件需要实现 [`Detect`](../plugins/create/howto.md#detect) hook。
+- `--detect`: 让插件在本机上查找 SDK，并把找到的链接进来。插件需要实现 [`Detect`](../plugins/create/howto.md#detect) hook。如果其他管理器返回了 `current` 这样的链接，vfox 会链接到检测时它所指向的目录。如果希望升级后跟随 `current` 切换版本，请直接把它的路径传给 `vfox link`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: 配合 `--detect` 使用，不再询问，直接链接找到的全部。
 
 **示例**
@@ -696,6 +728,8 @@ vfox upgrade
 
 从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。`vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请参见[检查下载的文件](../guides/quick-start.md#check-download)。
 
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> 当最新版本比当前运行的版本更旧时（例如配置的镜像同步滞后），`vfox upgrade` 会保持 `vfox` 不变并给出提示，而不会安装更旧的版本。v1.1.1 仍会安装旧版本。
+
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 在 vfox 管理的环境中执行命令。
@@ -823,7 +857,7 @@ vfox x maven@3.9.1 -- mvn clean
 | `exec` | 有已安装版本的 SDK、它们的已安装版本和别名 |
 | `uninstall` | 已安装的版本和别名 |
 | `info`、`doctor`、`include-path`、`lib-path` | 已添加的插件、已安装的版本和别名 |
-| `unuse`、`list`、`current`、`search`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
+| `unuse`、`list`、`current`、`search`、`latest`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
 
 例如，输入 `vfox use nodejs@` 后按 Tab，会列出 Node.js 的已安装版本。
 

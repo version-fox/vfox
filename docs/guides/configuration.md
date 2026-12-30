@@ -247,8 +247,8 @@ addition with a remote URL or local file path comes without a checksum. Items wi
 have no file to verify and are not covered. A refused `--reinstall` leaves the existing installation untouched.
 
 The exception is a file that the plugin takes out of the main package as an addition. `vfox` can only check it once the
-main package is unpacked, so without a checksum it is refused after the download, and a `--reinstall` has already
-removed the existing installation by then.
+main package is unpacked, so without a checksum it is refused after the download. A `--reinstall` puts the existing
+installation back then.
 
 A value in a shared `config.yaml` applies to every user of that `VFOX_HOME` unless a user's own `config.yaml` declares
 a `security` section. Downloads that a plugin performs itself (for example with `http` in `PreInstall` or in

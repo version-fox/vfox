@@ -66,7 +66,7 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 	name := strings.ToLower(argArr[0])
 	typedVersion := sdk.Version(argArr[1])
 
-	source, err := manager.LookupSdk(name)
+	source, err := manager.LookupRemovable(name)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
 	}
@@ -81,7 +81,7 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 
 // uninstallResolved removes an installed version and what must not outlive it:
 // its aliases, and the directory of the SDK once no version is left in it.
-func uninstallResolved(manager *internal.Manager, name string, source sdk.Sdk, version sdk.Version) error {
+func uninstallResolved(manager *internal.Manager, name string, source sdk.Removable, version sdk.Version) error {
 	// If the global scope asks for this version, Uninstall switches it to the
 	// first of these that can be used. A version only a project or session asks
 	// for is left alone.
@@ -118,7 +118,7 @@ func otherVersions(versions []sdk.Version, version sdk.Version) []sdk.Version {
 // version in use is uninstalled: installations of a version first, then copies
 // made with install --as, which were made for one purpose. Within each, the
 // order of remaining is kept.
-func fallbackVersions(s sdk.Sdk, remaining []sdk.Version) []sdk.Version {
+func fallbackVersions(s sdk.Removable, remaining []sdk.Version) []sdk.Version {
 	var versions, copies []sdk.Version
 	for _, v := range remaining {
 		if inst, err := s.Installation(v); err == nil && inst.Receipt.IsCopy() {

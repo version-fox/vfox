@@ -30,7 +30,9 @@ const PathVarName = "Path"
 func (p *Paths) String() string {
 
 	shell := strings.ToLower(os.Getenv(HookFlag))
-	if shell == "bash" || shell == "zsh" {
+	// Fish splits PATH on ":" (internal/shell/fish.go), as Bash and Zsh do, so
+	// the Windows form joined with ";" cuts it at every drive letter (#1262).
+	if shell == "bash" || shell == "zsh" || shell == "fish" {
 		pps := p.Slice()
 		paths := make([]string, 0)
 		for _, path := range pps {

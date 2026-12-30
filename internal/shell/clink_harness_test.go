@@ -225,6 +225,13 @@ func (rt *clinkRuntime) complete(line string) []string {
 	return slices.Compact(matches)
 }
 
+// ClinkMatches returns the sorted matches Clink offers after line, for the tests
+// in package shell_test. Those can import cmd/commands, which imports this package.
+func ClinkMatches(t *testing.T, line string) []string {
+	t.Helper()
+	return loadedClink(t).complete(line)
+}
+
 // filterPrompt draws a prompt, which is when the script updates the environment.
 func (rt *clinkRuntime) filterPrompt() {
 	rt.t.Helper()

@@ -117,6 +117,18 @@ Depending on the configuration method used:
 
 :::
 
+## 1.1. Unset Global SDK Versions
+
+On Windows, `vfox use -g` writes each SDK's `PATH` entry and variables (such as `JAVA_HOME`) to the user environment. `vfox unuse -g` removes them. Run it for every SDK you enabled globally, while `vfox` is still installed:
+
+```shell
+vfox list
+vfox unuse -g java
+vfox unuse -g nodejs
+```
+
+Replace the names with the SDKs `vfox list` shows. Deleting `~/.vfox` first leaves those entries pointing at a directory that is gone. If that already happened, remove each entry under `~\.vfox\sdks` (or `~\.version-fox\sdks`) from the user `Path`, and remove the user variables whose values point under `~\.vfox\sdks` (or `~\.version-fox\sdks`), in **System Properties** > **Environment Variables**.
+
 ## 2. Uninstall vfox Binary
 
 Remove the `vfox` executable from your system.
@@ -236,6 +248,12 @@ This will permanently delete all SDK versions you installed through vfox!
 rm -rf ~/.vfox
 ```
 
+In PowerShell, `rm` is `Remove-Item` and has no `-rf`. Use:
+
+```powershell
+Remove-Item -Recurse -Force "$HOME\.vfox"
+```
+
 ::: tip
 vfox versions before 1.0.0 used `~/.version-fox` instead. If that directory still exists and contains any of `plugin`, `temp`, `tmp`, `sdks`, `config.yaml`, `projects`, `.vfox.toml`, `vfox.toml`, or `.tool-versions`, vfox keeps using it, so remove it as well.
 :::
@@ -272,4 +290,4 @@ Both commands should return "command not found" or similar error messages.
 
 - Check if you have a `.vfox.toml` file in your current directory or home directory
 - Remove the vfox data directory as described in step 3 above
-- On Windows, manually check your user environment variables and remove any SDK-related paths that were added by vfox
+- On Windows, the leftover entries are the SDK directories under `~\.vfox\sdks` (or `~\.version-fox\sdks`) in the user `Path`, plus the user variables whose values point under `~\.vfox\sdks` (or `~\.version-fox\sdks`, such as `JAVA_HOME`). `vfox unuse -g` removes them while `vfox` is still installed. After the data directory is gone, remove those entries by hand in **System Properties** > **Environment Variables**

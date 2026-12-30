@@ -137,4 +137,23 @@ vfox remove <plugin-name>
 ```shell
 vfox update <plugin-name>
 vfox update --all # 更新所有已安装插件
+vfox update --check <plugin-name> # 查看是否有新版本
+vfox update --check --all # 检查所有已安装插件
 ```
+
+目录为链接的插件不会被更新：`vfox update --all` 会将其跳过，`vfox update <plugin-name>` 会保留该链接并返回错误。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+**选项**
+
+- `-a, --all`：更新所有已安装插件。
+- `--check` <Badge type="tip" text=">= 1.1.2" vertical="middle" />：显示已安装的版本以及可用的新版本，不下载也不修改任何插件。
+
+```shell
+$ vfox update --check --all
+alpha     0.1.0    cannot check: no manifest (updateUrl)
+dev       0.1.0    skipped: its directory is a link
+golang    0.3.0    -> 0.4.0
+nodejs    0.5.0    latest
+```
+
+无法加载的插件也会列出，版本显示为 `unknown`。如果某个插件查询失败，其他插件仍会继续检查，退出码为 1；否则无论是否有新版本，退出码均为 0。

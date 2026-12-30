@@ -8,8 +8,10 @@ vfox add --alias <alias> <plugin-name>  以别名安装仓库中的一个插件�
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]  从 .lua 文件或 .zip 压缩包安装插件。
 vfox remove <sdk-name>          Remove a plugin
 vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
+vfox update --check <sdk-name> | --all  查看哪些插件有新版本，不进行更新
 vfox info <sdk-name>[@<version>] [options]  显示插件信息或 SDK 路径，支持格式化选项
 vfox search [--json] <sdk-name> Search available versions of a SDK
+vfox latest <sdk-name>[@<request>]  显示 install 会选择的版本，但不安装
 vfox install <sdk-name>@<version> Install the specified version of SDK
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  删除 vfox 所知范围内没有被选用的已安装版本
