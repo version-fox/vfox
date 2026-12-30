@@ -1419,12 +1419,15 @@ func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version s
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
 func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
-	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, output, nil)
+	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, func(sdkname, version, _ string) {
+		output(sdkname, version)
+	}, nil)
 }
 
-// ParseLegacyFileForSDKWithErrors also reports failures to an optional observer.
+// ParseLegacyFileForSDKWithErrors also reports the path of the file each version
+// is in, and failures to an optional observer.
 // A failure for one SDK does not stop discovery for the others.
-func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version string), onError func(sdkname string, err error)) error {
+func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version, path string), onError func(sdkname string, err error)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1447,9 +1450,9 @@ func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output f
 			//The .tool-version in the current directory has the highest priority,
 			//checking to see if the version information in the legacy file exists in the former,
 			// and updating to the former record (Don’t fall into the file!) if it doesn't.
-			if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
+			if version, path, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 				logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
-				output(s.Metadata().Name, string(version))
+				output(s.Metadata().Name, string(version), path)
 			} else if err != nil && onError != nil {
 				onError(s.Metadata().Name, err)
 			}

@@ -604,6 +604,7 @@ vfox c
 **选项**
 
 - `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
+- `--long`: 显示选定每个版本的作用域和文件。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 SDK 的当前版本是项目、会话和全局配置中最先要求的版本（项目优先），前提是该版本已安装。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效，与 `vfox env` 一致。只有名称完全一致的版本才算已安装：只安装了 `1.0.0` 时，`"1"` 不算已安装。空白版本（为空或只有空格）不配置任何版本，由下一级作用域决定。无法读取的版本文件同样不配置任何版本。
 
@@ -622,17 +623,26 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+使用 `--long` 时，文本中还会显示作用域以及需要编辑的文件：
+
+```shell
+$ vfox current --long
+golang -> 1.23.0 (global, /home/user/.vfox/.vfox.toml)
+ninja -> N/A (1.11.1 in project scope, not installed, /home/user/app/.vfox.toml)
+nodejs -> 22.1.0 (project, /home/user/app/.nvmrc)
+```
+
 使用 `--json` 时，会列出每个已添加的 SDK，没有可报告的内容时为 `null`：
 
 ```json
 {
   "sdks": [
-    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "installed": false, "active": "1.12.1"}
+    {"sdk": "ninja", "required": "1.11.1", "scope": "project", "source": "/home/user/app/.vfox.toml", "installed": false, "active": "1.12.1"}
   ]
 }
 ```
 
-`required` 是最先要求的版本，`scope` 是它所在的作用域（`project`、`session` 或 `global`）。`installed` 表示 `required` 是否已安装，`active` 是 `vfox env` 放到 `PATH` 中的版本，即所要求的版本中第一个已安装的版本。没有添加任何 SDK 时，输出为 `{"sdks": []}`。
+`required` 是最先要求的版本，`scope` 是它所在的作用域（`project`、`session` 或 `global`）。`source` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 是该版本所在文件的绝对路径，可能是 `.vfox.toml`、`vfox.toml`、`.tool-versions` 或旧版本文件。实际读取的是 `.tool-versions` 时会显示它；`vfox` 由它生成 `.vfox.toml` 之后，则显示 `.vfox.toml`。`installed` 表示 `required` 是否已安装，`active` 是 `vfox env` 放到 `PATH` 中的版本，即所要求的版本中第一个已安装的版本。没有添加任何 SDK 时，输出为 `{"sdks": []}`。
 
 最先要求的版本是 `system` 时，`vfox current` 显示 `system`，使用 `--json` 时报告 `"required": "system"`、`"installed": false` 和 `"active": null`；这算作有当前版本。
 

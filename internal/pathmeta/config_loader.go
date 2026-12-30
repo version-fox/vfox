@@ -63,7 +63,7 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 		}
 		// Point the config at the TOML file even when there was nothing to
 		// migrate or the migration failed, so a later Save cannot write TOML
-		// back into .tool-versions.
+		// back into .tool-versions. ReadFrom keeps naming the file that was read.
 		config.Path = DetermineConfigPath(dir)
 	}
 
@@ -82,6 +82,7 @@ func loadConfigInternal(dir string) (*VfoxToml, error) {
 			}
 
 			// Path is already set by LoadVfoxToml
+			config.ReadFrom = tomlPath
 			// Scope is not tracked by pathmeta
 
 			// If .tool-versions also exists, log a warning
@@ -104,6 +105,7 @@ func loadConfigInternal(dir string) (*VfoxToml, error) {
 		}
 
 		config.Path = toolVersionsPath
+		config.ReadFrom = toolVersionsPath
 		// Scope is not tracked by pathmeta
 
 		return config, nil

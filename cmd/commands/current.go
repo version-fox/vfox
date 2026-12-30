@@ -40,6 +40,10 @@ var Current = &cli.Command{
 			Name:  "json",
 			Usage: "Output the versions as JSON",
 		},
+		&cli.BoolFlag{
+			Name:  "long",
+			Usage: "Show the scope and the file that select each version",
+		},
 	},
 	ShellComplete: completeSdkArg(sdkArg{name: true}),
 	Action:        currentCmd,
@@ -47,12 +51,13 @@ var Current = &cli.Command{
 }
 
 // currentVersion is what `vfox current` reports for an SDK: the version the
-// version files ask for first (the selection rule of Sdk.Current) and whether
-// it is installed, next to the version `vfox env` exports.
+// version files ask for first (the selection rule of Sdk.Current), the file it
+// is in and whether it is installed, next to the version `vfox env` exports.
 type currentVersion struct {
 	SDK       string  `json:"sdk"`
 	Required  *string `json:"required"`
 	Scope     *string `json:"scope"`
+	Source    *string `json:"source"`
 	Installed bool    `json:"installed"`
 	Active    *string `json:"active"`
 }
@@ -71,6 +76,9 @@ func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
 		}
 		scopeName := toolConfig.Scope.String()
 		current.Required, current.Scope = &version, &scopeName
+		if source := toolConfig.Source; source != "" {
+			current.Source = &source
+		}
 		current.Installed = s.CheckRuntimeExist(sdk.Version(version))
 		break
 	}
@@ -87,9 +95,26 @@ func (c currentVersion) isSystem() bool {
 	return c.Required != nil && sdk.Version(*c.Required) == sdk.SystemVersion
 }
 
-// notInstalled is the reason a configured version is not current.
-func (c currentVersion) notInstalled() string {
-	return fmt.Sprintf("%s in %s scope, not installed", *c.Required, *c.Scope)
+// notInstalled is the reason a configured version is not current, with the file
+// that asks for it if long is set.
+func (c currentVersion) notInstalled(long bool) string {
+	reason := fmt.Sprintf("%s in %s scope, not installed", *c.Required, *c.Scope)
+	if long && c.Source != nil {
+		reason += ", " + *c.Source
+	}
+	return reason
+}
+
+// origin is what --long adds to a current version: its scope and file.
+func (c currentVersion) origin(long bool) string {
+	switch {
+	case !long:
+		return ""
+	case c.Source == nil:
+		return fmt.Sprintf(" (%s)", *c.Scope)
+	default:
+		return fmt.Sprintf(" (%s, %s)", *c.Scope, *c.Source)
+	}
 }
 
 func currentCmd(ctx context.Context, cmd *cli.Command) error {
@@ -108,6 +133,7 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 	sdkName := cmd.Args().First()
+	long := cmd.Bool("long")
 	chain, err := loadToolChainForSDK(manager, sdkName, env.Global, env.Session, env.Project)
 	if err != nil {
 		// as Sdk.Current did: version files that cannot be read configure nothing
@@ -131,9 +157,9 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 		for _, current := range versions {
 			switch {
 			case current.Installed, current.isSystem():
-				pterm.Printf("%s -> %s\n", current.SDK, pterm.LightGreen(*current.Required))
+				pterm.Printf("%s -> %s%s\n", current.SDK, pterm.LightGreen(*current.Required), current.origin(long))
 			case current.Required != nil:
-				pterm.Printf("%s -> N/A (%s)\n", current.SDK, current.notInstalled())
+				pterm.Printf("%s -> N/A (%s)\n", current.SDK, current.notInstalled(long))
 			default:
 				pterm.Printf("%s -> N/A \n", current.SDK)
 			}
@@ -158,10 +184,10 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	if !current.Installed && !current.isSystem() {
 		if current.Required != nil {
-			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled())
+			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled(long))
 		}
 		return fmt.Errorf("no current version of %s", sdkName)
 	}
-	pterm.Println("->", pterm.LightGreen(*current.Required))
+	pterm.Println("->", pterm.LightGreen(*current.Required)+current.origin(long))
 	return nil
 }
