@@ -92,8 +92,9 @@ vfox i <sdk-name>@<version>
 
 **Options**
 
-- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. If you answer no, `install --all` leaves out these plugins and their SDKs, names them, and still installs the SDKs of plugins that are already added. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added. The [attributes](../guides/quick-start.md#tool-attributes) of a tool are passed to its plugin, as they are by `vfox install <sdk-name>` when the project sets the version.
-- `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first.
+- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. If you answer no, `install --all` leaves out these plugins and their SDKs, names them, and still installs the SDKs of plugins that are already added. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first (or pass `--add-plugins`), while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added. The [attributes](../guides/quick-start.md#tool-attributes) of a tool are passed to its plugin, as they are by `vfox install <sdk-name>` when the project sets the version.
+- `--add-plugins` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: With `--all`, add the plugins that the version files name and that are not added yet, from the registry configured by `registry.address`, without the plugin question. The SDK question is still asked when `--yes` is not given. In a non-interactive environment without `--yes`, `install --all` still refuses and asks for `--yes`. A plugin name that the registry does not have fails for that plugin while the other tools still install, and the exit status is 1. The flag can only be used with `--all`, and it is the only way to enable this: a project file cannot set it, and there is no `config.yaml` key or environment variable for it.
+- `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first, or pass `--add-plugins` with `install --all` to add them from the configured registry.
 - `-u, --use`: Use the installed version in the current shell session, as `vfox use` would, so it needs an activated shell (`vfox activate`) the same way. Cannot be combined with `--all`, takes a version (no picker) and one version per SDK.
 - `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as. The plugin gets the [attributes](../guides/quick-start.md#tool-attributes) that the version was installed with.
 - `--as <name>`: Install the version as a second copy under this name, so that the same version can be installed more than once. The name cannot be only digits and dots, such as `3.12` or `3.12.7`, since that reads as a version number, and it cannot be an [alias](#alias) of the SDK. Cannot be combined with `--all` or `--reinstall`, and takes one version. The note on named copies below explains it.
@@ -129,7 +130,11 @@ vfox install --yes nodejs@20
 vfox install --yes --all
 ```
 
-With `--all`, `--yes` still refuses to add plugins that are not added yet; run `vfox add <name>` for them first.
+With `--all`, `--yes` still refuses to add plugins that are not added yet; run `vfox add <name>` for them first, or add `--add-plugins` to add them from the configured registry.
+
+```shell
+vfox install --all --yes --add-plugins
+```
 
 :::
 

@@ -49,7 +49,11 @@ var Install = &cli.Command{
 		&cli.BoolFlag{
 			Name:    "yes",
 			Aliases: []string{"y"},
-			Usage:   "Quick installation, skip interactive prompts; does not add plugins that only a .vfox.toml names",
+			Usage:   "Quick installation, skip interactive prompts; does not add plugins that only a .vfox.toml names unless --add-plugins is given",
+		},
+		&cli.BoolFlag{
+			Name:  "add-plugins",
+			Usage: "With --all, add plugins that a .vfox.toml names and that are not added yet, from the configured registry",
 		},
 		&cli.BoolFlag{
 			Name:  "reinstall",
@@ -75,6 +79,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 	useAfterInstall := cmd.Bool("use")
 	asName := cmd.String("as")
 	named := cmd.IsSet("as")
+	addPlugins := cmd.Bool("add-plugins")
+
+	if addPlugins && !cmd.Bool("all") {
+		return cli.Exit("--add-plugins can only be used with --all", 1)
+	}
 
 	if cmd.Bool("all") {
 		if reinstall {
@@ -87,9 +96,9 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit("--as cannot be combined with --all", 1)
 		}
 		if cmd.Args().Len() > 0 {
-			return cli.Exit("usage: vfox install --all [-y]", 1)
+			return cli.Exit("usage: vfox install --all [-y] [--add-plugins]", 1)
 		}
-		return installAll(yes)
+		return installAll(yes, addPlugins)
 	}
 
 	args := cmd.Args()
@@ -276,7 +285,7 @@ func noteMissingDependencies(manager *internal.Manager, name string, source sdk.
 	}
 }
 
-func installAll(autoConfirm bool) error {
+func installAll(autoConfirm, addPlugins bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -306,34 +315,40 @@ func installAll(autoConfirm bool) error {
 		return cli.Exit("Use the -y flag to automatically confirm installation in non-interactive environments", 1)
 	}
 
+	hadNewPlugins := len(plugins) > 0
 	var refusal error
-	if len(plugins) > 0 && autoConfirm {
-		// A .vfox.toml arrives with the checkout: naming a plugin there is
-		// not the person asking for its code to be downloaded and run.
-		refusal = cli.Exit(refusePluginsMessage(plugins), 1)
-		for _, plugin := range plugins {
-			delete(sdks, plugin)
-		}
-		plugins = nil
-	} else if len(plugins) > 0 {
-		result, err := confirmPlugins(pterm.DefaultInteractiveConfirm.
-			WithDefaultValue(false), "Do you want to add these plugins and run their code?")
-		if errors.Is(err, printer.ErrNoAnswer) {
-			// Ctrl-D or a closed input is not a No: nothing is installed. Another
-			// error can come with an answer: a Windows console whose stderr is
-			// redirected fails to reset after the key press.
-			return nil
-		}
-		if !result {
-			// No is about the plugins. As with -y, they and their SDKs are left
-			// out and the SDKs of the plugins that are already added install.
-			fmt.Printf("Not added: %s. To add one later, run vfox add <name>.\n", strings.Join(plugins, ", "))
+	if hadNewPlugins && !addPlugins {
+		if autoConfirm {
+			// A .vfox.toml arrives with the checkout: naming a plugin there is
+			// not the person asking for its code to be downloaded and run.
+			refusal = cli.Exit(refusePluginsMessage(plugins), 1)
 			for _, plugin := range plugins {
 				delete(sdks, plugin)
 			}
 			plugins = nil
+		} else {
+			result, err := confirmPlugins(pterm.DefaultInteractiveConfirm.
+				WithDefaultValue(false), "Do you want to add these plugins and run their code?")
+			if errors.Is(err, printer.ErrNoAnswer) {
+				// Ctrl-D or a closed input is not a No: nothing is installed. Another
+				// error can come with an answer: a Windows console whose stderr is
+				// redirected fails to reset after the key press.
+				return nil
+			}
+			if !result {
+				// No is about the plugins. As with -y, they and their SDKs are left
+				// out and the SDKs of the plugins that are already added install.
+				fmt.Printf("Not added: %s. To add one later, run vfox add <name>.\n", strings.Join(plugins, ", "))
+				for _, plugin := range plugins {
+					delete(sdks, plugin)
+				}
+				plugins = nil
+			}
 		}
-	} else if !autoConfirm {
+	}
+	if !autoConfirm && (!hadNewPlugins || addPlugins) {
+		// With --add-plugins the plugin question is skipped, so the SDKs are
+		// still confirmed; without new plugins there was no plugin question.
 		result, _ := printer.Confirm(pterm.DefaultInteractiveConfirm.
 			WithDefaultValue(true), "Do you want to install these SDKs?")
 		if !result {
@@ -522,7 +537,7 @@ func refusePluginsMessage(plugins []string) string {
 	for _, plugin := range plugins {
 		commands = append(commands, "  vfox add "+plugin)
 	}
-	return fmt.Sprintf("install --all does not add plugins that a .vfox.toml names without asking. Add each one first, then run install --all again:\n%s", strings.Join(commands, "\n"))
+	return fmt.Sprintf("install --all does not add plugins that a .vfox.toml names without asking. Add each one first, then run install --all again, or pass --add-plugins to add them from the configured registry:\n%s", strings.Join(commands, "\n"))
 }
 
 func printPlugin(plugins []string, sources map[string]string, result map[string]bool) {

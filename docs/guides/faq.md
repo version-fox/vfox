@@ -26,6 +26,12 @@ vfox exec nodejs@24.14.0 -- bash -lc 'node -v && npm -v'
 
 Use `vfox use` when you want to persist version selection for Global, Project, or Session scope. Use `vfox exec` when you want a command to run immediately with the correct SDK environment.
 
+To install every tool that a checked-out project's `.vfox.toml` names in one step, including plugins that are not added yet, run <Badge type="tip" text=">= 1.1.2" vertical="middle" />:
+
+```bash
+vfox install --all --yes --add-plugins
+```
+
 ## `vfox use` says it switched, but `node` / `java` / … is still the old one
 
 Something in front of `vfox` in `PATH` provides a command of the same name, so the shell never gets to `vfox`'s. After
