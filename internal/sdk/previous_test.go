@@ -292,6 +292,32 @@ func TestInterruptedReinstallIsRecovered(t *testing.T) {
 	}
 }
 
+// What an interrupted first installation left is not an installation to go back to: put
+// back without its marker, it would count as installed.
+func TestFailedReinstallOverAnInterruptedInstallLeavesNothing(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{postInstall: func(*plugin.PostInstallHookCtx) error {
+		return errors.New("post-install failed")
+	}})
+	partial := filepath.Join(s.mainRuntimePath("1.0.0"), "partial")
+	if err := os.MkdirAll(filepath.Dir(partial), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{partial, s.installMarkerPath("1.0.0")} {
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Reinstall("1.0.0"); err == nil {
+		t.Fatal("expected the failure")
+	}
+	if s.CheckRuntimeExist("1.0.0") {
+		t.Error("the interrupted installation counts as installed")
+	}
+	if got := entriesOf(t, s); len(got) != 0 {
+		t.Errorf("the failed reinstall left %v", got)
+	}
+}
+
 // While the reinstall runs, its lock is held and the directory that was moved aside
 // belongs to it.
 func TestRunningReinstallIsNotRecovered(t *testing.T) {
