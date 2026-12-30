@@ -59,3 +59,36 @@ func TestProgramCommandRunsBatchFileWithTrailingSpace(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramCommandQuotesMsiexecProperties(t *testing.T) {
+	args := []string{
+		"/a", `C:\a b\app.msi`, "/qn",
+		`TARGETDIR=C:\a b\c`, `PLAIN=C:\c`, "EMPTY=", `NOTE=say "hi"`, `_A1.b=x y`,
+		`QUOTE=a"b`, "TAB=a\tb",
+		"/l*v", `C:\a b\x=y.log`, "1A=x y",
+	}
+	const tail = ` /a "C:\a b\app.msi" /qn` +
+		` TARGETDIR="C:\a b\c" PLAIN=C:\c EMPTY="" NOTE="say ""hi""" _A1.b="x y"` +
+		` QUOTE="a""b" TAB="a` + "\t" + `b"` +
+		` /l*v "C:\a b\x=y.log" "1A=x y"`
+	for path, quoted := range map[string]string{
+		`C:\Windows\System32\msiexec.exe`: `C:\Windows\System32\msiexec.exe`,
+		`C:\my tools\MSIEXEC.EXE`:         `"C:\my tools\MSIEXEC.EXE"`,
+	} {
+		cmd, err := ProgramCommand(path, args)
+		if err != nil {
+			t.Fatalf("ProgramCommand(%q): %v", path, err)
+		}
+		if got, want := cmd.SysProcAttr.CmdLine, quoted+tail; got != want {
+			t.Errorf("command line of %q:\n got %s\nwant %s", path, got, want)
+		}
+	}
+	// Another program gets its arguments quoted as before.
+	cmd, err := ProgramCommand(`C:\bin\my-msiexec.exe`, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmd.SysProcAttr != nil || len(cmd.Args) != len(args)+1 {
+		t.Errorf("ProgramCommand changed the arguments of another program: %q", cmd.Args)
+	}
+}
