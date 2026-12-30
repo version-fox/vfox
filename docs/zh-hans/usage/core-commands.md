@@ -560,9 +560,9 @@ no current version of ninja (1.11.1 in project scope, not installed)
 
 ```shell
 $ vfox current --long
-nodejs -> 22.1.0 (project, /home/user/app/.nvmrc)
 golang -> 1.23.0 (global, /home/user/.vfox/.vfox.toml)
 java -> N/A (21 in project scope, not installed, /home/user/app/.vfox.toml)
+nodejs -> 22.1.0 (project, /home/user/app/.nvmrc)
 ruby -> N/A
 ```
 
