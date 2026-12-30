@@ -28,7 +28,7 @@ winget install vfox
 </TabItem>
 <TabItem label="MSIX 安装包">
 
-前往 [Releases](https://github.com/version-fox/vfox/releases) 页面下载最新版本的 `.msixbundle` 安装包，然后通过[应用安装程序](https://learn.microsoft.com/windows/msix/app-installer/installing-apps-pkg)或 PowerShell 进行安装：
+前往 [Releases](https://github.com/version-fox/vfox/releases) 页面下载最新版本的 `.msixbundle` 安装包，然后通过[应用安装程序](https://learn.microsoft.com/windows/msix/app-installer/installing-apps-pkg)或 PowerShell 进行安装： <Badge type="tip" text=">= 1.0.13" vertical="middle" />
 
 ```powershell
 Add-AppxPackage -Path .\vfox_<version>_windows.msixbundle
@@ -116,7 +116,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 - 如果目录不存在，会自动创建
 - 提供将 `~/.local/bin` 添加到 `PATH` 的说明
 
-**安装指定版本**
+**安装指定版本** <Badge type="tip" text=">= 1.0.11" vertical="middle" />
 
 默认情况下安装脚本会安装最新的 GitHub Release。如果想安装指定版本，可以使用 `--version` 参数（版本号可带或不带前缀 `v`）：
 
@@ -130,7 +130,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 0.5.6
 ```
 
-**使用镜像源安装**
+**使用镜像源安装** <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 如果 GitHub 访问速度较慢或被限制，可以通过代理镜像下载安装脚本和 vfox 文件。将 `https://gh-proxy.org/` 替换为你可用的镜像地址：
 
@@ -138,9 +138,9 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；对于 v1.0.10 及更高版本，还必须提供 `checksums.txt.sigstore.json`，缺少该文件时，即使没有安装 cosign，脚本也会停止。脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
+注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；对于 v1.0.10 及更高版本，还必须提供 `checksums.txt.sigstore.json`，缺少该文件时，即使没有安装 cosign，脚本也会停止。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
 
-插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像。
+插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像 <Badge type="tip" text=">= 1.1.1" vertical="middle" />。
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -222,7 +222,7 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 
 输入 `Y` 后按回车确认。
 
-vfox 还可以在 PowerShell 中补全它的命令、选项和 [SDK](../usage/core-commands.md#completion)。发布压缩包中包含 `completions/powershell_autocomplete.ps1`，Homebrew、DEB 和 RPM 软件包不会安装它。如果通过压缩包或源码安装，请在 `$PROFILE` 中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
+vfox 还可以在 PowerShell 中补全它的命令、选项和 [SDK](../usage/core-commands.md#completion) <Badge type="tip" text=">= 1.1.2" vertical="middle" />。发布压缩包中包含 `completions/powershell_autocomplete.ps1`，Homebrew、DEB 和 RPM 软件包不会安装它。如果通过压缩包或源码安装，请在 `$PROFILE` 中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
 
 ```powershell
 . "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
@@ -245,19 +245,19 @@ vfox 还可以在 PowerShell 中补全它的命令、选项和 [SDK](../usage/co
 
 > 需要 Nushell 0.106.0+。
 
-将 Hook 添加到 Nushell 配置文件：
+将 Hook 添加到 Nushell 配置文件： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 vfox activate nu $nu.default-config-dir | save --append $nu.config-path
 ```
 
-或者直接生成激活脚本并追加到配置中（无需指定配置目录参数）：
+或者直接生成激活脚本并追加到配置中（无需指定配置目录参数）： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 vfox activate nu | save --append $nu.config-path
 ```
 
-也可以将激活脚本保存到 Nushell 的 vendor autoload 目录：
+也可以将激活脚本保存到 Nushell 的 vendor autoload 目录： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 mkdir ($nu.data-dir | path join "vendor/autoload")
@@ -298,9 +298,9 @@ vfox add nodejs
 vfox install nodejs@21.5.0
 ```
 
-::: warning ⚠️ Latest 版本说明
+::: warning ⚠️ Latest 版本说明 <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
-在 `install` 和 `use` 命令中，`latest` 会选取插件返回的列表中第一个未标为预发布版的版本。如果所有版本都标为预发布版，则选取第一项。**不推荐在生产环境使用 `latest`。**
+在 `install` 和 `use` 命令中，`latest` 会选取插件返回的列表中第一个未标为预发布版的版本。如果所有版本都标为预发布版，则选取第一项。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />**不推荐在生产环境使用 `latest`。**
 
 ```bash
 vfox install nodejs@latest
@@ -369,7 +369,7 @@ $PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<yyyymmdd>-<pid>/nodejs/bin:~/.vfox/sdks/
 vfox use -p nodejs@20.9.0
 ```
 
-**执行后，vfox 会做如下操作**：
+**执行后，vfox 会做如下操作**： <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
 1. **创建目录软链**：在 `$PWD/.vfox/sdks/nodejs` 下创建符号链接，指向实际安装目录
 2. **主动添加.gitignore**: 如果检测到存在 `.gitignore` 文件，vfox 会自动将 `.vfox/` 目录添加到忽略列表中，防止提交到代码仓库中
@@ -407,7 +407,7 @@ v20.9.0
 将 `.vfox.toml` 提交到代码仓库，将 `.vfox` 目录添加到 `.gitignore`。这样团队成员可以共享版本配置。
 :::
 
-::: danger ⚠️ 关于 --unlink 参数
+::: danger ⚠️ 关于 --unlink 参数 <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
 如果不想在项目目录创建符号链接，可以使用 `--unlink` 参数：
 
