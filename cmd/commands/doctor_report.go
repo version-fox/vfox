@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/logger"
@@ -204,7 +205,9 @@ type redactor struct {
 	addresses []string // of the proxy and the mirrors, longest first
 }
 
-func newRedactor(runtimeEnv *env.RuntimeEnvContext) *redactor {
+// newRedactor knows the home directory and the proxies of the environment. The
+// addresses of the config are added once it is loaded, see addConfig.
+func newRedactor() *redactor {
 	r := &redactor{}
 	if home, err := os.UserHomeDir(); err == nil {
 		r.addHome(home)
@@ -213,7 +216,17 @@ func newRedactor(runtimeEnv *env.RuntimeEnvContext) *redactor {
 			r.addHome(resolved)
 		}
 	}
-	userConfig := runtimeEnv.UserConfig
+	// Requests follow these when no proxy is configured, and so do the commands
+	// that a hook runs.
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		r.addProxy(os.Getenv(name))
+		r.addProxy(os.Getenv(strings.ToLower(name)))
+	}
+	r.sortAddresses()
+	return r
+}
+
+func (r *redactor) addConfig(userConfig *config.Config) {
 	if userConfig.Proxy != nil {
 		r.addAddress(userConfig.Proxy.Url)
 	}
@@ -223,14 +236,11 @@ func newRedactor(runtimeEnv *env.RuntimeEnvContext) *redactor {
 	if userConfig.GitHub != nil {
 		r.addAddress(userConfig.GitHub.BaseURL)
 	}
-	// Requests follow these when no proxy is configured, and so do the commands
-	// that a hook runs.
-	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
-		r.addProxy(os.Getenv(name))
-		r.addProxy(os.Getenv(strings.ToLower(name)))
-	}
+	r.sortAddresses()
+}
+
+func (r *redactor) sortAddresses() {
 	slices.SortFunc(r.addresses, func(a, b string) int { return len(b) - len(a) })
-	return r
 }
 
 func (r *redactor) addHome(home string) {
@@ -330,28 +340,28 @@ func (r *redactor) findings(findings []sdk.Finding) {
 }
 
 // replaceDir replaces dir wherever s names it or a path in it, but not in the
-// name of another directory: /home/me is not in /home/me2 or /mnt/home/me.
+// name of another directory: /home/me is not in /home/me2. What stands before it
+// does not count, since a text can join a path to a word, as -I/home/me/include
+// does or a language written without spaces: a longer path that ends like dir,
+// such as /mnt/home/me, is cut too. For the same reason only an ASCII letter goes
+// on with the name.
 func replaceDir(s, dir, replacement string) string {
 	same := func(a, b string) bool { return a == b }
 	if runtime.GOOS == "windows" {
 		same = strings.EqualFold
 	}
-	inName := func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+	goesOn := func(rest string) bool {
+		// A full stop or a dash ends the path, or goes on with the name.
+		rest = strings.TrimLeft(rest, ".-")
+		return rest != "" && (rest[0] == '_' || rest[0] < utf8.RuneSelf && unicode.In(rune(rest[0]), unicode.Letter, unicode.Digit))
 	}
 	var out strings.Builder
 	for i := 0; i < len(s); {
 		end := i + len(dir)
-		if end <= len(s) && same(s[i:end], dir) {
-			before, _ := utf8.DecodeLastRuneInString(s[:i])
-			rest := s[end:]
-			// A full stop ends a sentence, or goes on with the name.
-			after, _ := utf8.DecodeRuneInString(strings.TrimLeft(rest, "."))
-			if !inName(before) && !inName(after) {
-				out.WriteString(replacement)
-				i = end
-				continue
-			}
+		if end <= len(s) && same(s[i:end], dir) && !goesOn(s[end:]) {
+			out.WriteString(replacement)
+			i = end
+			continue
 		}
 		_, size := utf8.DecodeRuneInString(s[i:])
 		out.WriteString(s[i : i+size])

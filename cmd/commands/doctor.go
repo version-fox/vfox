@@ -79,11 +79,23 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		restore := redirectStdoutToStderr()
 		defer restore()
 	}
+	var redact *redactor
+	// Every error of a report is redacted too: the reason a config does not load
+	// names the file, for example.
+	redacted := func(err error) error { return err }
+	if cmd.Bool("report") {
+		redact = newRedactor()
+		redacted = func(err error) error { return errors.New(redact.text(err.Error())) }
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
-		return err
+		return redacted(err)
 	}
 	defer manager.Close()
+	if redact != nil {
+		redact.addConfig(manager.RuntimeEnvContext.UserConfig)
+		manager.RedactFindings = redact.text
+	}
 
 	name, version := splitDoctorSpec(cmd.Args().First())
 	if name != "" && version != "" {
@@ -92,18 +104,13 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if err := sdk.CheckPathElement("version", string(version)); err != nil {
-		return err
+		return redacted(err)
 	}
 
 	if cmd.Bool("adopt") {
 		return doctorAdopt(cmd, manager, name, version)
 	}
 
-	var redact *redactor
-	if cmd.Bool("report") {
-		redact = newRedactor(manager.RuntimeEnvContext)
-		manager.RedactFindings = redact.text
-	}
 	inEffect := versionInEffect(manager)
 	var legacyFindings []sdk.Finding
 	required := versionRequired(manager, func(sdkName string, err error) {
@@ -141,11 +148,8 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if err != nil {
-		if redact == nil {
-			return err
-		}
-		err = errors.New(redact.text(err.Error()))
-		if cmd.Bool("json") {
+		err = redacted(err)
+		if redact != nil && cmd.Bool("json") {
 			report := doctorReport{Environment: environment, Error: err.Error(), Findings: []sdk.Finding{}}
 			if err := writeJSON(cmd, report); err != nil {
 				return err

@@ -29,7 +29,6 @@ import (
 
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/config"
-	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -322,6 +321,41 @@ func TestDoctorReportWithAPluginThatDoesNotLoad(t *testing.T) {
 	mustHideHome(t, f, "doctor --report alpha", r.output())
 }
 
+// A language written without spaces and a compiler flag join a path to a letter.
+func TestDoctorReportHidesAHomeJoinedToAWord(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", alphaPlugin+`PLUGIN.legacyFilenames = {".alpha-version"}
+function PLUGIN:ParseLegacyFile(ctx)
+  error("无法读取" .. ctx.filepath .. " cc -I" .. os.getenv("HOME") .. "/include", 0)
+end
+`)
+	f.writePlugin(t, "beta", `error("找不到" .. os.getenv("HOME") .. "/x")`)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".alpha-version"), []byte("1.0.0\n"), 0644))
+
+	for _, args := range [][]string{{"doctor", "--report"}, {"doctor", "--report", "--json"}} {
+		r := f.run(t, args...).mustFail(t, strings.Join(args, " "))
+		mustContain(t, strings.Join(args, " "), r.stdout, "sdk.legacy-parse-failed", "无法读取~", "cc -I~/include", "plugin.load-failed", "找不到~/x")
+		mustHideHome(t, f, strings.Join(args, " "), r.output())
+	}
+}
+
+func TestDoctorReportWithAConfigThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	for content, reason := range map[string]string{
+		"proxy: [":                        "yaml: line",
+		"storage:\n  sdkPath: relative\n": "must be an absolute path",
+	} {
+		f.writeUserConfig(t, content)
+		mustContain(t, "doctor", f.run(t, "doctor").mustFail(t, "doctor").stderr, filepath.Join(f.userHome, "config.yaml"))
+		for _, args := range [][]string{{"doctor", "--report"}, {"doctor", "--report", "--json"}} {
+			r := f.run(t, args...).mustFail(t, strings.Join(args, " "))
+			mustContain(t, strings.Join(args, " "), r.stderr, "load config failed", filepath.Join("~", ".vfox", "config.yaml"), reason)
+			mustHideHome(t, f, strings.Join(args, " "), r.output())
+		}
+	}
+}
+
 func TestDoctorReportIsNotForAdopt(t *testing.T) {
 	f := newCLIFixture(t, false)
 	out := f.run(t, "doctor", "--report", "--adopt").mustFail(t, "doctor --report --adopt").output()
@@ -340,9 +374,15 @@ func TestReplaceDir(t *testing.T) {
 		"/home/me2/bin":                  "/home/me2/bin",
 		"/home/me-too":                   "/home/me-too",
 		"/home/me.old/bin":               "/home/me.old/bin",
-		"/home/meé":                      "/home/meé",
-		"/mnt/home/me":                   "/mnt/home/me",
-		"":                               "",
+		"/home/me_old":                   "/home/me_old",
+		"/mnt/home/me2":                  "/mnt/home/me2",
+		// A word can stand right before or after it.
+		"无法读取/home/me/w/.x。":    "无法读取~/w/.x。",
+		"在/home/me中找不到文件":       "在~中找不到文件",
+		"cc -I/home/me/include": "cc -I~/include",
+		"/home/me->/opt":        "~->/opt",
+		"/mnt/home/me":          "/mnt~",
+		"":                      "",
 	} {
 		if got := replaceDir(s, dir, "~"); got != want {
 			t.Errorf("replaceDir(%q) = %q, want %q", s, got, want)
@@ -360,12 +400,12 @@ func TestRedactor(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HTTPS_PROXY", "you:hidden@corp.example.test:8080")
-	runtimeEnv := &env.RuntimeEnvContext{UserConfig: &config.Config{
+	r := newRedactor()
+	r.addConfig(&config.Config{
 		Proxy:    &config.Proxy{Url: "http://proxy:3128/"},
 		Registry: &config.Registry{Address: "https://registry.example.test/index/"},
 		GitHub:   &config.GitHub{BaseURL: "https://github.com"},
-	}}
-	r := newRedactor(runtimeEnv)
+	})
 	findings := []sdk.Finding{{
 		Message: "Get https://registry.example.test/index/a.json: " + errors.New("dial tcp: lookup registry.example.test").Error(),
 		Hints:   []string{"the proxy at proxy:3128", "see https://github.com/version-fox/vfox"},
