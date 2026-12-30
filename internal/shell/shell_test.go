@@ -178,6 +178,7 @@ func TestZshActivateReinitializesInheritedSession(t *testing.T) {
 	}
 
 	wantSnippets := []string{
+		`"${__VFOX_PID:-}" != "$$"`,
 		`"$$" != "${__VFOX_PID:-}"`,
 		`"${__VFOX_SHELL:-}" != "zsh"`,
 		`unset __VFOX_CURTMPPATH`,
