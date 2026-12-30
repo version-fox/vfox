@@ -284,6 +284,50 @@ func TestActivateUsesStablePathOnlyForTheRunningExecutable(t *testing.T) {
 
 // A saved vfox.nu regenerates itself by invoking vfox by its absolute path.
 // The next shell may have a different PATH from the one that saved the script.
+func TestActivateUsesTheWindowsAppsAliasForAnMsixPackage(t *testing.T) {
+	dir := t.TempDir()
+	alias := filepath.Join(dir, "Microsoft", "WindowsApps", "vfox.exe")
+	must(t, os.MkdirAll(filepath.Dir(alias), 0o755))
+	must(t, os.WriteFile(alias, nil, 0o644))
+	t.Setenv("LOCALAPPDATA", dir)
+
+	packagePath := `C:\Program Files\WindowsApps\VersionFox.vfox_1.1.0.0_x64__qs83q3ecahvs6\vfox.exe`
+	if got := activationExecutable(packagePath); got != alias {
+		t.Fatalf("activationExecutable(%q) = %q, want %q", packagePath, got, alias)
+	}
+	slashPath := `C:/Program Files/WindowsApps/VersionFox.vfox_1.1.0.0_x64__qs83q3ecahvs6/vfox.exe`
+	if got := activationExecutable(slashPath); got != alias {
+		t.Fatalf("activationExecutable(%q) = %q, want %q", slashPath, got, alias)
+	}
+}
+
+func TestActivateLeavesNonMsixPathsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	alias := filepath.Join(dir, "Microsoft", "WindowsApps", "vfox.exe")
+	must(t, os.MkdirAll(filepath.Dir(alias), 0o755))
+	must(t, os.WriteFile(alias, nil, 0o644))
+	t.Setenv("LOCALAPPDATA", dir)
+
+	for _, self := range []string{
+		filepath.Join(dir, "scoop", "apps", "vfox", "current", "vfox.exe"),
+		`C:\Program Files\vfox\vfox.exe`,
+		`C:\Program Files\WindowsApps\SomeOther.App_1.0.0.0_x64__abc\vfox.exe`,
+		`C:\Users\me\WindowsApps\VersionFox.vfox_1.1.0.0_x64__qs83q3ecahvs6\vfox.exe`,
+	} {
+		if got := activationExecutable(self); got != self {
+			t.Errorf("activationExecutable(%q) = %q, want the original path", self, got)
+		}
+	}
+}
+
+func TestActivateKeepsTheMsixPathWhenTheAliasIsMissing(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	self := `C:\Program Files\WindowsApps\VersionFox.vfox_1.1.0.0_x64__qs83q3ecahvs6\vfox.exe`
+	if got := activationExecutable(self); got != self {
+		t.Fatalf("activationExecutable(%q) = %q, want the package path", self, got)
+	}
+}
+
 func TestActivateKeepsNushellInvocationPath(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
