@@ -1317,7 +1317,7 @@ func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
 		mustNotContain(t, "message", msg, "....", longKey)
 	})
 
-	t.Run("unclosed table header points to the header line", func(t *testing.T) {
+	t.Run("newline-sensitive syntax errors point to the mistake line", func(t *testing.T) {
 		cases := []struct {
 			name     string
 			content  string
@@ -1329,6 +1329,26 @@ func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
 			{name: "table header CRLF", content: "[tools\r\nalpha = \"1\"\r\n", wantLine: 1},
 			{name: "table header on line 2 LF", content: "\n[tools\nalpha = \"1\"\n", wantLine: 2},
 			{name: "table header trailing LF only", content: "[tools\n", wantLine: 1},
+			{name: "bare plus LF", content: "[tools]\nalpha = +\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare minus LF", content: "[tools]\nalpha = -\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare plus CRLF", content: "[tools]\r\nalpha = +\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape LF", content: "[tools]\nalpha = \"1\\\nbeta = \"1\"\n", wantLine: 2},
+			{name: "trailing backslash escape CRLF", content: "[tools]\r\nalpha = \"1\\\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape EOF line 1", content: "alpha = \"1\\", wantLine: 1},
+			{name: "trailing backslash escape EOF line 2", content: "[tools]\nalpha = \"1\\", wantLine: 2},
+			{name: "short unicode escape LF", content: "[tools]\nalpha = \"\\u12\nbeta = \"1\"\n", wantLine: 2},
+			{name: "short unicode escape CRLF", content: "[tools]\r\nalpha = \"\\u12\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "hex escape LF", content: "[tools]\nalpha = \"\\x1\nbeta = \"1\"\n", wantLine: 2},
+			{name: "hex escape CRLF", content: "[tools]\r\nalpha = \"\\x1\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "long unicode escape LF", content: "[tools]\nalpha = \"\\U1234\nbeta = \"1\"\n", wantLine: 2},
+			{name: "multiline string hex escape LF", content: "[tools]\nalpha = \"\"\"\nline3\n\\x1\n\"\"\"\n", wantLine: 4},
+			{name: "unclosed basic string CRLF line 1", content: "alpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 1},
+			{name: "unclosed basic string CRLF line 2", content: "[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed raw string CRLF line 2", content: "[tools]\r\nalpha = '1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed basic string BOM CRLF line 2", content: "\xef\xbb\xbf[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "incomplete hex number LF", content: "[tools]\nalpha = 0x\nbeta = \"1\"\n", wantLine: 2},
+			{name: "key without equals LF", content: "[tools]\nalpha\nbeta = \"1\"\n", wantLine: 2},
+			{name: "missing value LF", content: "[tools]\nalpha =\nbeta = \"1\"\n", wantLine: 2},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1344,6 +1364,20 @@ func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
 				mustContain(t, "fix", strings.Join(findings[0].Fix, " "), want)
 			})
 		}
+	})
+
+	t.Run("null byte file falls back to generic hint", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("a=\nb\x00\n"), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		fix := strings.Join(findings[0].Fix, " ")
+		mustContain(t, "fix", fix, "fix or remove "+cfgPath)
+		mustNotContain(t, "fix", fix, "correct line")
 	})
 
 	t.Run("control characters in reason are stripped", func(t *testing.T) {

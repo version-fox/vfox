@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -197,7 +198,7 @@ func unreadableConfigFindings(manager *internal.Manager) []sdk.Finding {
 				Severity: sdk.SeverityError,
 				Message:  fmt.Sprintf("The %s version file %s cannot be read: %s%s vfox env fails until it is fixed.", scope.String(), displayPath, reason, sep),
 				Detail:   map[string]string{"scope": scope.String(), "path": absPath},
-				Fix:      []string{configErrorFix(err, displayPath)},
+				Fix:      []string{configErrorFix(err, absPath, displayPath)},
 			})
 		}
 	}
@@ -243,21 +244,10 @@ func configErrorReason(err error) string {
 	return text
 }
 
-func configErrorFix(err error, displayPath string) string {
-	// Only ParseError carries a source line, and BurntSushi/toml wraps errors
-	// from Tools.UnmarshalTOML in a ParseError whose line is the [tools] table
-	// header rather than the entry inside it. For unclosed table headers ending
-	// with LF, the lexer increments Position.Line when consuming '\n' before
-	// reporting the error, pointing at the following line instead.
+func configErrorFix(err error, absPath, displayPath string) string {
 	var parseErr toml.ParseError
-	if errors.As(err, &parseErr) && parseErr.Position.Line > 0 && !strings.HasPrefix(parseErr.Message, "failed to unmarshal tool ") {
-		line := parseErr.Position.Line
-		isTableHeaderErr := strings.Contains(parseErr.Message, "to end table name") ||
-			strings.Contains(parseErr.Message, "end of table array name delimiter")
-		if isTableHeaderErr && strings.Contains(parseErr.Message, `but got '\n' instead`) {
-			line--
-		}
-		if line > 0 {
+	if errors.As(err, &parseErr) {
+		if line := tomlErrorLine(parseErr, absPath); line > 0 {
 			return fmt.Sprintf("correct line %d of %s", line, displayPath)
 		}
 	}
@@ -265,6 +255,78 @@ func configErrorFix(err error, displayPath string) string {
 		return fmt.Sprintf("check permissions of %s", displayPath)
 	}
 	return fmt.Sprintf("fix or remove %s", displayPath)
+}
+
+// tomlErrorLine returns the 1-based line number of the mistake reported by
+// parseErr, or 0 when the line cannot be identified reliably.
+func tomlErrorLine(parseErr toml.ParseError, absPath string) int {
+	// BurntSushi/toml wraps Tools.UnmarshalTOML errors with the [tools] table
+	// header line rather than the entry inside it, and hardcodes line 1 for
+	// NUL-byte (UTF-16) errors regardless of which line holds the NUL byte.
+	if strings.HasPrefix(parseErr.Message, "failed to unmarshal tool ") ||
+		strings.Contains(parseErr.Message, "files cannot contain NULL bytes") {
+		return 0
+	}
+	if parseErr.Message == "strings cannot contain newlines" {
+		return tomlStringNewlineLine(parseErr, absPath)
+	}
+	// lexStringEscape at EOF hits lx.error -> errorPrevLine even though the
+	// preceding byte is '\' rather than '\n', leaving Position.Line 1 too low.
+	if parseErr.Message == "invalid escape in string '\\\x00'" {
+		return parseErr.Position.Line + 1
+	}
+	line := parseErr.Position.Line
+	if tomlErrorConsumedNewline(parseErr.Message) {
+		line--
+	}
+	if line > 0 {
+		return line
+	}
+	return 0
+}
+
+// tomlErrorConsumedNewline reports whether parseErr came from a BurntSushi/toml
+// lexer state that consumed '\n' (incrementing Position.Line) before reporting
+// the error without backing up or calling errorPrevLine.
+func tomlErrorConsumedNewline(msg string) bool {
+	switch {
+	case msg == "invalid escape in string '\\\n'":
+		return true
+	case msg == `expected a digit but got '\n'`:
+		return true
+	case strings.HasSuffix(msg, `, but got '\n' instead`):
+		return strings.Contains(msg, "to end table name") ||
+			strings.Contains(msg, "end of table array name delimiter")
+	case strings.HasSuffix(msg, `\n" instead`):
+		return strings.Contains(msg, "hexadecimal digits after")
+	default:
+		return false
+	}
+}
+
+// tomlStringNewlineLine resolves BurntSushi/toml's "strings cannot contain
+// newlines" line number: the lexer calls errorPrevLine for both '\n' and '\r',
+// which is right for LF but 1 too low for CRLF because '\r' does not advance
+// lx.line.
+func tomlStringNewlineLine(parseErr toml.ParseError, absPath string) int {
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return 0
+	}
+	// Match BurntSushi/toml's UTF-8 BOM stripping so Position.Start lines up.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	start := parseErr.Position.Start
+	if start < 0 || start >= len(data) {
+		return 0
+	}
+	switch data[start] {
+	case '\r':
+		return parseErr.Position.Line + 1
+	case '\n':
+		return parseErr.Position.Line
+	default:
+		return 0
+	}
 }
 
 // splitDoctorSpec reads [<sdk>[@<version>]]. The version is returned as typed;
