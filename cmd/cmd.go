@@ -116,6 +116,7 @@ func newCmd() *cmd {
 		commands.Doctor,
 		commands.Available,
 		commands.Search,
+		commands.Latest,
 		commands.Update,
 		commands.Upgrade,
 		commands.Remove,

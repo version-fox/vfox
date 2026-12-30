@@ -241,8 +241,9 @@ func compareFacts(recorded, current map[string]string) []factDiff {
 
 func shortFact(value string) string {
 	const max = 12
-	if len(value) > max {
-		return value[:max] + "…"
+	runes := []rune(value)
+	if len(runes) > max {
+		return string(runes[:max]) + "…"
 	}
 	return value
 }

@@ -113,6 +113,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		"alpha", "alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "alpha@system",
 		"beta", "beta@2.0.0", "beta@system",
 	}
+	useBeta := []string{"beta", "beta@2.0.0", "beta@system"} // once alpha is given
 	exec := []string{"alpha", "alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "beta", "beta@2.0.0"}
 	info := append(slices.Clone(exec), "capital", "delta", "plain")
 	for _, tt := range []struct {
@@ -123,8 +124,11 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "u", want: use},
 		{args: "use --global", want: use},
 		{args: "use -g", want: use},
-		{args: "use alpha"},
-		{args: "use --global alpha"},
+		{args: "use alpha", want: useBeta},
+		{args: "use --global alpha", want: useBeta},
+		{args: "use alpha@1.1.0", want: useBeta},
+		{args: "use -g plain@1.0.0 Alpha@1.1.0", want: useBeta},
+		{args: "use alpha beta@2.0.0"},
 		{args: "uninstall", want: versions},
 		{args: "un", want: versions},
 		{args: "exec", want: exec},
@@ -142,7 +146,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "doctor --ignore=x", want: info},
 		{args: "doctor --unknown=x"},
 		{args: "use --global=true", want: use},
-		{args: "use --global=true alpha"},
+		{args: "use --global=true alpha", want: useBeta},
 		{args: "include-path", want: info},
 		{args: "lib-path", want: info},
 		{args: "unuse", want: added},
@@ -151,6 +155,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "current", want: added},
 		{args: "search", want: added},
 		{args: "search alpha"},
+		{args: "latest", want: added},
 		{args: "cd", want: added},
 		{args: "cd -p", want: added},
 		{args: "update", want: added},

@@ -179,11 +179,15 @@ Users can choose from the following three options based on their needs:
 | Option | Description | Use Case |
 |--------|-------------|----------|
 | **Inherit company config** | Don't create `~/.vfox/config.yaml` | Most users with no special requirements |
-| **Partial override** | Create `~/.vfox/config.yaml` with only needed items | Some users with specific proxy or registry needs |
+| **Partial override** | Create `~/.vfox/config.yaml` with only the sections to override, repeating any shared settings you want to keep in those sections | Some users with specific proxy or registry needs |
 | **Full customization** | Create `~/.vfox/config.yaml` with all items | Few users needing complete customization |
 
 ::: tip 💡 Configuration Merge Rules
-Values set in user configuration will override shared configuration, even if they equal the default, and unset items will inherit from shared configuration. This ensures company-wide management while giving users sufficient customization flexibility.
+Your configuration takes precedence over shared configuration. A declared `path`, `diagnostics`, `proxy`, `gitignore`, `legacyVersionFile`, `cache`, `security` or `github` section in your file replaces the corresponding shared section as a whole, even if you use default values. Keys omitted from that section do not inherit their shared values. For example, if you set `proxy.enable: true` in your file, also repeat the shared `proxy.url` if you want to use the company proxy. Leave the entire section out of your file to inherit it; an explicit `github: {baseUrl: ""}` uses vfox's default GitHub address instead of the shared mirror.
+
+`storage` and `registry` also replace the shared section as a whole when the user sets a non-empty `storage.sdkPath` or `registry.address`, respectively. If that key is omitted or empty, as in `storage: {sdkPath: ""}` or `registry: {address: ""}`, the shared section is inherited instead.
+
+Other settings have their own merge rules: for example, `plugin.http` merges individual non-zero values, and `aliases` keeps entries from both files, with the user's entries winning on conflicts. See [configuration](./configuration.md) for more about changing or unsetting your settings.
 
 A `~/.vfox/config.yaml` that an earlier vfox created on its first run already lists `proxy`, `gitignore`, `legacyVersionFile` and `cache` with their defaults, which override the shared configuration. Remove those sections from it to inherit the shared ones.
 :::
@@ -194,7 +198,7 @@ Directory structure after setting `VFOX_HOME=/opt/vfox`:
 
 ```text
 /opt/vfox/                          # Shared directory (shared by all users)
-├── config.yaml                     # Shared config (set by administrator, higher priority)
+├── config.yaml                     # Shared config (set by administrator, lower priority than user config)
 ├── cache/                          # Actual SDK installation location
 │   ├── java/
 │   │   └── v-21.0.0/

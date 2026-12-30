@@ -306,3 +306,71 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 		t.Errorf("filtered versions = %v, failures = %v; want only good@2.0.0", versions, failures)
 	}
 }
+
+func TestAddConcurrentPluginsPreservesLegacyRecords(t *testing.T) {
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{
+		LegacyVersionFile: &config.LegacyVersionFile{Enable: true},
+	}
+	names := []string{"pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"}
+	sources := make([]string, len(names))
+	managers := make([]*Manager, len(names))
+	for i, name := range names {
+		source := filepath.Join(t.TempDir(), name+".lua")
+		pluginSource := strings.Replace(legacyPlugin, `name="Sample"`, fmt.Sprintf("name=%q", name), 1)
+		if err := os.WriteFile(source, []byte(pluginSource), 0644); err != nil {
+			t.Fatal(err)
+		}
+		sources[i] = source
+		managers[i] = &Manager{
+			RuntimeEnvContext: &env.RuntimeEnvContext{
+				UserConfig:        &config.Config{},
+				CurrentWorkingDir: f.RuntimeEnvContext.CurrentWorkingDir,
+				PathMeta:          f.meta,
+				RuntimeVersion:    RuntimeVersion,
+			},
+			openSdks: make(map[string]sdk.Sdk),
+		}
+		t.Cleanup(managers[i].Close)
+	}
+
+	start := make(chan struct{})
+	addErrs := make(chan error, len(names))
+	for i, name := range names {
+		go func() {
+			<-start
+			_, err := managers[i].Add(name, sources[i], "")
+			addErrs <- err
+		}()
+	}
+	close(start)
+	for range names {
+		if err := <-addErrs; err != nil {
+			t.Errorf("concurrent Add: %v", err)
+		}
+	}
+
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if record.Record[name] != "true" {
+			t.Errorf(".legacy_filenames lost %s: %v", name, record.Record)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.RuntimeEnvContext.CurrentWorkingDir, ".samplerc"), []byte("1.0.0"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]string{}
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
+		versions[name] = version
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if versions[name] != "1.0.0" {
+			t.Errorf("ParseLegacyFile did not read %s: %v", name, versions)
+		}
+	}
+}

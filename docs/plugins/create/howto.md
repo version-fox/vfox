@@ -469,7 +469,8 @@ Facts are also recorded for an SDK registered with `vfox link`, but a change in 
 ### Detect
 
 This hook finds SDKs that are already on the machine and that `vfox` did not install, such as the JDKs of the system
-package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls it and links what it returns.
+package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls it. If you return a link such as
+`current`, vfox links the directory it points to at detection time, so the version stays on that release. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name to link it under. The name is used as
 written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and

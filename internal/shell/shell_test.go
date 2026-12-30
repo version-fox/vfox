@@ -127,6 +127,50 @@ func TestCommonShellPaths(t *testing.T) {
 	}
 }
 
+// TestFishActivationNamesTheSessionAfterTheWindowsProcess checks that the fish
+// hook reads the Windows PID of the fish process, as Bash and Zsh do, so the
+// cleanup of another shell does not delete the directory of a running session
+// in MSYS2 or Cygwin (#1262).
+func TestFishActivationNamesTheSessionAfterTheWindowsProcess(t *testing.T) {
+	script, err := Fish.Activate(ActivateConfig{SelfPath: "/usr/bin/vfox"})
+	if err != nil {
+		t.Fatalf("Activate() failed: %v", err)
+	}
+	var rendered strings.Builder
+	if err := template.Must(template.New("fish").Parse(script)).Execute(&rendered, map[string]any{
+		"SelfPath": "/usr/bin/vfox", "EnvContent": "", "EnablePidCheck": false,
+		"SharesParentSession": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hook := rendered.String()
+	for _, snippet := range []string{
+		"if test -r /proc/$fish_pid/winpid;",
+		"read -l _vfox_winpid < /proc/$fish_pid/winpid;",
+		`set -x -g __VFOX_CURTMPPATH (string replace -r -- '-[0-9]+$' "-$_vfox_winpid" "$__VFOX_CURTMPPATH");`,
+	} {
+		if !strings.Contains(hook, snippet) {
+			t.Fatalf("fish hook missing %q:\n%s", snippet, hook)
+		}
+	}
+	pid := strings.Index(hook, "set -x -g __VFOX_PID %self;")
+	winpid := strings.Index(hook, "/proc/$fish_pid/winpid")
+	if pid == -1 || winpid == -1 || winpid > pid {
+		t.Fatalf("the Windows PID must be read before __VFOX_PID is set:\n%s", hook)
+	}
+
+	var shared strings.Builder
+	if err := template.Must(template.New("fish").Parse(script)).Execute(&shared, map[string]any{
+		"SelfPath": "/usr/bin/vfox", "EnvContent": "", "EnablePidCheck": false,
+		"SharesParentSession": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(shared.String(), "winpid") {
+		t.Fatalf("a shell that keeps its parent's session must not rename it:\n%s", shared.String())
+	}
+}
+
 func TestZshActivateReinitializesInheritedSession(t *testing.T) {
 	script, err := Zsh.Activate(ActivateConfig{SelfPath: "/usr/bin/vfox"})
 	if err != nil {
