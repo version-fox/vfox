@@ -26,21 +26,23 @@ Add a plugin from the official repository or a custom source.
 vfox add <plugin-name> [<plugin-name>...]
 vfox add --alias <alias> <plugin-name>
 vfox add --source <url-or-path> [--alias <alias>] [<plugin-name>]
+vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]
 ```
 
 `plugin-name`: Plugin name, such as `nodejs`. You can install multiple plugins at once, separated by spaces.
 
 Plugin names are lower case: a name with capital letters, whether given as `plugin-name`, with `--alias` or in the plugin itself, is added in lower case, so `vfox add --alias Node nodejs` adds `node`.
 
-A plugin that is already added is refused, unless it does not load (`vfox doctor` reports it as `plugin.load-failed`). Adding such a plugin again under the same name replaces it and keeps the installed versions and the selected version, while `vfox remove` deletes them. A plugin whose directory is a link is not replaced.
+A plugin that is already added is refused, unless you pass `--replace` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> or it does not load (`vfox doctor` reports it as `plugin.load-failed`). Adding a plugin that does not load again under the same name replaces it and keeps the installed versions and the selected version, while `vfox remove` deletes them. A plugin whose directory is a link is not replaced.
 
 **Options**
 
 - `--alias`: Set the plugin alias. A plugin added under an alias is an SDK of its own: its links and `PATH` entries are named after the alias, so it can be used next to the same plugin added under another name. The main runtime is linked as `sdks/<alias>`, and each additional runtime the plugin installs as `sdks/<alias>.<addition>`. This also applies to a plain rename: after `vfox add --alias node nodejs`, the link is `sdks/node`, not `sdks/nodejs`.
 - `-s, --source`: Install a plugin from a `.lua` file or `.zip` archive. Pass a local file path (not a `file://` URL) or an HTTP or HTTPS URL. The extension must be lowercase. A directory cannot be installed directly; run its tests with `vfox plugin test <dir>`.
+- `--replace`: Replace the plugin if it is already added, with the copy from the registry or from `--source`, and with an older, equal or newer plugin version. Installed and linked versions, selected versions and version aliases are kept. If the new plugin cannot be downloaded or validated, the old one stays. An older plugin may not understand what a newer one installed. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning
-`--alias` and `--source` are not supported when adding multiple plugins. Passing multiple plugin names exits non-zero if any plugin fails to add.
+`--alias`, `--source` and `--replace` are not supported when adding multiple plugins. Passing multiple plugin names exits non-zero if any plugin fails to add.
 :::
 
 **Examples**
@@ -57,6 +59,12 @@ vfox add golang java nodejs
 
 ```shell
 vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
+```
+
+**Go back to an older plugin and keep the installed versions** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+```shell
+vfox add --replace --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip nodejs
 ```
 
 ## Info

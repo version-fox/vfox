@@ -41,6 +41,10 @@ var Add = &cli.Command{
 			Name:  "alias",
 			Usage: "plugin alias",
 		},
+		&cli.BoolFlag{
+			Name:  "replace",
+			Usage: "Replace the plugin if it is already added, and keep its installed SDKs",
+		},
 	},
 	Action:   addCmd,
 	Category: CategoryPlugin,
@@ -49,8 +53,8 @@ var Add = &cli.Command{
 // addCmd is the command to add a plugin of sdk
 func addCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
-	if args.Len() > 1 && (cmd.IsSet("source") || cmd.IsSet("alias")) {
-		return fmt.Errorf("--source and --alias apply to one plugin, run add once per plugin")
+	if args.Len() > 1 && (cmd.IsSet("source") || cmd.IsSet("alias") || cmd.IsSet("replace")) {
+		return fmt.Errorf("--source, --alias and --replace apply to one plugin, run add once per plugin")
 	}
 
 	manager, err := internal.NewSdkManager()
@@ -101,7 +105,11 @@ func addCmd(ctx context.Context, cmd *cli.Command) error {
 		sdkName := args.First()
 		source := cmd.String("source")
 		alias := cmd.String("alias")
-		name, err := manager.Add(sdkName, source, alias)
+		add := manager.Add
+		if cmd.Bool("replace") {
+			add = manager.AddOrReplace
+		}
+		name, err := add(sdkName, source, alias)
 		if err == nil {
 			pterm.Printf("Please use `%s` to install the version you need.\n", pterm.LightBlue(fmt.Sprintf("vfox install %s@<version>", name)))
 		}
