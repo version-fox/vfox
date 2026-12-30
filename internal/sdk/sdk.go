@@ -263,6 +263,9 @@ func CachedAvailableVersions(runtimeEnvContext *env.RuntimeEnvContext, sdkName s
 		return nil
 	}
 	pluginDir := plugin.DirPath(runtimeEnvContext.PathMeta.Shared.Plugins, sdkName)
+	if env.IsDirSymlink(pluginDir) {
+		return nil // a linked plugin, whose cache Available does not read either
+	}
 	fileCache, err := cache.NewFileCache(availableCachePath(pluginDir))
 	if err != nil {
 		return nil

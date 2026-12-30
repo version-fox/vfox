@@ -827,3 +827,26 @@ func TestCachedAvailableVersionsLeavesOutAnExpiredResult(t *testing.T) {
 		}
 	}
 }
+
+// Available does not read a cache file that is left in the checkout of a linked plugin.
+func TestCachedAvailableVersionsOfALinkedPlugin(t *testing.T) {
+	meta := &pathmeta.PathMeta{}
+	meta.Shared.Plugins = t.TempDir()
+	runtimeEnvContext := &env.RuntimeEnvContext{UserConfig: &config.Config{Cache: &config.Cache{AvailableHookDuration: cache.Duration(time.Hour)}}, PathMeta: meta}
+	checkout := t.TempDir()
+	value, err := cache.NewValue([]*AvailableRuntimePackage{{AvailableRuntime: &AvailableRuntime{Version: "1.0.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := cache.EmptyFileCache(availableCachePath(checkout))
+	fc.Set(availableArgsKey(nil), value, cache.NeverExpired)
+	if err := fc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(checkout, filepath.Join(meta.Shared.Plugins, "p")); err != nil {
+		t.Fatal(err)
+	}
+	if got := CachedAvailableVersions(runtimeEnvContext, "p"); len(got) != 0 {
+		t.Errorf("got %q from the checkout of a linked plugin, want nothing", got)
+	}
+}
