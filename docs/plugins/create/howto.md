@@ -27,7 +27,6 @@ The directory structure is as follows:
 - `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames`, [`shadowHints`](#shadowhints) and [`depends`](#depends). Any other field, such as a misspelled name, is ignored without a warning.
 - `README.md` Plugin documentation.
 - `LICENSE` Plugin license.
--
 
 ::: warning Plugin template
 To facilitate the development of plugins, we provide a plugin template that you can use directly [vfox-plugin-template](https://github.com/version-fox/vfox-plugin-template) to develop a plugin.

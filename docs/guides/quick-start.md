@@ -114,13 +114,13 @@ This will:
 By default the script installs the latest GitHub release. To install a specific version, use the `--version` flag (with or without the leading `v`):
 
 ```shell
-curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --version 0.5.6
+curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --version 1.1.1
 ```
 
 `--version` can be combined with `--user`, for example:
 
 ```shell
-curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 0.5.6
+curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 1.1.1
 ```
 
 **Install from a Mirror/Proxy**

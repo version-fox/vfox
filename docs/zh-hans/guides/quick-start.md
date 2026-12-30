@@ -114,13 +114,13 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 默认情况下安装脚本会安装最新的 GitHub Release。如果想安装指定版本，可以使用 `--version` 参数（版本号可带或不带前缀 `v`）：
 
 ```shell
-curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --version 0.5.6
+curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --version 1.1.1
 ```
 
 `--version` 可以与 `--user` 组合使用，例如：
 
 ```shell
-curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 0.5.6
+curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 1.1.1
 ```
 
 **使用镜像源安装**
