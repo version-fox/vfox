@@ -80,8 +80,9 @@ func latestVersion(source sdk.Sdk, name string, request sdk.Version) (sdk.Versio
 		if err != nil {
 			return "", fmt.Errorf("failed to get available versions for %s: %w", name, err)
 		}
+		// A plugin can list an entry without a version, which install fails on too.
 		version, ok := sdk.LatestAvailable(available)
-		if !ok {
+		if !ok || version == "" {
 			return "", fmt.Errorf("no available versions for %s", name)
 		}
 		return version, nil

@@ -36,6 +36,7 @@ function PLUGIN:PreInstall(ctx)
   if ctx.version == "1" then return {version="1.1.0"} end
   if ctx.version == "broken" then error({message="the release list cannot be read"}) end
   if ctx.version == "missing" then return nil end
+  if ctx.version == "blank" then return {version=""} end
   return {version=ctx.version}
 end
 function PLUGIN:EnvKeys(ctx) return {} end
@@ -76,6 +77,16 @@ func TestLatestPrintsTheVersionAlone(t *testing.T) {
 func TestLatestFailsWithNothingOnStdout(t *testing.T) {
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	f.writePlugin(t, "channels", latestPlugin)
+	for name, list := range map[string]string{
+		"noversion":    `{{note="x"}}`,
+		"blankversion": `{{version=""}, {version="1.0.0"}}`,
+	} {
+		f.writePlugin(t, name, `PLUGIN = {name="`+name+`", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return `+list+` end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	}
 
 	for _, tt := range []struct {
 		args []string
@@ -90,6 +101,10 @@ func TestLatestFailsWithNothingOnStdout(t *testing.T) {
 		{[]string{"channels@vsystem"}, "cannot look up channels@system"},
 		{[]string{"channels@broken"}, "the release list cannot be read"},
 		{[]string{"channels@missing"}, "no installable runtime provided"},
+		{[]string{"channels@blank"}, "no version number provided"},
+		{[]string{"noversion"}, "no available versions for noversion"},
+		{[]string{"blankversion"}, "no available versions for blankversion"},
+		{[]string{"blankversion@latest"}, "no available versions for blankversion"},
 		{[]string{"plain"}, "no available versions for plain"},
 		{[]string{"nosuchsdk"}, "nosuchsdk not installed"},
 	} {
