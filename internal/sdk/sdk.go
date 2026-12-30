@@ -2310,19 +2310,25 @@ func (b *impl) uninspectableVersions() []Version {
 }
 
 func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
-	// A copy is selected only by its own name, so the plugin is not given it and the
-	// prefix matching below does not reach it.
-	installedSdks := b.matchableInstalledItems()
-	preUseCtx := &plugin.PreUseHookCtx{
-		Cwd:             b.envContext.PathMeta.Working.Directory,
-		PreviousVersion: string(b.Current()),
-		Scope:           scope.String(),
-		Version:         string(version),
-		InstalledSdks:   installedSdks,
+	hasPreUse := b.plugin.HasFunction("PreUse")
+	var installedSdks map[string]*plugin.InstalledPackageItem
+	if hasPreUse {
+		// A copy is selected only by its own name.
+		installedSdks = b.matchableInstalledItems()
 	}
+	// Reading the current version also migrates .tool-versions in each scope,
+	// even when the plugin has no PreUse hook.
+	previous := b.Current()
 
 	var newVersion string
-	if b.plugin.HasFunction("PreUse") {
+	if hasPreUse {
+		preUseCtx := &plugin.PreUseHookCtx{
+			Cwd:             b.envContext.PathMeta.Working.Directory,
+			PreviousVersion: string(previous),
+			Scope:           scope.String(),
+			Version:         string(version),
+			InstalledSdks:   installedSdks,
+		}
 		preUseResult, err := b.plugin.PreUse(preUseCtx)
 		if b.plugin.IsNoResultProvided(err) {
 			// No result provided, continue with fuzzy matching
