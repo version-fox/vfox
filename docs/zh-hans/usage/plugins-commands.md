@@ -14,7 +14,7 @@
 vfox available
 ```
 
-使用 `vfox available --long` 可同时显示索引仓库提供的插件描述。
+使用 `vfox available --long` 可同时显示索引仓库提供的插件描述。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ## Add
 
@@ -77,11 +77,11 @@ vfox info [options] <plugin-name>
 **选项**
 
 - `-f, --format`: 使用给定的 Go 模板格式化输出。可用字段：
-  - 插件信息：`Name`、`Version`、`Homepage`、`InstallPath`、`Description`、`License`、`MinRuntimeVersion`、`LegacyFilenames`、`Notes`、`ShadowHints`、`Hooks`
-  - 版本信息：`Name`、`Version`、`Path`、`Home`、`Origin`、`Target`
-- `--json`: 以 JSON 输出。对插件，包含 `name`、`version`、`homepage`、`installPath`、`description`、`license`、`minRuntimeVersion`、`legacyFilenames`、`notes`、`shadowHints`（`match`、`message`、`url`）和 `hooks`。对某个版本，还会包含插件设置的环境变量和 `vfox` 保存的回执。
+  - 插件信息：`Name`、`Version`、`Homepage`、`InstallPath`、`Description`；`License`、`MinRuntimeVersion`、`LegacyFilenames`、`Notes`、`ShadowHints`、`Hooks` <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+  - 版本信息：`Name`、`Version`、`Path`；`Home`、`Origin`、`Target` <Badge type="tip" text=">= 1.1.0" vertical="middle" />
+- `--json`: 以 JSON 输出。 <Badge type="tip" text=">= 1.1.0" vertical="middle" /> 对插件，包含 `name`、`version`、`homepage`、`installPath`、`description`，以及 `license`、`minRuntimeVersion`、`legacyFilenames`、`notes`、`shadowHints`（`match`、`message`、`url`）和 `hooks`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 对某个版本，还会包含插件设置的环境变量和 `vfox` 保存的回执。
 
-对插件而言，`Hooks` 列出它实现的可选[钩子](../plugins/create/howto.md)：`PostInstall`、`PreUse`、`ParseLegacyFile`、`PreUninstall`、`Fingerprint`、`Detect` 和 `Paths`。文本输出仅在有值时显示 `License`、`Min vfox`、`Legacy` 和 `Hooks`。
+对插件而言，`Hooks` 列出它实现的可选[钩子](../plugins/create/howto.md)：`PostInstall`、`PreUse`、`ParseLegacyFile`、`PreUninstall`、`Fingerprint`、`Detect` 和 `Paths`。文本输出仅在有值时显示 `License`、`Min vfox`、`Legacy` 和 `Hooks`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 对某个版本而言，`Home` 是 SDK 的主运行时目录，也就是应该让 `JAVA_HOME` 之类指向的目录；`Path` 是包含它的那一层（版本目录），保持原有含义不变。`Origin` 是 `installed` 或 `linked`（见 [`vfox link`](./core-commands.md#link)），`Target` 是链接版本所指向的目录。
 
@@ -108,7 +108,7 @@ vfox info --format "{{.Path}}" nodejs@20.0.0
 vfox info --format "{{.Home}}" nodejs@20.0.0
 ```
 
-**机器可读的输出**
+**机器可读的输出** <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 ```shell
 vfox info --json java@17.0.9
