@@ -459,7 +459,7 @@ vfox link --detect [-y] <sdk-name>
 **选项**
 
 - `-f, --force`: 把已经链接的版本指向另一个目录。`vfox` 自己安装的版本不会被替换。
-- `--detect`: 让插件在本机上查找 SDK，并把找到的链接进来。插件需要实现 [`Detect`](../plugins/create/howto.md#detect) hook。
+- `--detect`: 让插件在本机上查找 SDK，并把找到的链接进来。插件需要实现 [`Detect`](../plugins/create/howto.md#detect) hook。如果其他管理器返回了 `current` 这样的链接，vfox 会链接到检测时它所指向的目录。如果希望升级后跟随 `current` 切换版本，请直接把它的路径传给 `vfox link`。
 - `-y, --yes`: 配合 `--detect` 使用，不再询问，直接链接找到的全部。
 
 **示例**

@@ -152,10 +152,11 @@ func TestLinkDetect(t *testing.T) {
 	f := newCLIFixture(t, false)
 	found := f.external(t, "alphatool")
 	f.env["ALPHA_DETECT_DIR"] = found
+	resolved := resolvedDirectory(t, found)
 
 	t.Run("it asks first, and cannot in a script", func(t *testing.T) {
 		r := f.run(t, "link", "--detect", "alpha").mustFail(t, "link --detect without -y")
-		mustContain(t, "output", r.output(), "found-1", found, "from the test", "-y")
+		mustContain(t, "output", r.output(), "found-1", resolved, "from the test", "-y")
 		if exists(filepath.Join(f.shared, "cache", "alpha", "v-found-1")) {
 			t.Error("nothing may be linked without a yes")
 		}
@@ -163,7 +164,7 @@ func TestLinkDetect(t *testing.T) {
 	t.Run("it links what the plugin found", func(t *testing.T) {
 		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
 		mustContain(t, "output", out, "Linked", "alpha@found-1")
-		mustContain(t, "list", f.run(t, "list", "alpha").mustSucceed(t, "list").output(), "found-1 (linked → "+found+")")
+		mustContain(t, "list", f.run(t, "list", "alpha").mustSucceed(t, "list").output(), "found-1 (linked → "+resolved+")")
 	})
 	t.Run("a second run finds nothing new", func(t *testing.T) {
 		out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
@@ -190,6 +191,40 @@ func TestLinkDetect(t *testing.T) {
 		out := f3.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect with nothing to find").output()
 		mustContain(t, "output", out, "No new alpha installations found.")
 	})
+}
+
+func TestLinkDetectPinsTheDirectoryBehindALink(t *testing.T) {
+	f := newCLIFixture(t, false)
+	first := f.external(t, "alphatool")
+	next := f.external(t, "alphatool")
+	current := filepath.Join(f.root, "current")
+	linkDirectory(t, first, current)
+	f.env["ALPHA_DETECT_DIR"] = current
+
+	out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+	pinned := resolvedDirectory(t, first)
+	mustContain(t, "offer", out, "alpha@found-1  "+pinned)
+
+	// An upgrade moves the other manager's link to the new release.
+	must(t, env.RemoveDirSymlink(current))
+	linkDirectory(t, next, current)
+	info := parseInfo(t, f.run(t, "info", "--json", "alpha@found-1").mustSucceed(t, "info"))
+	target := resolvedDirectory(t, info.Home)
+	if target != pinned || info.Target != pinned {
+		t.Errorf("linked to %s (recorded %s), want %s", target, info.Target, pinned)
+	}
+}
+
+func TestLinkDetectSkipsAnAlreadyLinkedTarget(t *testing.T) {
+	f := newCLIFixture(t, false)
+	target := f.external(t, "alphatool")
+	current := filepath.Join(f.root, "current")
+	linkDirectory(t, target, current)
+	f.run(t, "link", "alpha@sys", current).mustSucceed(t, "link")
+	f.env["ALPHA_DETECT_DIR"] = target
+
+	out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+	mustContain(t, "output", out, "Skipping found-1", "already linked as sys", "No new alpha installations found.")
 }
 
 func TestLinkDetectSkipsVfoxDirectories(t *testing.T) {
@@ -286,7 +321,7 @@ end
 	mustNotContain(t, "output", out, "Could not link", "failed to link")
 
 	list := f.run(t, "list", "mixed").mustSucceed(t, "list").output()
-	mustContain(t, "list", list, "good-1 (linked → "+good+")")
+	mustContain(t, "list", list, "good-1 (linked → "+resolvedDirectory(t, good)+")")
 }
 
 func TestLinkDetectSkipsAFileAndAMissingPath(t *testing.T) {
