@@ -218,13 +218,47 @@ func TestLinkDetectPinsTheDirectoryBehindALink(t *testing.T) {
 func TestLinkDetectSkipsAnAlreadyLinkedTarget(t *testing.T) {
 	f := newCLIFixture(t, false)
 	target := f.external(t, "alphatool")
+	// The same parent may be spelled two ways, like /var and /private/var on macOS.
+	parent := filepath.Join(f.root, "installs")
+	linkDirectory(t, filepath.Dir(target), parent)
+	f.run(t, "link", "alpha@sys", filepath.Join(parent, filepath.Base(target))).mustSucceed(t, "link")
+
 	current := filepath.Join(f.root, "current")
 	linkDirectory(t, target, current)
-	f.run(t, "link", "alpha@sys", current).mustSucceed(t, "link")
-	f.env["ALPHA_DETECT_DIR"] = target
-
+	f.env["ALPHA_DETECT_DIR"] = current
 	out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
 	mustContain(t, "output", out, "Skipping found-1", "already linked as sys", "No new alpha installations found.")
+}
+
+func TestLinkDetectCanPinAReleaseBehindAnExistingLink(t *testing.T) {
+	for _, report := range []string{"version directory", "moving link"} {
+		t.Run(report, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			first := f.external(t, "alphatool")
+			next := f.external(t, "alphatool")
+			current := filepath.Join(f.root, "current")
+			linkDirectory(t, first, current)
+			// A link made explicitly or by --detect in vfox 1.1.1 follows current.
+			f.run(t, "link", "alpha@1.25.5", current).mustSucceed(t, "link")
+			must(t, env.RemoveDirSymlink(current))
+			linkDirectory(t, next, current)
+
+			f.env["ALPHA_DETECT_DIR"] = next
+			if report == "moving link" {
+				f.env["ALPHA_DETECT_DIR"] = current
+			}
+			out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+			mustContain(t, "output", out, "Linked", "alpha@found-1")
+			info := parseInfo(t, f.run(t, "info", "--json", "alpha@found-1").mustSucceed(t, "info"))
+			if want := resolvedDirectory(t, next); info.Target != want {
+				t.Errorf("detected target = %s, want %s", info.Target, want)
+			}
+			old := parseInfo(t, f.run(t, "info", "--json", "alpha@1.25.5").mustSucceed(t, "info"))
+			if old.Target != current {
+				t.Errorf("existing target = %s, want %s", old.Target, current)
+			}
+		})
+	}
 }
 
 func TestLinkDetectSkipsVfoxDirectories(t *testing.T) {

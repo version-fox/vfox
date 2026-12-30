@@ -460,7 +460,7 @@ vfox link --detect [-y] <sdk-name>
 **Options**
 
 - `-f, --force`: Point an already linked version to a different directory. A version that `vfox` installed itself is never replaced.
-- `--detect`: Ask the plugin to look for SDKs on this machine and link what it finds. The plugin must implement the [`Detect`](../plugins/create/howto.md#detect) hook. If another manager reports a link such as `current`, vfox links the directory it points to at detection time. To follow `current` across upgrades, pass its path to `vfox link` explicitly.
+- `--detect`: Ask the plugin to look for SDKs on this machine and link what it finds. The plugin must implement the [`Detect`](../plugins/create/howto.md#detect) hook. If another manager reports a link such as `current`, vfox links the directory it points to at detection time. To follow `current` across upgrades, pass its path to `vfox link` explicitly. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: With `--detect`, link everything that was found without asking.
 
 **Examples**

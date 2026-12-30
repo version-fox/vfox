@@ -228,10 +228,10 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 	linkedTargets := make(map[string]sdk.Version)
 	for _, version := range s.InstalledList() {
 		if installation, err := s.Installation(version); err == nil && installation.Target != "" {
-			linkedTargets[filepath.Clean(installation.Target)] = version
-			// A manual link may name the same installation through a different path.
-			if resolved, err := env.EvalDirLinks(installation.Target); err == nil {
-				linkedTargets[resolved] = version
+			// Resolve the parents, but keep the last name. A link to
+			// "current" follows upgrades and does not pin today's release.
+			if target, err := env.AbsDirPathText(installation.Target); err == nil {
+				linkedTargets[filepath.Clean(target)] = version
 			}
 		}
 	}
@@ -253,11 +253,7 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
 			continue
 		}
-		version, linked := linkedTargets[filepath.Clean(candidate.Path)]
-		if !linked {
-			version, linked = linkedTargets[resolved]
-		}
-		if linked {
+		if version, linked := linkedTargets[resolved]; linked {
 			skipped = append(skipped, fmt.Sprintf("%s: %s is already linked as %s", candidate.Version, candidate.Path, version))
 			continue
 		}
