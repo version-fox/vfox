@@ -460,7 +460,15 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 			must(t, os.Rename(filepath.Join(dir, ".vfox-receipt.json"), filepath.Join(filepath.Dir(dir), ".v-3.3.0.receipt")))
 			must(t, os.WriteFile(marker(f, "3.3.0"), nil, 0644))
 		}},
+		{name: "interrupted reinstallation with the old version moved aside", damage: func(t *testing.T, f *cliFixture) {
+			dir := f.thetaDir("3.3.0")
+			receipt, err := os.ReadFile(filepath.Join(dir, ".vfox-receipt.json"))
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(filepath.Dir(dir), ".v-3.3.0.receipt"), receipt, 0644))
+			must(t, os.Rename(dir, filepath.Join(filepath.Dir(dir), ".v-3.3.0.previous")))
+		}},
 		{name: "failed reinstallation", damage: func(t *testing.T, f *cliFixture) {
+			must(t, os.WriteFile(marker(f, "3.3.0"), nil, 0644))
 			f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
 			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "install --reinstall")
 			delete(f.env, "THETA_URL")
@@ -470,6 +478,7 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 		}},
 		{name: "failed reinstallation of another name", usable: true, damage: func(t *testing.T, f *cliFixture) {
 			f.run(t, "install", "--reinstall", "theta@3.3.0").mustSucceed(t, "install --reinstall")
+			must(t, os.WriteFile(marker(f, "3.3.0"), nil, 0644))
 			f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
 			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "a second install --reinstall")
 			delete(f.env, "THETA_URL")
@@ -546,6 +555,9 @@ func TestUninstallAfterAFailedReinstallation(t *testing.T) {
 	f := newChannelFixture(t, false)
 	fail := func() {
 		t.Helper()
+		// Over an interrupted installation, there is nothing to go back to.
+		marker := filepath.Join(filepath.Dir(f.thetaDir("3.3.0")), ".v-3.3.0.installing")
+		must(t, os.WriteFile(marker, nil, 0644))
 		f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
 		f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "install --reinstall")
 		delete(f.env, "THETA_URL")

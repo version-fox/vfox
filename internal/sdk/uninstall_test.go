@@ -1416,9 +1416,11 @@ func TestUseTakesAVersionInstalledAsTheName(t *testing.T) {
 	})
 }
 
-// failReinstall makes a reinstall of version fail, which leaves only the receipt it kept.
+// failReinstall makes a reinstall of version fail over an interrupted installation. There
+// is nothing to go back to then, so it leaves only the receipt it kept.
 func failReinstall(t *testing.T, s channelSDK, version Version) {
 	t.Helper()
+	mustWrite(t, s.installMarkerPath(version), "")
 	p := s.plugin.Plugin.(*testPlugin)
 	postInstall := p.postInstall
 	p.postInstall = func(*plugin.PostInstallHookCtx) error { return errors.New("no space left") }
