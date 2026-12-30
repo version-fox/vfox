@@ -104,7 +104,11 @@ const maxReasonLength = 200
 // position on its own, and not the traceback that follows it. A plugin's error
 // can quote the file, which anyone can write, so control characters such as
 // escape sequences are left out and the line is cut at maxReasonLength.
-func (e *LegacyFileError) Reason() string {
+func (e *LegacyFileError) Reason() string { return e.RedactedReason(nil) }
+
+// RedactedReason is Reason with redact applied before the line is cut. After the
+// cut a path or an address can be left in part, which nothing would recognize.
+func (e *LegacyFileError) RedactedReason(redact func(string) string) string {
 	text := e.Err.Error()
 	if i := strings.Index(text, "\nstack traceback:"); i >= 0 {
 		text = text[:i]
@@ -133,16 +137,23 @@ func (e *LegacyFileError) Reason() string {
 			if len(lines) < 2 {
 				return ""
 			}
-			return cutReason(lines[1])
+			return cutReason(redacted(lines[1], redact))
 		}
 	}
-	return cutReason(line)
+	return cutReason(redacted(line, redact))
 }
 
 // positionPrefix is the path, line and colon a Lua error puts before the
 // message. A message can end with a colon of its own, so only the prefix is
 // dropped, never a line that merely ends with one.
 var positionPrefix = regexp.MustCompile(`^.*?:\d+: ?`)
+
+func redacted(s string, redact func(string) string) string {
+	if redact == nil {
+		return s
+	}
+	return redact(s)
+}
 
 // cutReason keeps a long plugin message out of the finding.
 func cutReason(line string) string {

@@ -82,7 +82,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		meta := s.Metadata()
 		findings = append(findings, pluginFindings(meta)...)
 
-		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name)}
+		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name), Redact: m.RedactFindings}
 		// Only the version in effect can be shadowed in a way that matters.
 		if version != "" {
 			opts.PathFor = version

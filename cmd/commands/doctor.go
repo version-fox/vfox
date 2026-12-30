@@ -57,6 +57,15 @@ var Doctor = &cli.Command{
 	Category:      CategorySDK,
 }
 
+// doctorReport is what `vfox doctor --json` prints. Error is why nothing could be
+// checked; only --report prints a document then, for its environment.
+type doctorReport struct {
+	OK          bool               `json:"ok"`
+	Environment *reportEnvironment `json:"environment,omitempty"`
+	Error       string             `json:"error,omitempty"`
+	Findings    []sdk.Finding      `json:"findings"`
+}
+
 func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Len() > 1 {
 		return cli.Exit("usage: vfox doctor [<sdk>[@<version>]]", 1)
@@ -90,6 +99,11 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return doctorAdopt(cmd, manager, name, version)
 	}
 
+	var redact *redactor
+	if cmd.Bool("report") {
+		redact = newRedactor(manager.RuntimeEnvContext)
+		manager.RedactFindings = redact.text
+	}
 	inEffect := versionInEffect(manager)
 	var legacyFindings []sdk.Finding
 	required := versionRequired(manager, func(sdkName string, err error) {
@@ -105,7 +119,7 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 			Message: fmt.Sprintf("The plugin could not parse the project version file %q.", failure.Filename),
 			Hints:   []string{"Fix the file's contents, or run vfox --debug doctor to see the plugin error."},
 		}
-		if reason := failure.Reason(); reason != "" {
+		if reason := failure.RedactedReason(manager.RedactFindings); reason != "" {
 			finding.Message = fmt.Sprintf("The plugin could not parse the project version file %q: %s.", failure.Filename, reason)
 		}
 		// The plugin is never asked to read a file that is not an ordinary one,
@@ -118,8 +132,8 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	})
 	findings, err := manager.Diagnose(name, version, inEffect, required)
 	var environment *reportEnvironment
-	if cmd.Bool("report") {
-		environment = collectEnvironment(manager)
+	if redact != nil {
+		environment = collectEnvironment(manager, redact)
 		if !cmd.Bool("json") {
 			if err := environment.render(cmd.Writer); err != nil {
 				return err
@@ -127,8 +141,15 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	if err != nil {
-		if environment != nil {
-			return errors.New(newRedactor(manager.RuntimeEnvContext).text(err.Error()))
+		if redact == nil {
+			return err
+		}
+		err = errors.New(redact.text(err.Error()))
+		if cmd.Bool("json") {
+			report := doctorReport{Environment: environment, Error: err.Error(), Findings: []sdk.Finding{}}
+			if err := writeJSON(cmd, report); err != nil {
+				return err
+			}
 		}
 		return err
 	}
@@ -139,15 +160,11 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
 	sdk.ApplyIgnore(findings, ignore.Ignores)
-	if environment != nil {
-		newRedactor(manager.RuntimeEnvContext).findings(findings)
+	if redact != nil {
+		redact.findings(findings)
 	}
 	if cmd.Bool("json") {
-		if err := writeJSON(cmd, struct {
-			OK          bool               `json:"ok"`
-			Environment *reportEnvironment `json:"environment,omitempty"`
-			Findings    []sdk.Finding      `json:"findings"`
-		}{OK: !hasErrors(findings), Environment: environment, Findings: nonNil(findings)}); err != nil {
+		if err := writeJSON(cmd, doctorReport{OK: !hasErrors(findings), Environment: environment, Findings: nonNil(findings)}); err != nil {
 			return err
 		}
 	} else if err := renderFindings(cmd.Writer, findings); err != nil {

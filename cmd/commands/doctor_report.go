@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -79,10 +80,9 @@ type reportCurrent struct {
 
 // collectEnvironment only reads. It runs no plugin hook that the checks of
 // doctor do not run too, and asks nothing of the network.
-func collectEnvironment(manager *internal.Manager) *reportEnvironment {
+func collectEnvironment(manager *internal.Manager, redact *redactor) *reportEnvironment {
 	runtimeEnv := manager.RuntimeEnvContext
 	meta, userConfig := runtimeEnv.PathMeta, runtimeEnv.UserConfig
-	redact := newRedactor(runtimeEnv)
 
 	e := &reportEnvironment{
 		UserRoot:    redact.path(meta.User.Home),
@@ -223,6 +223,12 @@ func newRedactor(runtimeEnv *env.RuntimeEnvContext) *redactor {
 	if userConfig.GitHub != nil {
 		r.addAddress(userConfig.GitHub.BaseURL)
 	}
+	// Requests follow these when no proxy is configured, and so do the commands
+	// that a hook runs.
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+		r.addProxy(os.Getenv(name))
+		r.addProxy(os.Getenv(strings.ToLower(name)))
+	}
 	slices.SortFunc(r.addresses, func(a, b string) int { return len(b) - len(a) })
 	return r
 }
@@ -238,6 +244,17 @@ func (r *redactor) addHome(home string) {
 			r.homes = append(r.homes, spelling)
 		}
 	}
+}
+
+// addProxy adds a proxy of the environment, which can be written without a scheme.
+func (r *redactor) addProxy(address string) {
+	if address != "" && !strings.Contains(address, "://") {
+		if strings.ContainsAny(address, ".:") {
+			r.addresses = append(r.addresses, address)
+		}
+		address = "http://" + address
+	}
+	r.addAddress(address)
 }
 
 // addAddress takes the other ways an error of a request can name the address too:
@@ -273,12 +290,27 @@ func (r *redactor) path(path string) string {
 	return path
 }
 
+// An error of the network names the address a proxy resolved to, and the server
+// that was asked for it, which no setting holds.
+var (
+	proxyError = regexp.MustCompile(`(?:proxyconnect|socks connect) .*`)
+	lookupHost = regexp.MustCompile(`(lookup )[^\s:]+`)
+	// A connection through a proxy ends at the proxy, also after it was made.
+	connection = regexp.MustCompile(`(?:dial|read|write) (?:tcp|udp)[46]? [^\s]+`)
+	ipAddress  = regexp.MustCompile(`\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(?:%[^\]\s]+)?\](?::\d+)?|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b`)
+)
+
+func hideIPs(s string) string { return ipAddress.ReplaceAllLiteralString(s, "[address]") }
+
 // text shows a message without the home directory and the addresses.
 func (r *redactor) text(s string) string {
 	for _, address := range r.addresses {
 		s = strings.ReplaceAll(s, address, "[address]")
 	}
-	return r.path(s)
+	s = proxyError.ReplaceAllStringFunc(s, func(message string) string {
+		return hideIPs(lookupHost.ReplaceAllString(message, "${1}[address]"))
+	})
+	return r.path(connection.ReplaceAllStringFunc(s, hideIPs))
 }
 
 func (r *redactor) findings(findings []sdk.Finding) {

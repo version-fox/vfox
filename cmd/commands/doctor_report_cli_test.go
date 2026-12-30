@@ -19,6 +19,8 @@ package commands
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -174,6 +176,129 @@ end
 	mustContain(t, "doctor --report", f.run(t, "doctor", "--report").stdout, "proxy       not set\n")
 }
 
+// A long message is cut. What is left of an address or of the home directory must
+// not show, wherever the cut falls.
+func TestDoctorReportRedactsBeforeItCuts(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writeUserConfig(t, "proxy:\n  enable: true\n  url: http://me:secret@proxy.example.test:3128\n")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".alpha-version"), []byte("1.0.0\n"), 0644))
+	for quoted, replacement := range map[string]string{
+		f.root:                                  "~",
+		"http://me:***@proxy.example.test:3128": "[address]",
+	} {
+		for left := 1; left < len(quoted); left += 7 {
+			f.writePlugin(t, "alpha", alphaPlugin+fmt.Sprintf(`PLUGIN.legacyFilenames = {".alpha-version"}
+function PLUGIN:ParseLegacyFile(ctx) error(string.rep("x", %d) .. " " .. %q, 0) end
+`, 199-left, quoted))
+			out := f.run(t, "doctor", "--report").output()
+			_, shown, _ := strings.Cut(out, "xx ")
+			shown, _, _ = strings.Cut(shown, "\n")
+			shown = strings.TrimRight(shown, ".")
+			if shown == "" || !strings.HasPrefix(replacement, shown) {
+				t.Errorf("with room for %d characters of %q the report shows %q, want %q or a part of it", left, quoted, shown, replacement)
+			}
+		}
+	}
+}
+
+func TestDoctorReportRedactsAFactBeforeItCutsIt(t *testing.T) {
+	f := newCLIFixture(t, false)
+	runtimeDir := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	version := filepath.Join(runtimeDir, "VERSION")
+	must(t, os.WriteFile(version, []byte("1.0.0"), 0644))
+	f.run(t, "doctor", "--adopt").mustSucceed(t, "doctor --adopt")
+	must(t, os.WriteFile(version, []byte(filepath.Join(f.root, "a", "long", "way", "down")), 0644))
+
+	start := string([]rune(f.root)[:12])
+	mustContain(t, "doctor", f.run(t, "doctor").stdout, "version: 1.0.0 -> "+start+"…")
+	r := f.run(t, "doctor", "--report")
+	mustContain(t, "doctor --report", r.stdout, "version: 1.0.0 -> "+filepath.Join("~", "a", "long", "way")+"…")
+	mustNotContain(t, "doctor --report", r.output(), "-> "+start)
+}
+
+// Without a proxy in the configuration, the requests of a hook use the one of the
+// environment.
+func TestDoctorReportHidesTheProxyOfTheEnvironment(t *testing.T) {
+	f := newCLIFixture(t, false)
+	// A server that hangs up, so that no request reaches a network.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	address := listener.Addr().String()
+	must(t, listener.Close())
+	f.writePlugin(t, "alpha", alphaPlugin+`PLUGIN.legacyFilenames = {".alpha-version"}
+function PLUGIN:ParseLegacyFile(ctx)
+  local _, err = require("http").get({url="https://sdk.example.test/versions"})
+  error(err, 0)
+end
+`)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".alpha-version"), []byte("1.0.0\n"), 0644))
+	for _, proxy := range []string{"http://me:secret@" + address, address} {
+		f.env["HTTPS_PROXY"] = proxy
+		mustContain(t, "doctor", f.runProcess(t, "doctor").stdout, "proxyconnect", address)
+		for _, args := range [][]string{{"doctor", "--report"}, {"doctor", "--report", "--json"}} {
+			r := f.runProcess(t, args...)
+			mustContain(t, strings.Join(args, " "), r.stdout, "proxyconnect", "[address]", "not set")
+			mustNotContain(t, strings.Join(args, " "), r.output(), address, "127.0.0.1", "secret", "me:")
+		}
+	}
+}
+
+// On macOS the temporary directory is reached through a link, and a home can be
+// linked anywhere: vfox prints the directory it leads to for paths it resolved.
+func TestDoctorReportHidesALinkedHome(t *testing.T) {
+	f := newCLIFixture(t, false)
+	resolved, err := filepath.EvalSymlinks(f.root)
+	must(t, err)
+	link := filepath.Join(t.TempDir(), "linked-home")
+	if err := os.Symlink(resolved, link); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+	f.env["HOME"], f.env["USERPROFILE"] = link, link
+	f.env["PATH"] = strings.Join([]string{filepath.Join(link, "bin"), filepath.Join(resolved, "bin")}, string(filepath.ListSeparator))
+	f.writePlugin(t, "alpha", alphaPlugin+fmt.Sprintf(`PLUGIN.legacyFilenames = {".alpha-version"}
+function PLUGIN:ParseLegacyFile(ctx) error("cannot read " .. %q, 0) end
+`, filepath.Join(resolved, "file")))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".alpha-version"), []byte("1.0.0\n"), 0644))
+
+	r := f.run(t, "doctor", "--report")
+	bin := filepath.Join("~", "bin")
+	mustContain(t, "doctor --report", r.stdout,
+		"PATH        "+bin+"\n            "+bin+"\n", "cannot read "+filepath.Join("~", "file"))
+	mustNotContain(t, "doctor --report", r.output(), link, resolved)
+}
+
+func TestDoctorReportAsJSONWhenNothingCanBeChecked(t *testing.T) {
+	f := newCLIFixture(t, false)
+	for spec, message := range map[string]string{
+		"alpha@9.9.9": "alpha@9.9.9 is not installed",
+		"nosuch":      "nosuch not supported",
+	} {
+		r := f.run(t, "doctor", "--report", "--json", spec).mustFail(t, "doctor --report --json "+spec)
+		if report := parseReport(t, r); report.UserRoot != filepath.Join("~", ".vfox") || len(report.Plugins) != 2 {
+			t.Errorf("%s: environment = %+v", spec, report)
+		}
+		var document struct {
+			OK       bool
+			Error    string
+			Findings []sdk.Finding
+		}
+		must(t, json.Unmarshal([]byte(r.stdout), &document))
+		if document.OK || !strings.Contains(document.Error, message) || document.Findings == nil {
+			t.Errorf("%s: document = %+v", spec, document)
+		}
+		mustContain(t, spec, r.stderr, message)
+		mustHideHome(t, f, spec, r.output())
+
+		// Without --report there is no document, as before.
+		if out := f.run(t, "doctor", "--json", spec).stdout; out != "" {
+			t.Errorf("doctor --json %s printed %q", spec, out)
+		}
+	}
+}
+
 func TestDoctorReportWithAPluginThatDoesNotLoad(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.writePlugin(t, "alpha", "this is not lua (")
@@ -234,6 +359,7 @@ func TestRedactor(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("HTTPS_PROXY", "you:hidden@corp.example.test:8080")
 	runtimeEnv := &env.RuntimeEnvContext{UserConfig: &config.Config{
 		Proxy:    &config.Proxy{Url: "http://proxy:3128/"},
 		Registry: &config.Registry{Address: "https://registry.example.test/index/"},
@@ -257,6 +383,21 @@ func TestRedactor(t *testing.T) {
 	}
 	if got.Fix[0] != "rm "+filepath.Join("~", "x") || got.Detail["path"] != "~" {
 		t.Errorf("fix = %q, detail = %q", got.Fix, got.Detail)
+	}
+
+	for message, want := range map[string]string{
+		"curl: (7) no route to corp.example.test port 8080, http://you:***@corp.example.test:8080":      "curl: (7) no route to [address] port 8080, [address]",
+		"proxyconnect tcp: dial tcp 127.0.0.2:9: connect: connection refused":                           "proxyconnect tcp: dial tcp [address]: connect: connection refused",
+		"proxyconnect tcp: dial tcp [2001:db8::2]:9: i/o timeout":                                       "proxyconnect tcp: dial tcp [address]: i/o timeout",
+		"proxyconnect tcp: dial tcp: lookup proxy on 10.0.0.53:53: no such host":                        "proxyconnect tcp: dial tcp: lookup [address] on [address]: no such host",
+		"proxyconnect tcp: dial tcp: lookup proxy: no such host":                                        "proxyconnect tcp: dial tcp: lookup [address]: no such host",
+		"socks connect tcp 10.0.0.1:5000->sdk.test:443: EOF":                                            "socks connect tcp [address]->sdk.test:443: EOF",
+		"read tcp 10.0.0.5:5555->10.0.0.2:3128: read: connection reset by peer":                         "read tcp [address]->[address]: read: connection reset by peer",
+		"dial tcp: lookup sdk.test: no such host; version 1.2.3.4 is not one of [a:1], see [::1] or :1": "dial tcp: lookup sdk.test: no such host; version 1.2.3.4 is not one of [a:1], see [::1] or :1",
+	} {
+		if got := r.text(message); got != want || r.text(got) != want {
+			t.Errorf("text(%q) = %q, want %q", message, got, want)
+		}
 	}
 
 	// With / as the home directory every path would change.

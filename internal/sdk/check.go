@@ -42,6 +42,8 @@ type DiagnoseOptions struct {
 	// WithOptions is the version whose .vfox.toml entry has options, or empty. A
 	// typed install would leave them out.
 	WithOptions Version
+	// Redact, if set, is applied to a value before it is cut to fit a message.
+	Redact func(string) string
 }
 
 // Diagnose reports what looks wrong with the installed versions. It only
@@ -271,11 +273,11 @@ func (b *impl) driftFindings(version Version, inst *Installation, opts DiagnoseO
 	parts := make([]string, 0, len(diffs))
 	detail := make(map[string]string, len(diffs))
 	for _, diff := range diffs {
-		now := shortFact(diff.Now)
+		now := shortFact(redacted(diff.Now, opts.Redact))
 		if diff.Missing {
 			now = "unreadable"
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(diff.Was), now))
+		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(redacted(diff.Was, opts.Redact)), now))
 		detail[diff.Key] = diff.Was + " -> " + diff.Now
 	}
 	summary := strings.Join(parts, "; ")
