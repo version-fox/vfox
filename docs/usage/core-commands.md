@@ -559,6 +559,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **Options**
 
 - `--json`: Output the findings as JSON.
+- `--report`: Print the environment that a bug report needs before the findings: the `vfox` version and path, the system, the shell, the directories and config files in use, `path.mode`, the added plugins, the current versions and `PATH`. The home directory is shown as `~`, and of a proxy, registry or GitHub mirror only whether one is set. Read the output before you paste it into an issue, since `PATH` and directory names can hold private words. With `--json`, the same items are under `environment`. Cannot be used with `--adopt`. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--ignore <finding-id>[:<sdk>[@<version>]]`: Ignore a finding for this run, in addition to [`diagnostics.ignore`](../guides/configuration.md#diagnostics-settings). Can be repeated. A program that runs `vfox` without an activated shell can use `vfox doctor --json --ignore path.not-activated`.
 - `--adopt`: Write a receipt for versions installed before `vfox` kept them, taking their current state as the one to compare against later.
 

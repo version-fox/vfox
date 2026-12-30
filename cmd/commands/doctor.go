@@ -39,6 +39,10 @@ var Doctor = &cli.Command{
 			Name:  "json",
 			Usage: "Output the findings as JSON",
 		},
+		&cli.BoolFlag{
+			Name:  "report",
+			Usage: "Print the environment a bug report needs before the findings, without the home directory or the address of a proxy or mirror",
+		},
 		&cli.StringSliceFlag{
 			Name:  "ignore",
 			Usage: "Ignore a finding for this run, written like an entry of diagnostics.ignore: <finding-id>[:<sdk>[@<version>]] (repeatable)",
@@ -56,6 +60,9 @@ var Doctor = &cli.Command{
 func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Len() > 1 {
 		return cli.Exit("usage: vfox doctor [<sdk>[@<version>]]", 1)
+	}
+	if cmd.Bool("report") && cmd.Bool("adopt") {
+		return cli.Exit("--report and --adopt cannot be used together", 1)
 	}
 	if cmd.Bool("json") {
 		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
@@ -110,7 +117,19 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		legacyFindings = append(legacyFindings, finding)
 	})
 	findings, err := manager.Diagnose(name, version, inEffect, required)
+	var environment *reportEnvironment
+	if cmd.Bool("report") {
+		environment = collectEnvironment(manager)
+		if !cmd.Bool("json") {
+			if err := environment.render(cmd.Writer); err != nil {
+				return err
+			}
+		}
+	}
 	if err != nil {
+		if environment != nil {
+			return errors.New(newRedactor(manager.RuntimeEnvContext).text(err.Error()))
+		}
 		return err
 	}
 	if len(legacyFindings) > 0 {
@@ -120,11 +139,15 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
 	sdk.ApplyIgnore(findings, ignore.Ignores)
+	if environment != nil {
+		newRedactor(manager.RuntimeEnvContext).findings(findings)
+	}
 	if cmd.Bool("json") {
 		if err := writeJSON(cmd, struct {
-			OK       bool          `json:"ok"`
-			Findings []sdk.Finding `json:"findings"`
-		}{OK: !hasErrors(findings), Findings: nonNil(findings)}); err != nil {
+			OK          bool               `json:"ok"`
+			Environment *reportEnvironment `json:"environment,omitempty"`
+			Findings    []sdk.Finding      `json:"findings"`
+		}{OK: !hasErrors(findings), Environment: environment, Findings: nonNil(findings)}); err != nil {
 			return err
 		}
 	} else if err := renderFindings(cmd.Writer, findings); err != nil {
