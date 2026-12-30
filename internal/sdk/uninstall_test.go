@@ -1119,7 +1119,7 @@ func TestUninstallOfAnUnloadedSdkFindsRuntimeDirectory(t *testing.T) {
 			}
 			// Plant an addition and an earlier-sorting directory so the lookup
 			// must prefer the case-folded SDK name rather than the first entry.
-			for _, extra := range []string{"add-extra-1.0.0", "aaa-1.0.0"} {
+			for _, extra := range []string{"add-extra-1.0.0", "Aaa-1.0.0"} {
 				if err := os.MkdirAll(filepath.Join(pkgDir, extra), 0755); err != nil {
 					t.Fatal(err)
 				}
@@ -1159,7 +1159,7 @@ func TestUninstallOfAnUnloadedSdkFindsRuntimeDirectory(t *testing.T) {
 			pkgDir := s.packagePath("1.0.0")
 			if withReceipt {
 				// Earlier-sorting directory verifies the receipt name is preferred.
-				if err := os.MkdirAll(filepath.Join(pkgDir, "aaa-1.0.0"), 0755); err != nil {
+				if err := os.MkdirAll(filepath.Join(pkgDir, "Aaa-1.0.0"), 0755); err != nil {
 					t.Fatal(err)
 				}
 			} else {
