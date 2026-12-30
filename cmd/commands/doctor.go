@@ -23,10 +23,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"unicode"
 
+	"github.com/BurntSushi/toml"
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
@@ -34,6 +33,7 @@ import (
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Doctor = &cli.Command{
@@ -143,8 +143,6 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
-var tomlLinePattern = regexp.MustCompile(`toml: line (\d+)`)
-
 // unreadableConfigFindings checks each version-file scope independently so one
 // broken file never hides the others from `vfox doctor`.
 func unreadableConfigFindings(manager *internal.Manager) []sdk.Finding {
@@ -188,13 +186,18 @@ func unreadableConfigFindings(manager *internal.Manager) []sdk.Finding {
 			if abs, absErr := filepath.Abs(absPath); absErr == nil {
 				absPath = abs
 			}
+			displayPath := util.WithoutControls(absPath)
 			reason := configErrorReason(err)
+			sep := "."
+			if strings.HasSuffix(reason, "...") {
+				sep = ""
+			}
 			findings = append(findings, sdk.Finding{
 				ID:       sdk.FindingConfigUnreadable,
 				Severity: sdk.SeverityError,
-				Message:  fmt.Sprintf("The %s version file %s cannot be read: %s. vfox env, use and exec fail here until it is fixed.", scope.String(), absPath, reason),
+				Message:  fmt.Sprintf("The %s version file %s cannot be read: %s%s vfox env fails until it is fixed.", scope.String(), displayPath, reason, sep),
 				Detail:   map[string]string{"scope": scope.String(), "path": absPath},
-				Fix:      []string{configErrorFix(err, reason, absPath)},
+				Fix:      []string{configErrorFix(err, displayPath)},
 			})
 		}
 	}
@@ -227,12 +230,11 @@ func configErrorReason(err error) string {
 		if r == '\n' || r == '\r' || r == '\t' {
 			return ' '
 		}
-		if unicode.IsControl(r) {
-			return -1
-		}
 		return r
 	}, text)
+	text = util.WithoutControls(text)
 	text = strings.Join(strings.Fields(text), " ")
+	text = strings.TrimSuffix(text, ".")
 	const maxLen = 200
 	runes := []rune(text)
 	if len(runes) > maxLen {
@@ -241,14 +243,18 @@ func configErrorReason(err error) string {
 	return text
 }
 
-func configErrorFix(err error, reason, absPath string) string {
-	if m := tomlLinePattern.FindStringSubmatch(reason); len(m) == 2 {
-		return fmt.Sprintf("correct line %s of %s", m[1], absPath)
+func configErrorFix(err error, displayPath string) string {
+	// Only ParseError carries a source line, and BurntSushi/toml wraps errors
+	// from Tools.UnmarshalTOML in a ParseError whose line is the [tools] table
+	// header rather than the entry inside it.
+	var parseErr toml.ParseError
+	if errors.As(err, &parseErr) && parseErr.Position.Line > 0 && !strings.HasPrefix(parseErr.Message, "failed to unmarshal tool ") {
+		return fmt.Sprintf("correct line %d of %s", parseErr.Position.Line, displayPath)
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return fmt.Sprintf("check permissions of %s", absPath)
+		return fmt.Sprintf("check permissions of %s", displayPath)
 	}
-	return fmt.Sprintf("fix or remove %s", absPath)
+	return fmt.Sprintf("fix or remove %s", displayPath)
 }
 
 // splitDoctorSpec reads [<sdk>[@<version>]]. The version is returned as typed;
