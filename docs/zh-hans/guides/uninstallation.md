@@ -117,6 +117,18 @@ Invoke-Expression "$(vfox activate pwsh)"
 
 :::
 
+## 1.1. 取消全局 SDK 版本
+
+在 Windows 上，`vfox use -g` 会把每个 SDK 的 `PATH` 条目和变量（例如 `JAVA_HOME`）写入用户环境变量。`vfox unuse -g` 会把它们移除。在 `vfox` 还没卸载之前，对每个全局启用的 SDK 执行：
+
+```shell
+vfox list
+vfox unuse -g java
+vfox unuse -g nodejs
+```
+
+把名称换成 `vfox list` 列出的 SDK。先删除 `~/.vfox` 会让这些条目指向一个已经不存在的目录。如果已经删过，请在 **系统属性** > **环境变量** 里，从用户 `Path` 中删除 `~\.vfox\sdks` 下的每一项，并删除旁边的 SDK 变量。
+
 ## 2. 卸载 vfox 二进制文件
 
 从系统中删除 `vfox` 可执行文件。
@@ -236,6 +248,12 @@ sudo rm /usr/local/bin/vfox
 rm -rf ~/.vfox
 ```
 
+在 PowerShell 中，`rm` 是 `Remove-Item`，没有 `-rf`。请改用：
+
+```powershell
+Remove-Item -Recurse -Force "$HOME\.vfox"
+```
+
 ::: tip 提示
 vfox 1.0.0 之前使用的目录是 `~/.version-fox`。如果该目录仍然存在且包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，vfox 会继续使用它，请一并删除。
 :::
@@ -272,4 +290,4 @@ vfox --version
 
 - 检查当前目录或主目录中是否有 `.vfox.toml` 文件
 - 按照上述步骤 3 中的说明删除 vfox 数据目录
-- 在 Windows 上，手动检查您的用户环境变量并删除 vfox 添加的任何与 SDK 相关的路径
+- 在 Windows 上，残留的是用户 `Path` 里 `~\.vfox\sdks` 下的 SDK 目录，以及 `vfox use -g` 写在旁边的变量（例如 `JAVA_HOME`）。`vfox` 还在时，`vfox unuse -g` 会移除它们。数据目录已经删除之后，请在 **系统属性** > **环境变量** 中手动删除这些条目
