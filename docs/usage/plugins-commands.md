@@ -33,7 +33,7 @@ vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]
 
 Plugin names are lower case: a name with capital letters, whether given as `plugin-name`, with `--alias` or in the plugin itself, is added in lower case, so `vfox add --alias Node nodejs` adds `node`.
 
-A plugin that is already added is refused, unless you pass `--replace` or it does not load (`vfox doctor` reports it as `plugin.load-failed`). Adding a plugin that does not load again under the same name replaces it and keeps the installed versions and the selected version, while `vfox remove` deletes them. A plugin whose directory is a link is not replaced.
+A plugin that is already added is refused, unless you pass `--replace` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> or it does not load (`vfox doctor` reports it as `plugin.load-failed`). Adding a plugin that does not load again under the same name replaces it and keeps the installed versions and the selected version, while `vfox remove` deletes them. A plugin whose directory is a link is not replaced.
 
 **Options**
 
@@ -61,7 +61,7 @@ vfox add golang java nodejs
 vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
 ```
 
-**Go back to an older plugin and keep the installed versions**
+**Go back to an older plugin and keep the installed versions** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```shell
 vfox add --replace --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip nodejs

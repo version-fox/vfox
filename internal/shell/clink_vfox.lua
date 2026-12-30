@@ -149,7 +149,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
                         return res
                     end,
                 })
-                :addflags("--source", "-s", "--alias", "--help", "-h"),
+                :addflags("--source", "-s", "--alias", "--replace", "--help", "-h"),
         "use" .. vfox_use,
         "u" .. vfox_use,
         "unuse" .. vfox_unuse,

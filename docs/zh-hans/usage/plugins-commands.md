@@ -33,7 +33,7 @@ vfox add --replace [--source <url-or-path>] [--alias <alias>] [<plugin-name>]
 
 插件名一律为小写：名称中的大写字母，无论来自 `plugin-name`、`--alias` 还是插件本身，添加时都会转为小写，例如 `vfox add --alias Node nodejs` 添加的是 `node`。
 
-已添加的插件不能重复添加，除非使用 `--replace`，或者该插件无法加载（`vfox doctor` 会报告 `plugin.load-failed`）。以相同名称重新添加无法加载的插件会将其替换，并保留已安装的版本和当前选择的版本，而 `vfox remove` 会将它们删除。目录为链接的插件不会被替换。
+已添加的插件不能重复添加，除非使用 `--replace` <Badge type="tip" text=">= 1.1.2" vertical="middle" />，或者该插件无法加载（`vfox doctor` 会报告 `plugin.load-failed`）。以相同名称重新添加无法加载的插件会将其替换，并保留已安装的版本和当前选择的版本，而 `vfox remove` 会将它们删除。目录为链接的插件不会被替换。
 
 **选项**
 
@@ -61,7 +61,7 @@ vfox add golang java nodejs
 vfox add --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip custom-node
 ```
 
-**换回旧版插件并保留已安装的版本**
+**换回旧版插件并保留已安装的版本** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```shell
 vfox add --replace --source https://github.com/version-fox/vfox-nodejs/releases/download/v0.0.5/vfox-nodejs_0.0.5.zip nodejs
