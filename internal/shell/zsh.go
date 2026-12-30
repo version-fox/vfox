@@ -29,7 +29,7 @@ type zsh struct{}
 var Zsh = zsh{}
 
 const zshHook = `
-if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; then
+if [[ -z "${__VFOX_PID:-}" || "${__VFOX_PID:-}" != "$$" || "${__VFOX_SHELL:-}" != "zsh" ]]; then
   unset __VFOX_CURTMPPATH;
   {{.EnvContent}}
 ` + msysSessionDir + `
@@ -40,7 +40,7 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
     trap -- '' SIGINT;
     {{if .EnablePidCheck}}
     # Check if PID changed (e.g., in tmux new pane)
-    if [[ "$$" != "$__VFOX_PID" ]]; then
+    if [[ "$$" != "${__VFOX_PID:-}" ]]; then
       export __VFOX_PID=$$;
     fi
     {{end}}
