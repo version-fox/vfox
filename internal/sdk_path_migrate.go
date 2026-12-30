@@ -1273,7 +1273,7 @@ func isVfoxSdkMetaFile(name string) bool {
 	if !strings.HasPrefix(name, ".v-") {
 		return false
 	}
-	for _, suffix := range []string{".lock", ".installing", ".copy", ".receipt"} {
+	for _, suffix := range []string{".lock", ".installing", ".copy", ".receipt", ".previous"} {
 		if strings.HasSuffix(name, suffix) && len(name) > len(".v-")+len(suffix) {
 			return true
 		}

@@ -1,8 +1,8 @@
-# FS Library
+# FS Library <Badge type="tip" text="&gt;= 1.0.12" vertical="middle" />
 
 `vfox` exposes basic path utilities to Lua plugins. Use `require("fs")` to access them. Paths may be absolute or relative to the current working directory. The module does not expose file-content reading or writing.
 
-## Inspect paths
+## Inspect paths <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 - `fs.list(dir)` returns the absolute paths of the immediate entries, sorted by name, including dot files. It does not follow links in the listing. Use `fs.list(".")` for the working directory. An empty path returns `nil, message`, as do other failures.
 - `fs.exists(path)` follows links and returns `false` for missing or inaccessible paths and dangling links. A numeric argument is treated as a path string, so `fs.exists(12)` checks for a file or directory named `12`.
@@ -15,7 +15,7 @@
 | `is_symlink`, `link_target` | Whether the path itself is a symlink or Windows junction, and its stored target. Other paths have a `nil` target. |
 | `executable` | Uses the same command check as `vfox link`. Unix requires a regular file with an execute bit. Windows accepts file extensions in `PATHEXT` and `.ps1`. |
 
-## Create directories and change permissions
+## Create directories and change permissions <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 The operations from here on return `true` on success and raise a Lua error on failure.
 

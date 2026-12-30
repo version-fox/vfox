@@ -237,3 +237,80 @@ func TestRenderActivateScriptNushellDirectOutputKeepsBracesInPath(t *testing.T) 
 		t.Fatalf("direct activation script does not run %s:\n%s", want, got)
 	}
 }
+
+func TestActivateUsesStablePathOnlyForTheRunningExecutable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"same file", "link"},
+		{"different installation", "other"},
+		{"relative PATH entry", "relative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			self := filepath.Join(f.root, "Cellar", "vfox", "1.0", "bin", "vfox")
+			must(t, os.MkdirAll(filepath.Dir(self), 0o755))
+			must(t, os.WriteFile(self, nil, 0o755))
+			original := pathmeta.Executable
+			pathmeta.Executable = func() (string, error) { return self, nil }
+			t.Cleanup(func() { pathmeta.Executable = original })
+
+			link := filepath.Join(f.system, "vfox")
+			want := self
+			switch tc.path {
+			case "link":
+				must(t, os.Symlink(self, link))
+				want = link
+			case "other":
+				must(t, os.WriteFile(link, nil, 0o755))
+			case "relative":
+				must(t, os.Symlink(self, link))
+				relative, err := filepath.Rel(f.work, f.system)
+				must(t, err)
+				f.env["PATH"] = relative
+				t.Setenv("GODEBUG", "execerrdot=0")
+			}
+			out, _ := runInProcessCaptured(t, f, logger.InfoLevel, "activate", "bash")
+			if !strings.Contains(out, `"`+want+`" env -s bash`) {
+				t.Errorf("expected the hook to run %s:\n%s", want, out)
+			}
+		})
+	}
+}
+
+// A saved vfox.nu regenerates itself by invoking vfox by its absolute path.
+// The next shell may have a different PATH from the one that saved the script.
+func TestActivateKeepsNushellInvocationPath(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
+	}
+	self, err := os.Executable()
+	must(t, err)
+	for _, name := range []string{"not on PATH", "another installation first", "another link first"} {
+		t.Run(name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			link := filepath.Join(f.root, "vfox")
+			linkFile(t, self, link)
+			original := os.Args[0]
+			os.Args[0] = link
+			t.Cleanup(func() { os.Args[0] = original })
+
+			switch name {
+			case "another installation first":
+				writeCommand(t, f.system, "vfox")
+				f.env["PATH"] = pathList(f.system, f.root)
+			case "another link first":
+				linkFile(t, self, filepath.Join(f.system, "vfox"))
+				f.env["PATH"] = pathList(f.system, f.root)
+			}
+
+			runInProcessCaptured(t, f, logger.InfoLevel, "activate", "nushell", f.work)
+			script := readFile(t, filepath.Join(f.work, "vfox.nu"))
+			mustContain(t, "saved vfox.nu", script, "^'"+link+"' activate nushell $nu.default-config-dir")
+		})
+	}
+}

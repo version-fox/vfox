@@ -28,17 +28,19 @@ import (
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
-// sdkArg says what shell completion offers for the SDK arguments of a command.
+// sdkArg says what shell completion offers for an argument of a command: the first
+// one, or each one with list.
 type sdkArg struct {
-	name          bool // <sdk>
-	versions      bool // <sdk>@<version>, installed versions and aliases
-	system        bool // <sdk>@system
-	installedOnly bool // only SDKs with an installed version
-	available     bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
-	several       bool // every argument is an SDK, not only the first
+	name            bool // <sdk>
+	versions        bool // <sdk>@<version>, installed versions and aliases
+	system          bool // <sdk>@system
+	installedOnly   bool // only SDKs with an installed version
+	available       bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
+	list            bool // later arguments too, without the SDKs already given
+	severalVersions bool // with list: other versions of an SDK already given too
 }
 
-// completeSdkArg completes a flag, or the SDK arguments of a command as arg says.
+// completeSdkArg completes a flag, or the arguments of a command that arg says.
 // A shell asks at every Tab and offers what is printed: it reads directories and the
 // config only, loads no plugin, writes nothing and reports no error.
 func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
@@ -58,7 +60,7 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 		}
 		// Commands that skip flag parsing have their flags among the arguments.
 		given := slices.DeleteFunc(cmd.Args().Slice(), func(word string) bool { return strings.HasPrefix(word, "-") })
-		if len(given) > 0 && !arg.several {
+		if len(given) > 0 && !arg.list {
 			return
 		}
 		// install --all takes no SDK, and install --as takes one.
@@ -70,10 +72,27 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 			return
 		}
 		defer manager.Close()
-		for _, candidate := range sdkCandidates(manager, arg) {
-			if !slices.Contains(given, candidate) {
-				_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
+		// A plugin can list a version twice, or list latest itself: offer each
+		// once, and no word that is given already.
+		offered := make(map[string]bool)
+		for i, word := range given {
+			name, version, pinned := strings.Cut(word, "@")
+			given[i] = strings.ToLower(name)
+			if pinned {
+				offered[given[i]+"@"+version] = true
+			} else {
+				offered[given[i]] = true
 			}
+		}
+		for _, candidate := range sdkCandidates(manager, arg) {
+			if name, _ := parseSdkArg(candidate); !arg.severalVersions && slices.Contains(given, name) {
+				continue
+			}
+			if offered[candidate] {
+				continue
+			}
+			offered[candidate] = true
+			_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
 		}
 	}
 }

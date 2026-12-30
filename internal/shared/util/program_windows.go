@@ -28,14 +28,23 @@ import (
 
 const unsafeBatchChars = "%!\"\r\n\x00"
 
-func isWindowsBatchFile(path string) bool {
-	// Check the name as Windows resolves it, without trailing spaces, dots and
-	// "." or ".." elements.
+// resolvedName returns the file name of path as Windows resolves it, without
+// trailing spaces, dots and "." or ".." elements.
+func resolvedName(path string) string {
 	if full, err := syscall.FullPath(path); err == nil {
 		path = full
 	}
-	ext := filepath.Ext(path)
+	return filepath.Base(path)
+}
+
+func isWindowsBatchFile(path string) bool {
+	ext := filepath.Ext(resolvedName(path))
 	return strings.EqualFold(ext, ".cmd") || strings.EqualFold(ext, ".bat")
+}
+
+func isMsiexec(path string) bool {
+	name := resolvedName(path)
+	return strings.EqualFold(name, "msiexec.exe") || strings.EqualFold(name, "msiexec")
 }
 
 func validateWindowsBatchCommand(execPath string, args []string) error {
@@ -98,11 +107,50 @@ func buildBatchCmdLine(execPath string, args []string) string {
 	return b.String()
 }
 
+// isMsiPropertyName reports whether s can be the name of an MSI property.
+func isMsiPropertyName(s string) bool {
+	for i, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '_':
+		case i > 0 && (c >= '0' && c <= '9' || c == '.'):
+		default:
+			return false
+		}
+	}
+	return s != ""
+}
+
+// buildMsiexecCmdLine formats a command line for msiexec, which reads it by its
+// own rules: it takes NAME="a b" and not "NAME=a b", and a quote in the value is
+// written twice. After a bare NAME= it takes the next argument as the value. It
+// shows its usage and waits when it cannot read the line.
+func buildMsiexecCmdLine(execPath string, args []string) string {
+	var b strings.Builder
+	b.WriteString(syscall.EscapeArg(execPath))
+	for _, arg := range args {
+		b.WriteByte(' ')
+		name, value, isProperty := strings.Cut(arg, "=")
+		if isProperty && isMsiPropertyName(name) && (value == "" || strings.ContainsAny(value, " \t\r\n\"")) {
+			b.WriteString(name + `="` + strings.ReplaceAll(value, `"`, `""`) + `"`)
+		} else {
+			b.WriteString(syscall.EscapeArg(arg))
+		}
+	}
+	return b.String()
+}
+
 // ProgramCommand builds the command that runs the program at execPath with args,
 // without a shell. cmd.exe runs a .cmd or .bat file and parses its command line,
 // so such a file is refused when its path or an argument has a character that
-// quoting does not protect there.
+// quoting does not protect there. msiexec gets its properties quoted its own way.
 func ProgramCommand(execPath string, args []string) (*exec.Cmd, error) {
+	if isMsiexec(execPath) {
+		cmd := exec.Command(execPath)
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			CmdLine: buildMsiexecCmdLine(execPath, args),
+		}
+		return cmd, nil
+	}
 	if !isWindowsBatchFile(execPath) {
 		return exec.Command(execPath, args...), nil
 	}

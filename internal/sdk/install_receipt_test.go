@@ -239,28 +239,3 @@ func TestReinstallNeedsTheExactVersion(t *testing.T) {
 		t.Error("the installed version was disturbed")
 	}
 }
-
-// Documented behavior: like any failed installation, a failed reinstall leaves
-// nothing, so the next attempt starts clean.
-func TestFailedReinstallLeavesNothingBehind(t *testing.T) {
-	fail := false
-	p := &testPlugin{postInstall: func(*plugin.PostInstallHookCtx) error {
-		if fail {
-			return errors.New("second attempt failed")
-		}
-		return nil
-	}}
-	s := newTestSDK(t, p)
-	mustInstall(t, s, "1.0.0")
-	fail = true
-	if err := s.Reinstall("1.0.0"); err == nil {
-		t.Fatal("expected the failure")
-	}
-	if s.CheckRuntimeExist("1.0.0") || exists(s.packagePath("1.0.0")) || exists(s.installMarkerPath("1.0.0")) {
-		t.Error("a failed reinstall must clean up completely")
-	}
-	fail = false
-	if err := s.Reinstall("1.0.0"); err != nil || !s.CheckRuntimeExist("1.0.0") {
-		t.Errorf("retry: %v", err)
-	}
-}

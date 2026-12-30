@@ -21,7 +21,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"text/template"
@@ -207,7 +209,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	logger.Debugf("Export envs: %+v", exportEnvs)
 
 	// Only Windows separates directories with a backslash; elsewhere it is part of a name.
-	vfoxPath := filepath.ToSlash(runtimeEnvContext.PathMeta.Executable)
+	vfoxPath := filepath.ToSlash(activationExecutable(runtimeEnvContext.PathMeta.Executable))
 
 	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment(), sharesParentSession)
 	if err != nil {
@@ -215,6 +217,36 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	_, err = fmt.Fprint(cmd.Writer, script)
 	return err
+}
+
+// activationExecutable keeps a package manager's stable link in shell hooks.
+// On Linux os.Executable resolves that link into a versioned directory that
+// an upgrade can remove. Never switch to another installation on PATH or
+// store a relative path that changes meaning when the shell changes directory.
+func activationExecutable(self string) string {
+	if runtime.GOOS != "linux" {
+		return self
+	}
+	current, err := os.Stat(self)
+	if err != nil {
+		return self
+	}
+	sameExecutable := func(path string) bool {
+		if !filepath.IsAbs(path) || path == self {
+			return false
+		}
+		candidate, err := os.Stat(path)
+		return err == nil && os.SameFile(current, candidate)
+	}
+	// A saved vfox.nu calls its original link by absolute path, even if
+	// another vfox now comes first on PATH.
+	if path := os.Args[0]; sameExecutable(path) {
+		return path
+	}
+	if path, err := exec.LookPath("vfox"); err == nil && sameExecutable(path) {
+		return path
+	}
+	return self
 }
 
 func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck, sharesParentSession bool) (string, error) {

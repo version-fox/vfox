@@ -64,8 +64,12 @@ var Install = &cli.Command{
 			Name:  "as",
 			Usage: "Install the version as a second copy under this name, so that the same version can be installed more than once, for example python@3.12 --as 3.12-db",
 		},
+		&cli.BoolFlag{
+			Name:  "locked",
+			Usage: "Install only what vfox.lock records, verifying downloads against its checksums before unpacking",
+		},
 	},
-	ShellComplete: completeSdkArg(sdkArg{name: true, available: true, several: true}),
+	ShellComplete: completeSdkArg(sdkArg{name: true, available: true, list: true, severalVersions: true}),
 	Action:        installCmd,
 	Category:      CategorySDK,
 }
@@ -76,6 +80,11 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 	useAfterInstall := cmd.Bool("use")
 	asName := cmd.String("as")
 	named := cmd.IsSet("as")
+	locked := cmd.Bool("locked")
+
+	if locked && named {
+		return cli.Exit("--locked cannot be combined with --as", 1)
+	}
 
 	if cmd.Bool("all") {
 		if reinstall {
@@ -88,7 +97,13 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit("--as cannot be combined with --all", 1)
 		}
 		if cmd.Args().Len() > 0 {
+			if locked {
+				return cli.Exit("usage: vfox install --locked --all [-y]", 1)
+			}
 			return cli.Exit("usage: vfox install --all [-y]", 1)
+		}
+		if locked {
+			return installLockedAll(cmd, yes)
 		}
 		return installAll(yes)
 	}
@@ -119,6 +134,10 @@ func installCmd(ctx context.Context, cmd *cli.Command) error {
 			}
 			seen[name] = true
 		}
+	}
+
+	if locked {
+		return installLockedArgs(cmd, args.Slice(), yes, reinstall, useAfterInstall)
 	}
 
 	manager, err := internal.NewSdkManager()

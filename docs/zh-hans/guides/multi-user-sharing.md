@@ -179,11 +179,15 @@ sudo chmod 644 /opt/vfox/config.yaml
 | 方案 | 描述 | 场景 |
 |------|------|------|
 | **继承公司配置** | 不创建 `~/.vfox/config.yaml` | 大多数用户，无特殊需求 |
-| **部分覆盖** | 创建 `~/.vfox/config.yaml`，只配置需要的项 | 某些用户有特殊代理或仓库需求 |
+| **部分覆盖** | 创建 `~/.vfox/config.yaml`，只配置需要覆盖的配置段，并在这些配置段中重复填写想要保留的共享配置项 | 某些用户有特殊代理或仓库需求 |
 | **完全自定义** | 创建 `~/.vfox/config.yaml`，设置所有项 | 少数用户需要完全自定义 |
 
 ::: tip 💡 配置合并规则
-用户配置中**已设置**的值会覆盖共享配置（即使与默认值相同），**未设置**的项会继承共享配置。这样既保证了公司统一管理，又给了用户充分的自定义空间。
+用户配置的优先级高于共享配置。用户文件中声明的 `path`、`diagnostics`、`proxy`、`gitignore`、`legacyVersionFile`、`cache`、`security` 或 `github` 配置段会整体替换对应的共享配置段，即使使用的是默认值。该配置段中省略的配置项不会继承共享配置的值。例如，如果在用户文件中设置 `proxy.enable: true`，并且仍想使用公司的代理，还需要重复填写共享配置中的 `proxy.url`。如需继承整个共享配置段，请在用户文件中省略该配置段；显式设置 `github: {baseUrl: ""}` 则会使用 vfox 默认的 GitHub 地址，而不是共享配置中的镜像。
+
+当用户分别设置了非空的 `storage.sdkPath` 或 `registry.address` 时，`storage` 和 `registry` 也会整体替换对应的共享配置段。如果省略该配置项或将其设为空字符串（例如 `storage: {sdkPath: ""}` 或 `registry: {address: ""}`），则会继承对应的共享配置段。
+
+其他配置有各自的合并规则。例如，`plugin.http` 按非零值逐项合并，`aliases` 则保留两个文件中的条目，冲突时以用户配置为准。有关修改或取消设置配置项的更多信息，请参阅[配置说明](./configuration.md)。
 
 旧版 vfox 首次运行时自动创建的 `~/.vfox/config.yaml` 已经写入了 `proxy`、`gitignore`、`legacyVersionFile` 和 `cache` 的默认值，这些值会覆盖共享配置。若要继承共享配置，请从该文件中删除这几个配置段。
 :::
@@ -194,7 +198,7 @@ sudo chmod 644 /opt/vfox/config.yaml
 
 ```text
 /opt/vfox/                          # 共享目录（所有用户共享）
-├── config.yaml                     # 共享配置（管理员设置，优先级高）
+├── config.yaml                     # 共享配置（管理员设置，优先级低于用户配置）
 ├── cache/                          # SDK 实际安装位置
 │   ├── java/
 │   │   └── v-21.0.0/

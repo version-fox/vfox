@@ -1,8 +1,8 @@
-# FS 标准库
+# FS 标准库 <Badge type="tip" text="&gt;= 1.0.12" vertical="middle" />
 
 `vfox` 为 Lua 插件提供基本的路径工具。使用 `require("fs")` 访问这些接口。路径可以是绝对路径，也可以相对于当前工作目录。模块不提供文件内容读写能力。
 
-## 查询路径
+## 查询路径 <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 - `fs.list(dir)` 按名称排序，返回目录下各项的绝对路径，包括以点开头的文件。只列出一层，不跟随目录中的链接。用 `fs.list(".")` 列出当前工作目录。路径为空字符串或读取失败时返回 `nil, message`。
 - `fs.exists(path)` 跟随链接。路径不存在、目标不存在或无法访问时返回 `false`。数字参数按路径字符串处理，例如 `fs.exists(12)` 会检查名为 `12` 的文件或目录是否存在。
@@ -15,7 +15,7 @@
 | `is_symlink`、`link_target` | 路径本身是否为符号链接或 Windows 目录联接，以及链接中保存的目标。普通路径的 `link_target` 为 `nil`。 |
 | `executable` | 与 `vfox link` 的命令判断一致。在 Unix 上要求普通文件具有执行位，在 Windows 上文件扩展名须在 `PATHEXT` 中或为 `.ps1`。 |
 
-## 创建目录和修改权限
+## 创建目录和修改权限 <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 以下修改路径的操作成功时返回 `true`，失败时抛出 Lua 错误。
 

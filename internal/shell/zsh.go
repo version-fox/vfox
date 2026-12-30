@@ -29,7 +29,7 @@ type zsh struct{}
 var Zsh = zsh{}
 
 const zshHook = `
-if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; then
+if [[ -z "${__VFOX_PID:-}" || "${__VFOX_PID:-}" != "$$" || "${__VFOX_SHELL:-}" != "zsh" ]]; then
   unset __VFOX_CURTMPPATH;
   {{.EnvContent}}
 ` + msysSessionDir + `
@@ -37,15 +37,15 @@ if [[ -z "$__VFOX_PID" || "$__VFOX_PID" != "$$" || "$__VFOX_SHELL" != "zsh" ]]; 
   export __VFOX_SHELL='zsh';
 
   _vfox_hook() {
+    setopt localoptions localtraps;
     trap -- '' SIGINT;
     {{if .EnablePidCheck}}
     # Check if PID changed (e.g., in tmux new pane)
-    if [[ "$$" != "$__VFOX_PID" ]]; then
+    if [[ "$$" != "${__VFOX_PID:-}" ]]; then
       export __VFOX_PID=$$;
     fi
     {{end}}
     eval "$({{.SelfPath}} env -s zsh)";
-    trap - SIGINT;
   }
   typeset -ag precmd_functions;
   if [[ -z "${precmd_functions[(r)_vfox_hook]+1}" ]]; then

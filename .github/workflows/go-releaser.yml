@@ -56,6 +56,15 @@ jobs:
         env:
           FURY_TOKEN: ${{ secrets.FURY_TOKEN }}
         run: |
+          # Gemfury can answer a failed upload with "internal error" instead of "ok",
+          # so check the answer too. A failure does not keep the other packages back.
+          failed=0
           for filename in dist/vfox*.{rpm,deb}; do
-            curl -F package=@"$filename" "https://${FURY_TOKEN}@push.fury.io/versionfox/"
+            answer=$(curl --silent --show-error --fail-with-body -F package=@"$filename" "https://${FURY_TOKEN}@push.fury.io/versionfox/") || failed=1
+            echo "$answer"
+            if [[ $answer != *"... ok"* ]]; then
+              echo "::error::Gemfury did not accept $filename"
+              failed=1
+            fi
           done
+          exit "$failed"

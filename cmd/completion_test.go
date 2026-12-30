@@ -269,6 +269,8 @@ func addCompletionTestSDK(t *testing.T, dir string) {
 	for _, path := range []string{
 		"vfox/plugin/alpha",
 		"vfox/cache/alpha/v-1.1.0/alpha-1.1.0",
+		"vfox/plugin/beta",
+		"vfox/cache/beta/v-2.0.0/beta-2.0.0",
 		"vfox/cache/alpha/v-1.0.0$(touch evaluated)/alpha-1.0.0$(touch evaluated)",
 		".vfox",
 	} {
@@ -375,6 +377,7 @@ _vfox`,
 				{args: []string{"use", "--g"}, want: shell.flag},
 				{args: []string{"use", "al"}, want: "alpha", absent: []string{"help"}},
 				{args: []string{"use", "--global", "alpha@"}, want: "alpha@1.1.0"},
+				{args: []string{"use", "alpha@1.1.0", "be"}, want: "beta@2.0.0", absent: []string{"alpha"}},
 				{args: []string{"uninstall", "alpha@w"}, want: "alpha@work"},
 				{args: []string{"install", "alpha@l"}, want: "alpha@latest", absent: []string{"help"}},
 				{args: []string{"uninstall", "alpha@1.1.0", "alpha@"}, want: "alpha@work", absent: []string{"alpha@1.1.0"}},

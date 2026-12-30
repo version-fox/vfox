@@ -45,6 +45,7 @@ import (
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -106,7 +107,7 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	pluginPath := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
 	logger.Debugf("Checking plugin path: %s\n", pluginPath)
 
-	if !util.FileExists(pluginPath) {
+	if !plugin.IsAdded(pluginPath) {
 		logger.Debugf("SDK %s not found at: %s\n", name, pluginPath)
 		return nil, NotFoundError{Msg: fmt.Sprintf("%s not installed", name)}
 	}
@@ -169,16 +170,22 @@ func (m *Manager) VersionWithOptions(sdkName string) sdk.Version {
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {
-	return m.lookupSdkWithInstall(name, autoConfirm, "Use the -y flag to automatically install plugins in non-interactive environments")
+	return m.lookupSdkWithInstall(name, autoConfirm, false, "Use the -y flag to automatically install plugins in non-interactive environments")
 }
 
 // LookupSdkForSearch preserves the interactive install prompt. In a
 // non-interactive shell, search can only suggest adding the plugin separately.
 func (m *Manager) LookupSdkForSearch(name string) (sdk.Sdk, error) {
-	return m.lookupSdkWithInstall(name, false, "Run 'vfox add <plugin-name>' first")
+	return m.lookupSdkWithInstall(name, false, false, "Run 'vfox add <plugin-name>' first")
 }
 
-func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInteractiveHint string) (sdk.Sdk, error) {
+// LookupSdkForSearchNonInteractive is LookupSdkForSearch without the interactive
+// install prompt, for machine-readable output such as `vfox search --json`.
+func (m *Manager) LookupSdkForSearchNonInteractive(name string) (sdk.Sdk, error) {
+	return m.lookupSdkWithInstall(name, false, true, "Run 'vfox add <plugin-name>' first")
+}
+
+func (m *Manager) lookupSdkWithInstall(name string, autoConfirm, nonInteractive bool, nonInteractiveHint string) (sdk.Sdk, error) {
 	logger.Debugf("Looking up SDK with auto-install option: %s (autoConfirm=%v)\n", name, autoConfirm)
 
 	source, err := m.LookupSdk(name)
@@ -188,7 +195,7 @@ func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInterac
 
 			if autoConfirm {
 				fmt.Printf("[%s] not added yet, automatically proceeding with installation.\n", pterm.LightBlue(name))
-			} else if util.IsNonInteractiveTerminal() {
+			} else if nonInteractive || util.IsNonInteractiveTerminal() {
 				return nil, cli.Exit(fmt.Sprintf("Plugin %s is not installed. %s", name, nonInteractiveHint), 1)
 			} else {
 				fmt.Printf("[%s] not added yet, confirm that you want to use [%s]? \n", pterm.LightBlue(name), pterm.LightRed(name))
@@ -211,7 +218,7 @@ func (m *Manager) lookupSdkWithInstall(name string, autoConfirm bool, nonInterac
 				return nil, err
 			}
 			logger.Debugf("Adding plugin: %s (downloadUrl=%s)\n", manifest.Name, util.RedactSourceURL(manifest.DownloadUrl))
-			if _, err = m.add(manifest.Name, "", "", manifest); err != nil {
+			if _, err = m.add(manifest.Name, "", "", manifest, false); err != nil {
 				return nil, err
 			}
 			return m.LookupSdk(manifest.Name)
@@ -278,8 +285,7 @@ func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string,
 		normalizedName := strings.ToLower(sdkName)
 		path := filepath.Join(dir, sdkName)
 
-		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if isPluginDir(path) {
 			if reuseOpen {
 				// Distinct directories can have the same lower-case name.
 				if existing, _ := m.cachedSdk(normalizedName); existing != nil && existing.Metadata().PluginInstalledPath == path {
@@ -318,6 +324,16 @@ func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string,
 	return sdkSlice, nil
 }
 
+// isPluginDir reports whether path is a directory or a link to one, also when the
+// target of the link is gone. DirEntry.IsDir() is false for a symlink or junction.
+func isPluginDir(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return env.IsDirSymlink(path)
+	}
+	return info.IsDir()
+}
+
 // PluginNames returns the names of the added plugins, sorted. It reads the plugin
 // directory only, so it names a plugin that does not load too.
 func (m *Manager) PluginNames() []string {
@@ -331,8 +347,7 @@ func (m *Manager) PluginNames() []string {
 		if !plugin.IsValidName(entry.Name()) {
 			continue
 		}
-		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
-		if info, err := os.Stat(filepath.Join(dir, entry.Name())); err == nil && info.IsDir() {
+		if isPluginDir(filepath.Join(dir, entry.Name())) {
 			names = append(names, strings.ToLower(entry.Name()))
 		}
 	}
@@ -393,6 +408,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 
+	linked := env.IsDirSymlink(sdkMetadata.PluginInstalledPath)
 	pterm.Printf("Removing %s plugin...\n", sdkMetadata.PluginInstalledPath)
 	logger.Debugf("Removing plugin directory: %s\n", sdkMetadata.PluginInstalledPath)
 	err = os.RemoveAll(sdkMetadata.PluginInstalledPath)
@@ -413,19 +429,17 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 	// clear legacy filenames
-	if loadErr != nil || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
+	if loadErr != nil || linked || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			deleteLegacyRecord(lfr, sdkMetadata.Name)
+			// A plugin an older vfox kept beside this one in another case still
+			// reads its legacy files.
+			if util.FileExists(plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, sdkMetadata.Name)) {
+				lfr.Record[sdkMetadata.Name] = "true"
+			}
+		})
 		if err != nil {
-			return err
-		}
-		deleteLegacyRecord(lfr, sdkMetadata.Name)
-		// A plugin an older vfox kept beside this one in another case still
-		// reads its legacy files.
-		if util.FileExists(plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, sdkMetadata.Name)) {
-			lfr.Record[sdkMetadata.Name] = "true"
-		}
-		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("remove legacy filenames failed: %w", err)
 		}
 	}
@@ -443,38 +457,29 @@ func (m *Manager) Update(pluginName string) error {
 		return fmt.Errorf("%s plugin not installed", pluginName)
 	}
 	sdkMetadata := source.Metadata()
+	// Updating would replace the link with a copy of the release.
+	if path := sdkMetadata.PluginInstalledPath; env.IsDirSymlink(path) {
+		if loadErr != nil {
+			return fmt.Errorf("%s plugin does not load, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, path), loadErr)
+		}
+		return fmt.Errorf("%s plugin not updated, its directory %s is a link, update the plugin it leads to", pluginName, path)
+	}
 	pterm.Printf("Checking plugin manifest...\n")
-	// Update search priority: updateUrl > registry > manifestUrl
-	// updateUrl comes without a manifest, so only the other two can record a sha256.
 	pluginMetadata := sdkMetadata.PluginMetadata
-	downloadUrl := pluginMetadata.UpdateUrl
-	var manifest *RegistryPluginManifest
-	if pluginMetadata.UpdateUrl == "" {
-		address := m.GetRegistryAddress(pluginMetadata.Name + ".json")
-		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
-		registryManifest, err := m.fetchPluginManifest(address)
-		if errors.Is(err, ErrManifestNotFound) {
-			if loadErr != nil {
-				return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
-			}
-			if pluginMetadata.ManifestUrl == "" {
-				return fmt.Errorf("%s plugin not support update", pluginName)
-			}
-			// A plugin installed from outside the registry is updated from the
-			// manifest its manifestUrl points to.
-			logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(pluginMetadata.ManifestUrl))
-			registryManifest, err = m.fetchPluginManifest(pluginMetadata.ManifestUrl)
+	downloadUrl, manifest, err := m.findUpdate(pluginName, pluginMetadata)
+	if err != nil {
+		return err
+	}
+	if downloadUrl == "" && manifest == nil {
+		if loadErr != nil {
+			return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
 		}
-		if err != nil {
-			return err
-		}
-		// The version of a plugin that does not load is unknown.
-		if loadErr == nil && util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
-			pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
-			return nil
-		}
-		downloadUrl = registryManifest.DownloadUrl
-		manifest = registryManifest
+		return fmt.Errorf("%s plugin not support update", pluginName)
+	}
+	// The version of a plugin that does not load is unknown.
+	if manifest != nil && loadErr == nil && util.CompareVersion(manifest.Version, pluginMetadata.Version) <= 0 {
+		pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
+		return nil
 	}
 	logger.Debugf("Installing plugin update from: %s\n", util.RedactSourceURL(downloadUrl))
 	tempPlugin, err := m.installPluginToTemp(downloadUrl, manifest)
@@ -505,13 +510,11 @@ func (m *Manager) Update(pluginName string) error {
 	// update legacy filenames
 	if len(tempPlugin.LegacyFilenames) != len(pluginMetadata.LegacyFilenames) {
 		logger.Debugf("Update legacy filenames for %s plugin, from: %+v to: %+v \n", pluginName, pluginMetadata.LegacyFilenames, tempPlugin.LegacyFilenames)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			deleteLegacyRecord(lfr, sdkMetadata.Name)
+			lfr.Record[sdkMetadata.Name] = "true"
+		})
 		if err != nil {
-			return err
-		}
-		deleteLegacyRecord(lfr, sdkMetadata.Name)
-		lfr.Record[sdkMetadata.Name] = "true"
-		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("update legacy filenames failed: %w", err)
 		}
 	}
@@ -528,6 +531,81 @@ func (m *Manager) Update(pluginName string) error {
 	}
 
 	return nil
+}
+
+// findUpdate finds where a plugin is updated from, in this order: updateUrl >
+// registry > manifestUrl. An updateUrl comes without a manifest, so only the
+// other two tell a version and a sha256. Without an error, an empty downloadUrl
+// and a nil manifest mean that the plugin has none of the three.
+func (m *Manager) findUpdate(pluginName string, metadata *plugin.Metadata) (downloadUrl string, manifest *RegistryPluginManifest, err error) {
+	if metadata.UpdateUrl != "" {
+		return metadata.UpdateUrl, nil, nil
+	}
+	address := m.GetRegistryAddress(metadata.Name + ".json")
+	logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
+	manifest, err = m.fetchPluginManifest(address)
+	if errors.Is(err, ErrManifestNotFound) {
+		if metadata.ManifestUrl == "" {
+			return "", nil, nil
+		}
+		// A plugin installed from outside the registry is updated from the
+		// manifest its manifestUrl points to.
+		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(metadata.ManifestUrl))
+		manifest, err = m.fetchPluginManifest(metadata.ManifestUrl)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return manifest.DownloadUrl, manifest, nil
+}
+
+// UpdateCheck is what CheckUpdate found out about an added plugin.
+type UpdateCheck struct {
+	Name    string
+	Version string // the added version, "" if the plugin does not load
+	Linked  bool   // the plugin directory is a link, nothing was looked up
+	// Latest is the version of the manifest that Update would use. It is "" for
+	// a linked plugin, and when there is no manifest that tells a version.
+	Latest       string
+	HasUpdateUrl bool // Update would download the plugin from its updateUrl
+}
+
+// Newer reports whether Update would replace the plugin with Latest. The version
+// of a plugin that does not load is unknown, so any version replaces it.
+func (c UpdateCheck) Newer() bool {
+	return c.Latest != "" && (c.Version == "" || util.CompareVersion(c.Latest, c.Version) > 0)
+}
+
+// CheckUpdate looks up the version Update would update a plugin to. It downloads
+// no plugin and changes nothing. With an error from the lookup, the result still
+// names the plugin and its added version.
+func (m *Manager) CheckUpdate(pluginName string) (UpdateCheck, error) {
+	source, _, err := m.lookupRemovable(pluginName)
+	if err != nil {
+		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
+		return UpdateCheck{Name: pluginName}, fmt.Errorf("%s plugin not installed", pluginName)
+	}
+	metadata := source.Metadata()
+	check := UpdateCheck{
+		Name:         metadata.Name,
+		Version:      metadata.PluginMetadata.Version,
+		Linked:       env.IsDirSymlink(metadata.PluginInstalledPath),
+		HasUpdateUrl: metadata.PluginMetadata.UpdateUrl != "",
+	}
+	if check.Linked {
+		return check, nil
+	}
+	_, manifest, err := m.findUpdate(pluginName, metadata.PluginMetadata)
+	if err != nil {
+		return check, err
+	}
+	if manifest != nil {
+		if manifest.Version == "" {
+			return check, errors.New("the manifest has no version")
+		}
+		check.Latest = manifest.Version
+	}
+	return check, nil
 }
 
 // pluginBackupSuffix ends the name of the directory backupPluginDir moves a plugin to.
@@ -886,12 +964,20 @@ func (m *Manager) matchPluginsDirMode(path string) {
 // A plugin that is installed but does not load is replaced: its installed
 // versions stay, which Remove would delete.
 func (m *Manager) Add(pluginName, url, alias string) (string, error) {
-	return m.add(pluginName, url, alias, nil)
+	return m.add(pluginName, url, alias, nil, false)
+}
+
+// AddOrReplace is Add, except that it also replaces a plugin that loads, with a
+// plugin of any version. The installed versions, the selections and the aliases
+// stay, and the old plugin does too if the new one cannot be added.
+func (m *Manager) AddOrReplace(pluginName, url, alias string) (string, error) {
+	return m.add(pluginName, url, alias, nil, true)
 }
 
 // add is Add for callers that may have fetched the registry manifest already.
-// A nil manifest is fetched when url is empty.
-func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest) (string, error) {
+// A nil manifest is fetched when url is empty. replaceLoaded allows it to
+// replace a plugin that loads.
+func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginManifest, replaceLoaded bool) (string, error) {
 	logger.Debugf("Adding plugin: name=%s, url=%s, alias=%s\n", pluginName, util.RedactSourceURL(url), alias)
 
 	// Without a source the name picks the plugin in the registry; an empty one
@@ -928,12 +1014,14 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	// so existing-plugin errors take precedence over read-only plugin/ probes.
 	dirChecked := false
 	replace := false
+	var loaded sdk.Sdk // the plugin to replace, nil if it does not load
 	if pname != "" {
 		pname = strings.ToLower(pname)
 		installPath = plugin.DirPath(pluginsDir, pname)
-		if util.FileExists(installPath) {
+		if plugin.IsAdded(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
-			if err := m.checkReplaceable(pname, installPath); err != nil {
+			var err error
+			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
 				return "", err
 			}
 			replace = true
@@ -972,8 +1060,9 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		pname = strings.ToLower(tempPlugin.Name)
 		installPath = plugin.DirPath(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
-		if util.FileExists(installPath) {
-			if err := m.checkReplaceable(pname, installPath); err != nil {
+		if plugin.IsAdded(installPath) {
+			var err error
+			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
 				return "", err
 			}
 			replace = true
@@ -986,7 +1075,11 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	}
 	success := false
 	if replace {
-		pterm.Printf("The installed %s plugin does not load, replacing it. The installed versions are kept.\n", pterm.LightGreen(pname))
+		if loaded == nil {
+			pterm.Printf("The installed %s plugin does not load, replacing it. The installed versions are kept.\n", pterm.LightGreen(pname))
+		} else {
+			pterm.Printf("Replacing %s plugin %s with %s. Installed versions are kept.\n", pterm.LightGreen(pname), loaded.Metadata().PluginMetadata.Version, tempPlugin.Version)
+		}
 		finish, err := backupPluginDir(installPath)
 		if err != nil {
 			return "", err
@@ -1003,21 +1096,26 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	// set legacy filenames
 	if replace || len(tempPlugin.LegacyFilenames) > 0 {
 		logger.Debugf("Add legacy filenames for %s plugin, %+v \n", pname, tempPlugin.LegacyFilenames)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			if replace {
+				deleteLegacyRecord(lfr, pname)
+			}
+			if len(tempPlugin.LegacyFilenames) > 0 {
+				lfr.Record[pname] = "true"
+			}
+		})
 		if err != nil {
-			return "", err
-		}
-		if replace {
-			deleteLegacyRecord(lfr, pname)
-		}
-		if len(tempPlugin.LegacyFilenames) > 0 {
-			lfr.Record[pname] = "true"
-		}
-		if err = lfr.Save(); err != nil {
 			return "", fmt.Errorf("add legacy filenames failed: %w", err)
 		}
 	}
 	success = true
+	if loaded != nil {
+		// The next lookup loads the plugin that is there now.
+		m.mu.Lock()
+		delete(m.openSdks, pname)
+		m.mu.Unlock()
+		loaded.Close()
+	}
 
 	pterm.Println("Plugin info:")
 	pterm.Println("Name    ", "->", pterm.LightBlue(tempPlugin.Name))
@@ -1032,27 +1130,105 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	return pname, nil
 }
 
+// AddLink adds the plugin in dir by linking to it, so that vfox reads it in place.
+// The plugin is called name, or PLUGIN.name if name is empty.
+func (m *Manager) AddLink(dir, name string) (err error) {
+	if name != "" && !plugin.IsValidName(name) {
+		return fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", name)
+	}
+	// Not filepath.Abs: in a directory reached through a symlink, it takes a ".."
+	// to another directory than the one the system opens.
+	target, err := env.AbsDirPathText(dir)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: %w", dir, err)
+	}
+	source, err := m.loadCompatiblePlugin(target)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: %w", target, err)
+	}
+	defer source.Close()
+
+	if name == "" {
+		name = source.Name
+	}
+	name = strings.ToLower(name)
+	pluginsDir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
+	link := plugin.DirPath(pluginsDir, name)
+	errAdded := fmt.Errorf("plugin named %s already exists, remove it first with `vfox remove %s`, which also removes its installed SDKs", name, name)
+	if plugin.IsAdded(link) {
+		return errAdded
+	}
+	if err := ensureManageableDir(pluginsDir); err != nil {
+		return preparePluginDirError(pluginsDir, err)
+	}
+	if err := env.NewDirSymlink(target, link); err != nil {
+		// Another vfox added a plugin of that name meanwhile.
+		if errors.Is(err, fs.ErrExist) {
+			return errAdded
+		}
+		return fmt.Errorf("cannot link %s: %w", target, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, env.RemoveDirSymlink(link))
+		}
+	}()
+	linked, err := m.loadCompatiblePlugin(link)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: the plugin does not load through a link to this location, which on Windows cannot be on a network drive or share: %w", target, err)
+	}
+	linked.Close()
+
+	// Recorded without legacy filenames too: an edit can declare them later.
+	err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+		deleteLegacyRecord(lfr, name)
+		lfr.Record[name] = "true"
+	})
+	if err != nil {
+		return fmt.Errorf("add legacy filenames failed: %w", err)
+	}
+	pterm.Printf("Linked %s plugin to %s\n", pterm.LightGreen(name), target)
+	return nil
+}
+
 // checkReplaceable returns nil if Add may replace the plugin installed as name
-// at installPath, which is so only when it does not load.
-func (m *Manager) checkReplaceable(name, installPath string) error {
+// at installPath: when it does not load, or when it does and replaceLoaded is
+// set. It returns the plugin if it loads, and nil otherwise.
+func (m *Manager) checkReplaceable(name, installPath string, replaceLoaded bool) (loaded sdk.Sdk, err error) {
 	_, loadErr, err := m.lookupRemovable(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if loadErr == nil || !m.isAddedPlugin(name, installPath) {
-		return fmt.Errorf("plugin named %s already exists", name)
+	isLink := env.IsDirSymlink(installPath)
+	if loadErr != nil {
+		if !m.isAddedPlugin(name, installPath) {
+			return nil, fmt.Errorf("plugin named %s already exists", name)
+		}
+		// Replacing would put a copy in the place of the link.
+		if isLink {
+			return nil, fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
+		}
+		return nil, nil
 	}
-	// Replacing would put a copy in the place of the link.
-	if env.IsDirSymlink(installPath) {
-		return fmt.Errorf("plugin named %s already exists, %s: %w", name, pluginRepair(name, installPath), loadErr)
+	if replaceLoaded {
+		if isLink {
+			return nil, fmt.Errorf("plugin named %s already exists and is not replaced, %s is a link", name, installPath)
+		}
+		return m.LookupSdk(name)
 	}
-	return nil
+	if isLink {
+		return nil, fmt.Errorf("plugin named %s already exists", name)
+	}
+	return nil, fmt.Errorf("plugin named %s already exists, use --replace to replace it and keep its installed versions", name)
 }
 
 // pluginRepair says how to repair the plugin called name in the directory path
 // when it does not load. Add refuses to replace a link, see checkReplaceable.
 func pluginRepair(name, path string) string {
 	if env.IsDirSymlink(path) {
+		if target, err := env.ReadDirSymlink(path); err == nil && !util.FileExists(path) {
+			return fmt.Sprintf("put back the directory %s that the link %s leads to", target, path)
+		}
 		return fmt.Sprintf("correct the plugin that the link %s leads to", path)
 	}
 	return fmt.Sprintf("correct the plugin in %s, or add it again with `vfox add --source <url-or-path> %s`", path, name)
@@ -1129,7 +1305,21 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 	fmt.Printf("Validating %s ...\n", localPath)
 	logger.Debugf("Validating plugin at: %s\n", tempInstallPath)
 
-	wrapper, err := plugin.CreatePlugin(tempInstallPath, m.RuntimeEnvContext)
+	wrapper, err := m.loadCompatiblePlugin(tempInstallPath)
+	if err != nil {
+		return nil, err
+	}
+
+	success = true
+	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
+
+	return wrapper, nil
+}
+
+// loadCompatiblePlugin loads and validates the plugin in dir and checks that this
+// vfox is new enough for it.
+func (m *Manager) loadCompatiblePlugin(dir string) (*plugin.Wrapper, error) {
+	wrapper, err := plugin.CreatePlugin(dir, m.RuntimeEnvContext)
 	if err != nil {
 		logger.Debugf("Plugin validation failed: %v\n", err)
 		return nil, fmt.Errorf("validate wrapper failed: %w", err)
@@ -1137,12 +1327,9 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 	// Check if the wrapper is compatible with the current runtime
 	if wrapper.MinRuntimeVersion != "" && util.CompareVersion(wrapper.MinRuntimeVersion, RuntimeVersion) > 0 {
 		logger.Debugf("Plugin requires vfox >= %s, current version: %s\n", wrapper.MinRuntimeVersion, RuntimeVersion)
+		wrapper.Close()
 		return nil, fmt.Errorf("check failed: this wrapper is not compatible with current vfox (>= %s), please upgrade vfox version to latest", pterm.LightRed(wrapper.MinRuntimeVersion))
 	}
-
-	success = true
-	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
-
 	return wrapper, nil
 }
 
@@ -1282,6 +1469,22 @@ func deleteLegacyRecord(lfr *pathmeta.FileRecord, name string) {
 	}
 }
 
+func (m *Manager) editLegacyFileRecord(edit func(*pathmeta.FileRecord)) error {
+	file := filepath.Join(m.RuntimeEnvContext.PathMeta.User.Home, ".legacy_filenames")
+	lock, err := filelock.Acquire(file + ".lock")
+	if err != nil {
+		return fmt.Errorf("failed to lock .legacy_filenames file %s: %w", file, err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	lfr, err := m.loadLegacyFileRecord()
+	if err != nil {
+		return err
+	}
+	edit(lfr)
+	return lfr.Save()
+}
+
 // loadLegacyFileRecord load legacy file record which store the sdk-name
 func (m *Manager) loadLegacyFileRecord() (*pathmeta.FileRecord, error) {
 	file := filepath.Join(m.RuntimeEnvContext.PathMeta.User.Home, ".legacy_filenames")
@@ -1293,19 +1496,19 @@ func (m *Manager) loadLegacyFileRecord() (*pathmeta.FileRecord, error) {
 	return mapFile, nil
 }
 
-// ParseLegacyFile reports legacy versions for all registered SDKs.
-func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version string)) error {
+// ParseLegacyFile reports legacy versions for all registered SDKs, each with the file it is from.
+func (m *Manager) ParseLegacyFile(dirPath string, output func(sdkname, version, file string)) error {
 	return m.ParseLegacyFileForSDK(dirPath, "", output)
 }
 
 // ParseLegacyFileForSDK reports legacy versions for name, or all SDKs if name is empty.
-func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version string)) error {
+func (m *Manager) ParseLegacyFileForSDK(dirPath, name string, output func(sdkname, version, file string)) error {
 	return m.ParseLegacyFileForSDKWithErrors(dirPath, name, output, nil)
 }
 
 // ParseLegacyFileForSDKWithErrors also reports failures to an optional observer.
 // A failure for one SDK does not stop discovery for the others.
-func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version string), onError func(sdkname string, err error)) error {
+func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output func(sdkname, version, file string), onError func(sdkname string, err error)) error {
 	// If the legacy version file is enabled, the legacy file will be parsed.
 	if !m.RuntimeEnvContext.UserConfig.LegacyVersionFile.Enable {
 		logger.Debugf("Legacy version file is disabled \n")
@@ -1328,9 +1531,9 @@ func (m *Manager) ParseLegacyFileForSDKWithErrors(dirPath, name string, output f
 			//The .tool-version in the current directory has the highest priority,
 			//checking to see if the version information in the legacy file exists in the former,
 			// and updating to the former record (Don’t fall into the file!) if it doesn't.
-			if version, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
+			if version, file, err := s.ParseLegacyFile(dirPath); err == nil && version != "" {
 				logger.Debugf("Found %s@%s \n", s.Metadata().Name, version)
-				output(s.Metadata().Name, string(version))
+				output(s.Metadata().Name, string(version), file)
 			} else if err != nil && onError != nil {
 				onError(s.Metadata().Name, err)
 			}

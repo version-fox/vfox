@@ -162,10 +162,11 @@ func IsValidName(name string) bool {
 // DirPath returns the directory of the plugin called name in pluginsDir.
 // Plugins are added under their lower case name, but an older vfox kept the
 // spelling it was given, so a directory that differs only in case is found too.
+// A link whose target is gone is found like any other.
 // When there is neither, it returns the lower case path.
 func DirPath(pluginsDir, name string) string {
 	path := filepath.Join(pluginsDir, strings.ToLower(name))
-	if util.FileExists(path) {
+	if IsAdded(path) {
 		return path
 	}
 	entries, err := os.ReadDir(pluginsDir)
@@ -178,11 +179,18 @@ func DirPath(pluginsDir, name string) string {
 		}
 		// DirEntry.IsDir() is false for a symlink or junction.
 		dir := filepath.Join(pluginsDir, entry.Name())
-		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		info, err := os.Stat(dir)
+		if (err == nil && info.IsDir()) || (err != nil && env.IsDirSymlink(dir)) {
 			return dir
 		}
 	}
 	return path
+}
+
+// IsAdded reports whether there is a plugin at path, a result of DirPath. A link
+// whose target is gone counts: that plugin does not load, but it is added.
+func IsAdded(path string) bool {
+	return util.FileExists(path) || env.IsDirSymlink(path)
 }
 
 // MayReadLegacyFiles reports whether the plugin in pluginDirPath names legacy

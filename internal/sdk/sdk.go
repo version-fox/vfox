@@ -62,6 +62,9 @@ type InstallOptions struct {
 	// ToolOptions is what PreInstall and PostInstall receive as ctx.options. A
 	// reinstall repeats the options in the receipt instead, if it has them.
 	ToolOptions map[string]string
+	// Locked, when non-nil, enforces the version and source checksums recorded
+	// in vfox.lock before anything is unpacked or PostInstall runs.
+	Locked *LockedInstall
 }
 
 // Sdk interface defines the methods for managing software development kits (SDKs).
@@ -77,6 +80,7 @@ type Sdk interface {
 	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
 	UseWithConfig(version Version, scope env.UseScope, unlink bool) error             // Use with link configuration
+	UseWithoutShell(version Version, scope env.UseScope, unlink bool) error           // The same without the new shell where there is no hook
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)                      // Prepare config/link cleanup phases for removing scopes
 	GetRuntimePackage(version Version) (*RuntimePackage, error)                       // Get the runtime package for a specific version
@@ -115,7 +119,7 @@ type Sdk interface {
 	// Detect lists SDKs on this machine that the plugin knows how to find and vfox did not install.
 	// The second result explains, one line each, what the plugin reported and vfox cannot use.
 	Detect() ([]DetectedRuntime, []string, error)
-	ParseLegacyFile(path string) (Version, error) // Parse legacy version file to get the runtime version
+	ParseLegacyFile(path string) (Version, string, error) // Parse legacy version file to get the runtime version and the file it is from
 	Current() Version
 	Metadata() *Metadata // Get the metadata of the SDK
 	// Hooks returns the optional hooks the plugin implements, in the order of plugin.OptionalHooks.
@@ -136,8 +140,15 @@ type Sdk interface {
 // Removable is the part of an Sdk that calls no plugin hook, so it is there for
 // a plugin that does not load too.
 type Removable interface {
+	Uninstall(version Version, fallbacks ...Version) error
 	Unuse(scopes ...env.UseScope) error
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
+	CheckRuntimeExist(version Version) bool
+	InstalledList() []Version
+	HasVersion(version Version) bool
+	HasLeftovers(version Version) bool
+	HasVersionDirs() bool
+	Installation(version Version) (*Installation, error)
 	Metadata() *Metadata
 	Close()
 }
@@ -153,7 +164,7 @@ type impl struct {
 
 // loaded reports whether the plugin loaded, see NewUnloadedSdk.
 func (b *impl) loaded() bool {
-	return b.plugin.Plugin != nil
+	return b.plugin != nil && b.plugin.Plugin != nil
 }
 
 func (b *impl) Metadata() *Metadata {
@@ -198,8 +209,10 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 	cacheDuration := envCtx.UserConfig.Cache.AvailableHookDuration
 	logger.Debugf("Available hook cache duration: %v\n", cacheDuration)
 	// Cache is disabled. A call with arguments is not cached either: they are
-	// for the plugin, such as --no-cache, so the plugin runs every time.
-	if cacheDuration == 0 || len(args) > 0 {
+	// for the plugin, such as --no-cache, so the plugin runs every time. The
+	// directory of a linked plugin is its author's checkout: nothing is written
+	// there, and an edit of the hook applies at once.
+	if cacheDuration == 0 || len(args) > 0 || env.IsDirSymlink(p.InstalledPath) {
 		return b.invokeAvailable(args)
 	}
 
@@ -407,8 +420,7 @@ func (b *impl) Install(version Version) error {
 // Reinstall replaces an installed version with a fresh copy, for example after
 // the SDK modified itself in place. The version must be given exactly as it is
 // installed, and a linked version cannot be reinstalled because vfox does not
-// own its files. If the new installation fails the old one is gone, as with any
-// failed installation, but its receipt is kept for the next reinstall.
+// own its files. If the new installation fails, the old one is put back.
 func (b *impl) Reinstall(version Version) error {
 	_, err := b.InstallResolved(version, true)
 	return err
@@ -503,6 +515,9 @@ func (b *impl) callPreInstall(version, name Version, label string, installedSdks
 // version it resolves to is recorded in the receipt.
 func (b *impl) install(version, name Version, opts InstallOptions) (installed Version, installErr error) {
 	reinstall := opts.Reinstall
+	if opts.Locked != nil && name != "" {
+		return "", errors.New("--locked cannot be combined with --as")
+	}
 	// PreInstall does not know the name of a copy, so a copy is reinstalled from the
 	// version it was asked for, and the reinstall has to resolve to the version it has.
 	exact := version
@@ -510,11 +525,21 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// the SDK, so nothing is looked up under it: as a path it could reach outside of
 	// the SDK. What PreInstall resolves it to is checked before anything is written.
 	plain := CheckPathElement("version", string(version)) == nil
+	// A reinstall that was interrupted left the previous installation beside the
+	// directory of the version. It counts as installed, so it is put back first.
+	if name == "" && plain {
+		if err := b.recoverReinstall(version); err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
+		}
+	}
 	var receipt *Receipt // of the version to reinstall
 	if reinstall && name == "" && plain {
 		var err error
 		if receipt, err = b.recordedReceipt(version); err != nil {
 			return "", fmt.Errorf("cannot reinstall %s: %w", b.Label(version), err)
+		}
+		if opts.Locked != nil && (receipt.IsCopy() || b.isCopy(version)) {
+			return "", fmt.Errorf("cannot reinstall %s with --locked: it is a copy made with `vfox install --as`", b.Label(version))
 		}
 		if receipt != nil && receipt.Options != nil {
 			opts.ToolOptions = receipt.Options
@@ -549,7 +574,12 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if target, linked := b.linkedTarget(version); linked {
 			return "", fmt.Errorf("%s is linked to %s and was not installed by vfox; `vfox uninstall %s` removes the link", label, target, label)
 		}
-	} else if plain && b.CheckRuntimeExist(version) {
+	} else if plain && b.CheckRuntimeExist(version) && !b.installationRunning(version) {
+		if opts.Locked != nil {
+			if err := b.verifyInstalledAgainstLock(label, version, opts.Locked); err != nil {
+				return "", err
+			}
+		}
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists\n", label)
 		return version, nil
@@ -572,7 +602,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if named {
 		typed = name
 	}
-	if (named || plain) && b.hasPendingInstall(typed) {
+	if (named || plain) && (b.hasPendingInstall(typed) || b.installationRunning(typed)) {
 		lock, err := acquireInstallLock(b.versionLockPath(typed), exclusiveLock)
 		if err != nil {
 			return "", fmt.Errorf("cannot install %s: %w", label, err)
@@ -634,9 +664,11 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}()
 	// Only a plain install is given the installed versions. A reinstall replaces the
-	// version as it was typed, and --as makes a second copy on purpose, so for both
-	// the plugin resolves the version as it would without the list.
-	listed := !reinstall && !named
+	// version as it was typed, --as makes a second copy on purpose, and --locked
+	// resolves the exact locked version, so for all three the plugin resolves the
+	// version as it would without the list.
+	listed := !reinstall && !named && opts.Locked == nil
+	var locked *lockedPlan
 	requestLabel := label
 	for {
 		label = requestLabel
@@ -659,6 +691,12 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		// for example, latest is resolved to a specific version number.
 		label = b.Label(key)
 		logger.Debugf("Resolved version: %s\n", sdkVersion)
+		if opts.Locked != nil {
+			locked, err = validateLockedPreInstall(b.Label(opts.Locked.Version), installInfo, opts.Locked)
+			if err != nil {
+				return "", err
+			}
+		}
 		if reinstall && sdkVersion != exact {
 			if named {
 				return "", fmt.Errorf("%s is a copy of %s, which now resolves to %s, not the %s it was installed as; uninstall it and install it again with --as to get %s", label, version, sdkVersion, exact, sdkVersion)
@@ -777,8 +815,13 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if rootErr != nil {
 			return "", rootErr
 		}
+		// The version PreInstall resolved to, or a reinstall that was interrupted
+		// since the start of this one, was not looked at yet.
+		if err := b.restorePrevious(key); err != nil {
+			return "", errors.Join(fmt.Errorf("cannot install %s: %w", label, err), lock.Close())
+		}
 		keyExists = !named && !reinstall && b.CheckRuntimeExist(key)
-		// Uninstall takes no SDK or version lock, only the root lock, so a
+		// Uninstall takes no SDK lock, only the version and root locks, so a
 		// version PreInstall was told is installed can be gone by now. The
 		// plugin may have answered with no more than its name, so it is asked
 		// again rather than installing that answer. Also re-loop if we did not
@@ -812,36 +855,83 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", b.nameTakenError(key)
 		}
 	} else if keyExists {
+		if opts.Locked != nil {
+			if err := b.verifyInstalledAgainstLock(label, key, opts.Locked); err != nil {
+				return "", err
+			}
+		}
 		fmt.Printf("%s is already installed\n", label)
 		logger.Debugf("SDK %s already exists after version resolution\n", label)
 		return key, nil
 	}
-	if err := b.checkRequiredChecksums(label, installInfo, newDirPath); err != nil {
+	if err := b.checkRequiredChecksums(label, installInfo, newDirPath, locked); err != nil {
 		return "", err
 	}
-	// The receipt goes with the old directory, so it is kept beside it until there
-	// is a new one: a reinstall that fails can then be repeated. Any other
-	// installation replaces what a kept receipt describes.
-	if receipt != nil {
-		if err := b.keepReceipt(key, receipt); err != nil {
-			return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
+	// On --reinstall --locked with an already complete installation, keep the old
+	// directory, its receipt, and its visible state untouched until every locked
+	// source has been downloaded and verified. Do NOT move it aside or write
+	// .installing before replacement: if the process is killed abruptly
+	// (SIGINT/SIGKILL), the OS releases the exclusive version lock
+	// (.v-<key>.lock) immediately and the intact installation remains visible and
+	// preserved. Meanwhile, other commands (uninstall, concurrent install, link,
+	// migrate) observe the held version lock. For all other installs, move any
+	// existing version aside (for --reinstall) and write .installing under the SDK
+	// lock before releasing it and before any download.
+	preserveExisting := reinstall && opts.Locked != nil && b.CheckRuntimeExist(key)
+
+	// The receipt of the version is kept beside it until there is a new one: a
+	// reinstall that fails without a previous installation to go back to can then be
+	// repeated. Any other installation replaces what a kept receipt describes.
+	if !preserveExisting {
+		if receipt != nil {
+			if err := b.keepReceipt(key, receipt); err != nil {
+				return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
+			}
+		} else if err := b.dropKeptReceipt(key); err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", label, err)
 		}
-	} else if err := b.dropKeptReceipt(key); err != nil {
-		return "", fmt.Errorf("cannot install %s: %w", label, err)
 	}
 	success := false
 	logger.Debugf("Installing to path: %s\n", newDirPath)
+	// The old directory is only moved aside, so that it can be put back if the new
+	// installation fails. What an interrupted installation left is not worth that.
+	setAside := false
+	if !preserveExisting && reinstall && !b.hasPendingInstall(key) {
+		var err error
+		if setAside, err = b.setAside(key); err != nil {
+			return "", errors.Join(fmt.Errorf("cannot reinstall %s, it was left as it is: its directory could not be moved aside: %w", label, err), b.dropKeptReceipt(key))
+		}
+	}
 	// Keep the marker outside the payload so failed cleanup cannot erase it
 	// before removing files still held open by a child process on Windows.
 	markerPath := b.installMarkerPath(key)
-	if err := os.WriteFile(markerPath, nil, 0600); err != nil {
-		return "", fmt.Errorf("mark installation in progress: %w", err)
+	markerWritten := false
+	writeMarker := func() error {
+		if err := os.WriteFile(markerPath, nil, 0600); err != nil {
+			return fmt.Errorf("mark installation in progress: %w", err)
+		}
+		markerWritten = true
+		return nil
+	}
+	if !preserveExisting {
+		if err := writeMarker(); err != nil {
+			return "", errors.Join(err, b.restorePrevious(key))
+		}
 	}
 	// Ordinary errors clean up immediately. Process termination leaves the
-	// marker behind and releases the OS lock; the next attempt can retry.
+	// marker behind (once replacement has begun) and releases the OS lock; the
+	// next attempt can retry.
 	var moves localMoves
 	defer func() {
 		if !success {
+			if preserveExisting {
+				if markerWritten {
+					if err := os.Remove(markerPath); err != nil && !os.IsNotExist(err) {
+						installErr = errors.Join(installErr, fmt.Errorf("remove installation marker: %w", err))
+					}
+				}
+				return
+			}
 			if err := moves.undo(newDirPath); err != nil {
 				kept, keepErr := b.keepLocalFiles(key)
 				if keepErr != nil {
@@ -849,6 +939,10 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 					return
 				}
 				installErr = errors.Join(installErr, fmt.Errorf("local files that could not be moved back were kept in %s:\n%w", kept, err))
+			}
+			if setAside {
+				installErr = errors.Join(installErr, b.restorePrevious(key))
+				return
 			}
 			if err := util.RemoveTree(newDirPath); err != nil {
 				installErr = errors.Join(installErr, fmt.Errorf("clean incomplete installation: %w", err))
@@ -866,12 +960,51 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		if err := os.WriteFile(b.copyMarkerPath(key), nil, 0644); err != nil {
 			return "", fmt.Errorf("mark copy: %w", err)
 		}
-	} else if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
-		return "", fmt.Errorf("remove copy marker: %w", err)
+	} else if !preserveExisting {
+		if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("remove copy marker: %w", err)
+		}
 	}
-	// The name is claimed, so other installations of the SDK can go ahead.
+	// The name is claimed (by the version lock and, when not preserving an intact
+	// installation, the marker), so other installations of the SDK can go ahead.
 	if err := releaseSDKLock(); err != nil {
 		return "", err
+	}
+
+	mainDownload := *mainSdk
+	mainDownload.Name = strings.ToLower(b.Name)
+	var staged *stagedLockedSource
+	if opts.Locked != nil {
+		emitLockedNotices(opts.Locked.NoticeWriter, locked.notices)
+		var err error
+		staged, err = b.stageLockedSources(&mainDownload, installInfo.Addition, newDirPath, locked)
+		if err != nil {
+			return "", err
+		}
+		defer staged.cleanup()
+	}
+
+	if preserveExisting {
+		if receipt != nil {
+			if err := b.keepReceipt(key, receipt); err != nil {
+				return "", fmt.Errorf("cannot reinstall %s: %w", label, err)
+			}
+		} else if err := b.dropKeptReceipt(key); err != nil {
+			return "", fmt.Errorf("cannot install %s: %w", label, err)
+		}
+		if err := os.Remove(b.copyMarkerPath(key)); err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("remove copy marker: %w", err)
+		}
+		if !b.hasPendingInstall(key) {
+			var err error
+			if setAside, err = b.setAside(key); err != nil {
+				return "", errors.Join(fmt.Errorf("cannot reinstall %s, it was left as it is: its directory could not be moved aside: %w", label, err), b.dropKeptReceipt(key))
+			}
+		}
+		preserveExisting = false
+		if err := writeMarker(); err != nil {
+			return "", err
+		}
 	}
 	if err := util.RemoveTree(newDirPath); err != nil {
 		return "", fmt.Errorf("remove interrupted installation: %w", err)
@@ -881,9 +1014,20 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// installation, which for a copy is not the version the plugin resolved to.
 	// Progress and download errors name the SDK as installed by the user,
 	// but the plugin and its receipt still identify it by PLUGIN.name.
-	mainDownload := *mainSdk
-	mainDownload.Name = strings.ToLower(b.Name)
-	path, err := b.preInstallSdk(&mainDownload, b.mainRuntimePath(key), &moves)
+	var (
+		path string
+		err  error
+	)
+	if staged != nil && staged.main != "" {
+		path, err = b.unpackStagedSdk(&mainDownload, staged.main, b.mainRuntimePath(key))
+		staged.main = ""
+	} else {
+		var mainLocked *shared.Checksum
+		if locked != nil {
+			mainLocked = locked.main
+		}
+		path, err = b.preInstallSdk(&mainDownload, b.mainRuntimePath(key), &moves, mainLocked)
+	}
 
 	if err != nil {
 		return "", err
@@ -897,8 +1041,14 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	var additionItems []*plugin.InstalledPackageItem
 	if len(installInfo.Addition) > 0 {
 		pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
-		for _, oSdk := range installInfo.Addition {
-			path, err = b.preInstallSdk(oSdk, filepath.Join(newDirPath, additionDirName(oSdk.Name, oSdk.Version)), &moves)
+		for i, oSdk := range installInfo.Addition {
+			dest := filepath.Join(newDirPath, additionDirName(oSdk.Name, oSdk.Version))
+			if staged != nil && staged.additions[i] != "" {
+				path, err = b.unpackStagedSdk(oSdk, staged.additions[i], dest)
+				staged.additions[i] = ""
+			} else {
+				path, err = b.preInstallSdk(oSdk, dest, &moves, locked.additionChecksum(i))
+			}
 			if err != nil {
 				return "", err
 			}
@@ -927,11 +1077,14 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
-	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath)
+	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
 	if err := os.Remove(markerPath); err != nil {
 		return "", fmt.Errorf("finish installation: %w", err)
 	}
 	success = true
+	if setAside {
+		b.discardPrevious(key)
+	}
 	pterm.Printf("Install %s success! \n", pterm.LightGreen(label))
 	logger.Debugf("SDK %s installed successfully\n", label)
 	useCommand := fmt.Sprintf("vfox use %s", label)
@@ -1039,21 +1192,47 @@ func (b *impl) copyMarkerPath(version Version) string {
 }
 
 // installingVersions returns the versions that another installation is installing
-// now: those with an installation marker whose lock is held. Copies are left out,
-// as installed ones are. With the SDK lock held it sees every name claimed so far,
-// because a name is claimed under that lock.
+// now: those with an .installing marker, a .previous directory, or an existing
+// version directory whose exclusive version lock is held. Orphaned
+// .v-<version>.lock files of uninstalled versions are never probed. Copies are
+// left out, as installed ones are. With the SDK lock held it sees every name
+// claimed so far, because a name is claimed under that lock.
 func (b *impl) installingVersions() map[Version]bool {
 	entries, err := os.ReadDir(b.InstallPath)
 	if err != nil {
 		return nil
 	}
-	installing := make(map[Version]bool)
+	candidates := make(map[Version]bool)
+	locks := make(map[Version]bool)
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, ".v-") || !strings.HasSuffix(name, ".installing") {
+		if version, ok := versionLockName(name); ok {
+			locks[version] = true
 			continue
 		}
-		version := Version(strings.TrimSuffix(strings.TrimPrefix(name, ".v-"), ".installing"))
+		if strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".installing") {
+			if version := Version(strings.TrimSuffix(strings.TrimPrefix(name, ".v-"), ".installing")); version != "" {
+				candidates[version] = true
+			}
+			continue
+		}
+		if strings.HasPrefix(name, ".v-") && strings.HasSuffix(name, ".previous") {
+			if version := Version(strings.TrimSuffix(strings.TrimPrefix(name, ".v-"), ".previous")); version != "" {
+				candidates[version] = true
+			}
+			continue
+		}
+		if strings.HasPrefix(name, packageInstalledPrefix) {
+			if version := Version(strings.TrimPrefix(name, packageInstalledPrefix)); version != "" {
+				candidates[version] = true
+			}
+		}
+	}
+	installing := make(map[Version]bool)
+	for version := range candidates {
+		if !locks[version] {
+			continue
+		}
 		if _, err := os.Lstat(b.copyMarkerPath(version)); err == nil {
 			continue
 		}
@@ -1064,15 +1243,17 @@ func (b *impl) installingVersions() map[Version]bool {
 	return installing
 }
 
-// installationRunning reports whether another installation holds the lock of
-// version. A marker whose lock is free was left by an interrupted installation.
+// installationRunning reports whether another operation holds the exclusive
+// lock of version. Probing with a shared lock lets concurrent probes succeed
+// without blocking each other, while still observing any exclusive lock held
+// by an active install, reinstall, link, or uninstall.
 func (b *impl) installationRunning(version Version) bool {
-	file, err := openInstallLock(b.versionLockPath(version))
+	file, err := openExistingInstallLock(b.versionLockPath(version))
 	if err != nil {
 		return false
 	}
 	defer func() { _ = file.Close() }() // Closing releases the lock if it was taken here.
-	err = filelock.TryLock(file, exclusiveLock)
+	err = filelock.TryLock(file, sharedLock)
 	return err != nil && filelock.IsHeld(err)
 }
 
@@ -1134,16 +1315,20 @@ func (b *impl) nameTakenError(name Version) error {
 // recordInstall leaves the receipt of a finished installation in its version
 // directory. A receipt only informs later checks, so failing to write one is
 // logged and never fails the installation.
-func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, options map[string]string, packagePath string) {
+func (b *impl) recordInstall(requested, version Version, info *plugin.PreInstallHookResult, installed map[string]*plugin.InstalledPackageItem, options map[string]string, packagePath string, locked *lockedPlan) {
 	receipt := b.newReceipt(version, OriginInstalled)
 	receipt.Requested = string(requested)
 	// A copy kept under a name records the version the request resolved to.
 	if resolved := Version(info.Version); resolved != version {
 		receipt.Resolved = string(resolved)
 	}
-	receipt.Sources = append(receipt.Sources, receiptSource(info.PreInstallPackageItem))
-	for _, addition := range info.Addition {
-		receipt.Sources = append(receipt.Sources, receiptSource(addition))
+	var mainLocked *shared.Checksum
+	if locked != nil {
+		mainLocked = locked.main
+	}
+	receipt.Sources = append(receipt.Sources, applyLockedReceiptChecksum(receiptSource(info.PreInstallPackageItem), mainLocked))
+	for i, addition := range info.Addition {
+		receipt.Sources = append(receipt.Sources, applyLockedReceiptChecksum(receiptSource(addition), locked.additionChecksum(i)))
 	}
 	// Recorded even when there are none, which a receipt of an older vfox cannot say.
 	receipt.Options = map[string]string{}
@@ -1212,12 +1397,12 @@ func followLinks(path string) string {
 // result has no checksum. Items without a url and paths to existing
 // directories are not covered; an addition inside versionDir does not exist
 // until the main package is unpacked and is checked in moveLocalFile instead.
-func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookResult, versionDir string) error {
+func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookResult, versionDir string, locked *lockedPlan) error {
 	if !b.requireChecksum() {
 		return nil
 	}
-	check := func(item *plugin.PreInstallPackageItem, addition bool) error {
-		if item == nil || item.Path == "" || len(item.Checksums()) > 0 {
+	check := func(item *plugin.PreInstallPackageItem, addition bool, lockedCS *shared.Checksum) error {
+		if item == nil || item.Path == "" || len(item.Checksums()) > 0 || lockedCS != nil {
 			return nil
 		}
 		if !strings.HasPrefix(item.Path, "https://") && !strings.HasPrefix(item.Path, "http://") {
@@ -1234,38 +1419,19 @@ func (b *impl) checkRequiredChecksums(label string, info *plugin.PreInstallHookR
 		}
 		return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true: nothing was downloaded", label)
 	}
-	if err := check(info.PreInstallPackageItem, false); err != nil {
+	var mainLocked *shared.Checksum
+	if locked != nil {
+		mainLocked = locked.main
+	}
+	if err := check(info.PreInstallPackageItem, false, mainLocked); err != nil {
 		return err
 	}
-	for _, add := range info.Addition {
-		if err := check(add, true); err != nil {
+	for i, add := range info.Addition {
+		if err := check(add, true, locked.additionChecksum(i)); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// verifyChecksum fails unless the file at path has the digest of checksum.
-func verifyChecksum(checksum *shared.Checksum, path string) error {
-	if mismatch := checksumMismatch(checksum, path); mismatch != "" {
-		return reportMismatch(mismatch)
-	}
-	return nil
-}
-
-// checksumMismatch describes how the file at path differs from checksum, and
-// returns "" if it does not.
-func checksumMismatch(checksum *shared.Checksum, path string) string {
-	pterm.Printf("Verifying checksum %s...\n", checksum.Value)
-	actual, ok := checksum.Verify(path)
-	if ok {
-		return ""
-	}
-	if actual == "" {
-		actual = "the file could not be read"
-	}
-	return fmt.Sprintf("Checksum error: %s does not match.\n  expected: %s\n  actual:   %s\n  file:     %s\n",
-		checksum.Type, checksum.Value, actual, path)
 }
 
 func reportMismatch(mismatch string) error {
@@ -1367,20 +1533,27 @@ func (b *impl) keepLocalFiles(version Version) (string, error) {
 
 // moveLocalFile checks the local source and moves it, and adds what it moved to moves.
 func (b *impl) moveLocalFile(info *plugin.PreInstallPackageItem, targetPath string, moves *localMoves) error {
+	return b.moveLocalFileWithLocked(info, targetPath, moves, nil)
+}
+
+func (b *impl) moveLocalFileWithLocked(info *plugin.PreInstallPackageItem, targetPath string, moves *localMoves, locked *shared.Checksum) error {
 	pterm.Printf("Moving %s to %s...\n", util.RedactSourceURL(info.Path), targetPath)
 	// A source that is not there is reported by the move.
 	if source, err := os.Stat(info.Path); err == nil {
 		if source.IsDir() {
+			if locked != nil {
+				return fmt.Errorf("%s: %s locks a checksum, which cannot be verified against a directory", info.Label(), pathmeta.LockFileName)
+			}
 			if info.CheckSumItem != nil {
 				// No digest describes a directory, so the receipt must not record one. It is
 				// written from another copy of the main package, which shares the checksums.
 				*info.CheckSumItem = plugin.CheckSumItem{}
 			}
-		} else if b.requireChecksum() && len(info.Checksums()) == 0 {
+		} else if b.requireChecksum() && len(info.Checksums()) == 0 && locked == nil {
 			return fmt.Errorf("%s comes without a checksum and security.requireChecksum is true", info.Label())
 		}
-		for _, checksum := range info.Checksums() {
-			if err := verifyChecksum(checksum, info.Path); err != nil {
+		if !source.IsDir() {
+			if err := verifyLockedChecksums(info.Label(), info, locked); err != nil {
 				return err
 			}
 		}
@@ -1433,28 +1606,30 @@ func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[s
 }
 
 // downloadAndVerify fetches the archive at u as download does and compares it
-// with checksums. The mismatch describes the first one that the file does not have.
-func (b *impl) downloadAndVerify(label string, u *url.URL, headers map[string]string, checksums []*shared.Checksum, fromZero bool) (path string, resumed bool, mismatch string, err error) {
+// with checks. mismatch describes the first plugin checksum that failed, and
+// lockedErr describes a locked checksum mismatch from vfox.lock.
+func (b *impl) downloadAndVerify(label string, u *url.URL, headers map[string]string, checks []checksumCheck, fromZero bool) (path string, resumed bool, mismatch string, lockedErr error, err error) {
 	path, resumed, err = b.download(label, u, headers, fromZero)
 	if err != nil {
-		return "", false, "", fmt.Errorf("failed to download %s file, err:%w", label, err)
+		return "", false, "", nil, fmt.Errorf("failed to download %s file, err:%w", label, err)
 	}
 	// A server can answer 200 with an empty body. An SDK payload is never
 	// 0 bytes, and without this check the empty file is installed and the
 	// install is reported as a success (#1051).
 	if downloaded, err := os.Stat(path); err != nil {
 		removeDownload(path)
-		return "", false, "", fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
+		return "", false, "", nil, fmt.Errorf("failed to stat downloaded %s file, err:%w", label, err)
 	} else if downloaded.Size() == 0 {
 		removeDownload(path)
-		return "", false, "", fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(u.String()))
+		return "", false, "", nil, fmt.Errorf("downloaded file is empty: %s", util.RedactSourceURL(u.String()))
 	}
-	for _, checksum := range checksums {
-		if mismatch = checksumMismatch(checksum, path); mismatch != "" {
+	for _, check := range checks {
+		mismatch, lockedErr = checkFileDigest(label, check, path)
+		if mismatch != "" || lockedErr != nil {
 			break
 		}
 	}
-	return path, resumed, mismatch, nil
+	return path, resumed, mismatch, lockedErr, nil
 }
 
 // removeDownload removes a downloaded file and the directory it was downloaded to.
@@ -1463,47 +1638,77 @@ func removeDownload(path string) {
 	_ = os.Remove(filepath.Dir(path))
 }
 
-func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath string) error {
+func (b *impl) fetchAndVerifyRemoteFile(info *plugin.PreInstallPackageItem, locked *shared.Checksum) (string, error) {
 	source, headers := b.downloadSource(info)
 	u, err := url.Parse(source)
 	label := info.Label()
 	if err != nil {
-		return util.RedactError(err)
+		return "", util.RedactError(err)
 	}
-	checksums := info.Checksums()
-	if len(checksums) == 0 {
-		// Verifying it warns that nothing is checked.
-		checksums = append(checksums, shared.NoneChecksum)
-	}
-	filePath, resumed, mismatch, err := b.downloadAndVerify(label, u, headers, checksums, false)
-	if err == nil && mismatch != "" && resumed {
+	checks := buildChecksumChecks(info, locked)
+	filePath, resumed, mismatch, lockedErr, err := b.downloadAndVerify(label, u, headers, checks, false)
+	if err == nil && (mismatch != "" || lockedErr != nil) && resumed {
 		// The parts may come from two versions of the file.
 		removeDownload(filePath)
 		_, _ = fmt.Fprintf(os.Stderr, "%s: the resumed download does not match its checksum, downloading all of it again\n", label)
-		filePath, _, mismatch, err = b.downloadAndVerify(label, u, headers, checksums, true)
+		filePath, _, mismatch, lockedErr, err = b.downloadAndVerify(label, u, headers, checks, true)
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer removeDownload(filePath)
+	if lockedErr != nil {
+		removeDownload(filePath)
+		return "", lockedErr
+	}
 	if mismatch != "" {
-		return reportMismatch(mismatch)
+		removeDownload(filePath)
+		return "", reportMismatch(mismatch)
 	}
+	return filePath, nil
+}
+
+func unpackOrMoveRemoteFile(filePath, targetPath string) error {
+	defer removeDownload(filePath)
 	decompressor := util.NewDecompressor(filePath, util.KeepModTimes)
 	if decompressor == nil {
 		// If it is not a compressed file, move file to the corresponding sdk directory,
 		// and the rest be handled by the PostInstall function.
-		if err = util.MoveFiles(filePath, targetPath); err != nil {
+		if err := util.MoveFiles(filePath, targetPath); err != nil {
 			return fmt.Errorf("failed to move file, err:%w", err)
 		}
 		return nil
 	}
 	pterm.Printf("Unpacking %s...\n", filePath)
-	err = decompressor.Decompress(targetPath)
-	if err != nil {
+	if err := decompressor.Decompress(targetPath); err != nil {
 		return fmt.Errorf("unpack failed, err:%w", err)
 	}
 	return nil
+}
+
+func (b *impl) moveRemoteFile(info *plugin.PreInstallPackageItem, targetPath string) error {
+	return b.moveRemoteFileWithLocked(info, targetPath, nil)
+}
+
+func (b *impl) moveRemoteFileWithLocked(info *plugin.PreInstallPackageItem, targetPath string, locked *shared.Checksum) error {
+	filePath, err := b.fetchAndVerifyRemoteFile(info, locked)
+	if err != nil {
+		return err
+	}
+	return unpackOrMoveRemoteFile(filePath, targetPath)
+}
+
+func (b *impl) unpackStagedSdk(info *plugin.PreInstallPackageItem, stagedPath, sdkDestPath string) (string, error) {
+	pterm.Printf("Preinstalling %s...\n", info.Label())
+	if !util.FileExists(sdkDestPath) {
+		if err := os.MkdirAll(sdkDestPath, pathmeta.ReadWriteAuth); err != nil {
+			removeDownload(stagedPath)
+			return "", fmt.Errorf("failed to create directory, err:%w", err)
+		}
+	}
+	if err := unpackOrMoveRemoteFile(stagedPath, sdkDestPath); err != nil {
+		return "", err
+	}
+	return sdkDestPath, nil
 }
 
 // CheckPathElement refuses a value that becomes part of a file name but would
@@ -1553,7 +1758,7 @@ func additionDirName(name, version string) string {
 	return additionRuntimePrefix + name + "-" + version
 }
 
-func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string, moves *localMoves) (string, error) {
+func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath string, moves *localMoves, locked *shared.Checksum) (string, error) {
 	pterm.Printf("Preinstalling %s...\n", info.Label())
 
 	path := sdkDestPath
@@ -1566,12 +1771,12 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 		return path, nil
 	}
 	if strings.HasPrefix(info.Path, "https://") || strings.HasPrefix(info.Path, "http://") {
-		if err := b.moveRemoteFile(info, path); err != nil {
+		if err := b.moveRemoteFileWithLocked(info, path, locked); err != nil {
 			return "", err
 		}
 		return path, nil
 	} else {
-		if err := b.moveLocalFile(info, path, moves); err != nil {
+		if err := b.moveLocalFileWithLocked(info, path, moves, locked); err != nil {
 			return "", err
 		}
 		return path, nil
@@ -1601,6 +1806,12 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// of the SDK.
 	if err := CheckPathElement("version", string(version)); err != nil {
 		return err
+	}
+
+	// A reinstall that was interrupted left the previous installation beside the
+	// directory of the version. It is put back, so that it is removed like any other.
+	if err := b.recoverReinstall(version); err != nil {
+		return fmt.Errorf("cannot uninstall %s: %w", label, err)
 	}
 
 	// Without the global config there is no telling whether it names the version, or
@@ -1670,6 +1881,25 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		return err
 	}
 
+	// Claim the version lock before changing the global setting or running
+	// PreUninstall so Uninstall cannot remove a version while another process is
+	// installing or reinstalling it (for example, --reinstall --locked during
+	// download before the .installing marker is written).
+	versionLock, lockErr := b.tryLockVersionForUninstall(version)
+	if lockErr != nil {
+		return fmt.Errorf("cannot uninstall %s: %w", label, lockErr)
+	}
+	if versionLock != nil {
+		defer func() {
+			if closeErr := versionLock.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("close installation lock: %w", closeErr))
+			}
+		}()
+		if installed && b.hasPendingInstall(version) {
+			return fmt.Errorf("%s is not installed", pterm.Red(label))
+		}
+	}
+
 	// If the global scope asks for the version to be uninstalled, it has to stop
 	// doing so. A version only a project or session asks for leaves the global
 	// setting alone.
@@ -1711,7 +1941,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// vfox does not own the files of a linked version, so the plugin has
 	// nothing of its own to clean up in them.
 	hookRan := ""
-	if installed && !linked && b.plugin.HasFunction("PreUninstall") {
+	if installed && !linked && b.loaded() && b.plugin.HasFunction("PreUninstall") {
 		logger.Debugf("Calling PreUninstall hook for %s\n", label)
 		// Give the plugin a chance before actually uninstalling targeted version.
 		preUninstallCtx := &plugin.PreUninstallHookCtx{
@@ -1738,8 +1968,15 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
-	if err = os.Rename(path, removing); err != nil {
+	// On Windows, concurrent readers (such as preInstallList, InstalledList,
+	// Dependents, or antivirus scanners) can briefly hold a handle inside the
+	// version directory and cause os.Rename to return a transient access-denied
+	// or sharing-violation error. RenameDir retries briefly for that case.
+	if err = util.RenameDir(path, removing); err != nil {
 		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
+	}
+	if installed && !linked && !b.loaded() {
+		pterm.Warning.Printf("The plugin of %s does not load, so its PreUninstall hook was skipped.\n", b.Name)
 	}
 
 	// The global links that pointed into the version now dangle: those of the
@@ -1776,6 +2013,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		pterm.Printf("Auto switch to the other version: %s.\n", b.Label(takesOver))
 		b.reportFindings(takesOver, env.IsHookEnv())
 	} else if isGlobal {
+		if !b.loaded() && registryEnabled {
+			pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
+		}
 		b.printUnset()
 	}
 	return leftErr
@@ -1876,6 +2116,9 @@ func (s *globalState) readReleased() {
 // as it was, or as another process set it (errGlobalChanged).
 func (b *impl) releaseGlobal(version Version, fallbacks []Version) (globalState, Version, error) {
 	if len(fallbacks) > 0 {
+		if !b.loaded() {
+			return globalState{}, "", fmt.Errorf("the plugin of %s does not load, so another version cannot take over the global version %s; nothing was removed: unset it first with `vfox unuse -g %s`", b.Name, b.Label(version), strings.ToLower(b.Name))
+		}
 		return b.switchGlobal(version, fallbacks)
 	}
 	before, unlock, err := b.lockGlobalOf(version)
@@ -1895,7 +2138,7 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (globalState,
 func (b *impl) unsetGlobal(version Version) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	var registryEnvs, legacyEnvs *env.Envs
-	if err == nil && registryEnabled {
+	if err == nil && registryEnabled && b.loaded() {
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
 		if registryEnvs, err = b.EnvKeysForScope(version, env.Global); err != nil {
@@ -2337,19 +2580,25 @@ func (b *impl) uninspectableVersions() []Version {
 }
 
 func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
-	// A copy is selected only by its own name, so the plugin is not given it and the
-	// prefix matching below does not reach it.
-	installedSdks := b.matchableInstalledItems()
-	preUseCtx := &plugin.PreUseHookCtx{
-		Cwd:             b.envContext.PathMeta.Working.Directory,
-		PreviousVersion: string(b.Current()),
-		Scope:           scope.String(),
-		Version:         string(version),
-		InstalledSdks:   installedSdks,
+	hasPreUse := b.plugin.HasFunction("PreUse")
+	var installedSdks map[string]*plugin.InstalledPackageItem
+	if hasPreUse {
+		// A copy is selected only by its own name.
+		installedSdks = b.matchableInstalledItems()
 	}
+	// Reading the current version also migrates .tool-versions in each scope,
+	// even when the plugin has no PreUse hook.
+	previous := b.Current()
 
 	var newVersion string
-	if b.plugin.HasFunction("PreUse") {
+	if hasPreUse {
+		preUseCtx := &plugin.PreUseHookCtx{
+			Cwd:             b.envContext.PathMeta.Working.Directory,
+			PreviousVersion: string(previous),
+			Scope:           scope.String(),
+			Version:         string(version),
+			InstalledSdks:   installedSdks,
+		}
 		preUseResult, err := b.plugin.PreUse(preUseCtx)
 		if b.plugin.IsNoResultProvided(err) {
 			// No result provided, continue with fuzzy matching
@@ -2427,6 +2676,20 @@ func ScopeWithoutHook(scope env.UseScope) (env.UseScope, error) {
 // UseWithConfig uses a version with custom link configuration
 // unlink: if true, disables link for project scope (downgrade to session scope)
 func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) error {
+	if err := b.UseWithoutShell(version, scope, unlink); err != nil {
+		return err
+	}
+	// In non-hook environment, spawn a new shell so the user can use the new version immediately
+	if !env.IsHookEnv() {
+		return OpenShell()
+	}
+	return nil
+}
+
+// UseWithoutShell is UseWithConfig for a caller that uses several SDKs: without
+// the hook it opens no shell, which would hold up the next SDK until the user
+// leaves it. The caller opens one with OpenShell after the last SDK.
+func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool) error {
 	logger.Debugf("Use SDK version: %s, scope: %v, unlink: %v\n", string(version), scope, unlink)
 
 	// Verify hook environment is available
@@ -2439,25 +2702,19 @@ func (b *impl) UseWithConfig(version Version, scope env.UseScope, unlink bool) e
 	}
 
 	if version == SystemVersion {
-		if err := b.useSystem(scope); err != nil {
-			return err
-		}
-	} else {
-		resolvedVersion, err := b.resolveInstalled(version, scope)
-		if err != nil {
-			return err
-		}
-
-		if err := b.useInHook(resolvedVersion, scope, unlink, hookEnv); err != nil {
-			return err
-		}
+		return b.useSystem(scope)
 	}
-
-	// In non-hook environment, spawn a new shell so the user can use the new version immediately
-	if !hookEnv {
-		return openShell(os.Getppid())
+	resolvedVersion, err := b.resolveInstalled(version, scope)
+	if err != nil {
+		return err
 	}
-	return nil
+	return b.useInHook(resolvedVersion, scope, unlink, hookEnv)
+}
+
+// OpenShell opens the shell vfox was started from once more, with the versions
+// just selected in effect, and waits for it to exit.
+func OpenShell() error {
+	return openShell(os.Getppid())
 }
 
 // useSystem writes SystemVersion to the config of scope. Nothing is installed
@@ -2907,14 +3164,14 @@ func (b *impl) Current() Version {
 }
 
 // ParseLegacyFile tries to parse legacy version files to get the Runtime version.
-// It returns the first valid version found.
-func (b *impl) ParseLegacyFile(path string) (Version, error) {
+// It returns the first valid version found, with the path of its file.
+func (b *impl) ParseLegacyFile(path string) (Version, string, error) {
 	legacyFilenames := b.plugin.LegacyFilenames
 	if len(legacyFilenames) == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	if !b.plugin.HasFunction("ParseLegacyFile") {
-		return "", nil
+		return "", "", nil
 	}
 	for _, filename := range legacyFilenames {
 		legacyFilePath := filepath.Join(path, filename)
@@ -2924,7 +3181,7 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		// The path is handed to the plugin, which opens it. A link to a FIFO or to a
 		// device such as /dev/ptmx would make that read hang, or never end for /dev/zero.
 		if info, err := os.Stat(legacyFilePath); err == nil && !info.Mode().IsRegular() {
-			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
+			return "", "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: ErrNotRegularFile}
 		}
 		logger.Debugf("Parsing legacy file %s \n", legacyFilePath)
 		ctx := &plugin.ParseLegacyFileHookCtx{
@@ -2945,13 +3202,13 @@ func (b *impl) ParseLegacyFile(path string) (Version, error) {
 		result, err := b.plugin.ParseLegacyFile(ctx)
 		if err != nil {
 			logger.Debugf("Parsing legacy file failed:%s , error:%v\n", legacyFilePath, err)
-			return "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
+			return "", "", &LegacyFileError{Filename: filename, Path: legacyFilePath, Err: err}
 		}
 		if result.Version != "" {
-			return Version(result.Version), nil
+			return Version(result.Version), legacyFilePath, nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 func (b *impl) Close() {
@@ -3360,14 +3617,18 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 			}
 		}
 	}
-	main, ok := items[b.plugin.Name]
+	mainName := b.plugin.Name
+	if !b.loaded() {
+		mainName = b.mainRuntimeName(version)
+	}
+	main, ok := items[mainName]
 	if !ok {
 		if denied != nil {
 			return nil, denied
 		}
 		return nil, ErrRuntimeNotFound
 	}
-	delete(items, b.plugin.Name)
+	delete(items, mainName)
 	if main.Path == "" {
 		return nil, ErrRuntimeNotFound
 	}
@@ -3420,7 +3681,7 @@ func (b *impl) HasVersion(version Version) bool {
 	if version == "" {
 		return false
 	}
-	for _, path := range []string{b.packagePath(version), b.installMarkerPath(version)} {
+	for _, path := range []string{b.packagePath(version), b.installMarkerPath(version), b.previousPath(version)} {
 		if _, err := os.Lstat(path); err == nil {
 			return true
 		}
@@ -3446,17 +3707,30 @@ func (b *impl) HasLeftovers(version Version) bool {
 }
 
 // HasVersionDirs reports whether the directory of the SDK holds a version, usable
-// or not, an interrupted installation of one, or local files kept from a failed one.
+// or not, an interrupted or running installation of one, or local files kept
+// from a failed one.
 func (b *impl) HasVersionDirs() bool {
 	entries, err := os.ReadDir(b.InstallPath)
 	if err != nil {
 		return !os.IsNotExist(err)
 	}
-	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+	// Check version directories, kept files, installing markers, receipts, and
+	// previous directories first so HasVersionDirs does not probe any lock files
+	// while any version or marker entry exists (os.ReadDir sorts dotfiles before
+	// "v-*").
+	for _, entry := range entries {
 		name := entry.Name()
-		return strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
-			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt"))
-	})
+		if strings.HasPrefix(name, packageInstalledPrefix) || strings.HasPrefix(name, keptPrefix) ||
+			strings.HasPrefix(name, ".v-") && (strings.HasSuffix(name, ".installing") || strings.HasSuffix(name, ".receipt") || strings.HasSuffix(name, ".previous")) {
+			return true
+		}
+	}
+	for _, entry := range entries {
+		if version, ok := versionLockName(entry.Name()); ok && b.installationRunning(version) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *impl) installMarkerPath(version Version) string {

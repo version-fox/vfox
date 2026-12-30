@@ -29,9 +29,19 @@ func TestCommandsRejectSurplusArguments(t *testing.T) {
 		want    string
 		wantNot []string
 	}{
-		{[]string{"use", "-g", "alpha@1.0.0", "plain@1.0.0"}, "usage: vfox use", nil},
-		{[]string{"use", "alpha", "beta"}, "If beta is a version, use alpha@beta", nil},
-		{[]string{"use", "-g", "alpha", "2.0.0"}, "alpha@2.0.0", nil},
+		// use takes a list, in which a version is not an argument of its own.
+		{[]string{"use", "-g", "alpha", "2.0.0"}, "If 2.0.0 is a version, use alpha@2.0.0", nil},
+		{[]string{"use", "-g", "alpha", "v2"}, "If v2 is a version, use alpha@v2", nil},
+		{[]string{"use", "-g", "alpha", "latest"}, "If latest is a version, use alpha@latest", nil},
+		{[]string{"use", "-g", "plain@1.0.0", "alpha", "2.0.0"}, "If 2.0.0 is a version, use alpha@2.0.0", nil},
+		// The name of a version, which reads like an SDK that is not added.
+		{[]string{"use", "-g", "alpha", "stable"}, "If stable is a version, use alpha@stable", nil},
+		{[]string{"use", "-g", "plain@1.0.0", "alpha", "lts"}, "If lts is a version, use alpha@lts", nil},
+		{[]string{"use", "-g", "2.0.0", "alpha@1.0.0"}, "usage: vfox use", []string{"If "}},
+		{[]string{"use", "-g", "alpha@1.0.0", "@2.0.0"}, "usage: vfox use", []string{"If "}},
+		// Without the --, the flag parser stops at an empty argument.
+		{[]string{"use", "-g", "--", "alpha@1.0.0", ""}, "usage: vfox use", []string{"If "}},
+		{[]string{"use", "-g", "alpha@1.0.0", "plain@1.0.0", "Alpha@2.0.0"}, "use cannot switch two versions of alpha, give one", nil},
 		// The first argument carries the SDK, so the second is not mistaken
 		// for a version and no "If ... is a version" hint is printed.
 		{[]string{"use", "alpha@1.0.0", "2.0.0"}, "usage: vfox use", []string{"If "}},

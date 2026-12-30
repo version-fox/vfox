@@ -324,6 +324,11 @@ func upgradeForPlatform(goos, goarch string, requestPermission func() error) err
 	if currVersion == latestVersion {
 		return cli.Exit("vfox is already up to date.", 0)
 	}
+	// A mirror or a cached "latest" answer can name a release older than the
+	// running one. Installing it would silently downgrade vfox.
+	if util.CompareVersion(currVersion, latestVersion) > 0 {
+		return cli.Exit(fmt.Sprintf("vfox %s is newer than the latest release %s; not downgrading.", currVersion, latestVersion), 0)
+	}
 	binURL, diffURL, err := generateUrls(currVersion, latestVersion, goos, goarch, github)
 	if err != nil {
 		return cli.Exit(err.Error(), 1)

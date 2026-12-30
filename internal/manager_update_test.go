@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // updateTestPlugin is a minimal SDK plugin whose version and manifestUrl are
@@ -435,5 +436,26 @@ func TestInstallPluginToTempNamesFileWithAcceptedExtension(t *testing.T) {
 			}
 			wrapper.Close()
 		})
+	}
+}
+
+func TestUpdateRefusesLinkedPlugin(t *testing.T) {
+	f := newManagerFixture(t)
+	pluginDir := filepath.Join(f.meta.Shared.Plugins, "demo")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(fmt.Sprintf(updateTestPlugin, "0.0.1", "")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dir := linkPluginDir(t, f, "demo")
+
+	err := f.Update("demo")
+	want := fmt.Sprintf("demo plugin not updated, its directory %s is a link, update the plugin it leads to", dir)
+	if err == nil || err.Error() != want {
+		t.Fatalf("Update() error = %v, want %q", err, want)
+	}
+	if !env.IsDirSymlink(dir) {
+		t.Error("Update replaced the link")
 	}
 }

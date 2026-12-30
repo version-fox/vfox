@@ -214,6 +214,12 @@ func describePlugin(source *sdk.Metadata, hooks []string) pluginData {
 
 // infoVersion shows where an installed version lives and what it is.
 func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, version sdk.Version) error {
+	// As in lookupPlugin, keep plugin output out of the result, including
+	// the plain path and --format. infoCmd already redirects it for --json.
+	if !cmd.Bool("json") {
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	sdkSource, err := manager.LookupSdk(name)
 	if err != nil {
 		if cmd.Bool("json") {
@@ -225,8 +231,8 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 				Name: name, Version: string(version), Path: notFound, Home: notFound,
 			})
 		}
-		fmt.Println(notFound)
-		return nil
+		_, err = fmt.Fprintln(cmd.Writer, notFound)
+		return err
 	}
 	version = manager.ResolveVersionName(name, sdkSource, version)
 	installation, err := sdkSource.Installation(version)
@@ -245,8 +251,8 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 	if cmd.IsSet("format") {
 		return executeTemplate(cmd, data)
 	}
-	fmt.Println(data.Path)
-	return nil
+	_, err = fmt.Fprintln(cmd.Writer, data.Path)
+	return err
 }
 
 func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *sdk.Installation, err error) versionJSON {

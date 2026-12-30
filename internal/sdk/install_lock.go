@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -58,6 +59,43 @@ const (
 	sharedLock = filelock.Shared
 )
 
+// How long non-blocking lock acquisition retries when TryLock reports a lock is
+// held, and how often it polls meanwhile. This lets an exclusive claim wait out
+// a transient shared probe (such as installationRunning or checkInstallRoot)
+// without failing spuriously, while a genuine concurrent install, uninstall,
+// link, or migration still fails promptly. Variables so tests can inspect or
+// adjust them.
+var (
+	installLockContentionWait = 100 * time.Millisecond
+	installLockContentionPoll = time.Millisecond
+)
+
+// tryLockInstallFile tries to lock file in mode without waiting for a real
+// concurrent operation, retrying briefly on filelock.IsHeld so a transient
+// shared probe cannot cause a spurious failure. Any other error is returned at
+// once.
+func tryLockInstallFile(file *os.File, mode filelock.Mode) error {
+	err := filelock.TryLock(file, mode)
+	if err == nil || !filelock.IsHeld(err) || installLockContentionWait <= 0 {
+		return err
+	}
+	deadline := time.Now().Add(installLockContentionWait)
+	for attempts := 0; ; attempts++ {
+		if attempts < 2 {
+			runtime.Gosched()
+		} else {
+			time.Sleep(installLockContentionPoll)
+		}
+		err = filelock.TryLock(file, mode)
+		if err == nil || !filelock.IsHeld(err) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+	}
+}
+
 // acquireInstallLock serializes attempts across SDK instances and processes.
 // The file is kept after Close: unlinking it could let another process lock a
 // different inode. Closing the descriptor (including process exit) releases it.
@@ -66,7 +104,7 @@ func acquireInstallLock(path string, mode filelock.Mode) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := filelock.TryLock(file, mode); err != nil {
+	if err := tryLockInstallFile(file, mode); err != nil {
 		_ = file.Close() // No lock was acquired; preserve the locking error.
 		return nil, fmt.Errorf("installation is in progress or cannot be locked: %w", err)
 	}
@@ -82,6 +120,17 @@ func openInstallLock(path string) (*os.File, error) {
 		return nil, fmt.Errorf("open installation lock: %w", err)
 	}
 	return file, nil
+}
+
+// openExistingInstallLock opens an existing lock file without creating it.
+func openExistingInstallLock(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if filelock.IsReadOnlyOpenError(err) {
+		if readOnly, openErr := os.Open(path); openErr == nil {
+			return readOnly, nil
+		}
+	}
+	return file, err
 }
 
 // errInstallLockStillHeld is returned by waitForInstallLock when the lock is still
@@ -232,6 +281,38 @@ const postInstallLocksEnv = "__VFOX_POST_INSTALL_LOCKS"
 // versionLockPath is the lock held while version is being installed.
 func (b *impl) versionLockPath(version Version) string {
 	return filepath.Join(b.InstallPath, ".v-"+string(version)+".lock")
+}
+
+// versionLockName extracts the version from a ".v-<version>.lock" file name.
+func versionLockName(name string) (Version, bool) {
+	if !strings.HasPrefix(name, ".v-") || !strings.HasSuffix(name, ".lock") {
+		return "", false
+	}
+	version := strings.TrimSuffix(strings.TrimPrefix(name, ".v-"), ".lock")
+	if version == "" {
+		return "", false
+	}
+	return Version(version), true
+}
+
+// tryLockVersionForUninstall takes the exclusive version lock without blocking
+// so Uninstall does not remove a version that another process is installing or
+// reinstalling (for example, --reinstall --locked during its download). If the
+// SDK directory is read-only and no lock file exists, it returns (nil, nil) so
+// Uninstall still reports the rename error as before.
+func (b *impl) tryLockVersionForUninstall(version Version) (*os.File, error) {
+	file, err := filelock.Open(b.versionLockPath(version))
+	if err != nil {
+		if filelock.IsReadOnlyOpenError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open installation lock: %w", err)
+	}
+	if err := tryLockInstallFile(file, exclusiveLock); err != nil {
+		_ = file.Close() // No lock was acquired; preserve the locking error.
+		return nil, fmt.Errorf("installation is in progress or cannot be locked: %w", err)
+	}
+	return file, nil
 }
 
 // rootLockPath is the lock of the installation root itself. The root is what

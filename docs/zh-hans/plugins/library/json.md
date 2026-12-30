@@ -15,7 +15,7 @@ for i = 1, #obj do
 end
 ```
 
-**包含 `null` 的数组**
+**包含 `null` 的数组** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 JSON 数组中的 `null` 在 Lua 中没有对应的值，因此 `json.decode` 默认会丢弃它，之后的元素依次前移一位：`json.decode('[1,null,3]')` 得到 `{1, 3}`。这样数组仍是一个序列，`ipairs`、`#`、`table.sort` 以及钩子返回给 vfox 的列表都依赖这一点。
 

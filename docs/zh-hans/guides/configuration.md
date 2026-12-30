@@ -39,6 +39,20 @@ legacyVersionFile:
 
 如果你想禁用此功能，可以使用命令：`vfox config legacyVersionFile.enable false`
 
+### `.tool-versions`
+
+`.tool-versions` 由 `vfox` 自己读取，不经过插件，上面的选项对它不起作用。
+
+如果目录里有 `.tool-versions`，但没有 `.vfox.toml` 或 `vfox.toml`，`vfox` 第一次读取该目录时，会在旁边新建一个 `.vfox.toml`，写入相同的工具和版本。`vfox current` 这类只显示信息的命令也会这样做。`.tool-versions` 保持不变。
+
+只复制恰好写有一个版本的行。写有多个版本的行（例如 `nodejs 22.0.0 20.0.0`）会被跳过。
+
+::: warning
+此后，`vfox` 不再读取该目录中的 `.tool-versions`。无论是你、同事、asdf 还是 mise 之后修改了 `.tool-versions`，都不会生效，除非你在 `.vfox.toml` 中做同样的修改，或者删除 `.vfox.toml`，让 `vfox` 重新复制一次。
+:::
+
+新建的 `.vfox.toml` 是普通的项目文件：可以提交它，也可以把它加入 `.gitignore`。如果不提交，每份检出的代码都会一直使用 `vfox` 在那里第一次读取 `.tool-versions` 时的版本。
+
 ## 代理设置
 
 ::: tip 注意
@@ -121,7 +135,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 ## 缓存
 
-`vfox` 默认缓存 `search` 命令的非空结果，以减少网络请求次数。默认缓存时间为 `12h`。空结果不缓存，带插件参数的 `search` 不使用缓存。
+`vfox` 默认缓存 `search` 命令的非空结果，以减少网络请求次数。默认缓存时间为 `12h`。空结果不缓存，带插件参数的 `search` 不使用缓存。如果插件目录是链接（无论由 `vfox add --link` 创建还是手动创建），对该插件的 `search` 也不使用缓存。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning 特殊值
 
@@ -220,7 +234,7 @@ vfox config security.requireChecksum true
 
 当 `security.requireChecksum` 为 `true` 时，如果主包或任意 `addition` 带有远程 URL 或本地文件路径却没有提供校验和，`vfox install`（包括 `--reinstall`、`--all`、`--as`，以及由 `vfox exec` 和 `vfox search` 触发的安装）会在下载任何文件之前拒绝该版本。没有 `url` 的项和指向目录的路径没有可校验的文件，不在此限制范围内。被拒绝的 `--reinstall` 会原样保留已安装的版本。
 
-例外情况是插件从主包中取出、作为 `addition` 安装的文件。`vfox` 只有在主包解压之后才能检查它，所以没有校验和时，它会在下载之后才被拒绝，而此时 `--reinstall` 已经删除了原有的安装。
+例外情况是插件从主包中取出、作为 `addition` 安装的文件。`vfox` 只有在主包解压之后才能检查它，所以没有校验和时，它会在下载之后才被拒绝，此时 `--reinstall` 会恢复原有的安装。
 
 共享 `config.yaml` 中的设置对该 `VFOX_HOME` 的所有用户生效，除非用户自己的 `config.yaml` 声明了 `security` 配置段。插件自行发起的下载（例如在 `PreInstall` 中调用 `http` 或在 `PostInstall` 中下载）以及插件自行运行的安装程序不在 `vfox` 的控制范围内，不受此设置约束。
 

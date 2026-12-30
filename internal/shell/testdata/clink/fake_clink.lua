@@ -101,6 +101,12 @@ function clink.argmatcher(name)
     return matcher
 end
 
+-- The directories in the current directory. Clink matches word itself, here
+-- fakeclink.complete filters by it.
+function clink.dirmatches(_)
+    return { "project\\", "vfox-alpha\\" }
+end
+
 function clink.promptfilter(priority)
     local filter = { priority = priority }
     table.insert(prompt_filters, filter)

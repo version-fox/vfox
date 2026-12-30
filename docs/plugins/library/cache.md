@@ -1,4 +1,4 @@
-# Cache Library
+# Cache Library <Badge type="tip" text="&gt;= 1.1.1" vertical="middle" />
 
 `vfox` provides a small persistent key/value cache for plugins. In Lua scripts, use `require("vfox.cache")` to access it.
 
