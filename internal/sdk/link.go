@@ -78,7 +78,7 @@ func ValidCopyName(name string) error {
 // called vendor. So a version that is on disk under the name as typed is left
 // alone, even when it is broken, and the "v" only goes when there is none.
 // s may be nil.
-func StripVersionPrefix(s Sdk, typed Version) Version {
+func StripVersionPrefix(s Removable, typed Version) Version {
 	if typed == "" || (s != nil && s.HasVersion(typed)) {
 		return typed
 	}

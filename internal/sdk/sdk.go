@@ -136,8 +136,15 @@ type Sdk interface {
 // Removable is the part of an Sdk that calls no plugin hook, so it is there for
 // a plugin that does not load too.
 type Removable interface {
+	Uninstall(version Version, fallbacks ...Version) error
 	Unuse(scopes ...env.UseScope) error
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
+	CheckRuntimeExist(version Version) bool
+	InstalledList() []Version
+	HasVersion(version Version) bool
+	HasLeftovers(version Version) bool
+	HasVersionDirs() bool
+	Installation(version Version) (*Installation, error)
 	Metadata() *Metadata
 	Close()
 }
@@ -153,7 +160,7 @@ type impl struct {
 
 // loaded reports whether the plugin loaded, see NewUnloadedSdk.
 func (b *impl) loaded() bool {
-	return b.plugin.Plugin != nil
+	return b.plugin != nil && b.plugin.Plugin != nil
 }
 
 func (b *impl) Metadata() *Metadata {
@@ -1684,7 +1691,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	// vfox does not own the files of a linked version, so the plugin has
 	// nothing of its own to clean up in them.
 	hookRan := ""
-	if installed && !linked && b.plugin.HasFunction("PreUninstall") {
+	if installed && !linked && b.loaded() && b.plugin.HasFunction("PreUninstall") {
 		logger.Debugf("Calling PreUninstall hook for %s\n", label)
 		// Give the plugin a chance before actually uninstalling targeted version.
 		preUninstallCtx := &plugin.PreUninstallHookCtx{
@@ -1713,6 +1720,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	logger.Debugf("Moving %s to %s\n", path, removing)
 	if err = os.Rename(path, removing); err != nil {
 		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
+	}
+	if installed && !linked && !b.loaded() {
+		pterm.Warning.Printf("The plugin of %s does not load, so its PreUninstall hook was skipped.\n", b.Name)
 	}
 
 	// The global links that pointed into the version now dangle: those of the
@@ -1749,6 +1759,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		pterm.Printf("Auto switch to the other version: %s.\n", b.Label(takesOver))
 		b.reportFindings(takesOver, env.IsHookEnv())
 	} else if isGlobal {
+		if !b.loaded() && registryEnabled {
+			pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
+		}
 		b.printUnset()
 	}
 	return leftErr
@@ -1849,6 +1862,9 @@ func (s *globalState) readReleased() {
 // as it was, or as another process set it (errGlobalChanged).
 func (b *impl) releaseGlobal(version Version, fallbacks []Version) (globalState, Version, error) {
 	if len(fallbacks) > 0 {
+		if !b.loaded() {
+			return globalState{}, "", fmt.Errorf("the plugin of %s does not load, so another version cannot take over the global version %s; nothing was removed: unset it first with `vfox unuse -g %s`", b.Name, b.Label(version), strings.ToLower(b.Name))
+		}
 		return b.switchGlobal(version, fallbacks)
 	}
 	before, unlock, err := b.lockGlobalOf(version)
@@ -1868,7 +1884,7 @@ func (b *impl) releaseGlobal(version Version, fallbacks []Version) (globalState,
 func (b *impl) unsetGlobal(version Version) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	var registryEnvs, legacyEnvs *env.Envs
-	if err == nil && registryEnabled {
+	if err == nil && registryEnabled && b.loaded() {
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
 		if registryEnvs, err = b.EnvKeysForScope(version, env.Global); err != nil {
@@ -3333,14 +3349,18 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 			}
 		}
 	}
-	main, ok := items[b.plugin.Name]
+	mainName := b.plugin.Name
+	if !b.loaded() {
+		mainName = b.mainRuntimeName(version)
+	}
+	main, ok := items[mainName]
 	if !ok {
 		if denied != nil {
 			return nil, denied
 		}
 		return nil, ErrRuntimeNotFound
 	}
-	delete(items, b.plugin.Name)
+	delete(items, mainName)
 	if main.Path == "" {
 		return nil, ErrRuntimeNotFound
 	}
