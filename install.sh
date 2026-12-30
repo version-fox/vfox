@@ -198,6 +198,11 @@ main() {
     fi
     exit 1
   fi
+  # A mirror could answer with an older release that is installed without a signature
+  if [ -n "$VERSION" ] && [ "$RESOLVED_VERSION" != "$VERSION" ]; then
+    echo "Asked for vfox v${VERSION}, but ${GITHUB_API_URL} answered with v${RESOLVED_VERSION}."
+    exit 1
+  fi
   VERSION="$RESOLVED_VERSION"
   echo "Installing vfox v$VERSION ..."
 

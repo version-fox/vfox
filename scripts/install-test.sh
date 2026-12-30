@@ -331,6 +331,7 @@ EOF
   chmod +x "$TMP_ROOT/tools/uname" "$TMP_ROOT/shasum" "$TMP_ROOT/cosign"
 
   # install_release <case> [<tool>...] sets CASE_DIR and returns the installer's status.
+  # VFOX_TEST_VERSION is passed on as --version.
   install_release() {
     CASE_DIR="$TMP_ROOT/$1"
     shift
@@ -347,7 +348,7 @@ EOF
         VFOX_TEST_COSIGN_ARGS_FILE="$CASE_DIR/cosign" \
         VFOX_TEST_RELEASE_DIR="$RELEASE_DIR" \
         VFOX_TEST_SHA256SUM="$SHA256SUM" \
-        bash "$REPO_ROOT/install.sh" --user >"$INSTALL_LOG" 2>&1
+        bash "$REPO_ROOT/install.sh" --user ${VFOX_TEST_VERSION:+"--version=$VFOX_TEST_VERSION"} >"$INSTALL_LOG" 2>&1
     )
   }
 
@@ -418,6 +419,14 @@ https://token.actions.githubusercontent.com' ] || fail "cosign got other argumen
       expect_log "vfox v$version has no checksums.txt.sigstore.json, so the signature of checksums.txt was not checked."
     fi
     [ ! -e "$CASE_DIR/cosign" ] || fail "unsigned-$version: cosign was run"
+
+    # The same release when --version names it, and when it names another one.
+    cp "$RELEASE_DIR/latest" "$RELEASE_DIR/v$version"
+    VFOX_TEST_VERSION="v$version" "expect_$want" "named-$version" "$BIN_DIR/curl" "$SHA256SUM"
+    mv "$RELEASE_DIR/v$version" "$RELEASE_DIR/v9.9.9"
+    VFOX_TEST_VERSION="9.9.9" expect_refused "other-$version" "$BIN_DIR/curl" "$SHA256SUM"
+    expect_log "Asked for vfox v9.9.9, but https://api.github.com answered with v$version."
+    rm "$RELEASE_DIR/v9.9.9"
   done <<'EOF'
 0.5.6 installed
 0.10.12 installed

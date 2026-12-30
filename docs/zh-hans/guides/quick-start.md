@@ -131,7 +131,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
+注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；对于 v1.0.10 及更高版本，还必须提供 `checksums.txt.sigstore.json`，缺少该文件时，即使没有安装 cosign，脚本也会停止。脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
 
 插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像。
 
@@ -147,7 +147,7 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 ### 检查下载的文件 {#check-download}
 
-安装脚本会自动校验归档文件；如果 `PATH` 中有 cosign，还会检查 `checksums.txt` 的签名。如需检查从 [Releases](https://github.com/version-fox/vfox/releases) 页面下载的 `.tar.gz`、`.zip`、`.deb` 或 `.rpm` 文件，请将同一版本的 `checksums.txt` 和 `checksums.txt.sigstore.json` 下载到同一目录，并在该目录中运行以下命令。`checksums.txt` 中不包含 `setup` 安装器和 `.msixbundle` 安装包。
+安装脚本会自动校验归档文件。对于 v1.0.10 及更高版本，如果 `PATH` 中有 cosign，还会检查 `checksums.txt` 的签名；v1.0.8 及更早的版本仅校验 SHA-256 后即安装。如需检查从 [Releases](https://github.com/version-fox/vfox/releases) 页面下载的 `.tar.gz`、`.zip`、`.deb` 或 `.rpm` 文件，请将同一版本的 `checksums.txt` 和 `checksums.txt.sigstore.json` 下载到同一目录，并在该目录中运行以下命令。`checksums.txt` 中不包含 `setup` 安装器和 `.msixbundle` 安装包。
 
 将文件与 `checksums.txt` 中对应的条目进行比对：
 
