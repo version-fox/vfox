@@ -448,7 +448,7 @@ end
 
 ### Detect
 
-这个钩子用来找出本机上已经存在、但不是 `vfox` 安装的 SDK，例如系统包管理器、IDE 或 CI runner 装的 JDK。`vfox link --detect <sdk>` 会调用它，并把返回的内容链接进来。
+这个钩子用来找出本机上已经存在、但不是 `vfox` 安装的 SDK，例如系统包管理器、IDE 或 CI runner 装的 JDK。`vfox link --detect <sdk>` 会调用这个钩子。如果返回的是 `current` 这样的链接，vfox 会链接到检测时它所指向的目录。即使之后 `current` 指向了新版本，已链接的版本也不会改变。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 返回 SDK 的目录（也就是 `EnvKeys` 里 `ctx.path` 期望的那个目录）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它可以包含字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`。已经链接或已经安装的条目、名字是该 SDK 别名的条目，以及路径位于 `vfox` 自己目录（已安装的版本、`sdks` 链接、插件）内的条目，`vfox` 会自动跳过。
 
