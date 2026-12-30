@@ -124,6 +124,7 @@ func loadFromToolVersions(path string) (*VfoxToml, error) {
 	}
 
 	config := NewVfoxToml()
+	config.ReadFrom = path
 	// Each line keeps its own entry, as in a .vfox.toml; see Tools.
 	for name, version := range fileRecord.Record {
 		config.Tools[name] = &ToolConfig{Version: version, Attr: make(Attr)}

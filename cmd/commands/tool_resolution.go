@@ -65,10 +65,13 @@ func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onErr
 // An empty name selects all SDKs. onError, if not nil, hears about each file that is
 // there but gave no version.
 func addLegacyVersions(manager *internal.Manager, projectToml *pathmeta.VfoxToml, dir, name string, onError func(sdkName string, err error)) {
-	_ = manager.ParseLegacyFileForSDKWithErrors(dir, name, func(sdkname, version string) {
+	_ = manager.ParseLegacyFileForSDKWithErrors(dir, name, func(sdkname, version, file string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)
+			if config, ok := projectToml.GetToolConfig(sdkname); ok {
+				config.LegacyFile = file
+			}
 		}
 	}, onError)
 }
@@ -92,7 +95,7 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 		}
 	}
 	fromLegacyFile := false
-	_ = manager.ParseLegacyFileForSDK(manager.RuntimeEnvContext.CurrentWorkingDir, name, func(sdkName, sdkVersion string) {
+	_ = manager.ParseLegacyFileForSDK(manager.RuntimeEnvContext.CurrentWorkingDir, name, func(sdkName, sdkVersion, _ string) {
 		// SDK names are not case-sensitive, as in the version files above.
 		if strings.EqualFold(sdkName, name) && sdkVersion == version {
 			fromLegacyFile = true

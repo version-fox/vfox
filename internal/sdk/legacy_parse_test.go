@@ -41,23 +41,34 @@ func TestSdkParseLegacyFile_UsesDeclaredLegacyFilenames(t *testing.T) {
 	}
 	defer plug.Close()
 
-	projectDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(projectDir, ".node-version"), []byte("14.17.0\n"), 0644); err != nil {
-		t.Fatalf("write legacy file: %v", err)
-	}
-
 	sdk := &impl{
 		Name:       "java_with_metadata",
 		envContext: envContext,
 		plugin:     plug,
 	}
 
-	version, err := sdk.ParseLegacyFile(projectDir)
-	if err != nil {
-		t.Fatalf("parse legacy file: %v", err)
-	}
-	if version != "14.17.0" {
-		t.Fatalf("expected legacy file version 14.17.0, got %q", version)
+	// The plugin declares .node-version, then .nvmrc.
+	for _, tt := range []struct{ filename, want string }{
+		{".node-version", "14.17.0"},
+		{".nvmrc", "0.0.1"},
+	} {
+		t.Run("only "+tt.filename, func(t *testing.T) {
+			legacyFile := filepath.Join(t.TempDir(), tt.filename)
+			if err := os.WriteFile(legacyFile, []byte(tt.want+"\n"), 0644); err != nil {
+				t.Fatalf("write legacy file: %v", err)
+			}
+
+			version, file, err := sdk.ParseLegacyFile(filepath.Dir(legacyFile))
+			if err != nil {
+				t.Fatalf("parse legacy file: %v", err)
+			}
+			if string(version) != tt.want {
+				t.Fatalf("expected legacy file version %s, got %q", tt.want, version)
+			}
+			if file != legacyFile {
+				t.Errorf("legacy file = %q, want %q", file, legacyFile)
+			}
+		})
 	}
 }
 
@@ -90,7 +101,7 @@ func TestSdkParseLegacyFile_RefusesFileThatIsNotRegular(t *testing.T) {
 		plugin:     plug,
 	}
 
-	version, err := sdk.ParseLegacyFile(projectDir)
+	version, _, err := sdk.ParseLegacyFile(projectDir)
 	var fileErr *LegacyFileError
 	if err == nil || !errors.As(err, &fileErr) || !strings.Contains(err.Error(), "is not a regular file") {
 		t.Fatalf("expected a not-a-regular-file error, got version %q and error %v", version, err)
@@ -125,7 +136,7 @@ function PLUGIN:ParseLegacyFile(ctx) error("unsupported version format") end
 		t.Fatal(err)
 	}
 	s := &impl{Name: "fixture", envContext: envContext, plugin: plug}
-	version, err := s.ParseLegacyFile(projectDir)
+	version, _, err := s.ParseLegacyFile(projectDir)
 	var fileErr *LegacyFileError
 	if version != "" || !errors.As(err, &fileErr) {
 		t.Fatalf("parse result = %q, %v; want no version and a LegacyFileError", version, err)
