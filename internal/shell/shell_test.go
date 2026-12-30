@@ -257,6 +257,7 @@ func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
 			{"trap", "", `trap 'echo "it'\''s $?"' EXIT; eval "$1"; eval "$1"`, "it's 3\ncleanup\n"},
 			{"trap that ends in a comment", "", `trap 'echo user # done' EXIT; eval "$1"; eval "$1"`, "user\ncleanup\n"},
 			{"interrupt after prompt", "", `trap 'echo Five more minutes, Dad' INT; eval "$1"; _vfox_hook; kill -s INT $$`, "Five more minutes, Dad\ncleanup\n"},
+			{"no interrupt trap after prompt", "bash", `eval "$1"; _vfox_hook; trap -p INT`, "cleanup\n"},
 			// Without __VFOX_PID, Zsh runs the whole script again.
 			{"activated from scratch again", "", `eval "$1"; unset __VFOX_PID; eval "$1"`, "cleanup\n"},
 			// A subshell must not run the trap of its parent.
