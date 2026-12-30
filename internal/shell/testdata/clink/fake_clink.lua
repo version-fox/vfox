@@ -101,10 +101,16 @@ function clink.argmatcher(name)
     return matcher
 end
 
--- Completes directories in Clink. Here fakeclink.completes_files() looks for it.
-function clink.dirmatches()
+-- These complete files and directories in Clink. Here they only record that they
+-- were called, for fakeclink.completes_files().
+local files_requested = false
+
+function clink.filematches()
+    files_requested = true
     return {}
 end
+
+clink.dirmatches = clink.filematches
 
 function clink.promptfilter(priority)
     local filter = { priority = priority }
@@ -179,6 +185,7 @@ local function parse(line)
     local state = new_line_state(line, words)
     local user_data = {}
     local matcher, arg_index = root, 1
+    local parents = {} -- where to go on when a linked matcher has all its arguments
 
     -- Parse the words before the one under the cursor.
     for index = 2, #words - 1 do
@@ -187,6 +194,7 @@ local function parse(line)
         local slot = flag and matcher.flags or matcher.args[arg_index]
         local link = slot and slot.links[word]
         if link then
+            table.insert(parents, { matcher, flag and arg_index or arg_index + 1 })
             matcher, arg_index = link, 1
         elseif not flag then
             local advance = slot and slot.onadvance and slot.onadvance(arg_index, word, index, state, user_data)
@@ -194,6 +202,9 @@ local function parse(line)
                 arg_index = arg_index + 1
             elseif advance ~= 0 then
                 error("unsupported onadvance result: " .. tostring(advance), 2)
+            end
+            while arg_index > #matcher.args and not matcher.dead_end and #parents > 0 do
+                matcher, arg_index = unpack(table.remove(parents))
             end
         end
     end
@@ -242,16 +253,11 @@ end
 
 -- Tells whether pressing <Tab> after `line` would complete files or directories:
 -- the argument asks for them, or the matcher has no arguments and no :nofiles().
--- A matcher whose arguments are all entered does not complete files: Clink
--- returns to the matcher that linked to it, and the one of vfox is :nofiles().
 function fakeclink.completes_files(line)
+    files_requested = false
+    fakeclink.complete(line)
     local matcher, slot = parse(line)
-    for _, item in ipairs(slot and slot.items or {}) do
-        if item == clink.dirmatches then
-            return true
-        end
-    end
-    return slot == nil and #matcher.args == 0 and not matcher.dead_end
+    return files_requested or (slot == nil and #matcher.args == 0 and not matcher.dead_end)
 end
 
 -- Runs the prompt filters the way Clink does when it draws a prompt: each

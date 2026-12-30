@@ -358,6 +358,8 @@ func TestClinkInstalledOutput(t *testing.T) {
 	}
 }
 
+var clinkPluginRunFlags = []string{"--input", "--input-file", "--offline", "--os", "--arch", "--json", "--timeout", "--help", "-h"}
+
 func TestClinkCompletions(t *testing.T) {
 	tests := []struct {
 		line string
@@ -437,15 +439,26 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox link ", clinkSdks},
 		{"vfox link -", []string{"--force", "-f", "--detect", "--yes", "-y", "--help", "-h"}},
 		{"vfox alias ", []string{"set", "list", "ls", "unset"}},
+		{"vfox alias -", []string{"--help", "-h"}},
 		{"vfox alias set ", clinkSdks},
+		{"vfox alias list ", clinkSdks},
+		{"vfox alias ls ", clinkSdks},
 		{"vfox alias unset ", clinkSdks},
 		{"vfox doctor ", clinkUsable},
 		{"vfox doctor -", []string{"--json", "--ignore", "--adopt", "--help", "-h"}},
+		{"vfox doctor --ignore ", nil},
+		{"vfox doctor --ignore sdk.shadow ", clinkUsable},
+		{"vfox doctor --ignore sdk.shadow --j", []string{"--json"}},
 		{"vfox include-path ", clinkUsable},
+		{"vfox include-path -", []string{"--help", "-h"}},
 		{"vfox lib-path ", clinkUsable},
+		{"vfox lib-path -", []string{"--help", "-h"}},
 		{"vfox plugin ", []string{"test", "run"}},
 		{"vfox plugin test -", []string{"--file", "--online", "--timeout", "--help", "-h"}},
+		{"vfox plugin -", []string{"--help", "-h"}},
+		{"vfox plugin run -", clinkPluginRunFlags},
 		{"vfox plugin run --o", []string{"--offline", "--os"}},
+		{"vfox plugin run dir Available -", clinkPluginRunFlags},
 
 		{"vfox config ", []string{"proxy.url", "proxy.enable", "storage.sdkPath", "registry.address"}},
 		{"vfox config proxy", []string{"proxy.url", "proxy.enable"}},
@@ -461,18 +474,40 @@ func TestClinkCompletions(t *testing.T) {
 // Commands that take a directory complete files, and the others do not.
 func TestClinkCompletesFiles(t *testing.T) {
 	for line, want := range map[string]bool{
-		"vfox link nodejs@21.5.1 ":      true,
-		"vfox link nodejs@21.5.1 dir":   true,
-		"vfox ln nodejs@21.5.1 ":        true,
-		"vfox link ":                    false,
-		"vfox link nodejs@21.5.1 dir ":  false,
-		"vfox link nodejs@21.5.1 --for": false,
-		"vfox plugin test ":             true,
-		"vfox plugin run ":              true,
-		"vfox plugin ":                  false,
-		"vfox migrate ":                 true,
-		"vfox doctor ":                  false,
-		"vfox info nodejs ":             false,
+		"vfox link nodejs@21.5.1 ":          true,
+		"vfox link nodejs@21.5.1 dir":       true,
+		"vfox link --yes nodejs@21.5.1 ":    true,
+		"vfox ln nodejs@21.5.1 ":            true,
+		"vfox link ":                        false,
+		"vfox link nodejs@21.5.1 dir ":      false,
+		"vfox link nodejs@21.5.1 --for":     false,
+		"vfox link --detect nodejs ":        false,
+		"vfox link nodejs --detect ":        false,
+		"vfox plugin test ":                 true,
+		"vfox plugin test --timeout ":       false,
+		"vfox plugin test --timeout 5s ":    true,
+		"vfox plugin test --file ":          true,
+		"vfox plugin test dir --file ":      true,
+		"vfox plugin test dir ":             false,
+		"vfox plugin run ":                  true,
+		"vfox plugin run --input-file ":     true,
+		"vfox plugin run dir --input-file ": true,
+		"vfox plugin run dir ":              false,
+		"vfox plugin run --input ":          false,
+		"vfox plugin run --os ":             false,
+		"vfox plugin run --arch ":           false,
+		"vfox plugin run --timeout ":        false,
+		"vfox plugin run --input x ":        true,
+		"vfox plugin run --os x ":           true,
+		"vfox plugin run --arch x ":         true,
+		"vfox plugin run --timeout x ":      true,
+		"vfox plugin ":                      false,
+		"vfox migrate ":                     true,
+		"vfox doctor ":                      false,
+		"vfox doctor --ignore ":             false,
+		"vfox info nodejs ":                 false,
+		"vfox env ":                         false,
+		"vfox available ":                   false,
 	} {
 		if got := loadedClink(t).callFake("completes_files", lua.LString(line)); got != lua.LBool(want) {
 			t.Errorf("%q completes files: %v, want %v", line, got, want)
