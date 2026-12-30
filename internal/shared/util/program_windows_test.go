@@ -64,10 +64,12 @@ func TestProgramCommandQuotesMsiexecProperties(t *testing.T) {
 	args := []string{
 		"/a", `C:\a b\app.msi`, "/qn",
 		`TARGETDIR=C:\a b\c`, `PLAIN=C:\c`, "EMPTY=", `NOTE=say "hi"`, `_A1.b=x y`,
+		`QUOTE=a"b`, "TAB=a\tb",
 		"/l*v", `C:\a b\x=y.log`, "1A=x y",
 	}
 	const tail = ` /a "C:\a b\app.msi" /qn` +
-		` TARGETDIR="C:\a b\c" PLAIN=C:\c EMPTY= NOTE="say ""hi""" _A1.b="x y"` +
+		` TARGETDIR="C:\a b\c" PLAIN=C:\c EMPTY="" NOTE="say ""hi""" _A1.b="x y"` +
+		` QUOTE="a""b" TAB="a` + "\t" + `b"` +
 		` /l*v "C:\a b\x=y.log" "1A=x y"`
 	for path, quoted := range map[string]string{
 		`C:\Windows\System32\msiexec.exe`: `C:\Windows\System32\msiexec.exe`,

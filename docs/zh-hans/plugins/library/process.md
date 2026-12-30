@@ -1,6 +1,6 @@
 # Process 标准库
 
-`vfox` 可以为 Lua 插件运行程序：给出程序名和参数列表即可。使用 `require("vfox.process")` 访问。整个过程不经过 shell，参数不会被拆分、展开或加引号，因此带空格的路径或含 `;` 的版本号都无需特殊处理，对 [`msiexec`](#windows-上的-msi-安装包) 也是如此。[批处理文件](#windows-批处理文件)会拒绝某些字符。`os.execute` 和 `io.popen` 仍然接收交给 shell 执行的命令。
+`vfox` 可以为 Lua 插件运行程序：给出程序名和参数列表即可。使用 `require("vfox.process")` 访问。整个过程不经过 shell，参数不会被拆分、展开或加引号，因此带空格的路径或含 `;` 的版本号都无需特殊处理，对 [`msiexec`](#msi-packages-on-windows) 也是如此。[批处理文件](#windows-批处理文件)会拒绝某些字符。`os.execute` 和 `io.popen` 仍然接收交给 shell 执行的命令。
 
 ```lua
 local process = require("vfox.process")
@@ -67,7 +67,7 @@ local git = process.which("git") -- 绝对路径或 nil
 
 `.cmd` 和 `.bat` 文件由 `cmd.exe` 运行，参数也由它自行解析。因此与 `vfox exec` 一样，如果这类文件的路径或参数包含 `%`、`!`、`"`、换行符或 NUL 字节，`run` 会返回 `nil, message`，并在消息中指出是哪个参数。
 
-## Windows 上的 MSI 安装包
+## Windows 上的 MSI 安装包 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#msi-packages-on-windows}
 
 `msiexec` 要求引号只包住属性的值，而不是整个参数。`run` 和 `vfox exec` 会按这种方式书写，因此请直接给出值，不要自己加引号：
 

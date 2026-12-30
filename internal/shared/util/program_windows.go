@@ -122,14 +122,15 @@ func isMsiPropertyName(s string) bool {
 
 // buildMsiexecCmdLine formats a command line for msiexec, which reads it by its
 // own rules: it takes NAME="a b" and not "NAME=a b", and a quote in the value is
-// written twice. It shows its usage and waits when it cannot read the line.
+// written twice. After a bare NAME= it takes the next argument as the value. It
+// shows its usage and waits when it cannot read the line.
 func buildMsiexecCmdLine(execPath string, args []string) string {
 	var b strings.Builder
 	b.WriteString(syscall.EscapeArg(execPath))
 	for _, arg := range args {
 		b.WriteByte(' ')
 		name, value, isProperty := strings.Cut(arg, "=")
-		if isProperty && isMsiPropertyName(name) && strings.ContainsAny(value, " \t\r\n\"") {
+		if isProperty && isMsiPropertyName(name) && (value == "" || strings.ContainsAny(value, " \t\r\n\"")) {
 			b.WriteString(name + `="` + strings.ReplaceAll(value, `"`, `""`) + `"`)
 		} else {
 			b.WriteString(syscall.EscapeArg(arg))

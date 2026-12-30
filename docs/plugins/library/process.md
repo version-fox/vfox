@@ -67,7 +67,7 @@ A program that ran and failed is a result. A program that cannot be started, for
 
 `cmd.exe` runs `.cmd` and `.bat` files and reads their arguments itself. As in `vfox exec`, `run` therefore returns `nil, message` when the path or an argument of such a file contains `%`, `!`, `"`, a line break or a NUL byte. The message names the argument.
 
-## MSI packages on Windows
+## MSI packages on Windows <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#msi-packages-on-windows}
 
 `msiexec` wants the value of a property in quotes, not the whole argument. `run` and `vfox exec` write it that way, so give the value as it is, without quotes of your own:
 
