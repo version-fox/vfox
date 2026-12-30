@@ -44,6 +44,25 @@ legacyVersionFile:
 
 If you want to disable this feature, you can use the command: `vfox config legacyVersionFile.enable false`
 
+### `.tool-versions`
+
+`vfox` reads `.tool-versions` itself, not through a plugin, and the options above do not apply to it.
+
+The first time `vfox` reads a directory that has a `.tool-versions` but no `.vfox.toml` or `vfox.toml`, it writes the
+same tools and versions into a new `.vfox.toml` next to it. Commands that only show something, such as `vfox current`,
+do this too. `.tool-versions` stays as it is.
+
+Only lines with exactly one version are copied. A line with several, such as `nodejs 22.0.0 20.0.0`, is skipped.
+
+::: warning
+From then on `vfox` no longer reads `.tool-versions` in that directory. A later change to it, by you, a teammate, asdf
+or mise, has no effect until you make the same change in `.vfox.toml`, or delete `.vfox.toml` so that `vfox` copies the
+file again.
+:::
+
+The new `.vfox.toml` is an ordinary project file: commit it, or add it to `.gitignore`. If it is not committed, every
+checkout keeps the versions that `.tool-versions` had when `vfox` first read it there.
+
 ## Proxy Settings
 
 ::: tip
@@ -126,7 +145,7 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 ## Cache Settings
 
 `vfox` caches non-empty results of the `search` command (`Available` hook) by default to reduce network requests. The
-default cache time is `12h`. Empty results and searches with plugin arguments are not cached.
+default cache time is `12h`. Empty results and searches with plugin arguments are not cached. Neither are searches of a plugin whose directory is a link, made by `vfox add --link` or by hand. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: warning Special Value
 
@@ -247,8 +266,8 @@ addition with a remote URL or local file path comes without a checksum. Items wi
 have no file to verify and are not covered. A refused `--reinstall` leaves the existing installation untouched.
 
 The exception is a file that the plugin takes out of the main package as an addition. `vfox` can only check it once the
-main package is unpacked, so without a checksum it is refused after the download, and a `--reinstall` has already
-removed the existing installation by then.
+main package is unpacked, so without a checksum it is refused after the download. A `--reinstall` puts the existing
+installation back then.
 
 A value in a shared `config.yaml` applies to every user of that `VFOX_HOME` unless a user's own `config.yaml` declares
 a `security` section. Downloads that a plugin performs itself (for example with `http` in `PreInstall` or in

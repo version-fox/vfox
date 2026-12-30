@@ -153,6 +153,34 @@ func TestUnusePluginThatDoesNotLoad(t *testing.T) {
 	}
 }
 
+func TestUninstallPluginThatDoesNotLoad(t *testing.T) {
+	// Under an alias the runtime directory is named after PLUGIN.name, which a
+	// plugin that does not load cannot tell.
+	for label, pluginName := range map[string]string{"own name": "sample", "alias": "demo"} {
+		t.Run(label, func(t *testing.T) {
+			f := setupBrokenPlugin(t, "sample", pluginName)
+			f.addSDK(t, "other")
+			f.install(t, "other", "1.0.0")
+
+			s, err := f.LookupRemovable("Sample")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if err := s.Uninstall("1.0.0"); err != nil {
+				t.Fatalf("Uninstall: %v", err)
+			}
+			assertGlobalUnset(t, f, "sample")
+			if _, err := os.Stat(filepath.Join(f.meta.Shared.Installs, "sample", "v-1.0.0")); !os.IsNotExist(err) {
+				t.Errorf("v-1.0.0 is still present: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.meta.Shared.Installs, "other", "v-1.0.0")); err != nil {
+				t.Errorf("Uninstall touched another SDK: %v", err)
+			}
+		})
+	}
+}
+
 func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 	// The version is as low as versions go: with the installed one unknown,
 	// nothing may be compared against it.
@@ -216,6 +244,23 @@ func TestUpdatePluginThatDoesNotLoad(t *testing.T) {
 		err := f.Update("sample")
 		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") || strings.Contains(err.Error(), "vfox add") {
 			t.Errorf("Update error = %v, want it to name the link and not vfox add, which refuses it", err)
+		}
+	})
+
+	t.Run("in the registry and a link", func(t *testing.T) {
+		f := setupBrokenPlugin(t, "demo", "demo")
+		f.RuntimeEnvContext.UserConfig = userConfig
+		dir := linkPluginDir(t, f, "demo")
+		_, loadErr := f.LookupSdk("demo")
+		err := f.Update("demo")
+		if err == nil || !strings.Contains(err.Error(), "the link "+dir+" leads to") || strings.Contains(err.Error(), "vfox add") {
+			t.Errorf("Update error = %v, want it to name the link and not vfox add, which refuses it", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), loadErr.Error()) {
+			t.Errorf("Update error = %v, want it to say why the plugin does not load: %v", err, loadErr)
+		}
+		if !env.IsDirSymlink(dir) {
+			t.Error("Update replaced the link")
 		}
 	})
 
@@ -361,8 +406,8 @@ func TestAddKeepsThePluginItCannotReplace(t *testing.T) {
 		}
 		for _, name := range []string{"demo", ""} {
 			_, err := f.Add(name, writeSource(t, fixed), "")
-			if err == nil || err.Error() != "plugin named demo already exists" {
-				t.Errorf("Add(%q) error = %v, want plugin named demo already exists", name, err)
+			if err == nil || !strings.HasPrefix(err.Error(), "plugin named demo already exists, use --replace") {
+				t.Errorf("Add(%q) error = %v, want it to say that demo exists and to name --replace", name, err)
 			}
 		}
 		if got := readPlugin(t, f, "demo"); got != installed {

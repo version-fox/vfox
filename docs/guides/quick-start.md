@@ -70,9 +70,16 @@ Types: deb
 URIs: https://apt.fury.io/versionfox/
 Suites: /
 Signed-By: /dev/null
+Trusted: yes
 EOF
-sudo apt-get update -o Acquire::AllowReleaseNoSignature=true -o Acquire::AllowInsecureRepositories=true
-sudo apt-get install vfox --allow-unauthenticated
+sudo apt-get update
+sudo apt-get install vfox
+```
+
+If you created `versionfox.sources` earlier without the `Trusted: yes` line, `sudo apt-get update` fails with `does not have a Release file`. Add the line to the existing file:
+
+```shell
+echo "Trusted: yes" | sudo tee -a /etc/apt/sources.list.d/versionfox.sources
 ```
 
 </TabItem>
@@ -131,7 +138,7 @@ If GitHub access is slow or restricted, you can use a proxy/mirror to download b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and the script needs `sha256sum` or `shasum` to check the archive against it.
+Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and for v1.0.10 and later also `checksums.txt.sigstore.json`: without it the script stops, even when cosign is not installed. The script needs `sha256sum` or `shasum` to check the archive.
 
 Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
 
@@ -147,7 +154,7 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 
 ### Check a Download {#check-download}
 
-The install script checks the archive for you. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
+The install script checks the archive for you. For v1.0.10 and later it also checks the signature of `checksums.txt` when cosign is on `PATH`; v1.0.8 and older are installed after the SHA-256 check alone. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
 
 Compare the file with its line in `checksums.txt`:
 

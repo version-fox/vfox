@@ -209,10 +209,13 @@ func pluginFindings(meta *sdk.Metadata) []sdk.Finding {
 
 // isAddedPlugin tells a plugin that does not load from a directory that only
 // happens to be in the plugin directory, such as .git: a plugin has a file to
-// load, or its SDK has installed versions. An older vfox kept the spelling it
-// was given for the install directory too, so that is matched in any case.
+// load, or it is a link, or its SDK has installed versions. An older vfox kept the
+// spelling it was given for the install directory too, so that is matched in any case.
 func (m *Manager) isAddedPlugin(name, path string) bool {
 	if util.FileExists(filepath.Join(path, "main.lua")) || util.FileExists(filepath.Join(path, "metadata.lua")) {
+		return true
+	}
+	if plugin.IsValidName(name) && env.IsDirSymlink(path) {
 		return true
 	}
 	installs := m.RuntimeEnvContext.PathMeta.Shared.Installs
@@ -270,7 +273,7 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 	}
 	var findings []sdk.Finding
 	for _, entry := range entries {
-		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
+		if !entry.IsDir() || plugin.IsAdded(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
 		if hasInstalledVersions(filepath.Join(installs, entry.Name())) {

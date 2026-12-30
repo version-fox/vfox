@@ -99,3 +99,85 @@ func TestReadReplacedFileWaitsForRename(t *testing.T) {
 		t.Fatalf("ReadReplacedFile() = %q", data)
 	}
 }
+
+func TestRenameDirMayBeBusy(t *testing.T) {
+	dir := t.TempDir()
+	existingDir := filepath.Join(dir, "v-1.0.0")
+	readOnlyDir := filepath.Join(dir, "v-2.0.0")
+	missing := filepath.Join(dir, "missing")
+	for _, p := range []string{existingDir, readOnlyDir} {
+		if err := os.MkdirAll(p, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(readOnlyDir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(readOnlyDir, 0755) })
+
+	linkErr := func(errno error) error {
+		return &os.LinkError{Op: "rename", Old: "a", New: "b", Err: errno}
+	}
+	tests := []struct {
+		name string
+		err  error
+		path string
+		want bool
+	}{
+		{"sharing violation", linkErr(windows.ERROR_SHARING_VIOLATION), missing, true},
+		{"access denied, existing dir", linkErr(windows.ERROR_ACCESS_DENIED), existingDir, true},
+		{"access denied, read-only dir", linkErr(windows.ERROR_ACCESS_DENIED), readOnlyDir, true},
+		{"access denied, missing source", linkErr(windows.ERROR_ACCESS_DENIED), missing, false},
+		{"other errno", linkErr(windows.ERROR_FILE_NOT_FOUND), existingDir, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := renameDirMayBeBusy(tc.err, tc.path); got != tc.want {
+				t.Fatalf("renameDirMayBeBusy = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRenameDirWaitsForTransientOpenHandle holds a file open inside a version
+// directory, which causes Windows MoveFileEx to fail with ERROR_ACCESS_DENIED,
+// and verifies that RenameDir succeeds once the handle closes.
+func TestRenameDirWaitsForTransientOpenHandle(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "v-1.0.0")
+	dst := filepath.Join(dir, ".v-1.0.0.removing")
+	if err := os.MkdirAll(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(src, ".vfox-receipt.json")
+	if err := os.WriteFile(child, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = windows.CloseHandle(handle)
+		close(released)
+	}()
+	err = RenameDir(src, dst)
+	<-released
+	if err != nil {
+		t.Fatalf("RenameDir() error = %v", err)
+	}
+	if _, err := os.Lstat(src); !os.IsNotExist(err) {
+		t.Fatalf("src still exists or unexpected err: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, ".vfox-receipt.json")); err != nil {
+		t.Fatalf("moved receipt missing: %v", err)
+	}
+}

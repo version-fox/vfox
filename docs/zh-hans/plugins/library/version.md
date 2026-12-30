@@ -1,4 +1,4 @@
-# Version 标准库
+# Version 标准库 <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 `vfox` 允许插件按照 `vfox list` 的排序规则比较版本号。在 Lua 脚本中，你可以使用 `require("vfox.version")` 来访问它。`vfox` 1.1.1 及更早版本没有这个库，在这些版本中 `require` 会报错。
 

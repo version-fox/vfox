@@ -19,11 +19,16 @@ package util
 import (
 	"math/rand"
 	"os"
+	"runtime"
 	"time"
 )
 
 // RenameRetryTimeout bounds how long RenameReplace keeps trying on Windows.
 const RenameRetryTimeout = 5 * time.Second
+
+// RenameDirTimeout bounds how long RenameDir keeps trying on Windows when a
+// concurrent reader briefly holds a handle on oldPath or one of its entries.
+var RenameDirTimeout = 2 * time.Second
 
 // RenameReplace renames oldPath over newPath. On Windows the rename fails
 // while another process or goroutine has newPath open, because Go opens files
@@ -40,5 +45,53 @@ func RenameReplace(oldPath, newPath string) error {
 			return err
 		}
 		time.Sleep(10*time.Millisecond + time.Duration(rand.Int63n(int64(40*time.Millisecond))))
+	}
+}
+
+// RenameDir renames directory oldPath to newPath. On Windows, os.Rename of a
+// directory fails with ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION while
+// another process or goroutine holds a handle on oldPath or any entry inside it
+// (such as concurrent version listing, receipt reading, or antivirus scanning).
+// When renameDirMayBeBusy (replace_windows.go) recognizes such a transient
+// error, RenameDir retries with bounded backoff until RenameDirTimeout has
+// passed. On Unix, or for any other error, it returns at once.
+func RenameDir(oldPath, newPath string) error {
+	return renameDirWith(oldPath, newPath, os.Rename, renameDirMayBeBusy, RenameDirTimeout)
+}
+
+func renameDirWith(
+	oldPath, newPath string,
+	renameFn func(string, string) error,
+	mayBeBusy func(error, string) bool,
+	timeout time.Duration,
+) error {
+	err := renameFn(oldPath, newPath)
+	if err == nil || !mayBeBusy(err, oldPath) || timeout <= 0 {
+		return err
+	}
+	deadline := time.Now().Add(timeout)
+	wait := 2 * time.Millisecond
+	const maxWait = 50 * time.Millisecond
+	for attempt := 0; ; attempt++ {
+		if attempt == 0 {
+			runtime.Gosched()
+		} else {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return err
+			}
+			sleep := wait + time.Duration(rand.Int63n(int64(wait/2+1)))
+			if sleep > remaining {
+				sleep = remaining
+			}
+			time.Sleep(sleep)
+			if wait < maxWait {
+				wait = min(wait*2, maxWait)
+			}
+		}
+		err = renameFn(oldPath, newPath)
+		if err == nil || !mayBeBusy(err, oldPath) || !time.Now().Before(deadline) {
+			return err
+		}
 	}
 }

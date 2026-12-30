@@ -1,6 +1,6 @@
-# Process Library
+# Process Library <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
-`vfox` can run a program for a Lua plugin from a program name and a list of arguments. Use `require("vfox.process")` to access it. No shell is involved, so nothing in an argument is split, expanded or quoted, and a path with spaces or a version with a `;` needs no care. `os.execute` and `io.popen` still take a command for the shell.
+`vfox` can run a program for a Lua plugin from a program name and a list of arguments. Use `require("vfox.process")` to access it. No shell is involved, so nothing in an argument is split, expanded or quoted, and a path with spaces or a version with a `;` needs no care, also for [`msiexec`](#msi-packages-on-windows). [Batch files](#batch-files-on-windows) refuse some characters. `os.execute` and `io.popen` still take a command for the shell.
 
 ```lua
 local process = require("vfox.process")
@@ -66,6 +66,20 @@ A program that ran and failed is a result. A program that cannot be started, for
 ## Batch files on Windows
 
 `cmd.exe` runs `.cmd` and `.bat` files and reads their arguments itself. As in `vfox exec`, `run` therefore returns `nil, message` when the path or an argument of such a file contains `%`, `!`, `"`, a line break or a NUL byte. The message names the argument.
+
+## MSI packages on Windows <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#msi-packages-on-windows}
+
+`msiexec` wants the value of a property in quotes, not the whole argument. `run` and `vfox exec` write it that way, so give the value as it is, without quotes of your own:
+
+```lua
+local r, err = process.run({
+    program = "msiexec",
+    args = { "/a", msi, "/qn", "TARGETDIR=" .. path }, -- path may contain spaces
+    timeout = 600,
+})
+```
+
+A quote in a value becomes part of the value. `msiexec` shows its usage in a window and waits when it does not understand its options, even with `/qn`, so set a `timeout`.
 
 ## Older vfox versions
 

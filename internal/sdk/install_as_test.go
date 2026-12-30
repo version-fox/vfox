@@ -292,7 +292,7 @@ func TestPluginsAreNotGivenCopies(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ".gamma-version"), []byte("3.12\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if given, err := s.ParseLegacyFile(project); err != nil || given != "3.12.7" {
+	if given, _, err := s.ParseLegacyFile(project); err != nil || given != "3.12.7" {
 		t.Errorf("ParseLegacyFile was given %q, want the installation of 3.12.7 only (err %v)", given, err)
 	}
 }

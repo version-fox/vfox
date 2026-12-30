@@ -184,11 +184,7 @@ func vfoxDirectories(meta *pathmeta.PathMeta) []vfoxDirectory {
 // parents. It compares the directories themselves rather than their names, so a
 // link in the spelling of either does not hide the match.
 func directoryAbove(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return vfoxDirectory{}, false
-	}
-	for current := abs; ; current = filepath.Dir(current) {
+	for current := path; ; current = filepath.Dir(current) {
 		if info, err := os.Stat(current); err == nil {
 			for _, dir := range dirs {
 				if owned, err := os.Stat(dir.path); err == nil && os.SameFile(info, owned) {
@@ -202,17 +198,26 @@ func directoryAbove(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
 	}
 }
 
-// managedBy returns the directory of vfox that holds path, either where path is
-// written (a link in sdks) or where its links lead (a version vfox installed).
-func managedBy(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
-	if dir, ok := directoryAbove(path, dirs); ok {
-		return dir, true
-	}
-	resolved, err := env.EvalDirLinks(path)
+// The plugin can report a moving link like "current". Check where it is
+// written as well as where it leads, then pin the version at its destination.
+func detectedTarget(path string, managed []vfoxDirectory) (string, error) {
+	abs, err := filepath.Abs(path)
 	if err != nil {
-		return vfoxDirectory{}, false
+		return "", err
 	}
-	return directoryAbove(resolved, dirs)
+	if dir, ok := directoryAbove(abs, managed); ok {
+		return "", fmt.Errorf("%s is inside vfox's own %s", path, dir.name)
+	}
+	resolved, err := env.EvalDirLinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %s: %w", path, err)
+	}
+	if resolved != abs {
+		if dir, ok := directoryAbove(resolved, managed); ok {
+			return "", fmt.Errorf("%s is inside vfox's own %s", path, dir.name)
+		}
+	}
+	return resolved, nil
 }
 
 // detectCandidates drops what is already registered: a name that is taken, a name
@@ -223,7 +228,11 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 	linkedTargets := make(map[string]sdk.Version)
 	for _, version := range s.InstalledList() {
 		if installation, err := s.Installation(version); err == nil && installation.Target != "" {
-			linkedTargets[filepath.Clean(installation.Target)] = version
+			// Resolve the parents, but keep the last name. A link to
+			// "current" follows upgrades and does not pin today's release.
+			if target, err := env.AbsDirPathText(installation.Target); err == nil {
+				linkedTargets[filepath.Clean(target)] = version
+			}
 		}
 	}
 	for _, candidate := range found {
@@ -239,14 +248,16 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 			skipped = append(skipped, fmt.Sprintf("%s: an alias of that name already points to %s", candidate.Version, target))
 			continue
 		}
-		if version, linked := linkedTargets[filepath.Clean(candidate.Path)]; linked {
+		resolved, err := detectedTarget(candidate.Path, managed)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
+			continue
+		}
+		if version, linked := linkedTargets[resolved]; linked {
 			skipped = append(skipped, fmt.Sprintf("%s: %s is already linked as %s", candidate.Version, candidate.Path, version))
 			continue
 		}
-		if dir, ok := managedBy(candidate.Path, managed); ok {
-			skipped = append(skipped, fmt.Sprintf("%s: %s is inside vfox's own %s", candidate.Version, candidate.Path, dir.name))
-			continue
-		}
+		candidate.Path = resolved
 		if err := s.CheckLinkTarget(candidate.Version, candidate.Path); err != nil {
 			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
 			continue

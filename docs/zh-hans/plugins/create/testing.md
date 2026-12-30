@@ -109,6 +109,16 @@ hook 名称区分大小写：`Available`、`PreInstall`、`EnvKeys`、`PostInsta
 
 `run` 默认联网并保留真实环境，`--offline` 拒绝 HTTP 请求。`--json` 的 stdout 只包含强类型结果；无返回值或未提供结果时输出 `null`，协议以外的字段由正式 codec 丢弃。Lua 打印、标准输出写入、下载进度（仅当 stderr 是终端或设置了 `VFOX_PROGRESS` 时显示）、`os.execute` 的输出和 `process.run` 继承的输出进入 stderr；错误也写 stderr 并非零退出。不使用 `--json` 时，结果带 hook 名称并缩进显示。
 
+## 直接使用源码目录中的插件 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#use-the-plugin-from-its-checkout}
+
+如需用正在编辑的代码运行 `install`、`use` 和 `env`，可以链接源码目录，而不必打包成 zip 再添加：
+
+```shell
+vfox add --link .
+```
+
+修改会在执行下一条命令时生效，包括 `vfox search`。`vfox remove` 会删除链接以及用该插件安装的版本，但不会删除源码目录中的任何文件。参见 [`vfox add`](../../usage/plugins-commands.md#link-a-plugin-checkout)。
+
 ## 执行边界与 CI
 
 `--timeout` 必须为正值。默认每个测试文件 30 秒、每次 `run` 60 秒，覆盖 Lua、`os.sleep` 和内置 HTTP，包括读取响应及下载。`process.run` 启动的程序也会随之终止；该程序启动的其他进程只有在 `process.run` 设置了 `timeout` 时才会一并终止。不保证终止其他外部进程或其他阻塞的原生操作。

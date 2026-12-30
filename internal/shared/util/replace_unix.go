@@ -24,6 +24,11 @@ import "os"
 // another process has open, so there is nothing to wait for.
 func renameMayBeBusy(error, string) bool { return false }
 
+// renameDirMayBeBusy is always false: on Unix a rename of a directory succeeds
+// even while another process has entries inside it open, so there is nothing to
+// wait for.
+func renameDirMayBeBusy(error, string) bool { return false }
+
 // ReadReplacedFile reads path. On Unix a rename over the file neither blocks nor
 // is blocked by a reader, so os.ReadFile is enough.
 func ReadReplacedFile(path string) ([]byte, error) { return os.ReadFile(path) }

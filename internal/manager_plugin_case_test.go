@@ -147,7 +147,7 @@ func TestPluginAddedWithCapitalLettersByAnOlderVfox(t *testing.T) {
 		t.Fatal(err)
 	}
 	var parsed []string
-	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
 		parsed = append(parsed, name+"@"+version)
 	}); err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestRemoveKeepsTheLegacyFilesOfAPluginInAnotherCase(t *testing.T) {
 		t.Fatal(err)
 	}
 	var parsed []string
-	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version string) {
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
 		parsed = append(parsed, name+"@"+version)
 	}); err != nil {
 		t.Fatal(err)
@@ -283,7 +283,7 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 	}
 	versions := map[string]string{}
 	var failures []string
-	report := func(name, version string) { versions[name] = version }
+	report := func(name, version, _ string) { versions[name] = version }
 	observe := func(name string, err error) {
 		var fileErr *sdk.LegacyFileError
 		if !errors.As(err, &fileErr) || fileErr.Filename != ".samplerc" {
@@ -304,5 +304,116 @@ func TestParseLegacyFileReportsFailureAndKeepsOtherVersions(t *testing.T) {
 	}
 	if len(versions) != 1 || versions["good"] != "2.0.0" || len(failures) != 0 {
 		t.Errorf("filtered versions = %v, failures = %v; want only good@2.0.0", versions, failures)
+	}
+}
+
+func TestAddConcurrentPluginsPreservesLegacyRecords(t *testing.T) {
+	f := newManagerFixture(t)
+	f.RuntimeEnvContext.UserConfig = &config.Config{
+		LegacyVersionFile: &config.LegacyVersionFile{Enable: true},
+	}
+	names := []string{"pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"}
+	sources := make([]string, len(names))
+	managers := make([]*Manager, len(names))
+	for i, name := range names {
+		source := filepath.Join(t.TempDir(), name+".lua")
+		pluginSource := strings.Replace(legacyPlugin, `name="Sample"`, fmt.Sprintf("name=%q", name), 1)
+		if err := os.WriteFile(source, []byte(pluginSource), 0644); err != nil {
+			t.Fatal(err)
+		}
+		sources[i] = source
+		managers[i] = &Manager{
+			RuntimeEnvContext: &env.RuntimeEnvContext{
+				UserConfig:        &config.Config{},
+				CurrentWorkingDir: f.RuntimeEnvContext.CurrentWorkingDir,
+				PathMeta:          f.meta,
+				RuntimeVersion:    RuntimeVersion,
+			},
+			openSdks: make(map[string]sdk.Sdk),
+		}
+		t.Cleanup(managers[i].Close)
+	}
+
+	start := make(chan struct{})
+	addErrs := make(chan error, len(names))
+	for i, name := range names {
+		go func() {
+			<-start
+			_, err := managers[i].Add(name, sources[i], "")
+			addErrs <- err
+		}()
+	}
+	close(start)
+	for range names {
+		if err := <-addErrs; err != nil {
+			t.Errorf("concurrent Add: %v", err)
+		}
+	}
+
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if record.Record[name] != "true" {
+			t.Errorf(".legacy_filenames lost %s: %v", name, record.Record)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.RuntimeEnvContext.CurrentWorkingDir, ".samplerc"), []byte("1.0.0"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]string{}
+	if err := f.ParseLegacyFile(f.RuntimeEnvContext.CurrentWorkingDir, func(name, version, _ string) {
+		versions[name] = version
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if versions[name] != "1.0.0" {
+			t.Errorf("ParseLegacyFile did not read %s: %v", name, versions)
+		}
+	}
+}
+
+func TestAddLinkConcurrentPluginsPreservesLegacyRecords(t *testing.T) {
+	f := newManagerFixture(t)
+	names := []string{"pa", "pb", "pc", "pd", "pe", "pf", "pg", "ph"}
+	start := make(chan struct{})
+	linkErrs := make(chan error, len(names))
+	for _, name := range names {
+		checkout := t.TempDir()
+		if err := os.WriteFile(filepath.Join(checkout, "main.lua"), []byte(legacyPlugin), 0644); err != nil {
+			t.Fatal(err)
+		}
+		m := &Manager{
+			RuntimeEnvContext: &env.RuntimeEnvContext{
+				UserConfig:        &config.Config{},
+				CurrentWorkingDir: f.RuntimeEnvContext.CurrentWorkingDir,
+				PathMeta:          f.meta,
+				RuntimeVersion:    RuntimeVersion,
+			},
+			openSdks: make(map[string]sdk.Sdk),
+		}
+		t.Cleanup(m.Close)
+		go func() {
+			<-start
+			linkErrs <- m.AddLink(checkout, name)
+		}()
+	}
+	close(start)
+	for range names {
+		if err := <-linkErrs; err != nil {
+			t.Errorf("concurrent AddLink: %v", err)
+		}
+	}
+
+	record, err := f.loadLegacyFileRecord()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if record.Record[name] != "true" {
+			t.Errorf(".legacy_filenames lost %s: %v", name, record.Record)
+		}
 	}
 }

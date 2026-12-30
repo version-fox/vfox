@@ -116,6 +116,27 @@ func TestRunBatchFile(t *testing.T) {
 		end`))
 }
 
+// msiexec reads its command line itself. When it cannot, it shows its usage in a
+// window, even with /qn, and waits. When it can, it finds that there is no such
+// package: this test installs nothing.
+func TestRunGivesMsiexecAPathWithSpaces(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "with space")
+	must(t, os.Mkdir(dir, 0755))
+	L := newState(t, Options{})
+	L.SetGlobal("dir", lua.LString(dir))
+	must(t, L.DoString(`
+		for _, target in ipairs({"plain", dir, dir .. "\\", 'say "hi" now', ""}) do
+			local r = assert(process.run({
+				program = "msiexec",
+				args = {"/a", dir .. "\\missing.msi", "/qn", "TARGETDIR=" .. target},
+				timeout = 20,
+			}))
+			assert(not r.timed_out, "msiexec did not understand TARGETDIR=" .. target)
+			assert(r.code == 1619, "TARGETDIR=" .. target .. ": status " .. tostring(r.code)) -- ERROR_INSTALL_PACKAGE_OPEN_FAILED
+		end`))
+}
+
 func TestEnvironmentNamesIgnoreCaseOnWindows(t *testing.T) {
 	t.Setenv("Vfox_Test_Mixed", "old")
 	dir, _ := installTool(t, "alphatool")

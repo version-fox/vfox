@@ -13,6 +13,57 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# verify_signature <version> <checksums.txt URL> <checksums.txt content> lets
+# cosign check that the release workflow of vfox signed checksums.txt. It
+# follows the rules of `vfox upgrade`, see verifySignature in cmd/commands/upgrade.go.
+verify_signature() {
+  local version="$1" bundle_url="$2.sigstore.json" checksums="$3"
+  local bundle cosign_dir cosign_output
+
+  # The files of a release from v1.0.10 on include the Sigstore bundle
+  case "$version" in
+    0.* | 1.0.[0-9])
+      echo "vfox v$version has no checksums.txt.sigstore.json, so the signature of checksums.txt was not checked."
+      return 0
+      ;;
+  esac
+
+  # A newer release without it is refused even when there is no cosign to read it
+  if ! bundle=$($CHECKSUMS_CMD "$bundle_url"); then
+    echo "Failed to download ${bundle_url}, which is the signature of checksums.txt."
+    return 1
+  fi
+
+  if ! command -v cosign &>/dev/null; then
+    echo "cosign is not on PATH, so the signature of checksums.txt was not checked."
+    return 0
+  fi
+
+  if ! cosign_dir=$(mktemp -d); then
+    echo "Failed to create a temporary directory to verify the signature of checksums.txt."
+    return 1
+  fi
+  # $(...) removed the newline at the end of checksums.txt, which is signed too
+  printf '%s\n' "$checksums" >"$cosign_dir/checksums.txt"
+  printf '%s\n' "$bundle" >"$cosign_dir/checksums.txt.sigstore.json"
+  if ! cosign_output=$(cosign verify-blob "$cosign_dir/checksums.txt" \
+    --bundle "$cosign_dir/checksums.txt.sigstore.json" \
+    --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com 2>&1); then
+    rm -rf "$cosign_dir"
+    echo "cosign could not verify the signature of checksums.txt:"
+    echo "$cosign_output"
+    case "$cosign_output" in
+      *"bundle does not contain cert"*)
+        echo "This cosign is too old to read the signature: use 2.4.2 or later."
+        ;;
+    esac
+    return 1
+  fi
+  rm -rf "$cosign_dir"
+  echo "cosign verified the signature of checksums.txt."
+}
+
 main() {
   # Parse command-line arguments
   USER_INSTALL=false
@@ -147,6 +198,11 @@ main() {
     fi
     exit 1
   fi
+  # A mirror could answer with an older release that is installed without a signature
+  if [ -n "$VERSION" ] && [ "$RESOLVED_VERSION" != "$VERSION" ]; then
+    echo "Asked for vfox v${VERSION}, but ${GITHUB_API_URL} answered with v${RESOLVED_VERSION}."
+    exit 1
+  fi
   VERSION="$RESOLVED_VERSION"
   echo "Installing vfox v$VERSION ..."
 
@@ -204,6 +260,9 @@ main() {
   done <<<"$CHECKSUMS"
   if [ -z "$EXPECTED_SHA256" ]; then
     echo "No checksum for $TAR_FILE in ${CHECKSUMS_URL}."
+    exit 1
+  fi
+  if ! verify_signature "$VERSION" "$CHECKSUMS_URL" "$CHECKSUMS"; then
     exit 1
   fi
 

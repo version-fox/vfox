@@ -36,6 +36,9 @@ type chainItem struct {
 type ScopedToolConfig struct {
 	Config *pathmeta.ToolConfig
 	Scope  UseScope
+	// Source is the file the version was read from: the config file of the
+	// scope, .tool-versions or a legacy version file.
+	Source string
 }
 
 // VfoxTomlChain is a chain of VfoxToml configs, supporting multi-config merging
@@ -142,9 +145,14 @@ func (c *VfoxTomlChain) GetToolConfigsByPriority(name string) []ScopedToolConfig
 		if !ok {
 			continue
 		}
+		source := item.config.ReadFrom
+		if config.LegacyFile != "" {
+			source = config.LegacyFile
+		}
 		result = append(result, ScopedToolConfig{
 			Config: config,
 			Scope:  item.scope,
+			Source: source,
 		})
 	}
 	return result

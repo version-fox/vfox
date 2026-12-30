@@ -538,6 +538,28 @@ func TestOutdatedPassesTheRecordedOptions(t *testing.T) {
 	}
 }
 
+// A reinstall is asked for the exact version, but the version still stands for what it
+// was installed as, so the verdict stays the same.
+func TestOutdatedAfterAReinstall(t *testing.T) {
+	for _, tc := range []struct {
+		name, request string
+		want          outdatedRow
+	}{
+		{"partial request", "1", outdatedRow{"alpha", "1.2.0", sp("1"), sp("1.3.0"), sp("2.1.0"), sp("project"), "outdated", nil}},
+		{"exact version", "1.2.0", outdatedRow{"alpha", "1.2.0", sp("1.2.0"), nil, sp("2.1.0"), sp("project"), "newer", nil}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOutdatedBase(t)
+			f.installAlpha(t, "old", tc.request)
+			writeOutdatedTools(t, f.work, `alpha = "1.2.0"`)
+			for _, when := range []string{"before the reinstall", "after it", "after a second one"} {
+				mustOutdatedRows(t, when, outdatedJSON(t, f), []outdatedRow{tc.want})
+				f.run(t, "install", "-y", "--reinstall", "alpha@1.2.0").mustSucceed(t, "install --reinstall")
+			}
+		})
+	}
+}
+
 func TestOutdatedNamedSDK(t *testing.T) {
 	t.Run("no version in effect", func(t *testing.T) {
 		f := newOutdatedFixture(t)

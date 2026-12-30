@@ -49,6 +49,30 @@ func renameMayBeBusy(err error, newPath string) bool {
 	return false
 }
 
+// renameDirMayBeBusy reports whether a failed rename of directory oldPath to a
+// new path may be because another handle keeps oldPath or an entry inside it
+// open.
+//
+// On Windows, renaming a directory while any handle is open on it or any of its
+// descendants fails with ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+// ERROR_SHARING_VIOLATION is that cause outright. ERROR_ACCESS_DENIED is also
+// returned for a permanent ACL denial and cannot be distinguished by error code
+// alone, so it is retried only while oldPath itself can still be lstat'd
+// (meaning it exists and the parent directory allows inspecting it). Unlike
+// files, Windows directories may carry FILE_ATTRIBUTE_READONLY without blocking
+// renames, so the mode bits are not checked here. A permanent ACL denial or
+// long-lived open handle still stops once RenameDirTimeout elapses.
+func renameDirMayBeBusy(err error, oldPath string) bool {
+	if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		return true
+	}
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		_, statErr := os.Lstat(oldPath)
+		return statErr == nil
+	}
+	return false
+}
+
 // readRetryTimeout bounds how long ReadReplacedFile waits for a rename over the
 // file to finish.
 const readRetryTimeout = 2 * time.Second

@@ -211,8 +211,8 @@ func TestReinstallWithoutRecordedOptions(t *testing.T) {
 	}
 }
 
-// A reinstall removes the old version, receipt included, before it has a new one. One
-// that fails has to leave enough for the next to make the same variant or copy.
+// A reinstall that fails puts the old version back, receipt included, so the next one
+// makes the same variant or copy.
 func TestReinstallRepeatsAfterAFailure(t *testing.T) {
 	for _, tc := range []struct {
 		version string
@@ -252,8 +252,8 @@ func TestReinstallRepeatsAfterAFailure(t *testing.T) {
 	}
 }
 
-// What a failed reinstall kept describes the old version, so it goes when something
-// else takes the name: doctor must not suggest to reinstall from it.
+// The receipt that a failed reinstall of vfox 1.1.1 kept describes the old version, so
+// it goes when something else takes the name: doctor must not suggest to reinstall from it.
 func TestAnotherInstallDropsTheReceiptOfAFailedReinstall(t *testing.T) {
 	for _, tc := range []struct {
 		name, version string
@@ -289,21 +289,17 @@ func TestAnotherInstallDropsTheReceiptOfAFailedReinstall(t *testing.T) {
 	})
 }
 
-// failReinstall installs a version of alpha with the option vendor=acme and makes its
-// reinstall fail. It returns the path of the receipt that the reinstall kept.
+// failReinstall installs a version of alpha with the option vendor=acme and leaves what
+// vfox 1.1.1 left of it when its reinstall failed: the receipt, whose path it returns.
 func (f *cliFixture) failReinstall(t *testing.T, version string, install ...string) string {
 	t.Helper()
 	f.writePlugin(t, "alpha", optionsPlugin)
 	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"acme\" }\n"), 0644))
 	f.run(t, install...).mustSucceed(t, "install")
-	broken := filepath.Join(f.work, "broken")
-	must(t, os.WriteFile(broken, nil, 0644))
-	f.run(t, "install", "--reinstall", "alpha@"+version).mustFail(t, "install --reinstall")
-	must(t, os.Remove(broken))
+	dir := filepath.Join(f.shared, "cache", "alpha", "v-"+version)
 	kept := filepath.Join(f.shared, "cache", "alpha", ".v-"+version+".receipt")
-	if !exists(kept) {
-		t.Fatalf("the failed reinstall did not keep %s", kept)
-	}
+	must(t, os.Rename(filepath.Join(dir, ".vfox-receipt.json"), kept))
+	must(t, os.RemoveAll(dir))
 	return kept
 }
 

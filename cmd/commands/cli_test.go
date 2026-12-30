@@ -78,7 +78,7 @@ func TestCLIProcess(t *testing.T) {
 // pristine are the commands the tests exercise, copied before any run could
 // change the state cli keeps in them: which flags were set, and the streams.
 var pristine = cloneCommands(
-	Activate, Add, Alias, Available, Cd, Config, Migrate, Current, Doctor, Env, Exec, IncludePath, Info, Install, LibPath, Link, List, Lock, Prune, Remove, Search, Uninstall, Unuse, Update, Upgrade, Use,
+	Activate, Add, Alias, Available, Cd, Config, Migrate, Current, Doctor, Env, Exec, IncludePath, Info, Install, Latest, LibPath, Link, List, Lock, Prune, Remove, Search, Uninstall, Unuse, Update, Upgrade, Use,
 )
 
 // newTestApp is vfox with a fresh copy of those commands.
@@ -170,15 +170,12 @@ func newCLIFixtureWithoutRegistryGuard(t *testing.T, splitShared bool) *cliFixtu
 
 func newEmptyCLIFixture(t testing.TB, splitShared bool) *cliFixture {
 	t.Helper()
-	root := t.TempDir()
-	if runtime.GOOS == "windows" {
-		// TEMP can name the user's directory by its short name (RUNNER~1) while
-		// calls that resolve a path report the long one, and the tests compare
-		// paths as text: use the long spelling throughout.
-		resolved, err := filepath.EvalSymlinks(root)
-		must(t, err)
-		root = resolved
-	}
+	// The tests compare paths as text, and calls that resolve a path spell it in
+	// another way than the temporary directory does: macOS keeps that behind a
+	// symlink (/var), and TEMP on Windows can have a short name (RUNNER~1). Use
+	// the resolved spelling throughout.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
 	f := &cliFixture{
 		root:     root,
 		userHome: filepath.Join(root, ".vfox"),
@@ -255,7 +252,7 @@ func (r cliResult) output() string { return r.stdout + r.stderr }
 // (activate, env) or may hand over to a shell (use), so each run of them gets a
 // process of its own.
 var inProcess = map[string]bool{
-	"alias": true, "config": true, "doctor": true, "info": true, "install": true, "link": true, "include-path": true, "lib-path": true, "list": true, "lock": true, "migrate": true, "prune": true, "uninstall": true,
+	"alias": true, "config": true, "doctor": true, "info": true, "install": true, "link": true, "include-path": true, "latest": true, "lib-path": true, "list": true, "lock": true, "migrate": true, "prune": true, "uninstall": true,
 }
 
 // run executes `vfox <args>` inside the fixture: in this process for the
