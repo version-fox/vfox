@@ -450,37 +450,21 @@ func (m *Manager) Update(pluginName string) error {
 	}
 	sdkMetadata := source.Metadata()
 	pterm.Printf("Checking plugin manifest...\n")
-	// Update search priority: updateUrl > registry > manifestUrl
-	// updateUrl comes without a manifest, so only the other two can record a sha256.
 	pluginMetadata := sdkMetadata.PluginMetadata
-	downloadUrl := pluginMetadata.UpdateUrl
-	var manifest *RegistryPluginManifest
-	if pluginMetadata.UpdateUrl == "" {
-		address := m.GetRegistryAddress(pluginMetadata.Name + ".json")
-		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
-		registryManifest, err := m.fetchPluginManifest(address)
-		if errors.Is(err, ErrManifestNotFound) {
-			if loadErr != nil {
-				return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
-			}
-			if pluginMetadata.ManifestUrl == "" {
-				return fmt.Errorf("%s plugin not support update", pluginName)
-			}
-			// A plugin installed from outside the registry is updated from the
-			// manifest its manifestUrl points to.
-			logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(pluginMetadata.ManifestUrl))
-			registryManifest, err = m.fetchPluginManifest(pluginMetadata.ManifestUrl)
+	downloadUrl, manifest, err := m.findUpdate(pluginName, pluginMetadata)
+	if err != nil {
+		return err
+	}
+	if downloadUrl == "" && manifest == nil {
+		if loadErr != nil {
+			return fmt.Errorf("%s plugin does not load and is not in the registry, %s: %w", pluginName, pluginRepair(sdkMetadata.Name, sdkMetadata.PluginInstalledPath), loadErr)
 		}
-		if err != nil {
-			return err
-		}
-		// The version of a plugin that does not load is unknown.
-		if loadErr == nil && util.CompareVersion(registryManifest.Version, pluginMetadata.Version) <= 0 {
-			pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
-			return nil
-		}
-		downloadUrl = registryManifest.DownloadUrl
-		manifest = registryManifest
+		return fmt.Errorf("%s plugin not support update", pluginName)
+	}
+	// The version of a plugin that does not load is unknown.
+	if manifest != nil && loadErr == nil && util.CompareVersion(manifest.Version, pluginMetadata.Version) <= 0 {
+		pterm.Printf("%s is already the latest version\n", pterm.LightBlue(pluginName))
+		return nil
 	}
 	logger.Debugf("Installing plugin update from: %s\n", util.RedactSourceURL(downloadUrl))
 	tempPlugin, err := m.installPluginToTemp(downloadUrl, manifest)
@@ -534,6 +518,81 @@ func (m *Manager) Update(pluginName string) error {
 	}
 
 	return nil
+}
+
+// findUpdate finds where a plugin is updated from, in this order: updateUrl >
+// registry > manifestUrl. An updateUrl comes without a manifest, so only the
+// other two tell a version and a sha256. Without an error, an empty downloadUrl
+// and a nil manifest mean that the plugin has none of the three.
+func (m *Manager) findUpdate(pluginName string, metadata *plugin.Metadata) (downloadUrl string, manifest *RegistryPluginManifest, err error) {
+	if metadata.UpdateUrl != "" {
+		return metadata.UpdateUrl, nil, nil
+	}
+	address := m.GetRegistryAddress(metadata.Name + ".json")
+	logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(address))
+	manifest, err = m.fetchPluginManifest(address)
+	if errors.Is(err, ErrManifestNotFound) {
+		if metadata.ManifestUrl == "" {
+			return "", nil, nil
+		}
+		// A plugin installed from outside the registry is updated from the
+		// manifest its manifestUrl points to.
+		logger.Debugf("Fetching plugin %s from %s...\n", pluginName, util.RedactSourceURL(metadata.ManifestUrl))
+		manifest, err = m.fetchPluginManifest(metadata.ManifestUrl)
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return manifest.DownloadUrl, manifest, nil
+}
+
+// UpdateCheck is what CheckUpdate found out about an added plugin.
+type UpdateCheck struct {
+	Name    string
+	Version string // the added version, "" if the plugin does not load
+	Linked  bool   // the plugin directory is a link, nothing was looked up
+	// Latest is the version of the manifest that Update would use. It is "" for
+	// a linked plugin, and when there is no manifest that tells a version.
+	Latest       string
+	HasUpdateUrl bool // Update would download the plugin from its updateUrl
+}
+
+// Newer reports whether Update would replace the plugin with Latest. The version
+// of a plugin that does not load is unknown, so any version replaces it.
+func (c UpdateCheck) Newer() bool {
+	return c.Latest != "" && (c.Version == "" || util.CompareVersion(c.Latest, c.Version) > 0)
+}
+
+// CheckUpdate looks up the version Update would update a plugin to. It downloads
+// no plugin and changes nothing. With an error from the lookup, the result still
+// names the plugin and its added version.
+func (m *Manager) CheckUpdate(pluginName string) (UpdateCheck, error) {
+	source, _, err := m.lookupRemovable(pluginName)
+	if err != nil {
+		logger.Debugf("Plugin %s not found: %v\n", pluginName, err)
+		return UpdateCheck{Name: pluginName}, fmt.Errorf("%s plugin not installed", pluginName)
+	}
+	metadata := source.Metadata()
+	check := UpdateCheck{
+		Name:         metadata.Name,
+		Version:      metadata.PluginMetadata.Version,
+		Linked:       env.IsDirSymlink(metadata.PluginInstalledPath),
+		HasUpdateUrl: metadata.PluginMetadata.UpdateUrl != "",
+	}
+	if check.Linked {
+		return check, nil
+	}
+	_, manifest, err := m.findUpdate(pluginName, metadata.PluginMetadata)
+	if err != nil {
+		return check, err
+	}
+	if manifest != nil {
+		if manifest.Version == "" {
+			return check, errors.New("the manifest has no version")
+		}
+		check.Latest = manifest.Version
+	}
+	return check, nil
 }
 
 // pluginBackupSuffix ends the name of the directory backupPluginDir moves a plugin to.
