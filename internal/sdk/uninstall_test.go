@@ -1507,8 +1507,8 @@ func TestUninstallLeavesTheReceiptToARunningReinstall(t *testing.T) {
 		s := newChannelSDK(t)
 		mustWrite(t, s.keptReceiptPath("3.2.0"), "{}")
 		hold(t, s)
-		if err := s.Uninstall("3.2.0"); err != nil {
-			t.Errorf("Uninstall(3.2.0): %v", err)
+		if err := s.Uninstall("3.2.0"); !IsInstallLockHeld(err) {
+			t.Errorf("Uninstall(3.2.0): %v, want a refusal because of the lock", err)
 		}
 		check(t, s)
 	})

@@ -178,12 +178,18 @@ func (b *impl) deleteKeptReceipt(version Version) error {
 	if err != nil {
 		return fmt.Errorf("cannot delete the receipt kept of %s: %w", b.Label(version), err)
 	}
-	if b.keptReceiptLeft(version) {
-		if err = b.dropKeptReceipt(version); err != nil {
-			err = filesLeftError(b.Label(version), b.keptReceiptPath(version), err)
-		}
+	return errors.Join(b.deleteKeptReceiptLocked(version), lock.Close())
+}
+
+// deleteKeptReceiptLocked is deleteKeptReceipt for a caller that holds the lock.
+func (b *impl) deleteKeptReceiptLocked(version Version) error {
+	if !b.keptReceiptLeft(version) {
+		return nil
 	}
-	return errors.Join(err, lock.Close())
+	if err := b.dropKeptReceipt(version); err != nil {
+		return filesLeftError(b.Label(version), b.keptReceiptPath(version), err)
+	}
+	return nil
 }
 
 // recordedReceipt returns the receipt of version, or else the one that a reinstall

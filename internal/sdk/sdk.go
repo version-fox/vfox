@@ -2002,11 +2002,9 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		}
 	}
 	leftErr := errors.Join(linkErr, b.deleteLeftovers(version, paths))
-	// So does a receipt that a reinstall kept, unless another one is starting.
-	if b.keptReceiptLeft(version) {
-		if err := b.deleteKeptReceipt(version); !IsInstallLockHeld(err) {
-			leftErr = errors.Join(leftErr, err)
-		}
+	// So does a receipt that a reinstall kept.
+	if versionLock != nil {
+		leftErr = errors.Join(leftErr, b.deleteKeptReceiptLocked(version))
 	}
 	switch {
 	case leftErr != nil:
