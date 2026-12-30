@@ -38,20 +38,17 @@ func (m *FileRecord) Save() error {
 	if m.isInitEmpty && len(m.Record) == 0 {
 		return nil
 	}
-	file, err := os.Create(m.Path)
-	if err != nil {
-		return fmt.Errorf("failed to create file record %s: %w", m.Path, err)
-	}
-	// Only for the error paths: the success path closes it and checks the error.
-	defer func() { _ = file.Close() }()
-
+	var data []byte
 	for k, v := range m.Record {
-		_, err := fmt.Fprintf(file, "%s %s\n", k, v)
-		if err != nil {
-			return err
-		}
+		data = append(data, k...)
+		data = append(data, ' ')
+		data = append(data, v...)
+		data = append(data, '\n')
 	}
-	return file.Close()
+	if err := writeFileAtomic(m.Path, data, false); err != nil {
+		return fmt.Errorf("failed to save file record %s: %w", m.Path, err)
+	}
+	return nil
 }
 
 // NewFileRecord creates a new FileRecord from a file

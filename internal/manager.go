@@ -45,6 +45,7 @@ import (
 	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"github.com/version-fox/vfox/internal/shared/logger"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -421,17 +422,15 @@ func (m *Manager) Remove(pluginName string) (err error) {
 	// clear legacy filenames
 	if loadErr != nil || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			deleteLegacyRecord(lfr, sdkMetadata.Name)
+			// A plugin an older vfox kept beside this one in another case still
+			// reads its legacy files.
+			if util.FileExists(plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, sdkMetadata.Name)) {
+				lfr.Record[sdkMetadata.Name] = "true"
+			}
+		})
 		if err != nil {
-			return err
-		}
-		deleteLegacyRecord(lfr, sdkMetadata.Name)
-		// A plugin an older vfox kept beside this one in another case still
-		// reads its legacy files.
-		if util.FileExists(plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, sdkMetadata.Name)) {
-			lfr.Record[sdkMetadata.Name] = "true"
-		}
-		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("remove legacy filenames failed: %w", err)
 		}
 	}
@@ -502,13 +501,11 @@ func (m *Manager) Update(pluginName string) error {
 	// update legacy filenames
 	if len(tempPlugin.LegacyFilenames) != len(pluginMetadata.LegacyFilenames) {
 		logger.Debugf("Update legacy filenames for %s plugin, from: %+v to: %+v \n", pluginName, pluginMetadata.LegacyFilenames, tempPlugin.LegacyFilenames)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			deleteLegacyRecord(lfr, sdkMetadata.Name)
+			lfr.Record[sdkMetadata.Name] = "true"
+		})
 		if err != nil {
-			return err
-		}
-		deleteLegacyRecord(lfr, sdkMetadata.Name)
-		lfr.Record[sdkMetadata.Name] = "true"
-		if err = lfr.Save(); err != nil {
 			return fmt.Errorf("update legacy filenames failed: %w", err)
 		}
 	}
@@ -1075,17 +1072,15 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	// set legacy filenames
 	if replace || len(tempPlugin.LegacyFilenames) > 0 {
 		logger.Debugf("Add legacy filenames for %s plugin, %+v \n", pname, tempPlugin.LegacyFilenames)
-		lfr, err := m.loadLegacyFileRecord()
+		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+			if replace {
+				deleteLegacyRecord(lfr, pname)
+			}
+			if len(tempPlugin.LegacyFilenames) > 0 {
+				lfr.Record[pname] = "true"
+			}
+		})
 		if err != nil {
-			return "", err
-		}
-		if replace {
-			deleteLegacyRecord(lfr, pname)
-		}
-		if len(tempPlugin.LegacyFilenames) > 0 {
-			lfr.Record[pname] = "true"
-		}
-		if err = lfr.Save(); err != nil {
 			return "", fmt.Errorf("add legacy filenames failed: %w", err)
 		}
 	}
@@ -1352,6 +1347,22 @@ func deleteLegacyRecord(lfr *pathmeta.FileRecord, name string) {
 			delete(lfr.Record, key)
 		}
 	}
+}
+
+func (m *Manager) editLegacyFileRecord(edit func(*pathmeta.FileRecord)) error {
+	file := filepath.Join(m.RuntimeEnvContext.PathMeta.User.Home, ".legacy_filenames")
+	lock, err := filelock.Acquire(file + ".lock")
+	if err != nil {
+		return fmt.Errorf("failed to lock .legacy_filenames file %s: %w", file, err)
+	}
+	defer func() { _ = lock.Close() }()
+
+	lfr, err := m.loadLegacyFileRecord()
+	if err != nil {
+		return err
+	}
+	edit(lfr)
+	return lfr.Save()
 }
 
 // loadLegacyFileRecord load legacy file record which store the sdk-name
