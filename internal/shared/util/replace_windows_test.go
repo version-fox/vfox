@@ -58,6 +58,45 @@ func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
 	})
 }
 
+func TestRenameDirWaitsForOpenDirectory(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "installed"), filepath.Join(dir, "removing")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name, err := windows.UTF16PtrFromString(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the directory itself without FILE_SHARE_DELETE. Holding a file
+	// inside it can give ERROR_ACCESS_DENIED instead.
+	handle, err := windows.CreateFile(name, windows.FILE_LIST_DIRECTORY,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(src, dst); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		_ = windows.CloseHandle(handle)
+		t.Fatalf("rename with open directory returned %v, want sharing violation", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		result := make(chan error, 1)
+		go func() { result <- RenameDir(src, dst) }()
+		synctest.Wait()
+		if err := windows.CloseHandle(handle); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err != nil {
+			t.Fatalf("RenameDir after releasing directory: %v", err)
+		}
+		if _, err := os.Stat(dst); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestRenameDirLeavesReplacementAlone(t *testing.T) {
 	dir := t.TempDir()
 	src, file := busyInstallation(t, dir)

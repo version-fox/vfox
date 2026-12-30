@@ -1561,8 +1561,8 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 // warning names each.
 //
 // The removal takes effect in one step, by renaming the directory of the
-// version. If anything fails up to and including that step, the version stays
-// installed, and the global entry and links are set back to what they were. If
+// version. If anything fails up to and including that step and the version is
+// still installed, the global entry and links are set back to what they were. If
 // that fails too, the error says what the global version is. After the rename,
 // the version is gone, and what can still fail is removing the global links into
 // it (ErrLinksLeft) and deleting its files (ErrFilesLeft). The next Uninstall of
@@ -1712,6 +1712,11 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	removing := b.freeLeftoverPath(version)
 	logger.Debugf("Moving %s to %s\n", path, removing)
 	if err = util.RenameDir(path, removing); err != nil {
+		// Another uninstall can win the rename while we wait for a file to
+		// close. Do not point the global version back at a missing directory.
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s is no longer installed%s: %w", label, hookRan, err)
+		}
 		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
 	}
 

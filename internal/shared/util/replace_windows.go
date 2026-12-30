@@ -65,7 +65,11 @@ func RenameDir(oldPath, newPath string) error {
 			return err
 		}
 		time.Sleep(10*time.Millisecond + time.Duration(rand.Int63n(int64(40*time.Millisecond))))
-		if current, statErr := os.Lstat(oldPath); statErr != nil || !os.SameFile(original, current) {
+		current, statErr := os.Lstat(oldPath)
+		if statErr != nil {
+			return statErr
+		}
+		if !os.SameFile(original, current) {
 			return err
 		}
 	}

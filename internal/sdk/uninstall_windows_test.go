@@ -19,11 +19,48 @@
 package sdk
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestUninstallDoesNotRestoreVersionRemovedDuringRetry(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "2.0.0")
+	mustMakeGlobal(t, s, "1.0.0")
+	payload, err := os.Create(filepath.Join(s.packagePath("1.0.0"), "busy.exe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = payload.Close() })
+
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan error, 1)
+		go func() { first <- s.Uninstall("1.0.0", "2.0.0") }()
+		synctest.Wait()
+
+		// The first uninstall switched the global version and is waiting
+		// to retry the rename. Let a second uninstall win the rename.
+		if err := payload.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("second uninstall: %v", err)
+		}
+		if err := <-first; !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "no longer installed") {
+			t.Errorf("first uninstall = %v, want the missing version reported", err)
+		}
+		if got := s.globalVersion(); got != "2.0.0" {
+			t.Errorf("global version = %q, want 2.0.0", got)
+		}
+	})
+}
 
 // A recently run SDK can still have a file open without FILE_SHARE_DELETE
 // when uninstall tries to move its version directory (#1312).
