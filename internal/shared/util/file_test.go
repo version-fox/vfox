@@ -28,6 +28,30 @@ import (
 	"time"
 )
 
+func TestRenameDirKeepsInstallationOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "installed")
+	dst := filepath.Join(dir, "missing", "removing")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "data"), []byte("payload"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameDir(src, dst); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("RenameDir with missing parent returned %v, want fs.ErrNotExist", err)
+	}
+	if err := os.Mkdir(filepath.Dir(dst), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameDir(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dst, "data")); err != nil || string(data) != "payload" {
+		t.Fatalf("moved file contains %q, err = %v", data, err)
+	}
+}
+
 func TestMovePathFallsBackOnCrossDeviceRename(t *testing.T) {
 	oldRenamePath := renamePath
 	renamePath = func(oldPath, newPath string) error {

@@ -29,8 +29,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
-	dir := t.TempDir()
+func busyInstallation(t *testing.T, dir string) (string, *os.File) {
+	t.Helper()
 	src := filepath.Join(dir, "installed")
 	if err := os.Mkdir(src, 0755); err != nil {
 		t.Fatal(err)
@@ -39,8 +39,13 @@ func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	t.Cleanup(func() { _ = file.Close() })
+	return src, file
+}
 
+func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
+	dir := t.TempDir()
+	src, _ := busyInstallation(t, dir)
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		err := RenameDir(src, filepath.Join(dir, "removing"))
@@ -49,6 +54,33 @@ func TestRenameDirGivesUpWhenFileStaysOpen(t *testing.T) {
 		}
 		if elapsed := time.Since(start); elapsed < RenameRetryTimeout || elapsed > RenameRetryTimeout+time.Second {
 			t.Fatalf("waited %s, want about %s", elapsed, RenameRetryTimeout)
+		}
+	})
+}
+
+func TestRenameDirLeavesReplacementAlone(t *testing.T) {
+	dir := t.TempDir()
+	src, file := busyInstallation(t, dir)
+	synctest.Test(t, func(t *testing.T) {
+		result := make(chan error, 1)
+		go func() { result <- RenameDir(src, filepath.Join(dir, "removing")) }()
+		synctest.Wait()
+
+		// Another install reuses the path while the first rename is waiting.
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(src, filepath.Join(dir, "previous")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(src, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-result; err == nil {
+			t.Fatal("renamed the replacement directory")
+		}
+		if _, err := os.Stat(src); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
