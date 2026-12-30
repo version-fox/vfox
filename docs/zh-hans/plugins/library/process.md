@@ -1,4 +1,4 @@
-# Process 标准库
+# Process 标准库 <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 `vfox` 可以为 Lua 插件运行程序：给出程序名和参数列表即可。使用 `require("vfox.process")` 访问。整个过程不经过 shell，参数不会被拆分、展开或加引号，因此带空格的路径或含 `;` 的版本号都无需特殊处理。`os.execute` 和 `io.popen` 仍然接收交给 shell 执行的命令。
 

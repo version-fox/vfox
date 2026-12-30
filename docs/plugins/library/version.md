@@ -1,4 +1,4 @@
-# Version Library
+# Version Library <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 `vfox` lets plugins compare version numbers the way `vfox list` orders them. In Lua scripts, use `require("vfox.version")` to access it. `vfox` 1.1.1 and earlier do not have this library, and `require` raises an error there.
 
