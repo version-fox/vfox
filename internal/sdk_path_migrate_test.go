@@ -3207,3 +3207,117 @@ func TestCommitSdkPathWaitsForAChangeOfTheConfig(t *testing.T) {
 		t.Errorf("path = %+v, want the mode that the other command set", saved.Path)
 	}
 }
+
+func TestMigratePostMigrateNeverRunsOnConfigRollback(t *testing.T) {
+	root := t.TempDir()
+	installs := filepath.Join(root, "cache")
+	ver := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
+	m := migrateManager(t, installs)
+	plugins := filepath.Join(root, "plugins")
+	m.RuntimeEnvContext.PathMeta.Shared.Plugins = plugins
+	m.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+	pluginDir := filepath.Join(plugins, "alpha")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	hook := `PLUGIN={name="alpha",version="1.0.0",description="test"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:PostMigrate(ctx)
+  local f=assert(io.open(ctx.rootPath.."/called","w"))
+  assert(f:close())
+end
+`
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(hook), 0644); err != nil {
+		t.Fatal(err)
+	}
+	prevSave := saveConfigFile
+	saveConfigFile = func(*config.File) error { return os.ErrPermission }
+	t.Cleanup(func() { saveConfigFile = prevSave })
+	silenceInstallRootRewrite(t)
+	dest := filepath.Join(root, "moved")
+	if err := m.MigrateSdkPath(dest); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("migration error = %v; expected save failure", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(ver), "called")); !os.IsNotExist(err) {
+		t.Fatalf("hook ran despite rollback: %v", err)
+	}
+	if _, err := os.Stat(ver); err != nil {
+		t.Fatalf("source was not restored: %v", err)
+	}
+}
+
+// A resumed migration must repair versions already renamed by an interrupted
+// run as well as versions still in the source. Do not repair unrelated entries.
+func TestMigratePostMigrateRepairsPreviouslyRenamedEntries(t *testing.T) {
+	for _, withRemaining := range []bool{false, true} {
+		t.Run(fmt.Sprintf("remaining=%t", withRemaining), func(t *testing.T) {
+			root := t.TempDir()
+			installs := filepath.Join(root, "cache")
+			dest := filepath.Join(root, "moved")
+			original := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "original")
+			if err := os.MkdirAll(dest, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(installs, "alpha"), filepath.Join(dest, "alpha")); err != nil {
+				t.Fatal(err)
+			}
+			if withRemaining {
+				writeFakeSdkVersion(t, installs, "beta", "2.0.0", "remaining")
+			}
+			unrelated := writeFakeSdkVersion(t, dest, "plain", "3.0.0", "unrelated")
+			m := migrateManager(t, installs)
+			plugins := filepath.Join(root, "plugins")
+			m.RuntimeEnvContext.PathMeta.Shared.Plugins = plugins
+			m.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+			for _, name := range []string{"alpha", "beta", "plain"} {
+				pluginDir := filepath.Join(plugins, name)
+				if err := os.MkdirAll(pluginDir, 0755); err != nil {
+					t.Fatal(err)
+				}
+				hook := fmt.Sprintf(`PLUGIN={name=%q,version="1.0.0",description="test"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:PostMigrate(ctx)
+  local f=assert(io.open(ctx.rootPath.."/called","a"))
+  assert(f:write(ctx.oldRootPath.."\n"))
+  assert(f:close())
+end
+`, name)
+				if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(hook), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			resolvedSource, _, err := resolvePath(installs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeMigratingMarker(dest, migratingMarker{Source: resolvedSource, Renamed: []string{"alpha"}}); err != nil {
+				t.Fatal(err)
+			}
+			silenceInstallRootRewrite(t)
+			if err := m.MigrateSdkPath(dest); err != nil {
+				t.Fatal(err)
+			}
+			assertCall := func(name, version, oldVersionRoot string) {
+				t.Helper()
+				got, err := os.ReadFile(filepath.Join(dest, name, "v-"+version, "called"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != oldVersionRoot+"\n" {
+					t.Fatalf("hook for %s called with %q, want exactly %q", name, got, oldVersionRoot+"\n")
+				}
+			}
+			assertCall("alpha", "1.0.0", filepath.Dir(original))
+			if withRemaining {
+				assertCall("beta", "2.0.0", filepath.Join(installs, "beta", "v-2.0.0"))
+			}
+			if _, err := os.Stat(filepath.Join(filepath.Dir(unrelated), "called")); !os.IsNotExist(err) {
+				t.Fatalf("unrelated SDK repaired: %v", err)
+			}
+		})
+	}
+}

@@ -85,6 +85,10 @@ function PLUGIN:PostInstall(ctx)
   assert(ctx.sdkInfo.example.version == "1.2.3")
   assert(http.download_file({url="https://example.com/archive"}, ctx.rootPath.."/payload") == nil)
 end
+function PLUGIN:PostMigrate(ctx)
+  assert(ctx.rootPath == "new-root" and ctx.oldRootPath == "old-root")
+  assert(ctx.sdkInfo.example.version == "1.2.3" and ctx.sdkInfo.extra.path == "extra-dir")
+end
 function PLUGIN:PreUninstall(ctx)
   assert(ctx.main.version == "1.2.3" and ctx.sdkInfo.extra.path == "extra-dir")
 end
@@ -121,6 +125,7 @@ assert(p:PreUse({cwd="project-dir", scope="project", version="1.2", previousVers
 assert(p:PreUse({version="none"}) == nil)
 assert(p:ParseLegacyFile({filename=".example-version", filepath="fixture-path", strategy="latest_installed", installedVersions={"1.2.3"}}).version == "1.2.3")
 assert(p:PostInstall({rootPath=RUNTIME.pluginDirPath, sdkInfo=sdkInfo}) == nil)
+assert(p:PostMigrate({rootPath="new-root", oldRootPath="old-root", sdkInfo=sdkInfo}) == nil)
 assert(p:PreUninstall({main=installed, sdkInfo=sdkInfo}) == nil)
 assert(requests == 4)
 `

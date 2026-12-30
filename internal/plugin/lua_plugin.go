@@ -305,6 +305,16 @@ func (l *LuaPlugin) PostInstall(ctx *PostInstallHookCtx) error {
 	return err
 }
 
+func (l *LuaPlugin) PostMigrate(ctx *PostMigrateHookCtx) error {
+	L := l.vm.Instance
+	ctxTable, err := codec.Marshal(L, ctx)
+	if err != nil {
+		return err
+	}
+	_, err = l.CallFunction("PostMigrate", ctxTable)
+	return err
+}
+
 func (l *LuaPlugin) ParseLegacyFile(ctx *ParseLegacyFileHookCtx) (*ParseLegacyFileResult, error) {
 	L := l.vm.Instance
 	ctxTable, err := codec.Marshal(L, ctx)

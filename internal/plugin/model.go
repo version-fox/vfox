@@ -140,6 +140,13 @@ type PostInstallHookCtx struct {
 	Options  map[string]string                `json:"options"` // as in PreInstallHookCtx
 }
 
+// PostMigrateHookCtx describes a version after its install directory moved.
+type PostMigrateHookCtx struct {
+	RootPath    string                           `json:"rootPath"`
+	OldRootPath string                           `json:"oldRootPath"`
+	SdkInfo     map[string]*InstalledPackageItem `json:"sdkInfo"`
+}
+
 // InstalledPackageItem represents the installed SDK base information to export to the plugins.
 type InstalledPackageItem struct {
 	Path    string `json:"path"`

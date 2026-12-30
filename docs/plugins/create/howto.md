@@ -333,6 +333,25 @@ end
 
 For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release. The `note` value reaches `PostInstall` and only the first `Fingerprint` call after the install; when `vfox doctor` runs `Fingerprint` again later, `sdkInfo.note` is an empty string.
 
+### PostMigrate
+
+<Badge type="tip" text=">= 1.1.2" />
+
+An optional hook in `hooks/post_migrate.lua` (or `main.lua`) for SDKs that embed their installation paths in files, such as launchers or configuration. [`vfox migrate`](../../usage/core-commands.md#migrate) calls it once per complete, moved installation, including named copies but not versions registered with `vfox link`, after saving `storage.sdkPath` and releasing the migration locks.
+
+```lua
+function PLUGIN:PostMigrate(ctx)
+    local oldRoot = ctx.oldRootPath -- version directory before the move
+    local newRoot = ctx.rootPath    -- version directory after the move
+    local main = ctx.sdkInfo[PLUGIN.name] -- the main runtime at its new path
+    -- Repair files in the moved runtime that still name oldRoot.
+end
+```
+
+The layout of `ctx.sdkInfo` is the same as for `PostInstall`, with the current paths (no install-time notes). The hook may run other vfox commands. Keep it idempotent, and raise an error if a repair cannot be completed. The return value is ignored. A failure warns with a reinstall command; it does not undo the move or prevent repairs of other versions. After a successful hook, vfox refreshes changed fingerprint facts of an existing receipt when the plugin provides `Fingerprint`; pre-existing drift, unreadable facts, and other receipt fields are preserved. If the receipt cannot be refreshed, vfox warns separately without recommending a reinstall; a successful repair remains a success. No hook runs for a migration rolled back before committing the configuration.
+
+This hook does not run for a manual move, a copied home, or on older vfox releases, and it does not run automatically at shell activation. If a process is interrupted after the move was committed but before its hook completed, reinstall the affected version. Plugins without this hook retain their existing behavior.
+
 ### PreUse
 
 When the user uses `vfox use`, the plugin's `PreUse` function is called. The purpose of this function is to return the

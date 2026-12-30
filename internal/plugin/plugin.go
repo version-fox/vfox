@@ -76,6 +76,7 @@ type (
 		AvailableEnv() []string
 		PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, error)
 		PostInstall(ctx *PostInstallHookCtx) error
+		PostMigrate(ctx *PostMigrateHookCtx) error
 		PreUninstall(ctx *PreUninstallHookCtx) error
 		PreUse(ctx *PreUseHookCtx) (*PreUseHookResult, error)
 		ParseLegacyFile(ctx *ParseLegacyFileHookCtx) (*ParseLegacyFileResult, error)
@@ -95,6 +96,7 @@ var (
 		"PreInstall":      {Name: "PreInstall", Required: true, Filename: "pre_install"},
 		"EnvKeys":         {Name: "EnvKeys", Required: true, Filename: "env_keys"},
 		"PostInstall":     {Name: "PostInstall", Required: false, Filename: "post_install"},
+		"PostMigrate":     {Name: "PostMigrate", Required: false, Filename: "post_migrate"},
 		"PreUse":          {Name: "PreUse", Required: false, Filename: "pre_use"},
 		"ParseLegacyFile": {Name: "ParseLegacyFile", Required: false, Filename: "parse_legacy_file"},
 		"PreUninstall":    {Name: "PreUninstall", Required: false, Filename: "pre_uninstall"},
@@ -105,7 +107,7 @@ var (
 
 	// OptionalHooks names the hooks of HookFuncMap that a plugin may leave out,
 	// in the order they are listed to users.
-	OptionalHooks = []string{"PostInstall", "PreUse", "ParseLegacyFile", "PreUninstall", "Fingerprint", "Detect", "Paths"}
+	OptionalHooks = []string{"PostInstall", "PreUse", "ParseLegacyFile", "PreUninstall", "Fingerprint", "Detect", "Paths", "PostMigrate"}
 )
 
 // ShowNotes prints the notes of the plugin.

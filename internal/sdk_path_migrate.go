@@ -212,8 +212,20 @@ type payloadLinkChange struct {
 // left with a marker naming dest, which an install, an uninstall or a link
 // that still resolves the old root reads to refuse. On failure before the
 // config is saved, rewritten links and moved entries are put back, directories
-// this call created are removed, and the config is left unchanged.
+// this call created are removed, and the config is left unchanged. A committed move is followed by the
+// optional PostMigrate hook of each moved installation, outside the locks.
 func (m *Manager) MigrateSdkPath(dest string) error {
+	var outcome *migrationOutcome
+	err := m.migrateSdkPath(dest, &outcome)
+	// migrateSdkPath has returned, including the deferred release of every
+	// migration lock. Hooks can now invoke other vfox commands safely.
+	if outcome != nil {
+		m.postMigrate(outcome)
+	}
+	return err
+}
+
+func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome) error {
 	meta := m.RuntimeEnvContext.PathMeta
 	source, err := absolutePath(meta.Shared.Installs)
 	if err != nil {
@@ -603,9 +615,17 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := ctx.Err(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
+	// Snapshot only directories and versions this migration moved while the
+	// destination still carries its in-progress marker. Restoring the scan's
+	// directory access times preserves the migration's metadata guarantees.
+	candidateOutcome := collectMigratedVersions(source, dest, append(append([]string(nil), names...), prevRenamed...))
+	if err := ctx.Err(); err != nil {
+		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
+	}
 	if err := commitSdkPath(meta.User.Config, dest); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
+	*outcome = candidateOutcome
 
 	// The config is committed now. Remove the in-progress markers in dest and
 	// source before applying final root permissions and cleaning up the old root.

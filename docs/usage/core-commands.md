@@ -772,6 +772,10 @@ While a migration is running, `vfox` writes `.vfox-migrating-to` in the old root
 
 When `VFOX_HOME` is set to a directory other than your own user vfox home (`~/.vfox` or `~/.version-fox`) and your own `config.yaml` does not set `storage.sdkPath`, `vfox migrate` refuses, because it only updates your user `config.yaml` and not `$VFOX_HOME/config.yaml`. Move that install root by hand and set `storage.sdkPath` in `$VFOX_HOME/config.yaml` instead.
 
+<Badge type="tip" text=">= 1.1.2" />
+
+After the move and configuration commit, vfox calls the optional [`PostMigrate`](../plugins/create/howto.md#postmigrate) hook for moved installations to repair paths stored inside files. Linked versions are skipped. A failing hook prints a warning and the reinstall command; the move stays committed and remaining versions are still repaired. A successful hook with a receipt refresh error prints a separate warning, without a reinstall command. If a hook was interrupted after the commit, reinstall that version.
+
 ## Upgrade
 
 Upgrade `vfox` to the latest version.

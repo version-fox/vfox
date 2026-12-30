@@ -69,6 +69,7 @@ end
 function PLUGIN:EnvKeys(ctx) return {} end
 function PLUGIN:PreUse(ctx) return nil end
 function PLUGIN:PostInstall(ctx) assert(os.execute("echo child log") == 0) end
+function PLUGIN:PostMigrate(ctx) assert(ctx.rootPath == "new" and ctx.oldRootPath == "old") end
 function PLUGIN:ParseLegacyFile(ctx) return {version=ctx.getInstalledVersions()[1]} end
 `
 
@@ -142,6 +143,10 @@ func TestPluginRunCLI(t *testing.T) {
 		if hook == "PostInstall" && !strings.Contains(stderr, "child log") {
 			t.Fatalf("child stdout was not redirected: %q", stderr)
 		}
+	}
+	stdout, stderr, code = runPluginCLI(t, root, "plugin", "run", "plugin", "PostMigrate", "--json", "--input", `{"rootPath":"new","oldRootPath":"old"}`)
+	if code != 0 || strings.TrimSpace(stdout) != "null" {
+		t.Fatalf("post migrate: %q, %q, %d", stdout, stderr, code)
 	}
 	stdout, stderr, code = runPluginCLI(t, root, "plugin", "run", "plugin", "ParseLegacyFile", "--json", "--input", `{"installedVersions":["3.0.0"]}`)
 	if code != 0 || strings.TrimSpace(stdout) != `{"version":"3.0.0"}` {
