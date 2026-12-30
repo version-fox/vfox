@@ -697,6 +697,8 @@ Before it replaces anything, `vfox upgrade` compares the SHA-256 of the archive 
 
 Releases from v1.0.10 on have a signature file, `checksums.txt.sigstore.json`, and are refused when it is missing. `vfox upgrade` also refuses v1.0.8 and older, which are not signed this way. To check a download by hand, see [Check a Download](../guides/quick-start.md#check-download).
 
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> When the latest release is older than the running version, for example when a configured mirror lags behind, `vfox upgrade` leaves `vfox` unchanged and says so instead of installing the older release. v1.1.1 still installs it.
+
 ## Exec <Badge type="tip" text=">= 1.0.0" vertical="middle" /> {#exec}
 
 Execute a command in a vfox managed environment.
