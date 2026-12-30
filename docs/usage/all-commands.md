@@ -11,6 +11,7 @@ vfox update [<sdk-name> | --all] Update a specified or all plugin(s)
 vfox info <sdk-name>[@<version>] [options]  Show plugin info or SDK path with optional formatting
 vfox search <sdk-name>          Search available versions of a SDK
 vfox install <sdk-name>@<version> Install the specified version of SDK
+vfox latest <sdk-name>[@<version>]  Show the version an install would give, without installing it (>= 1.1.2)
 vfox uninstall <sdk-name>@<version> Uninstall the specified version of SDK
 vfox prune [<sdk-name>...] [--dry-run] [-y]  Remove the installed versions that nothing vfox knows of selects
 vfox lock [--json]                  Record in vfox.lock what the versions in .vfox.toml were installed from

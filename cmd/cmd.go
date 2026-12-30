@@ -102,6 +102,7 @@ func newCmd() *cmd {
 	app.Commands = []*cli.Command{
 		commands.Info,
 		commands.Install,
+		commands.Latest,
 		commands.Current,
 		commands.IncludePath,
 		commands.LibPath,
