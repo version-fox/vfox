@@ -212,3 +212,29 @@ func TestDoctorAndInfoPassToolOptions(t *testing.T) {
 		t.Errorf("doctor reports the version that is fine:\n%s", out)
 	}
 }
+
+// Scripts and editors call `info --json` to read, so it must not make a .vfox.toml
+// from a .tool-versions, nor run ParseLegacyFile for a tool that no file names.
+func TestInfoLeavesTheVersionFilesAlone(t *testing.T) {
+	f := withEnvOptions(t, newCLIFixtureWithoutRegistryGuard(t, false))
+	f.writePlugin(t, "alpha", envOptionsPlugin+`
+PLUGIN.legacyFilenames = {".alpharc"}
+function PLUGIN:ParseLegacyFile(ctx) record("ParseLegacyFile", {}) return {version="1.0.0"} end
+`)
+	for _, dir := range []string{f.work, f.userHome} {
+		must(t, os.RemoveAll(filepath.Join(dir, ".vfox.toml")))
+		must(t, os.WriteFile(filepath.Join(dir, ".tool-versions"), []byte("other 1.0.0\n"), 0644))
+	}
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("alpha true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".alpharc"), []byte("1.0.0"), 0644))
+
+	f.run(t, "info", "--json", "alpha@1.0.0").mustSucceed(t, "info")
+	for _, dir := range []string{f.work, f.userHome} {
+		if path := filepath.Join(dir, ".vfox.toml"); exists(path) {
+			t.Errorf("info created %s", path)
+		}
+	}
+	if got := f.hooksRun(t); got != "EnvKeys \n" {
+		t.Errorf("hooks:\n%swant only EnvKeys", got)
+	}
+}

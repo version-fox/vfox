@@ -418,7 +418,7 @@ vfox use -p --unlink nodejs@20.9.0
 **注意**：使用 `--unlink` 后，Project 作用域会降级为 Session 作用域（配置记录在 .vfox.toml 但不创建软链），**强烈建议保持默认行为**（创建软链）。
 :::
 
-#### 工具属性 {#tool-attributes}
+#### 工具属性 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#tool-attributes}
 
 `.vfox.toml` 中的工具也可以写成表，包含版本以及传给插件的属性：
 

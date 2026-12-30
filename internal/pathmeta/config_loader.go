@@ -84,6 +84,12 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 	return config, nil
 }
 
+// ReadConfig is LoadConfig for a caller that only reads: it does not migrate a
+// .tool-versions, so it writes nothing. The returned config must not be saved.
+func ReadConfig(dir string) (*VfoxToml, error) {
+	return loadConfigInternal(dir)
+}
+
 // loadConfigInternal internal loading logic
 func loadConfigInternal(dir string) (*VfoxToml, error) {
 	// 1. Try to load TOML config

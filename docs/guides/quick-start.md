@@ -418,7 +418,7 @@ vfox use -p --unlink nodejs@20.9.0
 **Note**: After using `--unlink`, the Project scope downgrades to Session scope (configuration recorded in .vfox.toml but without creating symlinks). **We strongly recommend keeping the default behavior** (creating symlinks).
 :::
 
-#### Tool attributes {#tool-attributes}
+#### Tool attributes <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#tool-attributes}
 
 A tool in `.vfox.toml` can also be a table, with the version and attributes for its plugin:
 
