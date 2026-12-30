@@ -1,4 +1,4 @@
-# Process Library
+# Process Library <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 `vfox` can run a program for a Lua plugin from a program name and a list of arguments. Use `require("vfox.process")` to access it. No shell is involved, so nothing in an argument is split, expanded or quoted, and a path with spaces or a version with a `;` needs no care. `os.execute` and `io.popen` still take a command for the shell.
 

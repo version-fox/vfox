@@ -15,7 +15,7 @@ for i = 1, #obj do
 end
 ```
 
-**Arrays with `null`**
+**Arrays with `null`** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 A `null` in a JSON array has no Lua value, so by default `json.decode` drops it and the items after it move down one index: `json.decode('[1,null,3]')` gives `{1, 3}`. The array stays a sequence, which `ipairs`, `#`, `table.sort` and the lists a hook returns to vfox rely on.
 
