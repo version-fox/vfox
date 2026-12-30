@@ -22,6 +22,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -71,5 +73,30 @@ func TestInstallKeepsMarkerWhenWindowsPayloadIsLocked(t *testing.T) {
 	}
 	if !s.CheckRuntimeExist("1.0") {
 		t.Fatal("retry did not complete")
+	}
+}
+
+// A directory with a file in use cannot be renamed, so the reinstall stops before it
+// changes anything.
+func TestReinstallStopsWhileAFileIsInUse(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	note := installWithNote(t, s, "1.0.0")
+	used, err := os.Open(note)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Reinstall("1.0.0")
+	_ = used.Close()
+	if err == nil || !strings.Contains(err.Error(), "could not be moved aside") {
+		t.Fatalf("Reinstall = %v, want an error about the directory", err)
+	}
+	if !exists(note) || !s.CheckRuntimeExist("1.0.0") {
+		t.Error("the refused reinstall changed the installation")
+	}
+	if got := entriesOf(t, s); !reflect.DeepEqual(got, []string{"v-1.0.0"}) {
+		t.Errorf("the refused reinstall left %v", got)
+	}
+	if err := s.Reinstall("1.0.0"); err != nil {
+		t.Errorf("Reinstall after the file was closed: %v", err)
 	}
 }
