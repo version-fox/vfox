@@ -1317,10 +1317,39 @@ func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
 		mustNotContain(t, "message", msg, "....", longKey)
 	})
 
+	t.Run("unclosed table header points to the header line", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			content  string
+			wantLine int
+		}{
+			{name: "table header LF", content: "[tools\nalpha = \"1\"\n", wantLine: 1},
+			{name: "dotted table header LF", content: "[tools.alpha\nalpha = \"1\"\n", wantLine: 1},
+			{name: "array table header LF", content: "[[tools]\nalpha = \"1\"\n", wantLine: 1},
+			{name: "table header CRLF", content: "[tools\r\nalpha = \"1\"\r\n", wantLine: 1},
+			{name: "table header on line 2 LF", content: "\n[tools\nalpha = \"1\"\n", wantLine: 2},
+			{name: "table header trailing LF only", content: "[tools\n", wantLine: 1},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				cfgPath := filepath.Join(f.work, ".vfox.toml")
+				must(t, os.WriteFile(cfgPath, []byte(tc.content), 0644))
+
+				findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+				if len(findings) != 1 || findings[0].ID != findingID {
+					t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+				}
+				want := fmt.Sprintf("correct line %d of %s", tc.wantLine, cfgPath)
+				mustContain(t, "fix", strings.Join(findings[0].Fix, " "), want)
+			})
+		}
+	})
+
 	t.Run("control characters in reason are stripped", func(t *testing.T) {
 		f := newCLIFixture(t, false)
 		cfgPath := filepath.Join(f.work, ".vfox.toml")
-		content := "[tools]\n\"\\u001b[31mboom\\u0007\" = \"1.0.0\"\n\"\\u001b[31mboom\\u0007\" = \"2.0.0\"\n"
+		content := "[tools]\n\"\\u001b[31mboom\\u0007\" = 3\n"
 		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
 
 		plain := f.run(t, "doctor").mustFail(t, "doctor with control chars in reason")

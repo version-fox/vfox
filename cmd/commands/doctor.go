@@ -246,10 +246,20 @@ func configErrorReason(err error) string {
 func configErrorFix(err error, displayPath string) string {
 	// Only ParseError carries a source line, and BurntSushi/toml wraps errors
 	// from Tools.UnmarshalTOML in a ParseError whose line is the [tools] table
-	// header rather than the entry inside it.
+	// header rather than the entry inside it. For unclosed table headers ending
+	// with LF, the lexer increments Position.Line when consuming '\n' before
+	// reporting the error, pointing at the following line instead.
 	var parseErr toml.ParseError
 	if errors.As(err, &parseErr) && parseErr.Position.Line > 0 && !strings.HasPrefix(parseErr.Message, "failed to unmarshal tool ") {
-		return fmt.Sprintf("correct line %d of %s", parseErr.Position.Line, displayPath)
+		line := parseErr.Position.Line
+		isTableHeaderErr := strings.Contains(parseErr.Message, "to end table name") ||
+			strings.Contains(parseErr.Message, "end of table array name delimiter")
+		if isTableHeaderErr && strings.Contains(parseErr.Message, `but got '\n' instead`) {
+			line--
+		}
+		if line > 0 {
+			return fmt.Sprintf("correct line %d of %s", line, displayPath)
+		}
 	}
 	if errors.Is(err, os.ErrPermission) {
 		return fmt.Sprintf("check permissions of %s", displayPath)
