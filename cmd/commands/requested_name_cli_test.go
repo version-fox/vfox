@@ -313,6 +313,24 @@ func TestUninstallByTheNameAVersionWasInstalledAs(t *testing.T) {
 		{name: "a receipt that cannot be read", arg: "stable", left: "3.1.0 3.2.0",
 			setup:   func(t *testing.T, f *cliFixture) { f.damageReceipt(t, "3.1.0") },
 			refusal: "cannot read the receipt of theta@3.1.0"},
+		{name: "several versions and a receipt that cannot be read", arg: "stable", left: "3.1.0 3.2.0 3.3.0",
+			setup: func(t *testing.T, f *cliFixture) {
+				f.channel(t, "3.3.0")
+				f.damageReceipt(t, "3.1.0")
+			},
+			refusal: "theta@stable was not uninstalled, name one of the versions instead (theta@3.3.0, theta@3.2.0): "},
+		{name: "several versions and a PreUse that fails", arg: "stable", preUse: true, left: "3.1.0 3.2.0 3.3.0",
+			setup: func(t *testing.T, f *cliFixture) {
+				f.channel(t, "3.3.0")
+				f.env["THETA_USE"] = "error"
+			},
+			refusal: "theta@stable was not uninstalled, name one of the versions instead (theta@3.3.0, theta@3.2.0): "},
+		{name: "several versions and a plugin that does not load", arg: "stable", left: "3.1.0 3.2.0 3.3.0",
+			setup: func(t *testing.T, f *cliFixture) {
+				f.channel(t, "3.3.0")
+				f.writePlugin(t, "theta", "this is not lua")
+			},
+			refusal: "theta@stable was not uninstalled, name one of the versions instead (theta@3.3.0, theta@3.2.0): "},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newChannelFixture(t, tt.preUse)

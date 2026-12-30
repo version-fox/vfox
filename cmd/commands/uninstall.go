@@ -103,7 +103,15 @@ func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.R
 	names := namesInstalledAs(manager, name, source, typed)
 	matches, err := source.InstalledAs(names...)
 	refuse := func(err error) (sdk.Version, error) {
-		return "", fmt.Errorf("%s@%s was not uninstalled, name the version instead (%s@%s): %w", name, typed, name, matches[0], err)
+		instead := "name the version instead"
+		if len(matches) > 1 {
+			instead = "name one of the versions instead"
+		}
+		var versions []string
+		for _, version := range matches {
+			versions = append(versions, fmt.Sprintf("%s@%s", name, version))
+		}
+		return "", fmt.Errorf("%s@%s was not uninstalled, %s (%s): %w", name, typed, instead, strings.Join(versions, ", "), err)
 	}
 	if len(matches) == 0 {
 		if err != nil {
