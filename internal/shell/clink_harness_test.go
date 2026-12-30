@@ -69,6 +69,9 @@ const clinkConfig = "proxy.url = \nproxy.enable = false\nstorage.sdkPath = \nreg
 // The plugins in testdata/clink/vfox_available.txt, in the order they are listed.
 var clinkPlugins = []string{"nodejs", "java", "golang", "python", "dotnet-core", "my-plugin"}
 
+// The directories that clink.dirmatches finds in testdata/clink/fake_clink.lua.
+var clinkDirectories = []string{`project\`, `vfox-alpha\`}
+
 // The SDKs in testdata/clink/vfox_ls.txt. python has no version installed.
 var (
 	clinkSdks        = []string{"golang", "java", "nodejs", "python"}

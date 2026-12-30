@@ -33,6 +33,12 @@ func CreateDirSymlink(target, link string) error {
 			return err
 		}
 	}
+	return NewDirSymlink(target, link)
+}
+
+// NewDirSymlink is CreateDirSymlink that never replaces what is at link: it
+// returns an error that matches fs.ErrExist then.
+func NewDirSymlink(target, link string) error {
 	return os.Symlink(target, link)
 }
 

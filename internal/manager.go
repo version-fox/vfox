@@ -107,7 +107,7 @@ func (m *Manager) LookupSdk(name string) (sdk.Sdk, error) {
 	pluginPath := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)
 	logger.Debugf("Checking plugin path: %s\n", pluginPath)
 
-	if !util.FileExists(pluginPath) {
+	if !plugin.IsAdded(pluginPath) {
 		logger.Debugf("SDK %s not found at: %s\n", name, pluginPath)
 		return nil, NotFoundError{Msg: fmt.Sprintf("%s not installed", name)}
 	}
@@ -285,8 +285,7 @@ func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string,
 		normalizedName := strings.ToLower(sdkName)
 		path := filepath.Join(dir, sdkName)
 
-		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if isPluginDir(path) {
 			if reuseOpen {
 				// Distinct directories can have the same lower-case name.
 				if existing, _ := m.cachedSdk(normalizedName); existing != nil && existing.Metadata().PluginInstalledPath == path {
@@ -325,6 +324,16 @@ func (m *Manager) loadAllSdk(reuseOpen bool, onLoadError func(name, path string,
 	return sdkSlice, nil
 }
 
+// isPluginDir reports whether path is a directory or a link to one, also when the
+// target of the link is gone. DirEntry.IsDir() is false for a symlink or junction.
+func isPluginDir(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return env.IsDirSymlink(path)
+	}
+	return info.IsDir()
+}
+
 // PluginNames returns the names of the added plugins, sorted. It reads the plugin
 // directory only, so it names a plugin that does not load too.
 func (m *Manager) PluginNames() []string {
@@ -338,8 +347,7 @@ func (m *Manager) PluginNames() []string {
 		if !plugin.IsValidName(entry.Name()) {
 			continue
 		}
-		// DirEntry.IsDir() is false for a symlink or junction to a plugin directory.
-		if info, err := os.Stat(filepath.Join(dir, entry.Name())); err == nil && info.IsDir() {
+		if isPluginDir(filepath.Join(dir, entry.Name())) {
 			names = append(names, strings.ToLower(entry.Name()))
 		}
 	}
@@ -400,6 +408,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 
+	linked := env.IsDirSymlink(sdkMetadata.PluginInstalledPath)
 	pterm.Printf("Removing %s plugin...\n", sdkMetadata.PluginInstalledPath)
 	logger.Debugf("Removing plugin directory: %s\n", sdkMetadata.PluginInstalledPath)
 	err = os.RemoveAll(sdkMetadata.PluginInstalledPath)
@@ -420,7 +429,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 		return err
 	}
 	// clear legacy filenames
-	if loadErr != nil || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
+	if loadErr != nil || linked || len(sdkMetadata.PluginMetadata.LegacyFilenames) > 0 {
 		logger.Debugf("Clearing legacy filenames for: %s\n", sdkMetadata.Name)
 		err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
 			deleteLegacyRecord(lfr, sdkMetadata.Name)
@@ -1009,7 +1018,7 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	if pname != "" {
 		pname = strings.ToLower(pname)
 		installPath = plugin.DirPath(pluginsDir, pname)
-		if util.FileExists(installPath) {
+		if plugin.IsAdded(installPath) {
 			logger.Debugf("Plugin %s already exists at: %s\n", pname, installPath)
 			var err error
 			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
@@ -1051,7 +1060,7 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		pname = strings.ToLower(tempPlugin.Name)
 		installPath = plugin.DirPath(pluginsDir, pname)
 		logger.Debugf("No plugin name provided, use %s as plugin name, installPath: %s\n", pname, installPath)
-		if util.FileExists(installPath) {
+		if plugin.IsAdded(installPath) {
 			var err error
 			if loaded, err = m.checkReplaceable(pname, installPath, replaceLoaded); err != nil {
 				return "", err
@@ -1121,6 +1130,67 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 	return pname, nil
 }
 
+// AddLink adds the plugin in dir by linking to it, so that vfox reads it in place.
+// The plugin is called name, or PLUGIN.name if name is empty.
+func (m *Manager) AddLink(dir, name string) (err error) {
+	if name != "" && !plugin.IsValidName(name) {
+		return fmt.Errorf("invalid plugin name %q: name must start with a letter and contain only letters, digits, underscores, or hyphens", name)
+	}
+	// Not filepath.Abs: in a directory reached through a symlink, it takes a ".."
+	// to another directory than the one the system opens.
+	target, err := env.AbsDirPathText(dir)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: %w", dir, err)
+	}
+	source, err := m.loadCompatiblePlugin(target)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: %w", target, err)
+	}
+	defer source.Close()
+
+	if name == "" {
+		name = source.Name
+	}
+	name = strings.ToLower(name)
+	pluginsDir := m.RuntimeEnvContext.PathMeta.Shared.Plugins
+	link := plugin.DirPath(pluginsDir, name)
+	errAdded := fmt.Errorf("plugin named %s already exists, remove it first with `vfox remove %s`, which also removes its installed SDKs", name, name)
+	if plugin.IsAdded(link) {
+		return errAdded
+	}
+	if err := ensureManageableDir(pluginsDir); err != nil {
+		return preparePluginDirError(pluginsDir, err)
+	}
+	if err := env.NewDirSymlink(target, link); err != nil {
+		// Another vfox added a plugin of that name meanwhile.
+		if errors.Is(err, fs.ErrExist) {
+			return errAdded
+		}
+		return fmt.Errorf("cannot link %s: %w", target, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, env.RemoveDirSymlink(link))
+		}
+	}()
+	linked, err := m.loadCompatiblePlugin(link)
+	if err != nil {
+		return fmt.Errorf("cannot link %s: the plugin does not load through a link to this location, which on Windows cannot be on a network drive or share: %w", target, err)
+	}
+	linked.Close()
+
+	// Recorded without legacy filenames too: an edit can declare them later.
+	err = m.editLegacyFileRecord(func(lfr *pathmeta.FileRecord) {
+		deleteLegacyRecord(lfr, name)
+		lfr.Record[name] = "true"
+	})
+	if err != nil {
+		return fmt.Errorf("add legacy filenames failed: %w", err)
+	}
+	pterm.Printf("Linked %s plugin to %s\n", pterm.LightGreen(name), target)
+	return nil
+}
+
 // checkReplaceable returns nil if Add may replace the plugin installed as name
 // at installPath: when it does not load, or when it does and replaceLoaded is
 // set. It returns the plugin if it loads, and nil otherwise.
@@ -1156,6 +1226,9 @@ func (m *Manager) checkReplaceable(name, installPath string, replaceLoaded bool)
 // when it does not load. Add refuses to replace a link, see checkReplaceable.
 func pluginRepair(name, path string) string {
 	if env.IsDirSymlink(path) {
+		if target, err := env.ReadDirSymlink(path); err == nil && !util.FileExists(path) {
+			return fmt.Sprintf("put back the directory %s that the link %s leads to", target, path)
+		}
 		return fmt.Sprintf("correct the plugin that the link %s leads to", path)
 	}
 	return fmt.Sprintf("correct the plugin in %s, or add it again with `vfox add --source <url-or-path> %s`", path, name)
@@ -1232,7 +1305,21 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 	fmt.Printf("Validating %s ...\n", localPath)
 	logger.Debugf("Validating plugin at: %s\n", tempInstallPath)
 
-	wrapper, err := plugin.CreatePlugin(tempInstallPath, m.RuntimeEnvContext)
+	wrapper, err := m.loadCompatiblePlugin(tempInstallPath)
+	if err != nil {
+		return nil, err
+	}
+
+	success = true
+	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
+
+	return wrapper, nil
+}
+
+// loadCompatiblePlugin loads and validates the plugin in dir and checks that this
+// vfox is new enough for it.
+func (m *Manager) loadCompatiblePlugin(dir string) (*plugin.Wrapper, error) {
+	wrapper, err := plugin.CreatePlugin(dir, m.RuntimeEnvContext)
 	if err != nil {
 		logger.Debugf("Plugin validation failed: %v\n", err)
 		return nil, fmt.Errorf("validate wrapper failed: %w", err)
@@ -1240,12 +1327,9 @@ func (m *Manager) installPluginToTemp(path string, manifest *RegistryPluginManif
 	// Check if the wrapper is compatible with the current runtime
 	if wrapper.MinRuntimeVersion != "" && util.CompareVersion(wrapper.MinRuntimeVersion, RuntimeVersion) > 0 {
 		logger.Debugf("Plugin requires vfox >= %s, current version: %s\n", wrapper.MinRuntimeVersion, RuntimeVersion)
+		wrapper.Close()
 		return nil, fmt.Errorf("check failed: this wrapper is not compatible with current vfox (>= %s), please upgrade vfox version to latest", pterm.LightRed(wrapper.MinRuntimeVersion))
 	}
-
-	success = true
-	logger.Debugf("Plugin installed to temp successfully: %s\n", wrapper.Name)
-
 	return wrapper, nil
 }
 

@@ -51,7 +51,7 @@ func helpOf(t *testing.T, name string) string {
 // argumentsOfCommand is the argument part of the USAGE line of each registered
 // command that takes arguments.
 var argumentsOfCommand = map[string]string{
-	"add":          "<plugin-name> [<plugin-name2>...]",
+	"add":          "<plugin-name> [<plugin-name2>...] | --link <dir> [<name>]",
 	"cd":           "[<sdk-name>]",
 	"config":       "[<key>] [<value>]",
 	"install":      "<sdk-name>[@<version>]...",

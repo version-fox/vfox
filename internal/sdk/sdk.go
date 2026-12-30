@@ -209,8 +209,10 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 	cacheDuration := envCtx.UserConfig.Cache.AvailableHookDuration
 	logger.Debugf("Available hook cache duration: %v\n", cacheDuration)
 	// Cache is disabled. A call with arguments is not cached either: they are
-	// for the plugin, such as --no-cache, so the plugin runs every time.
-	if cacheDuration == 0 || len(args) > 0 {
+	// for the plugin, such as --no-cache, so the plugin runs every time. The
+	// directory of a linked plugin is its author's checkout: nothing is written
+	// there, and an edit of the hook applies at once.
+	if cacheDuration == 0 || len(args) > 0 || env.IsDirSymlink(p.InstalledPath) {
 		return b.invokeAvailable(args)
 	}
 
