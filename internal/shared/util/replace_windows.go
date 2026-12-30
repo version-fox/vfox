@@ -49,6 +49,32 @@ func renameMayBeBusy(err error, newPath string) bool {
 	return false
 }
 
+// RenameDir waits briefly for open files inside oldPath to be released. Unlike
+// RenameReplace, the destination need not exist: the source directory is busy.
+func RenameDir(oldPath, newPath string) error {
+	// Capture the directory's identity before waiting. Windows reads the file ID
+	// lazily in SameFile, and a concurrent install can reuse the same path.
+	original, err := os.Lstat(oldPath)
+	if err != nil || !os.SameFile(original, original) {
+		return os.Rename(oldPath, newPath)
+	}
+	deadline := time.Now().Add(RenameRetryTimeout)
+	for {
+		err = os.Rename(oldPath, newPath)
+		if err == nil || !openMayBeBusy(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(10*time.Millisecond + time.Duration(rand.Int63n(int64(40*time.Millisecond))))
+		current, statErr := os.Lstat(oldPath)
+		if statErr != nil {
+			return statErr
+		}
+		if !os.SameFile(original, current) {
+			return err
+		}
+	}
+}
+
 // readRetryTimeout bounds how long ReadReplacedFile waits for a rename over the
 // file to finish.
 const readRetryTimeout = 2 * time.Second
