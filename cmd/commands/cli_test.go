@@ -170,15 +170,12 @@ func newCLIFixtureWithoutRegistryGuard(t *testing.T, splitShared bool) *cliFixtu
 
 func newEmptyCLIFixture(t testing.TB, splitShared bool) *cliFixture {
 	t.Helper()
-	root := t.TempDir()
-	if runtime.GOOS == "windows" {
-		// TEMP can name the user's directory by its short name (RUNNER~1) while
-		// calls that resolve a path report the long one, and the tests compare
-		// paths as text: use the long spelling throughout.
-		resolved, err := filepath.EvalSymlinks(root)
-		must(t, err)
-		root = resolved
-	}
+	// The tests compare paths as text, and calls that resolve a path spell it in
+	// another way than the temporary directory does: macOS keeps that behind a
+	// symlink (/var), and TEMP on Windows can have a short name (RUNNER~1). Use
+	// the resolved spelling throughout.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	must(t, err)
 	f := &cliFixture{
 		root:     root,
 		userHome: filepath.Join(root, ".vfox"),
