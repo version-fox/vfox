@@ -178,8 +178,9 @@ func TestZshActivateReinitializesInheritedSession(t *testing.T) {
 	}
 
 	wantSnippets := []string{
-		`"$__VFOX_PID" != "$$"`,
-		`"$__VFOX_SHELL" != "zsh"`,
+		`"${__VFOX_PID:-}" != "$$"`,
+		`"$$" != "${__VFOX_PID:-}"`,
+		`"${__VFOX_SHELL:-}" != "zsh"`,
 		`unset __VFOX_CURTMPPATH`,
 	}
 	for _, snippet := range wantSnippets {
@@ -283,6 +284,48 @@ func TestBashZshActivationKeepsTheExitTrap(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestZshActivateWithNounset starts zsh with nounset and no vfox variables, the
+// state of a new shell, and checks that activation reads those variables.
+func TestZshActivateWithNounset(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("zsh activation is tested with a native shell on Unix")
+	}
+	binary, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	vfox := filepath.Join(t.TempDir(), "vfox")
+	if err := os.WriteFile(vfox, []byte("#!/bin/sh\n[ \"$2\" != --cleanup ] || echo cleanup\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	hook, err := Zsh.Activate(ActivateConfig{SelfPath: vfox})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var script strings.Builder
+	if err := template.Must(template.New("zsh").Parse(hook)).Execute(&script, map[string]any{
+		"SelfPath": vfox, "EnvContent": "", "EnablePidCheck": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env := os.Environ()[:0:0]
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "__VFOX_PID=") || strings.HasPrefix(entry, "__VFOX_SHELL=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	command := exec.Command(binary, "-f", "-c", `setopt nounset; eval "$1"; echo ran`, "zsh", script.String())
+	command.Env = env
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("zsh: %v\n%s", err, out)
+	}
+	if string(out) != "ran\ncleanup\n" {
+		t.Errorf("output = %q, want %q", out, "ran\ncleanup\n")
 	}
 }
 
