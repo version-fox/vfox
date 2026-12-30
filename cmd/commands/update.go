@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/pterm/pterm"
@@ -142,7 +143,9 @@ func printUpdateCheck(out io.Writer, check internal.UpdateCheck, err error) {
 	var result string
 	switch {
 	case err != nil:
-		result = "check failed: " + err.Error()
+		// The error about an incompatible plugin has coloured text and starts
+		// with "check failed: " itself.
+		result = "check failed: " + strings.TrimPrefix(pterm.RemoveColorFromString(err.Error()), "check failed: ")
 	case check.Linked:
 		result = "skipped: its directory is a link"
 	case check.Newer():

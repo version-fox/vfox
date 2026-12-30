@@ -31,8 +31,9 @@ import (
 )
 
 // updateCheckRegistry has a newer alpha, the same plain, a gamma, and answers
-// for broken with an error. A request for anything but a manifest fails the test:
-// a check downloads no plugin.
+// for broken with an error, and has a needsnew for a later vfox. A request for
+// anything but a manifest fails the test, a check downloads no plugin, and so
+// does one for dev, the linked plugin.
 func updateCheckRegistry(t *testing.T) *httptest.Server {
 	t.Helper()
 	versions := map[string]string{
@@ -44,6 +45,13 @@ func updateCheckRegistry(t *testing.T) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, ".json") {
 			t.Errorf("update --check requested %s", r.URL.Path)
+		}
+		if r.URL.Path == "/dev.json" {
+			t.Error("update --check looked up the linked plugin dev")
+		}
+		if r.URL.Path == "/needsnew.json" {
+			_, _ = fmt.Fprint(w, `{"name":"needsnew","version":"1.1.0","minRuntimeVersion":"99.0.0"}`)
+			return
 		}
 		if r.URL.Path == "/broken.json" {
 			http.Error(w, "broken", http.StatusInternalServerError)
@@ -163,4 +171,15 @@ func TestUpdateCheckGoesOnAfterAFailedLookup(t *testing.T) {
 	mustHaveRow(t, r.stdout, "alpha", "0.0.1", "-> 0.0.2")
 	mustHaveRow(t, r.stdout, "broken", "0.0.1", "check failed: fetch manifest error, status code: 500")
 	mustHaveRow(t, r.stdout, "plain", "0.0.1", "latest")
+}
+
+func TestUpdateCheckShowsAnIncompatiblePluginInPlainText(t *testing.T) {
+	registry := updateCheckRegistry(t)
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.writeUserConfig(t, "registry:\n  address: "+registry.URL+"\n")
+	f.writePlugin(t, "needsnew", pluginNamed("needsnew", ""))
+
+	r := f.run(t, "update", "--check", "needsnew").mustFail(t, "update --check needsnew")
+
+	mustHaveRow(t, r.stdout, "needsnew", "0.0.1", "check failed: this plugin is not compatible with current vfox (>= 99.0.0), please upgrade vfox version to latest")
 }
