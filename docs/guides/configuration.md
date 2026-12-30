@@ -44,6 +44,25 @@ legacyVersionFile:
 
 If you want to disable this feature, you can use the command: `vfox config legacyVersionFile.enable false`
 
+### `.tool-versions`
+
+`vfox` reads `.tool-versions` itself, not through a plugin, and the options above do not apply to it.
+
+The first time `vfox` reads a directory that has a `.tool-versions` but no `.vfox.toml` or `vfox.toml`, it writes the
+same tools and versions into a new `.vfox.toml` next to it. Commands that only show something, such as `vfox current`,
+do this too. `.tool-versions` stays as it is.
+
+Only lines with exactly one version are copied. A line with several, such as `nodejs 22.0.0 20.0.0`, is skipped.
+
+::: warning
+From then on `vfox` no longer reads `.tool-versions` in that directory. A later change to it, by you, a teammate, asdf
+or mise, has no effect until you make the same change in `.vfox.toml`, or delete `.vfox.toml` so that `vfox` copies the
+file again.
+:::
+
+The new `.vfox.toml` is an ordinary project file: commit it, or add it to `.gitignore`. If it is not committed, every
+checkout keeps the versions that `.tool-versions` had when `vfox` first read it there.
+
 ## Proxy Settings
 
 ::: tip
