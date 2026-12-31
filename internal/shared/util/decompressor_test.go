@@ -969,15 +969,19 @@ func TestTarDecompressorsAcceptRepeatedSymlinks(t *testing.T) {
 			writeTar(t, archivePath, format.compress, []tarEntry{
 				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
 				{header: tar.Header{Name: "root/bin/other", Mode: 0755, Typeflag: tar.TypeReg}, body: "other"},
+				{header: tar.Header{Name: "root/lib/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
 				symlinkEntry("same", "tool"),
 				symlinkEntry("once", "tool"),
 				symlinkEntry("same", "tool"),
+				symlinkEntry("dir", "../lib"),
+				symlinkEntry("dir/through", "tool"),
+				symlinkEntry("dir", "../lib"),
 			})
 
 			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
 				t.Fatalf("Failed to decompress: %v", err)
 			}
-			for name, want := range map[string]string{"same": "tool", "once": "tool"} {
+			for name, want := range map[string]string{"same": "tool", "once": "tool", "dir/through": "tool"} {
 				link := filepath.Join(dest, "bin", name)
 				if target, err := os.Readlink(link); err != nil || target != want {
 					t.Errorf("%s: expected a symlink to %q, got %q, %v", name, want, target, err)
