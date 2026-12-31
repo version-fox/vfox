@@ -9,7 +9,7 @@ This guide explains how to configure vfox to enable multi-user SDK sharing.
 vfox uses a **separation of user configuration and SDK installation** design, which is ideal for multi-user environments:
 
 - **Shared directory** (`$VFOX_HOME`): Stores all SDK files and plugin definitions, shared by all users
-- **User directory** (`~/.vfox`): Stores each user's personal configuration and version selections
+- **User directory** (`~/.vfox`): Stores each user's personal configuration and version selections <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
 This way:
 
@@ -137,9 +137,9 @@ vfox use -g java@21
 
 ### 4. (Optional) Configure Administrator Defaults
 
-#### Configuration File Hierarchy
+#### Configuration File Hierarchy <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
-vfox 1.0.0+ supports **configuration file hierarchy**, allowing administrators to set default configuration in the shared directory, which users can flexibly override:
+vfox supports a **configuration file hierarchy**, allowing administrators to set default configuration in the shared directory, which users can flexibly override:
 
 ```text
 Configuration priority (highest to lowest):
