@@ -100,7 +100,7 @@ func MoveFiles(src, targetDir string) error {
 // those moved before an error included. An entry that was copied but could not be
 // removed from the source is not one of them.
 func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
-	info, err := os.Stat(src)
+	info, err := os.Lstat(src)
 	if err != nil {
 		return nil, err
 	}

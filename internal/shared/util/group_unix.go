@@ -22,13 +22,17 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 type groupOwnershipEntry struct {
 	relative string
 	gid      int
-	special  fs.FileMode
+	mode     fs.FileMode
 	info     os.FileInfo
+	modTime  time.Time
+	size     int64
+	link     string
 }
 
 // GroupOwnership is a snapshot used to undo group inheritance when an install
@@ -37,6 +41,11 @@ type GroupOwnership struct {
 	root    string
 	entries []groupOwnershipEntry
 }
+
+var (
+	restoreLchown = os.Lchown
+	restoreChmod  = os.Chmod
+)
 
 // InheritGroup copies the group ownership of parent to path and every
 // entry under it, best-effort. Renaming a directory into a setgid
@@ -102,13 +111,16 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 		return GroupOwnership{}, err
 	}
 	snapshot := GroupOwnership{root: root}
-	err = filepath.WalkDir(root, func(entryPath string, _ fs.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(root, func(entryPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			if entry != nil && entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		info, err := os.Lstat(entryPath)
 		if err != nil {
-			return err
+			return nil
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
@@ -118,19 +130,26 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 		if err != nil {
 			return err
 		}
-		snapshot.entries = append(snapshot.entries, groupOwnershipEntry{
+		entrySnapshot := groupOwnershipEntry{
 			relative: relative,
 			gid:      int(stat.Gid),
-			special:  info.Mode() & (fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky),
+			mode:     info.Mode().Perm() | info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky),
 			info:     info,
-		})
+			modTime:  info.ModTime(),
+			size:     info.Size(),
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			entrySnapshot.link, _ = os.Readlink(entryPath)
+		}
+		snapshot.entries = append(snapshot.entries, entrySnapshot)
 		return nil
 	})
 	return snapshot, err
 }
 
 // RestoreGroupOwnership restores the captured group and special mode bits only
-// for entries that are still the same files at their original paths.
+// for entries that are still the same files or equivalent copies at their original
+// paths. A copy made for a cross-device rollback has a new inode.
 func RestoreGroupOwnership(snapshot GroupOwnership) error {
 	var errs []error
 	for _, entry := range snapshot.entries {
@@ -142,20 +161,56 @@ func RestoreGroupOwnership(snapshot GroupOwnership) error {
 			}
 			continue
 		}
-		if !os.SameFile(info, entry.info) {
-			continue
-		}
-		if err := os.Lchown(path, -1, entry.gid); err != nil {
-			errs = append(errs, err)
+		if !os.SameFile(info, entry.info) && !equivalentGroupOwnershipEntry(info, entry, path) {
 			continue
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if ok && int(stat.Gid) != entry.gid {
+				if err := restoreLchown(path, -1, entry.gid); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			continue
 		}
-		mode := info.Mode().Perm() | entry.special
-		if err := os.Chmod(path, mode); err != nil {
+		currentGID := -1
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+			currentGID = int(stat.Gid)
+		}
+		if currentGID >= 0 && currentGID != entry.gid {
+			if err := restoreLchown(path, -1, entry.gid); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		restored, err := os.Lstat(path)
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		restoredMode := restored.Mode().Perm() | restored.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)
+		if restoredMode != entry.mode {
+			if err := restoreChmod(path, entry.mode); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func equivalentGroupOwnershipEntry(info os.FileInfo, entry groupOwnershipEntry, path string) bool {
+	if (info.Mode()&fs.ModeSymlink != 0) != (entry.info.Mode()&fs.ModeSymlink != 0) {
+		return false
+	}
+	if info.Mode().Type() != entry.info.Mode().Type() {
+		return false
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		link, err := os.Readlink(path)
+		return err == nil && link == entry.link
+	}
+	if info.IsDir() {
+		return info.ModTime().Equal(entry.modTime)
+	}
+	return info.Size() == entry.size && info.ModTime().Equal(entry.modTime)
 }

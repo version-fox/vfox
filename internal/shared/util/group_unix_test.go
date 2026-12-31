@@ -24,6 +24,175 @@ import (
 	"testing"
 )
 
+func TestSnapshotGroupOwnershipSkipsInaccessibleSubtree(t *testing.T) {
+	root := t.TempDir()
+	secret := filepath.Join(root, "secret")
+	if err := os.Mkdir(secret, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secret, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(secret, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(secret, 0o755) })
+
+	if _, err := SnapshotGroupOwnership(root); err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+}
+
+func TestRestoreGroupOwnershipDoesNotFollowSymlinks(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("target"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "source")
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(source, "nested-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := SnapshotGroupOwnership(source)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	if err := os.Chmod(target, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("external target mode = %04o, want 0600 unchanged", info.Mode().Perm())
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("symlink no longer exists: %v", err)
+	}
+}
+
+func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "payload")
+	dst := filepath.Join(t.TempDir(), "destination")
+	if err := os.Mkdir(src, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(src, "bin"), 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(src, "bin", "tool")
+	if err := os.WriteFile(file, []byte("tool"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	heldOriginal := filepath.Join(t.TempDir(), "held-tool")
+	if err := os.Link(file, heldOriginal); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "linux" {
+		if err := os.Chmod(src, 0o750|os.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(src, "bin"), 0o750|os.ModeSetgid); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	snapshot, err := SnapshotGroupOwnership(src)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	forceCrossDeviceRename(t)
+
+	if _, err := MoveFilesRecorded(src, dst); err != nil {
+		t.Fatalf("MoveFilesRecorded to destination: %v", err)
+	}
+	if _, err := MoveFilesRecorded(dst, src); err != nil {
+		t.Fatalf("MoveFilesRecorded back to source: %v", err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+
+	for _, path := range []string{src, filepath.Join(src, "bin"), file} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if ok {
+			originalGID := -1
+			for _, entry := range snapshot.entries {
+				if filepath.Join(snapshot.root, entry.relative) == path {
+					originalGID = entry.gid
+					break
+				}
+			}
+			if originalGID >= 0 && int(stat.Gid) != originalGID {
+				t.Errorf("%s gid = %d, want %d", path, stat.Gid, originalGID)
+			}
+		}
+	}
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcInfo.Mode().Perm() != 0o750 {
+		t.Errorf("source mode = %04o, want 0750", srcInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o640 {
+		t.Errorf("file mode = %04o, want 0640", fileInfo.Mode().Perm())
+	}
+	for _, entry := range snapshot.entries {
+		if filepath.Join(snapshot.root, entry.relative) == file {
+			if os.SameFile(fileInfo, entry.info) {
+				t.Error("cross-device rollback unexpectedly reused the original file inode")
+			}
+			break
+		}
+	}
+	lchownCalls := 0
+	chmodCalls := 0
+	oldLchown := restoreLchown
+	oldChmod := restoreChmod
+	restoreLchown = func(string, int, int) error {
+		lchownCalls++
+		return nil
+	}
+	restoreChmod = func(string, os.FileMode) error {
+		chmodCalls++
+		return nil
+	}
+	t.Cleanup(func() {
+		restoreLchown = oldLchown
+		restoreChmod = oldChmod
+	})
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership unchanged: %v", err)
+	}
+	if lchownCalls != 0 || chmodCalls != 0 {
+		t.Fatalf("unchanged restore calls = lchown %d, chmod %d; want 0, 0", lchownCalls, chmodCalls)
+	}
+}
+
 func TestInheritGroup(t *testing.T) {
 	parent := t.TempDir()
 	child := filepath.Join(parent, "plugin")
