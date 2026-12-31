@@ -1069,7 +1069,14 @@ func verifyLinksWithinDest(dest string, pre map[string]destLink) error {
 // archive. A link whose target resolves outside dest is refused, because a
 // later write through it would land outside the destination.
 func writeTarSymlinks(dest string, symlinks []symlink) error {
+	created := make(map[symlink]bool, len(symlinks))
 	for _, s := range symlinks {
+		// tar lists a symlink once for each time it is named. The first one
+		// counts, because a later symlink may lead through it.
+		if created[s] {
+			continue
+		}
+		created[s] = true
 		if err := ensureSymlinkTargetWithinDest(dest, s.newname, s.oldname); err != nil {
 			return err
 		}
