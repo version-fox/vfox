@@ -282,8 +282,6 @@ func TestActivateUsesStablePathOnlyForTheRunningExecutable(t *testing.T) {
 	}
 }
 
-// A saved vfox.nu regenerates itself by invoking vfox by its absolute path.
-// The next shell may have a different PATH from the one that saved the script.
 func TestActivateUsesTheWindowsAppsAliasForAnMsixPackage(t *testing.T) {
 	dir := t.TempDir()
 	alias := filepath.Join(dir, "Microsoft", "WindowsApps", "vfox.exe")
@@ -328,6 +326,8 @@ func TestActivateKeepsTheMsixPathWhenTheAliasIsMissing(t *testing.T) {
 	}
 }
 
+// A saved vfox.nu regenerates itself by invoking vfox by its absolute path.
+// The next shell may have a different PATH from the one that saved the script.
 func TestActivateKeepsNushellInvocationPath(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
