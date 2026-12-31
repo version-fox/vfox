@@ -60,7 +60,7 @@ local ok, managers = pcall(require, "vfox.managers")
 
 - 不列出指向同一目录中其他条目的链接，例如 mise 的 `22`、`latest` 和 Scoop 的 `current`。`resolve` 会沿这些链接找到版本目录，Homebrew 的 `opt` 也是如此。
 - 指向其他位置的链接会列出，因为 `mise link` 创建的版本就是这种链接。
-- 列表依次按上表中管理器的顺序、传入名称的顺序和目录名排序，不按版本号排序。需要按版本号排序时，请使用 [`vfox.version`](./version.md)。
+- 列表依次按上表中管理器的顺序、该管理器目录的顺序（Scoop 先用户目录，后全局目录）、传入名称的顺序和版本目录名排序，不按版本号排序。需要按版本号排序时，请使用 [`vfox.version`](./version.md)。
 - 未安装的管理器不会产生结果，也不会报错。当前版本的 `vfox` 不认识的管理器同样如此。
 - 名称必须是单个目录名，包含 `/` 或 `\` 时会抛出错误。
 - 这个库只读取目录和环境变量，不运行任何程序。在 `vfox plugin test` 中，它只能看到 `test.load` 提供的变量，包括 `HOME`（Windows 上为 `USERPROFILE`），也不会查找 Homebrew 的默认前缀。

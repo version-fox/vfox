@@ -60,7 +60,7 @@ The first variable that is set decides. An empty variable counts as not set.
 
 - Links to another entry of the same directory are not listed, such as `22` and `latest` of mise or `current` of Scoop. `resolve` follows them to the versioned directory, and `opt` of Homebrew as well.
 - A link that leads elsewhere is listed, because `mise link` makes such versions.
-- The list has the order of the table above, then of your names, then of the directory names. It is not sorted by version; use [`vfox.version`](./version.md) for that.
+- The list is ordered by manager as in the table above, then by the manager's directory (for Scoop, user before global), then by your names, then by the directory names. It is not sorted by version; use [`vfox.version`](./version.md) for that.
 - A manager that is not installed adds nothing and raises no error. The same goes for a manager that this version of `vfox` does not know.
 - A name must be the name of one directory. Names that contain `/` or `\` raise an error.
 - The library only reads directories and environment variables, and runs no program. In `vfox plugin test` it sees the variables of `test.load` only, `HOME` (`USERPROFILE` on Windows) included, and does not look in the default Homebrew prefixes.
