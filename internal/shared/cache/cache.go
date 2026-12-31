@@ -108,7 +108,7 @@ func (d Duration) String() string {
 	}
 
 	duration := time.Duration(d)
-	if duration >= time.Second && duration%time.Second != 0 {
+	if duration < time.Second || duration%time.Second != 0 {
 		return duration.String()
 	}
 
