@@ -114,13 +114,87 @@ assert(ok and first == 2 and second == 20)`},
 local co = coroutine.create(function() return pcall(coroutine.yield, 1) end)
 local resumed, ok, err = coroutine.resume(co)
 assert(resumed and not ok and err:find("can not yield", 1, true), err)`},
-		{"endless recursion through pcall", `
+		{"depth of nested calls", `
 local depth = 0
 local function recurse() depth = depth + 1 local ok, err = pcall(recurse) if not ok then error(err, 0) end end
 local ok, err = pcall(recurse)
 assert(not ok and err:find("stack overflow", 1, true), err)
-assert(depth >= 100, depth)
+assert(depth == 200, depth)
 assert(pcall(function() end))`},
+		{"closure outlives the function that failed under xpcall", `
+local get, set
+local function reuse(...) local a, b, c, d = 1, 2, 3, 4 return a + b + c + d end
+xpcall(function() local x = "kept" get = function() return x end set = function(v) x = v end error("boom") end,
+  function(m) return m end)
+reuse(1, 2, 3)
+assert(get() == "kept", tostring(get()))
+set("new")
+assert(get() == "new")`},
+		{"error of a handler", `
+local get
+local ok, err = xpcall(function() local x = "kept" get = function() return x end error("boom") end,
+  function() error("handler", 0) end)
+assert(not ok and err == "handler", err)
+assert(get() == "kept")`},
+		{"panic of a Go function", `
+local get
+local ok, err = xpcall(function() local x = "kept" get = function() return x end gopanic() end,
+  function(m) return "handled " .. m end)
+assert(not ok and err == "handled boom", err)
+assert(get() == "kept")
+ok, err = pcall(gopanic)
+assert(not ok and err == "boom", err)`},
+		{"callable table", `
+local callable = setmetatable({}, {__call = function(_, a, b) return a, b end})
+local ok, a, b = pcall(callable, 1, 2)
+assert(ok and a == 1 and b == 2)`},
+		{"coroutine created inside outlives the call", `
+local gen, co
+pcall(function()
+  gen = coroutine.wrap(function() coroutine.yield("one") return "two" end)
+  assert(gen() == "one")
+  co = coroutine.create(function() return "three" end)
+end)
+assert(gen() == "two")
+assert(select(2, coroutine.resume(co)) == "three")`},
+		{"coroutine that makes the call stays the running one", `
+local co, wrapped
+local function check()
+  coroutine.wrap(function() end)()
+  assert(coroutine.running() == co)
+  assert(coroutine.status(co) == "running")
+  local ok, err = coroutine.resume(co)
+  assert(not ok and err == "can not resume a running thread", err)
+end
+co = coroutine.create(function()
+  local ok, err = pcall(check)
+  assert(ok, err)
+  ok, err = pcall(pcall, check)
+  assert(ok, err)
+  check()
+end)
+assert(coroutine.resume(co))
+assert(coroutine.status(co) == "dead")
+wrapped = coroutine.wrap(function()
+  return pcall(function()
+    coroutine.wrap(function() end)()
+    wrapped()
+  end)
+end)
+local ok, err = wrapped()
+assert(not ok and err:find("can not resume a running thread", 1, true), err)`},
+		{"status of the coroutine that resumed this one", `
+local a, b
+local inside, outside
+b = coroutine.create(function()
+  inside = select(2, pcall(coroutine.status, a))
+  outside = coroutine.status(a)
+end)
+a = coroutine.create(function() assert(pcall(function() assert(coroutine.resume(b)) end)) end)
+assert(coroutine.resume(a))
+assert(inside == "normal", inside)
+assert(outside == "normal", outside)
+assert(coroutine.status(b) == "dead")`},
 	} {
 		for _, withContext := range []bool{false, true} {
 			name := tc.name
@@ -136,6 +210,7 @@ assert(pcall(function() end))`},
 				if err := vm.Prepare(nil); err != nil {
 					t.Fatal(err)
 				}
+				vm.Instance.SetGlobal("gopanic", vm.Instance.NewFunction(func(*lua.LState) int { panic("boom") }))
 				fn, err := vm.Instance.Load(strings.NewReader(tc.script), "chunk")
 				if err != nil {
 					t.Fatal(err)
