@@ -119,6 +119,24 @@ func createHardLinks(dest string, links []hardlink, asides []string) error {
 	return nil
 }
 
+// resolveHardLinkPath resolves symbolic links in the parent directory of path
+// while verifying that each step stays within dest, and returns the path
+// relative to dest. Leaving the final component untouched allows a hard link
+// to name a symlink itself, while keeping symlink-plus-".." segments out of
+// os.Root (which panics on Windows in Go 1.26/1.27 when a trailing symlink
+// collapses back to its parent directory).
+func resolveHardLinkPath(dest, path string) (string, error) {
+	destReal, parts, ok := splitFromDest(dest, path)
+	if !ok {
+		return filepath.Rel(dest, path)
+	}
+	parent, err := resolveWithin(destReal, parts[:len(parts)-1])
+	if err != nil {
+		return "", err
+	}
+	return filepath.Rel(destReal, filepath.Join(parent, parts[len(parts)-1]))
+}
+
 func linkAll(dest string, links []hardlink) error {
 	if len(links) == 0 {
 		return nil
@@ -129,11 +147,11 @@ func linkAll(dest string, links []hardlink) error {
 	}
 	defer func() { _ = root.Close() }()
 	for _, l := range links {
-		oldname, err := filepath.Rel(dest, l.oldname)
+		oldname, err := resolveHardLinkPath(dest, l.oldname)
 		if err != nil {
 			return err
 		}
-		newname, err := filepath.Rel(dest, l.newname)
+		newname, err := resolveHardLinkPath(dest, l.newname)
 		if err != nil {
 			return err
 		}

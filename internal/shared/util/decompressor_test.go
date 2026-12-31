@@ -1123,6 +1123,100 @@ func TestTarDecompressorsExtractHardLinksThroughSymlinksInsideDest(t *testing.T)
 	}
 }
 
+// Regression test for issue #1352: on Windows, os.Root.MkdirAll panics in Go
+// 1.26/1.27 when a trailing directory symlink collapses back to its parent
+// directory (such as a/x -> ../a with a hard link at a/x/z).
+func TestTarDecompressorsExtractHardLinksThroughRelativeParentSymlink(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "demo-1.0/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+				{header: tar.Header{Name: "demo-1.0/a/x", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: "../a"}},
+				{header: tar.Header{Name: "demo-1.0/a/x/z", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "demo-1.0/b"}},
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			srcInfo, err := os.Stat(filepath.Join(dest, "b"))
+			if err != nil {
+				t.Fatalf("source file b missing: %v", err)
+			}
+			linkPath := filepath.Join(dest, "a", "z")
+			linkInfo, err := os.Stat(linkPath)
+			if err != nil {
+				t.Fatalf("hard link a/z missing: %v", err)
+			}
+			if !os.SameFile(srcInfo, linkInfo) {
+				t.Errorf("a/z is not a hard link to b")
+			}
+			content, err := os.ReadFile(linkPath)
+			if err != nil {
+				t.Fatalf("Failed to read a/z: %v", err)
+			}
+			if string(content) != "b\n" {
+				t.Errorf("a/z: expected %q, got %q", "b\n", string(content))
+			}
+		})
+	}
+}
+
+func TestResolveHardLinkPath(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest, "a"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name    string
+		path    string
+		want    string
+		wantErr bool
+	}{
+		{
+			name: "plain file inside dest",
+			path: filepath.Join(dest, "a", "z"),
+			want: filepath.Join("a", "z"),
+		},
+		{
+			name: "missing parent inside dest",
+			path: filepath.Join(dest, "a", "sub", "z"),
+			want: filepath.Join("a", "sub", "z"),
+		},
+		{
+			name:    "path outside dest",
+			path:    filepath.Join(filepath.Dir(dest), "outside"),
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveHardLinkPath(dest, tc.path)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+				if !strings.Contains(err.Error(), "outside destination") {
+					t.Errorf("expected outside destination error, got: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // writeEscapeZip builds a zip whose second entry is a symbolic link pointing
 // outside the destination and whose third entry is written through it.
 func writeEscapeZip(t *testing.T, path string, linkTarget string) {
