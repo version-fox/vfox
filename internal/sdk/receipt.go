@@ -17,6 +17,8 @@
 package sdk
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/version-fox/vfox/internal/plugin"
@@ -116,23 +119,47 @@ func writeReceipt(packagePath string, receipt *Receipt) error {
 	if err != nil {
 		return err
 	}
-	tmpDir, err := os.MkdirTemp(packagePath, ".vfox-receipt-*")
+	tmp, err := os.CreateTemp(packagePath, ".vfox-receipt-*")
 	if err != nil {
 		return err
 	}
-	tmpName := filepath.Join(tmpDir, receiptFilename)
+	tmpName := tmp.Name()
 	cleanup := func() {
 		_ = os.Remove(tmpName)
-		_ = os.Remove(tmpDir)
 	}
 	defer cleanup()
-	if err := os.WriteFile(tmpName, append(data, '\n'), 0666); err != nil {
+	closeWithError := func(err error) error {
+		return errors.Join(err, tmp.Close())
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		return closeWithError(err)
+	}
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		return closeWithError(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return closeWithError(err)
+	}
+	if err := tmp.Close(); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, receiptPath(packagePath)); err != nil {
 		return err
 	}
-	return nil
+	return syncReceiptDirectory(packagePath)
+}
+
+func syncReceiptDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	return errors.Join(syncErr, closeErr)
 }
 
 // keptReceiptPath is where a reinstall keeps the receipt of a version, beside its
@@ -170,16 +197,34 @@ func writeFileReplacing(path string, data []byte, mode fs.FileMode) error {
 	if err := removeBeforeWrite(path); err != nil {
 		return err
 	}
-	if err := os.WriteFile(path, data, mode); err != nil {
+	tmp, err := createTempFileWithMode(filepath.Dir(path), "."+filepath.Base(path)+"-", mode)
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(path, mode); err != nil {
-		if removeErr := os.Remove(path); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
-			return errors.Join(err, fmt.Errorf("remove file with incorrect mode: %w", removeErr))
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func createTempFileWithMode(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+	for range 100 {
+		var suffix [12]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, err
 		}
-		return err
+		path := filepath.Join(dir, prefix+hex.EncodeToString(suffix[:]))
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return file, err
 	}
-	return nil
+	return nil, fmt.Errorf("create temporary file in %s: %w", dir, fs.ErrExist)
 }
 
 // dropKeptReceipt removes what keepReceipt kept, which no longer describes version

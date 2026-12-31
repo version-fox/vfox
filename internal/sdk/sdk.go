@@ -1083,6 +1083,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
+	b.inheritSharedGroup(path)
 	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
@@ -1103,6 +1104,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err != nil {
 				return "", err
 			}
+			b.inheritSharedGroup(path)
 			additionItems = append(additionItems, &plugin.InstalledPackageItem{
 				Name:    additionRuntimePrefix + oSdk.Name,
 				Version: oSdk.Version,
@@ -1127,6 +1129,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
+	b.inheritSharedGroup(newDirPath)
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
 	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
@@ -1762,7 +1765,7 @@ func (b *impl) moveRemoteFileWithLocked(info *plugin.PreInstallPackageItem, targ
 func (b *impl) unpackStagedSdk(info *plugin.PreInstallPackageItem, stagedPath, sdkDestPath string) (string, error) {
 	pterm.Printf("Preinstalling %s...\n", info.Label())
 	if !util.FileExists(sdkDestPath) {
-		if err := os.MkdirAll(sdkDestPath, pathmeta.ReadWriteAuth); err != nil {
+		if err := os.MkdirAll(sdkDestPath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 			removeDownload(stagedPath)
 			return "", fmt.Errorf("failed to create directory, err:%w", err)
 		}
@@ -1770,7 +1773,37 @@ func (b *impl) unpackStagedSdk(info *plugin.PreInstallPackageItem, stagedPath, s
 	if err := unpackOrMoveRemoteFile(stagedPath, sdkDestPath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 		return "", err
 	}
+	if err := b.ensureSharedDirectoryAccess(sdkDestPath); err != nil {
+		return "", fmt.Errorf("set shared directory permissions: %w", err)
+	}
 	return sdkDestPath, nil
+}
+
+func (b *impl) ensureSharedDirectoryAccess(root string) error {
+	if !b.envContext.PathMeta.Shared.Separate {
+		return nil
+	}
+	installInfo, err := os.Stat(b.InstallPath)
+	if err != nil {
+		return err
+	}
+	groupMode := installInfo.Mode().Perm() & 0070
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		mode := info.Mode().Perm() |
+			info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) |
+			groupMode
+		return os.Chmod(path, mode)
+	})
 }
 
 // CheckPathElement refuses a value that becomes part of a file name but would

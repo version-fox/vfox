@@ -17,10 +17,14 @@
 package sdk
 
 import (
+	"archive/zip"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 
@@ -100,7 +104,7 @@ func TestSharedInstallTempDirectoriesRespectUmask(t *testing.T) {
 	}
 }
 
-func TestSharedMarkerModesAreNotRestrictedByUmask(t *testing.T) {
+func TestSharedMarkerModesRespectUmask(t *testing.T) {
 	old := syscall.Umask(077)
 	defer syscall.Umask(old)
 	path := filepath.Join(t.TempDir(), ".v-1.0.receipt")
@@ -111,8 +115,8 @@ func TestSharedMarkerModesAreNotRestrictedByUmask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0644 {
-		t.Errorf("shared marker mode = %04o, want 0644", got)
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Errorf("shared marker mode = %04o, want 0600 after umask 077", got)
 	}
 }
 
@@ -136,8 +140,11 @@ func TestReceiptModeRespectsUmask022(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := info.Mode().Perm(), controlInfo.Mode().Perm(); got != want {
-		t.Errorf("receipt mode = %04o, want mode of a regular file created under the same umask and ACL (%04o)", got, want)
+	if got := info.Mode().Perm(); got != 0644 {
+		t.Errorf("receipt mode = %04o, want 0644", got)
+	}
+	if got, want := controlInfo.Mode().Perm(), os.FileMode(0644); got != want {
+		t.Errorf("control mode = %04o, want 0644 under umask 022", got)
 	}
 }
 
@@ -182,6 +189,15 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	if err := os.Chmod(installs, 0775|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(s.InstallPath, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.InstallPath, 0775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(s.InstallPath, -1, group); err != nil {
+		t.Skipf("cannot set SDK install directory group: %v", err)
+	}
 	installRoot, err := os.Stat(installs)
 	if err != nil {
 		t.Fatal(err)
@@ -209,16 +225,45 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := receiptInfo.Mode().Perm(), controlInfo.Mode().Perm(); got != want {
-		t.Errorf("shared receipt mode = %04o, want mode of a regular file created under the same umask and ACL (%04o)", got, want)
+	if got := receiptInfo.Mode().Perm(); got != 0644 {
+		t.Errorf("shared receipt mode = %04o, want 0644", got)
 	}
-	p.postInstall = func(*plugin.PostInstallHookCtx) error {
-		rootInfo, err := os.Stat(s.packagePath("1.0"))
+	if got, want := controlInfo.Mode().Perm(), os.FileMode(0664); got != want {
+		t.Errorf("control mode = %04o, want 0664 under umask 002", got)
+	}
+	additionChecked := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		payloadInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool"))
+		if err == nil {
+			if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+				err = fmt.Errorf("main payload gid before addition download = %d, want %d", got, wantGID)
+			}
+		}
+		additionChecked <- err
+		_, _ = w.Write([]byte("addition"))
+	}))
+	defer server.Close()
+	p.preInstall = func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		return &plugin.PreInstallHookResult{
+			PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version, Path: source},
+			Addition: []*plugin.PreInstallPackageItem{{
+				Name: "extra", Version: "1", Path: server.URL + "/addition.bin",
+			}},
+		}, nil
+	}
+	p.postInstall = func(ctx *plugin.PostInstallHookCtx) error {
+		rootInfo, err := os.Stat(ctx.RootPath)
 		if err != nil {
 			return err
 		}
-		if rootInfo.Mode()&os.ModeSetgid == 0 {
+		if runtime.GOOS == "linux" && rootInfo.Mode()&os.ModeSetgid == 0 {
 			t.Errorf("installation root mode = %v, want setgid before PostInstall", rootInfo.Mode())
+		}
+		if runtime.GOOS == "darwin" && rootInfo.Mode().Perm()&0020 == 0 {
+			t.Errorf("installation root mode = %v, want group-writable before PostInstall", rootInfo.Mode())
+		}
+		if got := rootInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+			t.Errorf("installation root gid during PostInstall = %d, want %d", got, wantGID)
 		}
 		payloadInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool"))
 		if err != nil {
@@ -227,9 +272,16 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
 			t.Errorf("moved payload gid during PostInstall = %d, want %d", got, wantGID)
 		}
-		return nil
+		postInstallFile := filepath.Join(ctx.RootPath, "post-install-file")
+		if err := os.WriteFile(postInstallFile, []byte("post install"), 0644); err != nil {
+			return err
+		}
+		return os.Chown(postInstallFile, -1, os.Getgid())
 	}
 	mustInstall(t, s, "1.0")
+	if err := <-additionChecked; err != nil {
+		t.Fatal(err)
+	}
 
 	parentInfo, err := os.Stat(s.InstallPath)
 	if err != nil {
@@ -243,5 +295,73 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	parentGID := parentInfo.Sys().(*syscall.Stat_t).Gid
 	if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != parentGID {
 		t.Errorf("moved payload gid = %d, want shared install gid %d", got, parentGID)
+	}
+	for _, path := range []string{
+		filepath.Join(s.packagePath("1.0"), "add-extra-1", "addition.bin"),
+		filepath.Join(s.packagePath("1.0"), "post-install-file"),
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Sys().(*syscall.Stat_t).Gid; got != parentGID {
+			t.Errorf("%s gid = %d, want shared install gid %d", path, got, parentGID)
+		}
+	}
+}
+
+func TestUnpackStagedSDKMakesExistingDirectoriesGroupWritable(t *testing.T) {
+	old := syscall.Umask(002)
+	defer syscall.Umask(old)
+
+	s := newTestSDK(t, &testPlugin{})
+	s.envContext.PathMeta.Shared.Separate = true
+	if err := os.MkdirAll(s.InstallPath, s.envContext.PathMeta.Shared.DirAuth()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.InstallPath, 0775); err != nil {
+		t.Fatal(err)
+	}
+	dest := s.mainRuntimePath("1.0")
+	bin := filepath.Join(dest, "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	stageDir := t.TempDir()
+	staged := filepath.Join(stageDir, "stage.zip")
+	archive, err := os.Create(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipWriter := zip.NewWriter(archive)
+	entry, err := zipWriter.Create("bin/tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("tool")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.unpackStagedSdk(&plugin.PreInstallPackageItem{Name: "test-sdk", Version: "1.0"}, staged, dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dest, bin} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm() & 0020; got == 0 {
+			t.Errorf("%s mode = %04o, want group-write permission", path, info.Mode().Perm())
+		}
 	}
 }

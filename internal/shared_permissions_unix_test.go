@@ -116,3 +116,50 @@ function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
 		}
 	}
 }
+
+func TestInstallPluginInheritsSharedGroup(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Skipf("Getgroups: %v", err)
+	}
+	group := -1
+	for _, gid := range groups {
+		if gid != os.Getgid() {
+			group = gid
+			break
+		}
+	}
+	if group < 0 {
+		t.Skip("no supplementary group different from the primary group")
+	}
+
+	f := newManagerFixture(t)
+	plugins := f.meta.Shared.Plugins
+	if err := os.Chown(plugins, -1, group); err != nil {
+		t.Skipf("cannot set shared plugin group: %v", err)
+	}
+	if err := os.Chmod(plugins, 0775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "plugin.lua")
+	if err := os.WriteFile(source, []byte(fmt.Sprintf(fixturePlugin, "multi", "0.0.0")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Add("multi", source, ""); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+
+	wantGID := uint32(group)
+	for _, path := range []string{
+		filepath.Join(plugins, "multi"),
+		filepath.Join(plugins, "multi", "main.lua"),
+	} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+			t.Errorf("%s gid = %d, want shared plugin gid %d", path, got, wantGID)
+		}
+	}
+}
