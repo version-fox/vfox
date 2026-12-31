@@ -219,10 +219,13 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err != nil {
 		return err
 	}
-	dest, err = absolutePath(dest)
+	// Not absolutePath: the user typed dest and expects the directory that the
+	// system opens, also when a ".." comes after a symlink.
+	target, err := env.AbsPhysical(dest)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot migrate to %s: %w", dest, err)
 	}
+	dest = target
 	if external, err := usesExternalVfoxHomeRoot(meta); err != nil {
 		return err
 	} else if external {

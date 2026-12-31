@@ -2018,3 +2018,78 @@ func TestMigrateResumedCreatedDestAppliesModeAndACLAfterFailedRerun(t *testing.T
 		}
 	})
 }
+
+// The destination is the directory that the system opens for the path: a
+// symlink before a "..", which can also be the working directory, is followed
+// first. A path that the system cannot open is refused before anything moves.
+func TestMigrateFollowsSymlinksBeforeDotDot(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		dest string // {root} is the directory of the test
+		want string // empty when the path is refused
+	}{
+		{"relative", "../sdks", "disk/work/sdks"},
+		{"absolute", "{root}/links/proj/../sdks", "disk/work/sdks"},
+		{"symlink before the second dotdot", "../far/../sdks", "disk/far/sdks"},
+		{"missing parents after the dotdot", "../new/deep/sdks", "disk/work/new/deep/sdks"},
+		{"later symlink stays as given", "../current/sdks", "disk/work/current/sdks"},
+		{"missing directory before the dotdot", "missing/../sdks", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			silenceInstallRootRewrite(t)
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{"disk/work/proj", "disk/work/v1", "disk/far/sub", "links"} {
+				if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for link, target := range map[string]string{
+				"links/proj":        filepath.Join(root, "disk", "work", "proj"),
+				"disk/work/far":     filepath.Join(root, "disk", "far", "sub"),
+				"disk/work/current": "v1",
+			} {
+				if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			installs := filepath.Join(root, "cache")
+			payload := writeFakeSdkVersion(t, installs, "demo", "1.0", "demo")
+			m := migrateManager(t, installs)
+			t.Chdir(filepath.Join(root, "links", "proj"))
+
+			err = m.MigrateSdkPath(strings.ReplaceAll(c.dest, "{root}", root))
+			if c.want == "" {
+				if err == nil {
+					t.Fatal("migrated to a path that the system cannot open")
+				}
+				if !strings.Contains(err.Error(), "cannot migrate to "+c.dest+":") {
+					t.Errorf("the error does not name the path as typed: %v", err)
+				}
+				if _, err := os.Stat(payload); err != nil {
+					t.Errorf("the refused migration moved the SDK: %v", err)
+				}
+				if _, err := os.Lstat(m.RuntimeEnvContext.PathMeta.User.Config); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("the refused migration wrote the config: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(root, c.want)
+			if _, err := os.Stat(filepath.Join(want, "demo", "v-1.0", "demo-1.0", "keep.txt")); err != nil {
+				t.Errorf("the SDK is not in %s: %v", want, err)
+			}
+			cfg, err := config.NewConfigWithPath(m.RuntimeEnvContext.PathMeta.User.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Storage.SdkPath != want {
+				t.Errorf("storage.sdkPath = %q, want %q", cfg.Storage.SdkPath, want)
+			}
+		})
+	}
+}
