@@ -45,18 +45,29 @@ func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.U
 }
 
 func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onError func(sdkName string, err error), scopes ...env.UseScope) (env.VfoxTomlChain, error) {
-	runtimeEnvContext := manager.RuntimeEnvContext
-	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
+	chain, err := manager.RuntimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
 		return chain, err
 	}
-
-	projectToml, ok := chain.GetTomlByScope(env.Project)
-	if !ok || projectToml == nil {
-		return chain, nil
-	}
-	addLegacyVersions(manager, projectToml, runtimeEnvContext.CurrentWorkingDir, name, onError)
+	addLegacyVersionsToChain(manager, chain, name, onError)
 	return chain, nil
+}
+
+// readToolChainForSDK is loadToolChainForSDK for a command that only reads: it does
+// not make a .vfox.toml from a .tool-versions.
+func readToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	chain, err := manager.RuntimeEnvContext.ReadVfoxTomlChainByScopes(scopes...)
+	if err != nil {
+		return chain, err
+	}
+	addLegacyVersionsToChain(manager, chain, name, nil)
+	return chain, nil
+}
+
+func addLegacyVersionsToChain(manager *internal.Manager, chain env.VfoxTomlChain, name string, onError func(sdkName string, err error)) {
+	if projectToml, ok := chain.GetTomlByScope(env.Project); ok && projectToml != nil {
+		addLegacyVersions(manager, projectToml, manager.RuntimeEnvContext.CurrentWorkingDir, name, onError)
+	}
 }
 
 // addLegacyVersions gives the legacy version files in dir a chance to set the tools
@@ -109,19 +120,20 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 // priority first, that is installed (see resolveInstalledToolConfig). The
 // version files are read the way env reads them. Sdk.Current is not the same:
 // it stops at the highest-priority version and finds none when that one is not
-// installed. It returns nil when the version files cannot be read, and the
-// caller then goes by Current.
+// installed. The options are those of the entry that selects the version. It
+// returns nil when the version files cannot be read, and the caller then goes by
+// Current.
 func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
 		logger.Debugf("Cannot tell which versions are in effect: %v\n", err)
 		return nil
 	}
-	return func(s sdk.Sdk) sdk.Version {
-		if _, _, version, ok := resolveInstalledToolConfig(chain, s, s.Metadata().Name); ok {
-			return version
+	return func(s sdk.Sdk) (sdk.Version, map[string]string) {
+		if toolConfig, _, version, ok := resolveInstalledToolConfig(chain, s, s.Metadata().Name); ok {
+			return version, sdk.ToolOptions(toolConfig.Attr)
 		}
-		return ""
+		return "", nil
 	}
 }
 
@@ -214,24 +226,25 @@ func installedVersionInEffect(manager *internal.Manager, s sdk.Sdk) (sdk.Version
 // declares in PLUGIN.depends, that a shell in this directory uses (see
 // installedVersionInEffect), or sdk.SystemVersion when it is left to PATH. It is
 // "" when there is none, also because the plugin is not added or the version
-// files cannot be read: what a plugin declares never fails a command.
-func dependencyInEffect(manager *internal.Manager, name string) sdk.Version {
+// files cannot be read: what a plugin declares never fails a command. options are
+// those of the entry that selects the version.
+func dependencyInEffect(manager *internal.Manager, name string) (version sdk.Version, options map[string]string) {
 	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
 	if err != nil {
 		logger.Debugf("Cannot read the version files: %v\n", err)
-		return ""
+		return "", nil
 	}
 	source, err := manager.LookupSdk(name)
 	if err != nil {
 		logger.Debugf("Cannot load the dependency %s: %v\n", name, err)
-	} else if _, _, version, ok := resolveInstalledToolConfig(chain, source, source.Metadata().Name); ok {
-		return version
+	} else if toolConfig, _, version, ok := resolveInstalledToolConfig(chain, source, source.Metadata().Name); ok {
+		return version, sdk.ToolOptions(toolConfig.Attr)
 	}
 	// No installed version comes before system, or it would have been found.
 	if internal.SelectsSystem(chain, name) {
-		return sdk.SystemVersion
+		return sdk.SystemVersion, nil
 	}
-	return ""
+	return "", nil
 }
 
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {

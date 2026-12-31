@@ -154,7 +154,7 @@ To check a build path before downloading, pass the version you will **return** t
 
 `ctx.installedSdks` lists the installed versions, keyed by version string, in the same shape as in `PreUse` (a copy made with `vfox install --as` is left out). It also lists a version that another `vfox` is installing or reinstalling at that moment; if the version returned is one of those, `vfox` waits for that installation to finish and then calls `PreInstall` again. It also calls it again if another installation changed the list while `PreInstall` ran, so `PreInstall` can be called more than once for one install. Keep it free of steps that must not repeat, such as downloads or questions to the user: `vfox` downloads what it returns. A `PostInstall` cannot install a version that its plugin's `PreInstall` maps onto the version being installed: that install would wait for the installation that runs it, so it fails at once and says so. In a plain `vfox install`, if the version returned is already installed, `vfox` reports it as installed and downloads nothing. A plugin that renamed its versions can use this to return the name an existing installation has, so the same release is not installed twice under two names. For `vfox install --as` and `vfox install --reinstall` the table is empty, so the version is resolved as it was typed and the copy or the reinstalled version gets its payload from what `PreInstall` returns for it, as without this table. The name of a copy cannot be returned: `vfox` refuses it, also while `vfox install --as` is still making the copy.
 
-`ctx.options` holds the [attributes](../../guides/quick-start.md#tool-attributes) of the `.vfox.toml` entry that the version comes from: with `vfox install --all`, and with `vfox install alpha` when the project sets the version. For `alpha = { version = "1.0.0", flavor = "zts" }`, `ctx.options.flavor` is `"zts"`. `PostInstall` receives the same table.
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> holds the [attributes](../../guides/quick-start.md#tool-attributes) of the `.vfox.toml` entry that the version comes from: with `vfox install --all`, and with `vfox install alpha` when the project sets the version. For `alpha = { version = "1.0.0", flavor = "zts" }`, `ctx.options.flavor` is `"zts"`. `PostInstall` receives the same table.
 
 - Every value is a string: `static = true` arrives as `"true"`, and `static = false` as `"false"`, which is true in a Lua condition. Compare it: `ctx.options.static == "true"`.
 - `version` and `unlink` are not in the table.
@@ -288,6 +288,15 @@ returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that 
 `EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
 that goes through the whole table meets an addition twice.
 
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> holds [attributes](../../guides/quick-start.md#tool-attributes) from `.vfox.toml`, as strings and without `version` and `unlink`, as in [`PreInstall`](#preinstall). Which ones depends on the command:
+
+- `vfox env`, `vfox activate`, and `vfox exec alpha` without a version: those of the entry that selects the version.
+- `vfox use`, `vfox unuse` and `vfox uninstall`: those of the entry in the scope that they change, also for a version that was typed. With `vfox use -p alpha@2.0.0` the entry of the project keeps its attributes, so the plugin gets them for `2.0.0`.
+- `vfox doctor` and `vfox info --json`: those of the entry that selects the version, if the version is in effect. For any other version they are the options in its receipt, which it was installed with.
+- `vfox exec alpha@1.0.0` and `vfox link`: none, the table is empty.
+
+An entry can change after the version was installed, so the options may not be the ones it was installed with. If they decide what is in the directory, check what is there.
+
 ## Optional hook functions
 
 ::: warning
@@ -357,6 +366,8 @@ function PLUGIN:PreUse(ctx)
     }
 end
 ```
+
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> holds the [attributes](../../guides/quick-start.md#tool-attributes) that the entry of `ctx.scope` already has, which `vfox use` keeps when it writes the version. The table is empty when the entry has none, and when the plugin is only asked which installed version a typed one stands for, as by `vfox exec`.
 
 ### ParseLegacyFile
 

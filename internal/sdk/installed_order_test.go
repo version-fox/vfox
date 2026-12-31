@@ -129,7 +129,7 @@ func TestPreUsePicksTheNewestVersion(t *testing.T) {
 			for _, v := range tc.installed {
 				mustInstall(t, s, v)
 			}
-			if got, err := s.preUse("2", env.Global); err != nil || got != tc.want {
+			if got, err := s.preUse("2", env.Global, nil); err != nil || got != tc.want {
 				t.Errorf("preUse(2) = %q, %v, want %q", got, err, tc.want)
 			}
 		})

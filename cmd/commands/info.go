@@ -26,6 +26,7 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 )
@@ -242,7 +243,16 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 	installation, err := sdkSource.Installation(version)
 
 	if cmd.Bool("json") {
-		return writeJSON(cmd, describeVersion(sdkSource, name, version, installation, err))
+		var options map[string]string
+		if err == nil {
+			options = installation.Options()
+			if chain, err := readToolChainForSDK(manager, name, env.Global, env.Session, env.Project); err == nil {
+				if toolConfig, _, selected, ok := resolveInstalledToolConfig(chain, sdkSource, sdkSource.Metadata().Name); ok && selected == version {
+					options = sdk.ToolOptions(toolConfig.Attr)
+				}
+			}
+		}
+		return writeJSON(cmd, describeVersion(sdkSource, name, version, installation, options, err))
 	}
 
 	data := versionData{Name: name, Version: string(version), Path: notFound, Home: notFound}
@@ -259,7 +269,7 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 	return err
 }
 
-func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *sdk.Installation, err error) versionJSON {
+func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *sdk.Installation, options map[string]string, err error) versionJSON {
 	out := versionJSON{Name: name, Version: string(version)}
 	if err != nil {
 		return out
@@ -273,7 +283,7 @@ func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *
 	for _, addition := range installation.Additions {
 		out.Additions = append(out.Additions, runtimeJSON{Name: addition.Name, Version: string(addition.Version), Path: addition.Path})
 	}
-	if envs, envErr := s.EnvKeys(installation.RuntimePackage); envErr == nil {
+	if envs, envErr := s.EnvKeys(installation.RuntimePackage, options); envErr == nil {
 		out.Env = &envJSON{Paths: envs.Paths.Slice(), Variables: map[string]string{}}
 		for key, value := range envs.Variables {
 			if value != nil {

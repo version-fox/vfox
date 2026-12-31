@@ -125,7 +125,7 @@ vfox i <sdk-name>@<version>
 
 **选项**
 
-- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。
+- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
 - `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
@@ -597,7 +597,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 - `--ignore <finding-id>[:<sdk>[@<version>]]`: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
 
-`vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来，以及安装时使用的[属性](../guides/quick-start.md#tool-attributes)；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
+`vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来，以及安装时使用的[属性](../guides/quick-start.md#tool-attributes) <Badge type="tip" text=">= 1.1.2" vertical="middle" />；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
 
 | 检查项                    | 级别  | 含义                                                                                                              |
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |

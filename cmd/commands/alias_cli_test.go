@@ -191,7 +191,7 @@ func TestExecResolvesAliases(t *testing.T) {
 		{"something that is neither", "alpha", "unknown", "unknown"},
 		{"an SDK that is not there", "nosuch", "stable", "stable"},
 	} {
-		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: tt.sdk, Version: tt.version})
+		got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: tt.sdk, Version: tt.version})
 		if err != nil || got != tt.want {
 			t.Errorf("%s: resolveExecSDKVersion(%s@%s) = (%q, %v), want %q", tt.name, tt.sdk, tt.version, got, err, tt.want)
 		}

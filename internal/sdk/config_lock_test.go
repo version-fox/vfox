@@ -45,7 +45,7 @@ func TestUninstallKeepsAGlobalVersionSelectedMeanwhile(t *testing.T) {
 					return
 				}
 				selected = true
-				if _, err := s.apply("3.0.0", env.Global, false); err != nil {
+				if _, err := s.apply("3.0.0", env.Global, nil, false); err != nil {
 					t.Errorf("select 3.0.0: %v", err)
 				}
 			}
@@ -121,7 +121,7 @@ func TestUninstallLooksAtTheGlobalVersionAgain(t *testing.T) {
 	})
 	t.Run("dependent", func(t *testing.T) {
 		s := setUp(t, func(s *impl) error {
-			_, err := s.apply("x", env.Global, false)
+			_, err := s.apply("x", env.Global, nil, false)
 			return err
 		})
 		if err := s.Uninstall("2.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "the global version test-sdk@x is linked into the directory of") {
@@ -153,7 +153,7 @@ func TestUninstallWaitsBeforeItRemovesTheLinks(t *testing.T) {
 	}
 	selected := make(chan error, 1)
 	p.preUninstall = func(*plugin.PreUninstallHookCtx) error {
-		change, err := s.prepareChange("1.0.0", env.Global)
+		change, err := s.prepareChange("1.0.0", env.Global, nil)
 		if err != nil {
 			return err
 		}
@@ -233,7 +233,7 @@ func TestStepsWaitForTheGlobalConfig(t *testing.T) {
 		want string
 	}{
 		{"use", func(_ *testing.T, s *impl) func() error {
-			return func() error { _, err := s.apply("1.0.0", env.Global, false); return err }
+			return func() error { _, err := s.apply("1.0.0", env.Global, nil, false); return err }
 		}, "1.0.0"},
 		{"use system", func(_ *testing.T, s *impl) func() error {
 			return func() error { return s.useSystem(env.Global) }

@@ -229,7 +229,7 @@ func (b *impl) validateLinkTarget(version Version, target string) error {
 		Runtime:     &Runtime{Name: b.sdkName(), Version: version, Path: target},
 		PackagePath: target,
 	}
-	envs, err := b.EnvKeys(pkg)
+	envs, err := b.EnvKeys(pkg, nil)
 	if err != nil {
 		return fmt.Errorf("%s does not look like a %s installation: %w", target, b.sdkName(), err)
 	}

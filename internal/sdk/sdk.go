@@ -77,7 +77,7 @@ type Sdk interface {
 	ResolveRequest(request Version) (Version, error)                                  // The version PreInstall resolves a request to, without installing it
 	Uninstall(version Version, fallbacks ...Version) error                            // Uninstall a runtime; the first usable fallback takes over as global
 	Available(args []string) ([]*AvailableRuntimePackage, error)                      // List available runtime of the SDK
-	EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error)                        // Get environment variables for a specific runtime of the SDK
+	EnvKeys(pkg *RuntimePackage, options map[string]string) (*env.Envs, error)        // Get environment variables for a specific runtime of the SDK, with options as ctx.options
 	Use(version Version, scope env.UseScope) error                                    // Use a specific runtime in a given scope
 	Unuse(scopes ...env.UseScope) error                                               // Unuse the current runtime in a given scope
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)                      // Prepare config/link cleanup phases for removing scopes
@@ -142,7 +142,7 @@ type Sdk interface {
 	CreateSymlinksForScope(version Version, scope env.UseScope) error
 	// EnvKeysForScope returns environment variables for a version in the given scope
 	// It creates symlinks if needed and returns env vars with paths pointing to symlinks
-	EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, error)
+	EnvKeysForScope(version Version, scope env.UseScope, options map[string]string) (*env.Envs, error)
 	// AdditionLinkNames returns the names of the links CreateSymlinksForScope makes
 	// for the additions of a version, besides the link of its main runtime, sorted
 	AdditionLinkNames(version Version) ([]string, error)
@@ -2051,7 +2051,7 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 	}
 	if takesOver != "" {
 		pterm.Printf("Auto switch to the other version: %s.\n", b.Label(takesOver))
-		b.reportFindings(takesOver, env.IsHookEnv())
+		b.reportFindings(takesOver, ToolOptions(globalEntry.Attr), env.IsHookEnv())
 	} else if isGlobal {
 		if !b.loaded() && registryEnabled {
 			pterm.Warning.Printf("The plugin of %s does not load, so the variables and PATH entries it set in the registry were left there. Remove them by hand in the user environment variables.\n", b.Name)
@@ -2179,15 +2179,16 @@ func (b *impl) unsetGlobal(version Version) error {
 	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(env.Global)
 	var registryEnvs, legacyEnvs *env.Envs
 	if err == nil && registryEnabled && b.loaded() {
+		options := b.entryOptions(vfoxToml)
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
-		if registryEnvs, err = b.EnvKeysForScope(version, env.Global); err != nil {
+		if registryEnvs, err = b.EnvKeysForScope(version, env.Global, options); err != nil {
 			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
 		}
 		// The uninstall removes every global link into the version, the ones an
 		// older vfox made for an alias too, so their entries go as well, as in
 		// use and unuse (see staleLinks).
-		if legacyEnvs, err = b.legacyEnvKeys(version, env.Global, b.staleLinksInto(version, vfoxToml)); err != nil {
+		if legacyEnvs, err = b.legacyEnvKeys(version, env.Global, options, b.staleLinksInto(version, vfoxToml)); err != nil {
 			logger.Debugf("Failed to get the registry environment of the old links of %s: %v\n", b.Label(version), err)
 		}
 		err = nil
@@ -2411,9 +2412,17 @@ func deletePackage(path string) error {
 // warns of each one it had to skip. If none can be used, the global version stays as
 // it was, and the error names each candidate.
 func (b *impl) switchGlobal(removed Version, candidates []Version) (globalState, Version, error) {
+	entry, err := b.globalEntry()
+	if err != nil {
+		return globalState{}, "", err
+	}
+	var options map[string]string
+	if entry != nil {
+		options = ToolOptions(entry.Attr)
+	}
 	var errs []error
 	for _, candidate := range candidates {
-		v, err := b.resolveInstalled(candidate, env.Global)
+		v, err := b.resolveInstalled(candidate, env.Global, options)
 		if err == nil && v == removed {
 			err = errors.New("it resolves to the version that is being removed")
 		}
@@ -2422,7 +2431,7 @@ func (b *impl) switchGlobal(removed Version, candidates []Version) (globalState,
 		}
 		var change versionChange
 		if err == nil {
-			change, err = b.prepareChange(v, env.Global)
+			change, err = b.prepareChange(v, env.Global, options)
 		}
 		var before globalState
 		if err == nil {
@@ -2537,11 +2546,12 @@ func noSwitchError(errs []error) error {
 }
 
 // EnvKeys Only return the really installed path of this SDK
-func (b *impl) EnvKeys(runtimePackage *RuntimePackage) (*env.Envs, error) {
+func (b *impl) EnvKeys(runtimePackage *RuntimePackage, options map[string]string) (*env.Envs, error) {
 	envKeysCtx := &plugin.EnvKeysHookCtx{
 		Main:    convertRuntime2InstalledPackageItem(runtimePackage.Runtime),
 		SdkInfo: sdkInfoOf(runtimePackage),
 		Path:    runtimePackage.Path,
+		Options: options,
 	}
 	envKeysHookResultItems, err := b.plugin.EnvKeys(envKeysCtx)
 	if b.plugin.IsNoResultProvided(err) {
@@ -2619,7 +2629,7 @@ func (b *impl) uninspectableVersions() []Version {
 	return versions
 }
 
-func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
+func (b *impl) preUse(version Version, scope env.UseScope, options map[string]string) (Version, error) {
 	hasPreUse := b.plugin.HasFunction("PreUse")
 	var installedSdks map[string]*plugin.InstalledPackageItem
 	if hasPreUse {
@@ -2638,6 +2648,7 @@ func (b *impl) preUse(version Version, scope env.UseScope) (Version, error) {
 			Scope:           scope.String(),
 			Version:         string(version),
 			InstalledSdks:   installedSdks,
+			Options:         options,
 		}
 		preUseResult, err := b.plugin.PreUse(preUseCtx)
 		if b.plugin.IsNoResultProvided(err) {
@@ -2683,7 +2694,7 @@ func (b *impl) MatchInstalledVersion(version Version) Version {
 // exact match, else the newest installed version that extends it (4.5.0 for 4.5).
 // The version comes back as given when nothing installed matches.
 func (b *impl) ResolveInstalledVersion(version Version) (Version, error) {
-	return b.preUse(version, env.Session)
+	return b.preUse(version, env.Session, nil)
 }
 
 type VersionNotExistsError struct {
@@ -2745,7 +2756,12 @@ func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool,
 	if version == SystemVersion {
 		return b.useSystem(scope)
 	}
-	resolvedVersion, err := b.resolveInstalled(version, scope)
+	vfoxToml, err := b.envContext.LoadVfoxTomlByScope(scope)
+	if err != nil {
+		return err
+	}
+	options := b.entryOptions(vfoxToml)
+	resolvedVersion, err := b.resolveInstalled(version, scope, options)
 	if notExists := (*VersionNotExistsError)(nil); errors.As(err, &notExists) {
 		versions, unknown := b.InstalledAs(installedAs...)
 		if len(versions) > 0 {
@@ -2760,7 +2776,7 @@ func (b *impl) UseWithoutShell(version Version, scope env.UseScope, unlink bool,
 	if err != nil {
 		return err
 	}
-	return b.useInHook(resolvedVersion, scope, unlink, hookEnv)
+	return b.useInHook(resolvedVersion, scope, options, unlink, hookEnv)
 }
 
 // OpenShell opens the shell vfox was started from once more, with the versions
@@ -2808,9 +2824,9 @@ var openShell = shell.Open
 
 // resolveInstalled resolves version through the plugin's PreUse hook and checks
 // that the result is installed.
-func (b *impl) resolveInstalled(version Version, scope env.UseScope) (Version, error) {
+func (b *impl) resolveInstalled(version Version, scope env.UseScope, options map[string]string) (Version, error) {
 	logger.Debugf("Resolving version with preUse hook for %s\n", version)
-	resolvedVersion, err := b.preUse(version, scope)
+	resolvedVersion, err := b.preUse(version, scope, options)
 	if err != nil {
 		logger.Debugf("Failed to resolve version: %v\n", err)
 		return "", err
@@ -2825,10 +2841,10 @@ func (b *impl) resolveInstalled(version Version, scope env.UseScope) (Version, e
 	return resolvedVersion, nil
 }
 
-func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookEnv bool) error {
+func (b *impl) useInHook(version Version, scope env.UseScope, options map[string]string, unlink bool, hookEnv bool) error {
 	logger.Debugf("Using SDK in hook: version=%s, scope=%v, unlink=%v\n", version, scope, unlink)
 
-	inRegistry, err := b.apply(version, scope, unlink)
+	inRegistry, err := b.apply(version, scope, options, unlink)
 	if err != nil {
 		return err
 	}
@@ -2841,7 +2857,7 @@ func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookE
 
 	// Say so when the shell is not going to run what was just selected. A caller
 	// that hands off to a new shell does so after this returns, and that blocks.
-	b.reportFindings(version, hookEnv)
+	b.reportFindings(version, options, hookEnv)
 
 	return nil
 }
@@ -2851,12 +2867,12 @@ func (b *impl) useInHook(version Version, scope env.UseScope, unlink bool, hookE
 // registry, in that order. If the links or the config fail, the links go back to
 // what they were. It reports whether the registry was updated,
 // and leaves it to the caller to say what happened.
-func (b *impl) apply(version Version, scope env.UseScope, unlink bool) (inRegistry bool, err error) {
+func (b *impl) apply(version Version, scope env.UseScope, options map[string]string, unlink bool) (inRegistry bool, err error) {
 	linkScope := scope
 	if scope == env.Project && unlink {
 		linkScope = env.Session
 	}
-	change, err := b.prepareChange(version, linkScope)
+	change, err := b.prepareChange(version, linkScope, options)
 	if err != nil {
 		return false, err
 	}
@@ -2881,7 +2897,7 @@ type versionChange struct {
 }
 
 // prepareChange is the part of apply that needs no lock. It runs the EnvKeys hook.
-func (b *impl) prepareChange(version Version, scope env.UseScope) (versionChange, error) {
+func (b *impl) prepareChange(version Version, scope env.UseScope, options map[string]string) (versionChange, error) {
 	runtimePackage, err := b.GetRuntimePackage(version)
 	if err != nil {
 		logger.Debugf("Failed to get runtime package for %s: %v\n", b.Label(version), err)
@@ -2889,7 +2905,7 @@ func (b *impl) prepareChange(version Version, scope env.UseScope) (versionChange
 	}
 
 	// Gather env keys early so we can update the registry if needed
-	envs, err := b.EnvKeysForScope(version, scope)
+	envs, err := b.EnvKeysForScope(version, scope, options)
 	if err != nil {
 		logger.Debugf("Failed to generate env keys for registry update: %v\n", err)
 		return versionChange{}, err
@@ -2918,6 +2934,7 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	logger.Debugf("Load %v tool versions: %v\n", scope, vfoxToml.GetAllTools())
 
 	previous, hasPrevious := vfoxToml.GetToolVersion(b.Name)
+	options := b.entryOptions(vfoxToml)
 	projectUnlink := scope == env.Project && unlink
 	if projectUnlink {
 		scope = env.Session
@@ -2968,14 +2985,14 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	if registryEnabled && scope == env.Global {
 		// Remove old version's registry entries before adding new ones
 		if hasPrevious && previous != string(version) {
-			oldEnvs, err := b.EnvKeysForScope(Version(previous), scope)
+			oldEnvs, err := b.EnvKeysForScope(Version(previous), scope, options)
 			if err == nil && oldEnvs != nil {
 				logger.Debugf("Removing old version %s registry entries\n", previous)
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
 			}
 		}
 		if len(stale) > 0 && hasPrevious {
-			if oldEnvs, err := b.legacyEnvKeys(Version(previous), scope, stale); err == nil && oldEnvs != nil {
+			if oldEnvs, err := b.legacyEnvKeys(Version(previous), scope, options, stale); err == nil && oldEnvs != nil {
 				logger.Debugf("Removing the registry entries of the old links of %s\n", previous)
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
 			}
@@ -3011,6 +3028,15 @@ func (b *impl) setToolVersion(vfoxToml *pathmeta.VfoxToml, version Version, unli
 		return
 	}
 	vfoxToml.SetToolWithAttr(b.Name, string(version), attr)
+}
+
+// entryOptions returns the options of the SDK's entry in vfoxToml. setToolVersion
+// keeps them, so they are also those of the version that replaces it.
+func (b *impl) entryOptions(vfoxToml *pathmeta.VfoxToml) map[string]string {
+	if config, ok := vfoxToml.GetToolConfig(b.Name); ok {
+		return ToolOptions(config.Attr)
+	}
+	return nil
 }
 
 // ensureProjectDir creates the .vfox directory of the project, and adds it to the
@@ -3303,7 +3329,7 @@ func (b *impl) CreateSymlinksForScope(version Version, scope env.UseScope) error
 
 // EnvKeysForScope returns environment variables for a version in the given scope.
 // It returns env vars with paths pointing to symlinks (does NOT create symlinks).
-func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, error) {
+func (b *impl) EnvKeysForScope(version Version, scope env.UseScope, options map[string]string) (*env.Envs, error) {
 	// 1. Get the real runtime package
 	runtimePackage, err := b.GetRuntimePackage(version)
 	if err != nil {
@@ -3314,7 +3340,7 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope) (*env.Envs, 
 	linkDir := b.envContext.GetLinkDirPathByScope(scope)
 	// 3. Return env keys with paths pointing to symlinks
 	symlinkPackage := b.linkedPackage(runtimePackage, linkDir)
-	return b.EnvKeys(symlinkPackage)
+	return b.EnvKeys(symlinkPackage, options)
 }
 
 // AdditionLinkNames returns the names of the links createSymlinksForScope makes
@@ -3472,7 +3498,7 @@ func removeAll(links []string) error {
 // linkedPackage, because those links were named after the plugin and its
 // additions. Entries through an old link that stays (an SDK selected in scope
 // owns its name) are left in the registry.
-func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []string) (*env.Envs, error) {
+func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, options map[string]string, removed []string) (*env.Envs, error) {
 	if len(removed) == 0 {
 		return nil, nil
 	}
@@ -3480,7 +3506,7 @@ func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, removed []stri
 	if err != nil {
 		return nil, err
 	}
-	all, err := b.EnvKeys(runtimePackage.ReplacePath(b.envContext.GetLinkDirPathByScope(scope)))
+	all, err := b.EnvKeys(runtimePackage.ReplacePath(b.envContext.GetLinkDirPathByScope(scope)), options)
 	if err != nil || all == nil {
 		return nil, err
 	}
@@ -3989,12 +4015,12 @@ func (b *impl) prepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error) {
 				continue
 			}
 			if registryEnabled && scope == env.Global {
-				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope)
+				entry.registryEnv, _ = b.EnvKeysForScope(Version(toolCfg.Version), scope, ToolOptions(toolCfg.Attr))
 			}
 			if stale, err := b.staleLinks(scope, vfoxtoml); err == nil && len(stale) > 0 {
 				entry.staleLinks = stale
 				if registryEnabled && scope == env.Global {
-					entry.staleRegistryEnv, _ = b.legacyEnvKeys(Version(toolCfg.Version), scope, stale)
+					entry.staleRegistryEnv, _ = b.legacyEnvKeys(Version(toolCfg.Version), scope, ToolOptions(toolCfg.Attr), stale)
 				}
 			}
 			sdkDir := b.envContext.GetLinkDirPathByScope(scope)

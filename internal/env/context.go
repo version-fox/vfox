@@ -43,20 +43,24 @@ type RuntimeEnvContext struct {
 // LoadVfoxTomlByScope loads the config for the specified scope
 // pathmeta is not aware of scope, but we don't need to track it in VfoxToml
 func (m *RuntimeEnvContext) LoadVfoxTomlByScope(scope UseScope) (*pathmeta.VfoxToml, error) {
-	var dir string
+	dir, err := m.configDir(scope)
+	if err != nil {
+		return nil, err
+	}
+	return pathmeta.LoadConfig(dir)
+}
 
+func (m *RuntimeEnvContext) configDir(scope UseScope) (string, error) {
 	switch scope {
 	case Global:
-		dir = m.PathMeta.User.Home
+		return m.PathMeta.User.Home, nil
 	case Project:
-		dir = m.PathMeta.Working.Directory
+		return m.PathMeta.Working.Directory, nil
 	case Session:
-		dir = m.PathMeta.Working.SessionSdkDir
+		return m.PathMeta.Working.SessionSdkDir, nil
 	default:
-		return nil, fmt.Errorf("unknown scope: %v", scope)
+		return "", fmt.Errorf("unknown scope: %v", scope)
 	}
-
-	return pathmeta.LoadConfig(dir)
 }
 
 // vfoxTomlLockName is the lock file that a change of a scope's config takes. It
@@ -159,6 +163,24 @@ func (m *RuntimeEnvContext) LoadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxT
 		chain.Add(c, scope)
 	}
 
+	return chain, nil
+}
+
+// ReadVfoxTomlChainByScopes is LoadVfoxTomlChainByScopes for a command that only
+// reads: it writes nothing (see pathmeta.ReadConfig).
+func (m *RuntimeEnvContext) ReadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxTomlChain, error) {
+	chain := NewVfoxTomlChain()
+	for _, scope := range scopes {
+		dir, err := m.configDir(scope)
+		if err != nil {
+			return chain, err
+		}
+		c, err := pathmeta.ReadConfig(dir)
+		if err != nil {
+			return chain, err
+		}
+		chain.Add(c, scope)
+	}
 	return chain, nil
 }
 

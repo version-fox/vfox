@@ -142,7 +142,7 @@ end
 
 `ctx.installedSdks` 列出已安装的版本，以版本号为键，结构与 `PreUse` 中相同（用 `vfox install --as` 做出的副本不在其中）。另一个 `vfox` 此时正在安装或重新安装的版本也在其中；如果返回的是这样的版本，`vfox` 会等那次安装结束后再次调用 `PreInstall`。如果 `PreInstall` 运行期间另一次安装改变了这个列表，`vfox` 也会再次调用它，所以一次安装中 `PreInstall` 可能被调用不止一次。不要在其中做不能重复的事，例如下载或向用户提问：`vfox` 会下载它返回的内容。`PostInstall` 不能安装一个会被本插件的 `PreInstall` 映射到正在安装的版本上的版本：那次安装会等待运行它的这次安装，所以会立即失败并说明原因。在普通的 `vfox install` 中，如果返回的版本已经安装，`vfox` 会提示已安装，不再下载。插件更改了版本命名时，可以借此返回已有安装所用的名字，避免同一个版本以两个名字安装两次。`vfox install --as` 和 `vfox install --reinstall` 时该表为空，版本按输入的写法解析，副本或重新安装的版本的内容来自 `PreInstall` 为它返回的结果，与没有这个表时相同。插件不能返回副本的名字，`vfox` 会拒绝；`vfox install --as` 仍在制作该副本时也是如此。
 
-`ctx.options` 包含提供版本的那个 `.vfox.toml` 条目的[属性](../../guides/quick-start.md#tool-attributes)：适用于 `vfox install --all`，以及由项目配置提供版本的 `vfox install alpha`。例如对于 `alpha = { version = "1.0.0", flavor = "zts" }`，`ctx.options.flavor` 的值是 `"zts"`。`PostInstall` 会收到同样的表。
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 包含提供版本的那个 `.vfox.toml` 条目的[属性](../../guides/quick-start.md#tool-attributes)：适用于 `vfox install --all`，以及由项目配置提供版本的 `vfox install alpha`。例如对于 `alpha = { version = "1.0.0", flavor = "zts" }`，`ctx.options.flavor` 的值是 `"zts"`。`PostInstall` 会收到同样的表。
 
 - 所有值都是字符串：`static = true` 会变成 `"true"`，`static = false` 会变成 `"false"`，而后者在 Lua 条件判断中为真。请直接比较：`ctx.options.static == "true"`。
 - 表中不包含 `version` 和 `unlink`。
@@ -274,6 +274,15 @@ end
 
 在所有能拿到 `ctx.sdkInfo` 的钩子里，主运行时以插件名为键，每个 `addition` 以 `PreInstall` 返回的 `name` 为键。在 `vfox` 1.1.1 及更早的版本中，安装完成之后运行的钩子（例如 `EnvKeys` 和 `PreUninstall`）只用 `add-<name>` 列出附加包。现在所有钩子里都同时有这个键，因此遍历整个表的插件会遇到同一个附加包两次。
 
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 包含 `.vfox.toml` 中的[属性](../../guides/quick-start.md#tool-attributes)，与 [`PreInstall`](#preinstall) 中一样，值都是字符串，且不包含 `version` 和 `unlink`。具体是哪些属性取决于命令：
+
+- `vfox env`、`vfox activate` 以及不带版本的 `vfox exec alpha`：选中该版本的条目的属性。
+- `vfox use`、`vfox unuse` 和 `vfox uninstall`：它们所修改的作用域中该条目的属性，直接输入的版本也是如此。执行 `vfox use -p alpha@2.0.0` 时，项目的条目会保留其属性，因此插件会为 `2.0.0` 收到这些属性。
+- `vfox doctor` 和 `vfox info --json`：如果该版本正在生效，则为选中它的条目的属性；对于其他版本，则为其回执中记录的、安装时使用的选项。
+- `vfox exec alpha@1.0.0` 和 `vfox link`：没有属性，该表为空。
+
+条目可能在安装之后被修改，因此这些选项不一定是安装时使用的选项。如果选项决定了目录中的内容，请检查目录里实际有什么。
+
 ## 可选钩子函数
 
 ::: warning
@@ -344,6 +353,8 @@ function PLUGIN:PreUse(ctx)
     }
 end
 ```
+
+`ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 包含 `ctx.scope` 的条目已有的[属性](../../guides/quick-start.md#tool-attributes)，`vfox use` 写入版本时会保留它们。如果该条目没有属性，或者只是询问插件输入的版本对应哪个已安装的版本（例如 `vfox exec`），该表为空。
 
 ### ParseLegacyFile
 

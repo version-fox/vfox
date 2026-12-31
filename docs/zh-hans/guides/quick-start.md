@@ -418,7 +418,7 @@ vfox use -p --unlink nodejs@20.9.0
 **注意**：使用 `--unlink` 后，Project 作用域会降级为 Session 作用域（配置记录在 .vfox.toml 但不创建软链），**强烈建议保持默认行为**（创建软链）。
 :::
 
-#### 工具属性 {#tool-attributes}
+#### 工具属性 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#tool-attributes}
 
 `.vfox.toml` 中的工具也可以写成表，包含版本以及传给插件的属性：
 
@@ -428,7 +428,7 @@ nodejs = "20.9.0"
 alpha = { version = "1.0.0", flavor = "zts" }
 ```
 
-`vfox install --all` 安装该版本时会把这些属性传给插件，从项目配置中读取版本的 `vfox install alpha` 也一样。哪些属性有效取决于插件，请查看插件的文档。如果多个作用域都设置了该工具，只使用提供版本的那一项的属性。
+`vfox install --all` 安装该版本时会把这些属性传给插件，从项目配置中读取版本的 `vfox install alpha` 也一样。插件在设置环境时，以及 `vfox use` 切换版本时（它会保留这些属性），也会收到这些属性。哪些属性有效取决于插件，请查看插件的文档。如果多个作用域都设置了该工具，只使用提供版本的那一项的属性。
 
 `vfox` 会把这些属性记录在已安装版本的回执（`.vfox-receipt.json`）里，而这台电脑上的其他用户可以读取它，所以不要在属性中写入令牌或密码。`vfox install --reinstall` 会再次使用记录的属性。如果要用其他属性安装该版本，请先卸载它。
 

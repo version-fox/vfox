@@ -112,12 +112,12 @@ func outputJSON() error {
 		if err != nil {
 			continue
 		}
-		_, _, version, ok := resolveInstalledToolConfig(chain, lookupSdk, name)
+		toolConfig, _, version, ok := resolveInstalledToolConfig(chain, lookupSdk, name)
 		if !ok {
 			continue
 		}
 		if runtimePackage, err := lookupSdk.GetRuntimePackage(version); err == nil {
-			if keys, err := lookupSdk.EnvKeys(runtimePackage); err == nil {
+			if keys, err := lookupSdk.EnvKeys(runtimePackage, sdk.ToolOptions(toolConfig.Attr)); err == nil {
 				metadata := lookupSdk.Metadata()
 				data.SDKs[metadata.Name] = keys.Variables
 				data.Paths = append(data.Paths, keys.Paths.Slice()...)
@@ -395,7 +395,7 @@ func envFlag(cmd *cli.Command) error {
 			}
 
 			// Get environment variables pointing to symlinks
-			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
+			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope, sdk.ToolOptions(toolConfig.Attr))
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
 				return nil // Continue processing other SDKs
