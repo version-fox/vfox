@@ -625,7 +625,7 @@ func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome, finger
 	// Snapshot only directories and versions this migration moved while the
 	// destination still carries its in-progress marker. Restoring the scan's
 	// directory access times preserves the migration's metadata guarantees.
-	candidateOutcome := collectMigratedVersions(source, dest, append(append([]string(nil), names...), prevRenamed...))
+	candidateOutcome := collectMigratedVersions(source, dest, append(append([]string(nil), names...), prevRenamed...), true)
 	candidateOutcome.fingerprints = fingerprints
 	if err := ctx.Err(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))

@@ -902,3 +902,80 @@ end
 		})
 	}
 }
+
+// The unlocked fingerprint scan is best effort; only the actual migration
+// should report inaccessible source entries, without claiming they were moved.
+func TestMigrateUnreadableSourceDoesNotReportMovedEntries(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX permissions do not prevent root or Windows from reading the directory")
+	}
+	for _, unreadable := range []string{"root", "sdk", "unknown", "legacy sdk"} {
+		t.Run(unreadable, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			stubInstallRootRewrite(t)
+			installed := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			cfg := "# keep\n"
+			f.writeUserConfig(t, cfg)
+			sdkDir := filepath.Dir(filepath.Dir(installed))
+			dir := sdkDir
+			switch unreadable {
+			case "root":
+				dir = filepath.Dir(sdkDir)
+			case "unknown":
+				dir = filepath.Join(filepath.Dir(sdkDir), "lost+found")
+				must(t, os.Mkdir(dir, 0755))
+			case "legacy sdk":
+				dir = filepath.Join(filepath.Dir(sdkDir), "cache", "legacy")
+				must(t, os.MkdirAll(filepath.Join(dir, "v-1.0.0"), 0755))
+			}
+			must(t, os.Chmod(dir, 0000))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+			dest := filepath.Join(f.root, "moved")
+			out := f.run(t, "migrate", dest).mustFail(t, "unreadable source").output()
+			mustContain(t, "migration error", out, "permission denied")
+			mustNotContain(t, "preflight is quiet", out, "Cannot inspect moved", "Cannot restore access time")
+			must(t, os.Chmod(dir, 0755))
+			if !exists(installed) || exists(dest) {
+				t.Fatal("refused migration changed the installation or created the destination")
+			}
+			if got := readFile(t, filepath.Join(f.userHome, "config.yaml")); got != cfg {
+				t.Fatalf("config changed: %q", got)
+			}
+			t.Logf("migration output:\n%s", out)
+		})
+	}
+}
+
+// Pre-move recovery with Fingerprint is independent of whether the migration
+// is subsequently refused. It must not run PostMigrate or change the config.
+func TestMigrateRestoresPreviousEvenWhenMoveRefused(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	old := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(old, "VERSION"), []byte("previous"), 0644))
+	f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+	versionDir := filepath.Dir(old)
+	sdkDir := filepath.Dir(versionDir)
+	previous := filepath.Join(sdkDir, ".v-1.0.0.previous")
+	must(t, os.Rename(versionDir, previous))
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local f=assert(io.open(ctx.sdkInfo.alpha.path.."/VERSION","w"))
+  assert(f:write("unexpected repair"))
+  assert(f:close())
+end
+`)
+	root := filepath.Dir(sdkDir)
+	must(t, os.Mkdir(filepath.Join(root, "unmanaged"), 0755))
+	cfg := "# keep\n"
+	f.writeUserConfig(t, cfg)
+	dest := filepath.Join(f.root, "moved")
+	out := f.run(t, "migrate", dest).mustFail(t, "refused migration").output()
+	mustContain(t, "previous installation recovered", out, "Kept the previous installation")
+	if got := readFile(t, filepath.Join(old, "VERSION")); got != "previous" {
+		t.Fatalf("previous version was not restored, or PostMigrate ran: %q", got)
+	}
+	if exists(previous) || exists(dest) || readFile(t, filepath.Join(f.userHome, "config.yaml")) != cfg {
+		t.Fatal("refused migration changed config or destination, or left the previous directory")
+	}
+}

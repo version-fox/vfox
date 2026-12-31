@@ -49,8 +49,15 @@ type migrationOutcome struct {
 	fingerprints map[string]*sdk.MigrationFingerprint
 }
 
-func collectMigratedVersions(source, dest string, names []string) *migrationOutcome {
+func collectMigratedVersions(source, dest string, names []string, reportWarnings bool) *migrationOutcome {
 	outcome := &migrationOutcome{source: source, dest: dest}
+	// Before the move this is an advisory scan; the locked migration reports
+	// source errors. After the move, failed inspection does need a warning.
+	warn := func(format string, args ...any) {
+		if reportWarnings {
+			pterm.Warning.Printf(format, args...)
+		}
+	}
 	times := make(map[string]entryTimes)
 	defer func() {
 		// Listing the moved directories must not destroy the access times
@@ -61,7 +68,7 @@ func collectMigratedVersions(source, dest string, names []string) *migrationOutc
 			if err == nil && current.ModTime().Equal(original.mtime) &&
 				!fileAtime(current).IsZero() && !fileAtime(current).Equal(original.atime) {
 				if err := preserveEntryTimes(path, original, false); err != nil {
-					pterm.Warning.Printf("Cannot restore access time of %s: %v\n", path, err)
+					warn("Cannot restore access time of %s: %v\n", path, err)
 				}
 			}
 		}
@@ -71,19 +78,19 @@ func collectMigratedVersions(source, dest string, names []string) *migrationOutc
 		dir := filepath.Join(dest, name)
 		managed, err := isManagedSdkDir(dir, times)
 		if err != nil {
-			pterm.Warning.Printf("Cannot inspect moved entry %s: %v\n", dir, err)
+			warn("Cannot inspect moved entry %s: %v\n", dir, err)
 			continue
 		}
 		if managed {
-			outcome.collectSDK(name)
+			outcome.collectSDK(name, warn)
 		} else if name == "cache" {
 			// The historical nested cache layout moves as one entry.
 			dirs, _, ok, err := inspectLegacyCacheDir(dir, times)
 			if err != nil {
-				pterm.Warning.Printf("Cannot inspect moved cache %s: %v\n", dir, err)
+				warn("Cannot inspect moved cache %s: %v\n", dir, err)
 			} else if ok {
 				for _, child := range dirs {
-					outcome.collectSDK(filepath.Join(name, filepath.Base(child)))
+					outcome.collectSDK(filepath.Join(name, filepath.Base(child)), warn)
 				}
 			}
 		}
@@ -91,7 +98,7 @@ func collectMigratedVersions(source, dest string, names []string) *migrationOutc
 	return outcome
 }
 
-func (o *migrationOutcome) collectSDK(relDir string) {
+func (o *migrationOutcome) collectSDK(relDir string, warn func(string, ...any)) {
 	name := filepath.Base(relDir)
 	if !plugin.IsValidName(name) {
 		return
@@ -99,7 +106,7 @@ func (o *migrationOutcome) collectSDK(relDir string) {
 	dir := filepath.Join(o.dest, relDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		pterm.Warning.Printf("Cannot inspect moved SDK %s: %v\n", name, err)
+		warn("Cannot inspect moved SDK %s: %v\n", name, err)
 		return
 	}
 	item := migratedSDK{name: strings.ToLower(name), relDir: relDir}
@@ -117,7 +124,7 @@ func (o *migrationOutcome) collectSDK(relDir string) {
 					if info, err := entry.Info(); err == nil && os.SameFile(info, info) {
 						item.versions = append(item.versions, migratedVersion{version: sdk.Version(v), info: info, previous: true})
 					} else {
-						pterm.Warning.Printf("Cannot inspect previous installation %s@%s: %v\n", name, v, err)
+						warn("Cannot inspect previous installation %s@%s: %v\n", name, v, err)
 					}
 				}
 			}
@@ -134,7 +141,7 @@ func (o *migrationOutcome) collectSDK(relDir string) {
 		if err == nil && os.SameFile(info, info) {
 			item.versions = append(item.versions, migratedVersion{version: sdk.Version(v), info: info})
 		} else {
-			pterm.Warning.Printf("Cannot inspect moved version %s@%s: %v\n", name, v, err)
+			warn("Cannot inspect moved version %s@%s: %v\n", name, v, err)
 		}
 	}
 	if len(item.versions) != 0 {
@@ -180,7 +187,7 @@ func (m *Manager) migrationFingerprints(dest string) map[string]*sdk.MigrationFi
 		}
 	}
 	snapshots := make(map[string]*sdk.MigrationFingerprint)
-	for _, item := range collectMigratedVersions(source, source, names).sdks {
+	for _, item := range collectMigratedVersions(source, source, names, false).sdks {
 		path := plugin.DirPath(m.RuntimeEnvContext.PathMeta.Shared.Plugins, item.name)
 		if _, err := os.Stat(path); err != nil {
 			continue

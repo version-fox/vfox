@@ -3412,7 +3412,7 @@ func TestMigrateSnapshotDoesNotIdentifyReplacementDirectory(t *testing.T) {
 	dest := t.TempDir()
 	main := writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "original")
 	pkg := filepath.Dir(main)
-	outcome := collectMigratedVersions(dest, dest, []string{"alpha"})
+	outcome := collectMigratedVersions(dest, dest, []string{"alpha"}, true)
 	if len(outcome.sdks) != 1 || len(outcome.sdks[0].versions) != 1 {
 		t.Fatal("missing version snapshot")
 	}
@@ -3428,5 +3428,68 @@ func TestMigrateSnapshotDoesNotIdentifyReplacementDirectory(t *testing.T) {
 	}
 	if os.SameFile(outcome.sdks[0].versions[0].info, replacement) {
 		t.Fatal("replacement directory matched original snapshot")
+	}
+}
+
+// Without Fingerprint, recovery is deferred until after the move. This also
+// exercises the manager package's version.previous branch directly.
+func TestMigratePostMigrateWithoutFingerprintRecoversPrevious(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+			root := t.TempDir()
+			installs, dest := filepath.Join(root, "cache"), filepath.Join(root, "moved")
+			old := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "previous")
+			versionDir := filepath.Dir(old)
+			sdkDir := filepath.Dir(versionDir)
+			previous := filepath.Join(sdkDir, ".v-1.0.0.previous")
+			if err := os.Rename(versionDir, previous); err != nil {
+				t.Fatal(err)
+			}
+			if partial {
+				writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "partial")
+				if err := os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := migrateManager(t, installs)
+			plugins := filepath.Join(root, "plugins")
+			m.RuntimeEnvContext.PathMeta.Shared.Plugins = plugins
+			m.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+			pluginDir := filepath.Join(plugins, "alpha")
+			if err := os.MkdirAll(pluginDir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			hook := `PLUGIN={name="alpha",version="1.0.0",description="test"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:PostMigrate(ctx)
+  local path=ctx.sdkInfo.alpha.path.."/keep.txt"
+  local f=assert(io.open(path,"r"))
+  assert(f:read("*a")=="previous")
+  assert(f:close())
+  f=assert(io.open(path,"w"))
+  assert(f:write("repaired"))
+  assert(f:close())
+end
+`
+			if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(hook), 0644); err != nil {
+				t.Fatal(err)
+			}
+			silenceInstallRootRewrite(t)
+			if err := m.MigrateSdkPath(dest); err != nil {
+				t.Fatal(err)
+			}
+			newSDK := filepath.Join(dest, "alpha")
+			got, err := os.ReadFile(filepath.Join(newSDK, "v-1.0.0", "alpha-1.0.0", "keep.txt"))
+			if err != nil || string(got) != "repaired" {
+				t.Fatalf("previous installation was not restored and repaired: %q, %v", got, err)
+			}
+			for _, name := range []string{".v-1.0.0.previous", ".v-1.0.0.installing"} {
+				if _, err := os.Lstat(filepath.Join(newSDK, name)); !os.IsNotExist(err) {
+					t.Errorf("%s still exists or cannot be inspected: %v", name, err)
+				}
+			}
+		})
 	}
 }
