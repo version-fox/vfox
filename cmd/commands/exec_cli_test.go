@@ -49,7 +49,7 @@ func TestExecResolvesAPartialVersionToTheInstalledOne(t *testing.T) {
 		{"4.7", "4.7", "nothing installed extends it, so it is left to be installed"},
 		{"4.5.0-rc1", "4.5.0-rc1", "a longer name is not a prefix of the installed one"},
 	} {
-		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "alpha", Version: tt.typed})
+		got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "alpha", Version: tt.typed})
 		if err != nil || got != tt.want {
 			t.Errorf("exec alpha@%s resolved to (%q, %v), want %q: %s", tt.typed, got, err, tt.want, tt.why)
 		}

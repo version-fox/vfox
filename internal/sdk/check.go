@@ -42,6 +42,12 @@ type DiagnoseOptions struct {
 	// WithOptions is the version whose .vfox.toml entry has options, or empty. A
 	// typed install would leave them out.
 	WithOptions Version
+	// Redact, if set, is applied to a value before it is cut to fit a message.
+	Redact func(string) string
+	// Selected is the version that ToolOptions, the options of its .vfox.toml entry,
+	// are for. The plugin gets for any other version those it was installed with.
+	Selected    Version
+	ToolOptions map[string]string
 }
 
 // Diagnose reports what looks wrong with the installed versions. It only
@@ -147,7 +153,11 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		findings = append(findings, b.unverifiedFindings(version, inst)...)
 	}
 
-	payload, dirs := b.payloadFindings(version, inst)
+	options := inst.Options()
+	if version == opts.Selected {
+		options = opts.ToolOptions
+	}
+	payload, dirs := b.payloadFindings(version, inst, options)
 	findings = append(findings, payload...)
 	findings = append(findings, b.driftFindings(version, inst, opts)...)
 	if !opts.NoPath && (opts.PathFor == "" || opts.PathFor == version) && len(dirs) > 0 {
@@ -186,9 +196,9 @@ func (b *impl) unverifiedFindings(version Version, inst *Installation) []Finding
 
 // payloadFindings checks that the directories the plugin puts on PATH exist and
 // hold commands. It returns those directories for the checks that follow.
-func (b *impl) payloadFindings(version Version, inst *Installation) ([]Finding, []string) {
+func (b *impl) payloadFindings(version Version, inst *Installation, options map[string]string) ([]Finding, []string) {
 	label := b.Label(version)
-	envs, err := b.EnvKeys(inst.RuntimePackage)
+	envs, err := b.EnvKeys(inst.RuntimePackage, options)
 	if err != nil {
 		return []Finding{b.newFinding(version, FindingEnvKeysFailed, SeverityError,
 			fmt.Sprintf("%s: the plugin could not say what to put in the environment: %v.", label, err))}, nil
@@ -271,11 +281,11 @@ func (b *impl) driftFindings(version Version, inst *Installation, opts DiagnoseO
 	parts := make([]string, 0, len(diffs))
 	detail := make(map[string]string, len(diffs))
 	for _, diff := range diffs {
-		now := shortFact(diff.Now)
+		now := shortFact(redacted(diff.Now, opts.Redact))
 		if diff.Missing {
 			now = "unreadable"
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(diff.Was), now))
+		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(redacted(diff.Was, opts.Redact)), now))
 		detail[diff.Key] = diff.Was + " -> " + diff.Now
 	}
 	summary := strings.Join(parts, "; ")

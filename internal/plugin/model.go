@@ -125,6 +125,9 @@ type PreUseHookCtx struct {
 	Version         string                           `json:"version"`
 	PreviousVersion string                           `json:"previousVersion"`
 	InstalledSdks   map[string]*InstalledPackageItem `json:"installedSdks"`
+	// Options holds the attributes of the entry that `use` writes the version to,
+	// which keeps them. It is empty when nothing is written.
+	Options map[string]string `json:"options"`
 }
 
 type PreUseHookResult struct {
@@ -149,6 +152,7 @@ type EnvKeysHookCtx struct {
 	Main    *InstalledPackageItem            `json:"main"`
 	Path    string                           `json:"path"` // TODO Will be deprecated in future versions
 	SdkInfo map[string]*InstalledPackageItem `json:"sdkInfo"`
+	Options map[string]string                `json:"options"` // the attributes of the entry that selects the version
 }
 
 type EnvKeysHookResultItem struct {

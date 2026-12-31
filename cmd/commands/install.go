@@ -69,8 +69,9 @@ var Install = &cli.Command{
 			Usage: "Install only what vfox.lock records, verifying downloads against its checksums before unpacking",
 		},
 	},
-	Action:   installCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, available: true, list: true, severalVersions: true}),
+	Action:        installCmd,
+	Category:      CategorySDK,
 }
 
 func installCmd(ctx context.Context, cmd *cli.Command) error {
@@ -288,7 +289,7 @@ func noteMissingDependencies(manager *internal.Manager, name string, source sdk.
 		return
 	}
 	for _, dependency := range source.Metadata().PluginMetadata.Depends {
-		if dependencyInEffect(manager, dependency) == "" {
+		if version, _ := dependencyInEffect(manager, dependency); version == "" {
 			pterm.Printf("%s declares that it needs %s at run time, and no installed version of %s is in effect here (vfox use %s@<version>, or vfox use %s@system if it comes from outside vfox)\n",
 				name, dependency, dependency, dependency, dependency)
 		}

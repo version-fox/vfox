@@ -2,7 +2,7 @@
 
 `vfox`提供了一个简单的 http 能力，当前支持`Get`、`Head`两种请求类型，以及文件下载。
 
-GET 和 HEAD 请求默认总超时为 30 秒，包含响应体读取。文件下载默认使用独立的 30 分钟总超时。两者的连接超时和等待响应头超时均使用 `plugin.http.timeout`，配置代理时同样生效。TLS 握手另有 10 秒的上限，调大 `plugin.http.timeout` 不会延长它：握手更慢时，请求会以 `net/http: TLS handshake timeout` 失败。超时通过现有的 Lua 错误返回值返回。
+GET 和 HEAD 请求默认总超时为 30 秒，包含响应体读取。文件下载默认使用独立的 30 分钟总超时。两者的连接超时和等待响应头超时均使用 `plugin.http.timeout`，配置代理时同样生效。TLS 握手另有 10 秒的上限，调大 `plugin.http.timeout` 不会延长它：握手更慢时，请求会以 `net/http: TLS handshake timeout` 失败。超时通过现有的 Lua 错误返回值返回。 <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 可在 `config.yaml` 中覆盖：
 
@@ -22,7 +22,7 @@ vfox config plugin.http.downloadTimeout 45m
 
 时长支持 `ms`、`s`、`m`、`h` 等单位。未设置的字段或 `0s` 会继承共享配置的对应值，再分别回退到 30 秒和 30 分钟；零值不会禁用超时保护。负数和无效时长会报错。使用 `vfox config --unset plugin.http.timeout` 可恢复该字段的继承行为。
 
-**重试**
+**重试** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 默认情况下每个请求只发送一次。网络不稳定时，用户可以让 `vfox` 重试 `PreInstall` 返回的压缩包的下载：
 
@@ -50,15 +50,13 @@ local resp, err = http.get({
 
 `http.head` 和 `http.download_file` 也支持这两个字段；`http.download_file` 不返回 `attempts`。重试时不会输出提示。超时对每次请求单独计算，因此带重试的调用耗时可能是原来的数倍，不要在 `EnvKeys` 等必须快速完成的 hook 中使用。`vfox` 1.1.1 及更早版本会忽略这些字段，也不会设置 `attempts`。
 
-**GitHub API**
+**GitHub API** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 不带令牌访问 `https://api.github.com` 时，GitHub 限制每小时 60 次请求。如果用户设置了环境变量 `GITHUB_TOKEN`，`http.get`、`http.head` 和 `http.download_file` 会以 `Authorization: Bearer <token>` 的形式把它发送到该地址，从而提高限额。插件无需做任何处理。
 
 - 令牌只会发送到 `https://api.github.com`，不会发送到镜像、`github.com` 或 GitHub 重定向到的其他主机。
 - 如果调用自己设置了 `Authorization` 请求头，则使用该请求头，不会添加令牌。
 - 如果 GitHub 对令牌返回 401，请求会去掉令牌再发送一次。`resp.attempts` 不计入这一次。
-
-`vfox` 1.1.1 及更早版本不会发送令牌。
 
 **使用**
 

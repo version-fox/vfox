@@ -28,7 +28,7 @@ Go to the [Releases](https://github.com/version-fox/vfox/releases) page to downl
 </TabItem>
 <TabItem label="MSIX Bundle">
 
-Go to the [Releases](https://github.com/version-fox/vfox/releases) page to download the latest version of the `.msixbundle` package, then install it with [App Installer](https://learn.microsoft.com/windows/msix/app-installer/installing-apps-pkg) or PowerShell:
+Go to the [Releases](https://github.com/version-fox/vfox/releases) page to download the latest version of the `.msixbundle` package, then install it with [App Installer](https://learn.microsoft.com/windows/msix/app-installer/installing-apps-pkg) or PowerShell: <Badge type="tip" text=">= 1.0.13" vertical="middle" />
 
 ```powershell
 Add-AppxPackage -Path .\vfox_<version>_windows.msixbundle
@@ -116,7 +116,7 @@ This will:
 - Automatically create the directory if it doesn't exist
 - Provide instructions to add `~/.local/bin` to your `PATH`
 
-**Install a Specific Version**
+**Install a Specific Version** <Badge type="tip" text=">= 1.0.11" vertical="middle" />
 
 By default the script installs the latest GitHub release. To install a specific version, use the `--version` flag (with or without the leading `v`):
 
@@ -130,7 +130,7 @@ curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | b
 curl -sSL https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --user --version 0.5.6
 ```
 
-**Install from a Mirror/Proxy**
+**Install from a Mirror/Proxy** <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 If GitHub access is slow or restricted, you can use a proxy/mirror to download both the install script and vfox binaries. Replace `https://gh-proxy.org/` with your available mirror URL:
 
@@ -138,9 +138,9 @@ If GitHub access is slow or restricted, you can use a proxy/mirror to download b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and for v1.0.10 and later also `checksums.txt.sigstore.json`: without it the script stops, even when cosign is not installed. The script needs `sha256sum` or `shasum` to check the archive.
+Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and for v1.0.10 and later also `checksums.txt.sigstore.json`: without it the script stops, even when cosign is not installed. <Badge type="tip" text=">= 1.1.2" vertical="middle" /> The script needs `sha256sum` or `shasum` to check the archive.
 
-Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests <Badge type="tip" text=">= 1.1.1" vertical="middle" />, and SDK archives that plugins download from GitHub <Badge type="tip" text=">= 1.1.2" vertical="middle" />.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -222,7 +222,7 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 
 Type `Y` and press Enter to confirm.
 
-vfox can also complete its commands, flags, and [SDKs](../usage/core-commands.md#completion) in PowerShell. The release archive contains `completions/powershell_autocomplete.ps1`; the Homebrew, DEB, and RPM packages do not install it. For archive or source installations, add a line to your `$PROFILE` that dot-sources the script from the extracted archive or repository checkout:
+vfox can also complete its commands, flags, and [SDKs](../usage/core-commands.md#completion) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> in PowerShell. The release archive contains `completions/powershell_autocomplete.ps1`; the Homebrew, DEB, and RPM packages do not install it. For archive or source installations, add a line to your `$PROFILE` that dot-sources the script from the extracted archive or repository checkout:
 
 ```powershell
 . "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
@@ -245,19 +245,19 @@ vfox can also complete its commands, flags, and [SDKs](../usage/core-commands.md
 
 > Requires Nushell 0.106.0+.
 
-Add the hook to your Nushell configuration:
+Add the hook to your Nushell configuration: <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 vfox activate nu $nu.default-config-dir | save --append $nu.config-path
 ```
 
-Alternatively, you can directly generate and append the activation script without specifying a config directory:
+Alternatively, you can directly generate and append the activation script without specifying a config directory: <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 vfox activate nu | save --append $nu.config-path
 ```
 
-Or save the activation script to Nushell's vendor autoload directory:
+Or save the activation script to Nushell's vendor autoload directory: <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 mkdir ($nu.data-dir | path join "vendor/autoload")
@@ -298,9 +298,9 @@ After the plugin is successfully installed, you can install the corresponding ve
 vfox install nodejs@21.5.0
 ```
 
-::: warning ⚠️ About the Latest Version
+::: warning ⚠️ About the Latest Version <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
-For `install` and `use`, `latest` selects the first version the plugin has not marked as a pre-release. If all versions are marked, it selects the first one in the list. **Using `latest` is not recommended for production.**
+For `install` and `use`, `latest` selects the first version the plugin has not marked as a pre-release. If all versions are marked, it selects the first one in the list. <Badge type="tip" text=">= 1.1.2" vertical="middle" /> **Using `latest` is not recommended for production.**
 
 ```bash
 vfox install nodejs@latest
@@ -369,7 +369,7 @@ For project development, each project can have independent tool versions.
 vfox use -p nodejs@20.9.0
 ```
 
-**After execution, vfox will**:
+**After execution, vfox will**: <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
 1. **Create directory symlinks**: Create a symlink in `$PWD/.vfox/sdks/nodejs` pointing to the actual installation directory
 2. **Auto-add to .gitignore**: If a `.gitignore` file exists, vfox will automatically add the `.vfox/` directory to the ignore list to prevent committing to the repository
@@ -407,7 +407,7 @@ v20.9.0
 Commit `.vfox.toml` to your repository and add `.vfox` directory to `.gitignore`. This way team members can share version configuration.
 :::
 
-::: danger ⚠️ About the --unlink Parameter
+::: danger ⚠️ About the --unlink Parameter <Badge type="tip" text=">= 1.0.0" vertical="middle" />
 
 If you don't want to create symlinks in the project directory, you can use the `--unlink` parameter:
 
@@ -418,7 +418,7 @@ vfox use -p --unlink nodejs@20.9.0
 **Note**: After using `--unlink`, the Project scope downgrades to Session scope (configuration recorded in .vfox.toml but without creating symlinks). **We strongly recommend keeping the default behavior** (creating symlinks).
 :::
 
-#### Tool attributes {#tool-attributes}
+#### Tool attributes <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#tool-attributes}
 
 A tool in `.vfox.toml` can also be a table, with the version and attributes for its plugin:
 
@@ -428,7 +428,7 @@ nodejs = "20.9.0"
 alpha = { version = "1.0.0", flavor = "zts" }
 ```
 
-`vfox install --all` passes the attributes to the plugin when it installs the version, and so does `vfox install alpha`, which takes the version from the project. Which attributes have an effect depends on the plugin, so see its documentation. If several scopes set the tool, only the attributes of the entry that sets the version are used.
+`vfox install --all` passes the attributes to the plugin when it installs the version, and so does `vfox install alpha`, which takes the version from the project. The plugin also gets them when it sets the environment and when `vfox use` changes the version, which keeps them. Which attributes have an effect depends on the plugin, so see its documentation. If several scopes set the tool, only the attributes of the entry that sets the version are used.
 
 `vfox` records the attributes in the receipt of the installed version (`.vfox-receipt.json`), which other users of the computer can read, so do not put a token or a password there. `vfox install --reinstall` uses the recorded attributes again. To install the version with other ones, uninstall it first.
 

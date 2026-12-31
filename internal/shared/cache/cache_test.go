@@ -49,6 +49,8 @@ func TestDurationString(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		time.Minute + 2500*time.Millisecond: "1m2.5s",
 		90 * time.Minute:                    "1h30m",
+		500 * time.Millisecond:              "500ms",
+		-5 * time.Second:                    "-5s",
 	} {
 		if got := Duration(d).String(); got != want {
 			t.Errorf("Duration(%v).String() = %q, want %q", d, got, want)

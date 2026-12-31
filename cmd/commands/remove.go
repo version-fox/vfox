@@ -41,7 +41,7 @@ var Remove = &cli.Command{
 			Usage:   "Skip confirmation prompt",
 		},
 	},
-	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	ShellComplete: completeSdkArg(sdkArg{name: true, list: true}),
 	Action:        removeCmd,
 	Category:      CategoryPlugin,
 }

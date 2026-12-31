@@ -424,7 +424,7 @@ func selectExecDependencies(manager *internal.Manager, sdkSpecs []execSDKSpec, s
 				continue
 			}
 			seen[dependency] = true
-			version := dependencyInEffect(manager, dependency)
+			version, options := dependencyInEffect(manager, dependency)
 			if version == sdk.SystemVersion {
 				continue
 			}
@@ -433,7 +433,7 @@ func selectExecDependencies(manager *internal.Manager, sdkSpecs []execSDKSpec, s
 					name, dependency, dependency, dependency)
 				continue
 			}
-			specEnvs, _, err := resolveExecSDKEnv(manager, execSDKSpec{Name: dependency, Version: version})
+			specEnvs, err := dependencyEnv(manager, dependency, version, options)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "SDK %s needs %s at run time, which is left out: %v\n", name, dependency, err)
 				continue
@@ -497,6 +497,24 @@ func buildExecPath(paths *env.Paths) string {
 	return strings.Join(paths.Slice(), string(os.PathListSeparator))
 }
 
+// dependencyEnv returns the environment of version, which is the one in effect of
+// the SDK called name (see dependencyInEffect).
+func dependencyEnv(manager *internal.Manager, name string, version sdk.Version, options map[string]string) (*env.Envs, error) {
+	source, err := manager.LookupSdk(name)
+	if err != nil {
+		return nil, fmt.Errorf("%s not supported, error: %w", name, err)
+	}
+	runtimePackage, err := source.GetRuntimePackage(version)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get runtime package for %s@%s: %w", name, version, err)
+	}
+	envKeys, err := source.EnvKeys(runtimePackage, options)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get env keys for %s@%s: %w", name, version, err)
+	}
+	return envKeys, nil
+}
+
 // resolveExecSDKEnv returns the environment of the version a spec selects, and
 // that version.
 func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, sdk.Version, error) {
@@ -508,7 +526,7 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		return nil, "", fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
 	}
 
-	resolvedVersion, err := resolveExecSDKVersion(manager, sdkSpec)
+	resolvedVersion, options, err := resolveExecSDKVersion(manager, sdkSpec)
 	if err != nil {
 		return nil, "", err
 	}
@@ -519,7 +537,23 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			err = fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			// exec follows a channel, so the plugin is asked first. When it cannot say,
+			// for example without a network, a version installed as that name runs. An
+			// installation that fails later on is an error: the release is known then.
+			var unresolved *sdk.UnresolvedRequestError
+			if !errors.As(err, &unresolved) {
+				return nil, "", err
+			}
+			versions, unknown := sdkSource.InstalledAs(namesInstalledAs(manager, sdkSpec.Name, sdkSource, sdkSpec.Version)...)
+			if unknown != nil {
+				err = fmt.Errorf("%w; %w", err, unknown)
+			}
+			if len(versions) == 0 {
+				return nil, "", err
+			}
+			installedVersion = versions[0]
+			fmt.Fprintf(os.Stderr, "%v\nUsing the installed %s@%s, which was installed as %s\n", err, sdkSpec.Name, installedVersion, sdkSpec.Version)
 		}
 		resolvedVersion = installedVersion
 	}
@@ -542,7 +576,7 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
-	envKeys, err := sdkSource.EnvKeys(runtimePackage)
+	envKeys, err := sdkSource.EnvKeys(runtimePackage, options)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
@@ -572,28 +606,30 @@ func notInstalledError(sdkName, version, command string, installed []string) err
 	return fmt.Errorf("%s@%s is not installed. Install a version and write it in the file instead", sdkName, version)
 }
 
-func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
+// resolveExecSDKVersion returns the version a spec selects, and the options of the
+// entry that selects it. A version that was typed has none.
+func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, map[string]string, error) {
 	if sdkSpec.Version != "" {
 		source, _ := manager.LookupSdk(sdkSpec.Name)
 		version := manager.ResolveVersionName(sdkSpec.Name, source, sdkSpec.Version)
 		// Compared after a leading "v" is dropped, so "vsystem" is refused too.
 		if version == sdk.SystemVersion {
-			return "", systemVersionError("exec", sdkSpec.Name)
+			return "", nil, systemVersionError("exec", sdkSpec.Name)
 		}
 		if source == nil || source.CheckRuntimeExist(version) {
-			return version, nil
+			return version, nil, nil
 		}
 		// A partial version stands for the installed version it extends (4.5 for an
 		// installed 4.5.0), as it does for `vfox use`, rather than for a version to
 		// install. Only a version nothing installed matches is left to be installed.
 		installed, err := source.ResolveInstalledVersion(version)
 		if err != nil {
-			return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, version, err)
+			return "", nil, fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, version, err)
 		}
 		if source.CheckRuntimeExist(installed) {
-			return installed, nil
+			return installed, nil, nil
 		}
-		return version, nil
+		return version, nil, nil
 	}
 
 	// Read the chain the way the other commands do, so the project's legacy
@@ -603,24 +639,25 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// hide the difference.
 	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
-		return "", fmt.Errorf("failed to load config: %w", err)
+		return "", nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
-	version, _, ok := chain.GetToolVersion(sdkSpec.Name)
-	if !ok || version == "" {
-		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
+	toolConfig, _, ok := chain.GetToolConfig(sdkSpec.Name)
+	if !ok || toolConfig.Version == "" {
+		return "", nil, fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
+	version, options := toolConfig.Version, sdk.ToolOptions(toolConfig.Attr)
 	resolved := sdk.Version(version)
 	// Whichever file names it, legacy ones included, as `vfox env` does.
 	if resolved == sdk.SystemVersion {
-		return resolved, nil
+		return resolved, options, nil
 	}
 	source, _ := manager.LookupSdk(sdkSpec.Name)
 	if source == nil {
-		return resolved, nil
+		return resolved, options, nil
 	}
 	if source.CheckRuntimeExist(resolved) {
-		return resolved, nil
+		return resolved, options, nil
 	}
 	// A version that only a legacy file names need not be installed under that
 	// exact name: `20` while 20.19.0 is installed, or an `lts/*` range. `vfox
@@ -630,12 +667,12 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// before legacy files were read here. A version from .vfox.toml keeps
 	// failing: the project asked for that version.
 	if !versionFromLegacyFile(manager, sdkSpec.Name, version) {
-		return resolved, nil
+		return resolved, options, nil
 	}
-	if _, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
+	if fallback, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 			sdkSpec.Name, version, installed)
-		return installed, nil
+		return installed, sdk.ToolOptions(fallback.Attr), nil
 	}
 	// No lower-priority scope asks for an installed version. The version the file
 	// names can still stand for one that is installed, the way a typed version
@@ -649,7 +686,7 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if err != nil {
 		// A PreUse hook that fails has a reason of its own. Surface it, the way the
 		// typed path does, instead of reporting the version as not installed.
-		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
+		return "", nil, fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
 	}
 	if found {
 		// The notice is for a version that differs from the one the file names, not
@@ -658,7 +695,7 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 				sdkSpec.Name, version, installed)
 		}
-		return installed, nil
+		return installed, options, nil
 	}
 	// Nothing installed matches. The command is named for text that looks like a
 	// version, because an install of one usually settles the file. Whether it does
@@ -670,17 +707,17 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if installCommandLeadsOut(version) {
 		command := installCommandFor(sdkSpec.Name, version)
 		if len(installedVersions) > 0 {
-			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+			return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
 				sdkSpec.Name, version, command, strings.Join(installedVersions, ", "))
 		}
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+		return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
 			sdkSpec.Name, version, command)
 	}
 	if len(installedVersions) > 0 {
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
+		return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
 			sdkSpec.Name, version, strings.Join(installedVersions, ", "))
 	}
-	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
+	return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
 		sdkSpec.Name, version)
 }
 

@@ -3,7 +3,7 @@
 `vfox` provides a simple HTTP library, currently supporting only GET and HEAD requests and download file. In the Lua script, you can
 use `require("http")` to access it. For example:
 
-GET and HEAD requests default to a 30-second total timeout, including reading the response body. File downloads default to a separate 30-minute total timeout. The connection and response-header timeouts use `plugin.http.timeout` for both types of request, including when a proxy is configured. The TLS handshake has its own limit of 10 seconds, which a larger `plugin.http.timeout` does not extend: a slower handshake fails with `net/http: TLS handshake timeout`. Timeouts are returned through the existing Lua error return value.
+GET and HEAD requests default to a 30-second total timeout, including reading the response body. File downloads default to a separate 30-minute total timeout. The connection and response-header timeouts use `plugin.http.timeout` for both types of request, including when a proxy is configured. The TLS handshake has its own limit of 10 seconds, which a larger `plugin.http.timeout` does not extend: a slower handshake fails with `net/http: TLS handshake timeout`. Timeouts are returned through the existing Lua error return value. <Badge type="tip" text=">= 1.0.12" vertical="middle" />
 
 Override these settings in `config.yaml`:
 
@@ -23,7 +23,7 @@ vfox config plugin.http.downloadTimeout 45m
 
 Values use duration units such as `ms`, `s`, `m`, or `h`. Omitted fields and `0s` inherit the corresponding shared configuration value, falling back to 30 seconds and 30 minutes respectively. Zero does not disable timeout protection. Negative and invalid durations are rejected. `vfox config --unset plugin.http.timeout` restores inheritance for that setting.
 
-**Retries**
+**Retries** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 By default every request is made once. A user on an unreliable connection can let `vfox` repeat the download of the archive that `PreInstall` returns:
 
@@ -51,15 +51,13 @@ local resp, err = http.get({
 
 `http.head` and `http.download_file` take the same two fields; `http.download_file` returns no `attempts`. Nothing is printed. The timeouts apply to each request on its own, so a call with retries can take several times as long. Do not use them in hooks that must be fast, such as `EnvKeys`. `vfox` 1.1.1 and earlier ignore the fields and do not set `attempts`.
 
-**GitHub API**
+**GitHub API** <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 GitHub limits requests to `https://api.github.com` without a token to 60 an hour. If the user has set the environment variable `GITHUB_TOKEN`, `http.get`, `http.head` and `http.download_file` send it to that address as `Authorization: Bearer <token>`, which raises the limit. The plugin does nothing for it.
 
 - The token goes to `https://api.github.com` only, never to a mirror, to `github.com` or to a host that GitHub redirects to.
 - A call that sets an `Authorization` header keeps its own and gets no token.
 - If GitHub answers 401 to the token, the request is repeated once without it. `resp.attempts` does not count this.
-
-`vfox` 1.1.1 and earlier send no token.
 
 **Usage**
 

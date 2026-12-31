@@ -19,6 +19,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -213,6 +214,29 @@ func TestLinkDetectPinsTheDirectoryBehindALink(t *testing.T) {
 	if target != pinned || info.Target != pinned {
 		t.Errorf("linked to %s (recorded %s), want %s", target, info.Target, pinned)
 	}
+}
+
+func TestLinkDetectFollowsSymlinksBeforeDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes the .. from the path as text")
+	}
+	f := newCLIFixture(t, false)
+	found, other := f.external(t, "alphatool"), f.external(t, "alphatool")
+	base, name := filepath.Join(f.root, "base"), filepath.Base(found)
+	app := filepath.Join(filepath.Dir(found), "app")
+	must(t, os.Mkdir(base, 0755))
+	must(t, os.Mkdir(app, 0755))
+	must(t, os.Symlink(app, filepath.Join(base, "app")))
+	// An SDK of the same name beside the symlink.
+	must(t, os.Rename(other, filepath.Join(base, name)))
+
+	f.env["ALPHA_DETECT_DIR"] = base + "/missing/../" + name
+	out := f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y").output()
+	mustContain(t, "output", out, "Skipping found-1: cannot resolve", "No new alpha installations found.")
+
+	f.env["ALPHA_DETECT_DIR"] = base + "/app/../" + name
+	f.run(t, "link", "--detect", "-y", "alpha").mustSucceed(t, "link --detect -y")
+	mustContain(t, "list", f.run(t, "list", "alpha").mustSucceed(t, "list").output(), "found-1 (linked → "+resolvedDirectory(t, found)+")")
 }
 
 func TestLinkDetectSkipsAnAlreadyLinkedTarget(t *testing.T) {

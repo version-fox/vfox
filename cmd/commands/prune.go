@@ -53,7 +53,7 @@ var Prune = &cli.Command{
 			Usage:   "Remove the versions without asking",
 		},
 	},
-	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	ShellComplete: completeSdkArg(sdkArg{name: true, list: true}),
 	Action:        pruneCmd,
 	Category:      CategorySDK,
 }
@@ -217,18 +217,6 @@ func sdksToPrune(manager *internal.Manager, names []string, warnings io.Writer) 
 	return sdks, nil
 }
 
-// installations describes the installed versions of an SDK, newest first. An
-// installation that is still in progress is not among them.
-func installations(s sdk.Sdk) []*sdk.Installation {
-	var result []*sdk.Installation
-	for _, version := range s.InstalledList() {
-		if inst, err := s.Installation(version); err == nil {
-			result = append(result, inst)
-		}
-	}
-	return result
-}
-
 // selections is what vfox knows of that selects versions: the version files of
 // the scopes and of the known projects.
 type selections struct {
@@ -371,7 +359,7 @@ func unselectedVersions(manager *internal.Manager, sdks []sdk.Sdk) ([]unselected
 	// that nothing selects.
 	installed := make([][]*sdk.Installation, len(sdks))
 	for i, s := range sdks {
-		installed[i] = installations(s)
+		installed[i], _ = sdk.Installations(s) // one that cannot be read is never offered
 	}
 	selections, err := loadSelections(manager)
 	if err != nil {
@@ -424,10 +412,8 @@ func selectedVersion(s sdk.Sdk, installed []*sdk.Installation, requested sdk.Ver
 	if version := s.MatchInstalledVersion(requested); s.CheckRuntimeExist(version) {
 		return version
 	}
-	for _, inst := range installed {
-		if inst.Receipt != nil && !inst.Receipt.IsCopy() && inst.Receipt.Requested == string(requested) {
-			return inst.Version
-		}
+	if versions := sdk.RequestedAs(installed, requested); len(versions) > 0 {
+		return versions[0]
 	}
 	return ""
 }

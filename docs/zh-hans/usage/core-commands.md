@@ -125,7 +125,7 @@ vfox i <sdk-name>@<version>
 
 **选项**
 
-- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。
+- `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
 - `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
 - `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
@@ -205,6 +205,23 @@ vfox use -p nodejs@20.0.0 golang@1.23.0   # 在当前目录中选择两个 SDK
 vfox use -s nodejs@system   # 当前 shell 使用 vfox 之外 PATH 上的 nodejs
 ```
 
+### 安装时使用的名称 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#installed-as}
+
+插件可以把 `stable`、`lts` 这样的名称解析为某个发行版：`vfox install flutter@stable` 会以版本号保存该发行版。`use`、`uninstall`、`info`、`include-path` 和 `lib-path` 也接受这个名称：
+
+```shell
+vfox install flutter@stable     # 例如安装 3.24.0
+vfox use -p flutter@stable      # 把 3.24.0 写入 .vfox.toml
+vfox uninstall flutter@stable   # 卸载 3.24.0
+```
+
+- 这个名称最后才查找。同名的已安装版本或[别名](#alias)优先。对 `use` 来说，插件为它选择的版本和以它开头的最新版本（`20` 对应 `20.19.0`）也优先；有版本以这个名称安装时，其他命令与 `use` 的选择一致。
+- 如果有多个版本以这个名称安装，则使用其中最新的一个。此时 `uninstall` 不会删除任何内容，而是列出这些版本；如果 `use` 会为这个名称选择另一个版本，或者 vfox 无法确定某个版本安装时使用的名称（例如它的安装被中断），也是如此。
+- 名称取自创建该版本的那次安装。`stable` 对应的发行版已经安装时，再次安装 `stable` 不会增加任何记录；`install --reinstall` 虽然要求给出版本号，但会保留原来的名称。在 vfox 开始保存回执之前安装的版本，以及用 `install --as` 创建的副本，都不会通过这种方式找到。`latest` 和 `system` 也不会。
+- 只查找你在命令行输入的名称。版本文件必须写明版本号。
+
+[`vfox exec`](#exec) 则跟随渠道：它会询问插件 `stable` 现在是哪个发行版，如果没有安装就安装它。因此渠道更新之后，`use` 和 `exec` 可能选择不同的发行版。只有在插件无法给出答案时（例如没有网络），`exec` 才会运行已安装的版本。
+
 ## Unuse
 
 从指定作用域取消设置运行时版本
@@ -246,9 +263,11 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK 名
 
-`version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。
+`version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。也可以使用[安装时使用的名称](#installed-as)，例如 `stable`，前提是它只对应一个已安装的版本。
 
 如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
+
+如果 `install --reinstall` 失败且该版本已不存在，`vfox uninstall` 会删除 `vfox` 为重试而保留的回执。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
 
@@ -575,9 +594,13 @@ vfox uninstall java@17-system
 
 ```shell
 vfox alias set <sdk-name> <alias> <version>
-vfox alias list [<sdk-name>]
+vfox alias list [--json] [<sdk-name>]
 vfox alias unset <sdk-name> <alias>
 ```
+
+**选项**
+
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 用于 `alias list`，以 JSON 输出别名，供编辑器和其他工具使用。
 
 **示例**
 
@@ -585,6 +608,18 @@ vfox alias unset <sdk-name> <alias>
 vfox alias set java j17 17.0.9-tem
 vfox use java@j17
 ```
+
+使用 `--json` 时，`vfox alias list` 按文本输出的顺序输出别名，先按 SDK，再按别名：
+
+```json
+{
+  "aliases": [
+    {"sdk": "java", "alias": "j17", "version": "17.0.9-tem"}
+  ]
+}
+```
+
+没有任何别名时，输出为 `{"aliases": []}`，退出状态为 `0`，与文本输出相同。
 
 ::: tip 别名只留在你的机器上
 别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec`、`doctor`、`include-path` 和 `lib-path`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。
@@ -607,10 +642,11 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **选项**
 
 - `--json`: 以 JSON 输出检查结果。
+- `--report`: 在检查结果之前打印报告问题所需的环境信息：`vfox` 的版本和路径、操作系统、shell、正在使用的目录和配置文件、`path.mode`、已添加的插件、当前版本以及 `PATH`。用户主目录显示为 `~`；对于代理、插件仓库和 GitHub 镜像，只显示是否已设置。`PATH` 和目录名可能包含隐私内容，粘贴到 issue 之前请先检查输出。与 `--json` 一起使用时，这些信息位于 `environment` 中；SDK 无法检查时也是如此，此时原因位于 `error` 中。不能与 `--adopt` 同时使用。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--ignore <finding-id>[:<sdk>[@<version>]]`: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
 
-`vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来，以及安装时使用的[属性](../guides/quick-start.md#tool-attributes)；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
+`vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来，以及安装时使用的[属性](../guides/quick-start.md#tool-attributes) <Badge type="tip" text=">= 1.1.2" vertical="middle" />；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
 
 | 检查项                    | 级别  | 含义                                                                                                              |
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |
@@ -624,6 +660,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 位于 SDK 内、插件放进 `PATH` 的目录不存在或里面没有命令；你自己添加的目录（如 GOPATH 的 `bin`）只在没有目录位于 SDK 内时才算                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
+| `config.unreadable` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | error | 全局、会话或项目作用域中的版本文件（`.vfox.toml`、`vfox.toml` 或 `.tool-versions`）无法读取或解析。每个无法读取的文件都会列出其作用域、绝对路径和原因。在 `diagnostics.ignore` 或 `--ignore` 中只能使用不带 SDK 后缀的 ID 忽略。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
 | `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`；如果工具在 `.vfox.toml` 中有[属性](../guides/quick-start.md#tool-attributes)，则用 `vfox install --all`，因为直接输入的版本不会得到这些属性。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
 | `sdk.dependency-unselected` | warn | 正在使用的 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)另一个 SDK，但没有任何地方选择后者的版本，或没有添加后者的插件。处理：先 `vfox install <sdk>@<version>`，再 `vfox use <sdk>@<version>` |
@@ -895,7 +932,7 @@ vfox x maven@3.9.1 -- mvn clean
 
 ::: tip 版本自动安装
 
-如果指定的版本尚未安装，`exec` 命令会自动安装它。
+如果指定的版本尚未安装，`exec` 命令会自动安装它。`stable` 这样的名称指的是插件现在解析出的发行版，而不是[以这个名称安装的版本](#installed-as)。
 
 :::
 
@@ -913,16 +950,19 @@ vfox x maven@3.9.1 -- mvn clean
 
 ## Shell 补全 {#completion}
 
-加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令的第一个参数中的 SDK（`use` 的每个参数都可以补全）：
+加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK：
 
 | 命令 | 按 Tab 时提供的内容 |
 |---|---|
 | `use` | 有已安装版本的 SDK、它们的已安装版本和别名，以及 `<sdk>@system` |
 | `exec` | 有已安装版本的 SDK、它们的已安装版本和别名 |
+| `install` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | 已添加的插件、`vfox search <sdk>` 最近一次查到的版本，以及 `<sdk>@latest` |
 | `uninstall` | 已安装的版本和别名 |
 | `info`、`doctor`、`include-path`、`lib-path` | 已添加的插件、已安装的版本和别名 |
 | `unuse`、`list`、`current`、`search`、`latest`、`cd`、`update`、`remove`、`prune`、`link`、`alias set`、`alias list`、`alias unset` | 已添加的插件 |
 
 例如，输入 `vfox use nodejs@` 后按 Tab，会列出 Node.js 的已安装版本。
 
-补全只提供本机已有的内容：不运行插件，也不联网获取任何数据。它不会为 `install` 提供 SDK 或版本，也不会为 `add` 提供插件。名称中含有字母、数字、`.`、`_`、`+` 和 `-` 以外字符的版本不会出现在补全中。
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> `use`、`install`、`uninstall`、`unuse`、`remove` 和 `prune` 接受多个 SDK，按 Tab 可以逐个补全；其他命令只补全第一个参数。
+
+补全只提供本机已有的内容：不运行插件，也不联网获取任何数据。对于 `install`，只有在 `vfox search <sdk>` 的结果仍在[缓存](../guides/configuration.md#缓存)有效期内时才会提供版本。它不会提供尚未添加的插件。名称中含有字母、数字、`.`、`_`、`+` 和 `-` 以外字符的版本不会出现在补全中。

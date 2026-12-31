@@ -136,7 +136,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 			}
 
 			// Get environment variables pointing to symlinks
-			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
+			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope, sdk.ToolOptions(toolConfig.Attr))
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
 				return nil // Continue processing other SDKs
@@ -224,6 +224,11 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 // an upgrade can remove. Never switch to another installation on PATH or
 // store a relative path that changes meaning when the shell changes directory.
 func activationExecutable(self string) string {
+	// MSIX paths are Windows text. Check them on every GOOS so a test can cover
+	// the rule without a Windows runner. A non-Windows path never matches.
+	if alias := windowsActivationExecutable(self); alias != self {
+		return alias
+	}
 	if runtime.GOOS != "linux" {
 		return self
 	}
@@ -247,6 +252,44 @@ func activationExecutable(self string) string {
 		return path
 	}
 	return self
+}
+
+// windowsActivationExecutable replaces a versioned MSIX package path with the
+// stable WindowsApps alias. An upgrade removes the package directory, so a hook
+// or a saved vfox.nu that names it stops working. The alias is not the same
+// file, so os.SameFile cannot find it the way it finds a Homebrew link.
+func windowsActivationExecutable(self string) string {
+	if !isVersionedMsixExecutable(self) {
+		return self
+	}
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		return self
+	}
+	alias := filepath.Join(local, "Microsoft", "WindowsApps", "vfox.exe")
+	if _, err := os.Stat(alias); err != nil {
+		return self
+	}
+	return alias
+}
+
+// isVersionedMsixExecutable reports a vfox.exe under Program Files\WindowsApps
+// whose folder name starts with VersionFox.vfox_. That folder name includes the
+// package version, which changes on upgrade. The check uses the path text, not
+// filepath, so a Windows path is recognized on any GOOS.
+func isVersionedMsixExecutable(self string) bool {
+	parts := strings.FieldsFunc(self, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) < 4 {
+		return false
+	}
+	file := parts[len(parts)-1]
+	pkg := parts[len(parts)-2]
+	apps := parts[len(parts)-3]
+	program := parts[len(parts)-4]
+	if !strings.EqualFold(file, "vfox.exe") || !strings.EqualFold(apps, "WindowsApps") || !strings.EqualFold(program, "Program Files") {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(pkg), "versionfox.vfox_")
 }
 
 func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck, sharesParentSession bool) (string, error) {

@@ -43,14 +43,14 @@ func TestVersionInEffectIsWhatEnvFallsBackTo(t *testing.T) {
 	if inEffect == nil {
 		t.Fatal("the version files can be read, so there is a resolver")
 	}
-	if got := inEffect(alpha); got != "1.0.0" {
+	if got, _ := inEffect(alpha); got != "1.0.0" {
 		t.Errorf("alpha: %q, want the installed version the global scope asks for", got)
 	}
 	// Sdk.Current stops at the highest-priority version, which is not installed.
 	if got := alpha.Current(); got != "" {
 		t.Errorf("Current() = %q: the situation of this test is gone", got)
 	}
-	if got := inEffect(plain); got != "" {
+	if got, _ := inEffect(plain); got != "" {
 		t.Errorf("plain: %q, want none: the version it is configured for is not installed", got)
 	}
 

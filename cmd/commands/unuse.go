@@ -50,7 +50,7 @@ var Unuse = &cli.Command{
 			Usage:   "Unset from the current shell session",
 		},
 	},
-	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	ShellComplete: completeSdkArg(sdkArg{name: true, list: true}),
 	Action:        unuseCmd,
 	Category:      CategorySDK,
 }

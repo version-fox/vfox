@@ -81,7 +81,10 @@ func sdkDirectoryCmd(name string) cli.ActionFunc {
 		}
 		version := sdk.Version(typed)
 		if pinned {
-			version = manager.ResolveVersionName(sdkName, s, version)
+			version, err = installedVersionFor(manager, sdkName, s, version)
+			if err != nil {
+				return err
+			}
 		} else {
 			version, err = pathCommandVersion(manager, s)
 			if err != nil {

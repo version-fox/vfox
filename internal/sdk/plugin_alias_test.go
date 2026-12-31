@@ -84,14 +84,14 @@ func TestAnAliasHasLinksOfItsOwn(t *testing.T) {
 			linkPointsAt(t, dir, "test-sdk-dev", "2.0.0")
 		}
 
-		envs, err := s.EnvKeysForScope("1.0.0", scope)
+		envs, err := s.EnvKeysForScope("1.0.0", scope, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := filepath.Join(dir, "test-sdk", "bin"); !slices.Contains(envs.Paths.Slice(), want) {
 			t.Errorf("%s PATH of test-sdk = %v, want %s", scope, envs.Paths.Slice(), want)
 		}
-		devEnvs, err := dev.EnvKeysForScope("2.0.0", scope)
+		devEnvs, err := dev.EnvKeysForScope("2.0.0", scope, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +144,7 @@ func TestAnAliasKeepsThePluginNameInTheHooks(t *testing.T) {
 		return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")}}, nil
 	}
 
-	if _, err := dev.EnvKeysForScope("2.0.0", env.Global); err != nil {
+	if _, err := dev.EnvKeysForScope("2.0.0", env.Global, nil); err != nil {
 		t.Fatal(err)
 	}
 	want := filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "test-sdk-dev")
@@ -258,7 +258,7 @@ func TestAnAliasHasAdditionLinksOfItsOwn(t *testing.T) {
 			{s, "1.0.0", "add-native", "test-sdk-dev.add-native"},
 			{dev, "2.0.0", "test-sdk-dev.add-native", "add-native"},
 		} {
-			envs, err := c.sdk.EnvKeysForScope(c.version, scope)
+			envs, err := c.sdk.EnvKeysForScope(c.version, scope, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

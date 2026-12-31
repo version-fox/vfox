@@ -96,7 +96,7 @@ func TestReportFindings(t *testing.T) {
 		f := newPathFixture(t, "pnpm")
 		out := capturePterm(t)
 
-		s.reportFindings("1.0.0", true)
+		s.reportFindings("1.0.0", nil, true)
 		got := out.String()
 		if !strings.Contains(got, "comes before vfox in PATH") || !strings.Contains(got, f.shadow) {
 			t.Errorf("output = %q, want the warning that names the shadowing executable", got)
@@ -108,7 +108,7 @@ func TestReportFindings(t *testing.T) {
 		newPathFixture(t, "pnpm")
 		out := capturePterm(t)
 
-		s.reportFindings("1.0.0", false)
+		s.reportFindings("1.0.0", nil, false)
 		if out.Len() != 0 {
 			t.Errorf("output = %q, want nothing without a hook in the shell", out.String())
 		}
@@ -120,7 +120,7 @@ func TestReportFindings(t *testing.T) {
 		s.envContext.UserConfig = &config.Config{Diagnostics: &config.Diagnostics{OnUse: false}}
 		out := capturePterm(t)
 
-		s.reportFindings("1.0.0", true)
+		s.reportFindings("1.0.0", nil, true)
 		if out.Len() != 0 {
 			t.Errorf("output = %q, want nothing with diagnostics.onUse off", out.String())
 		}

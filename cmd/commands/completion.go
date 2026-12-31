@@ -31,11 +31,13 @@ import (
 // sdkArg says what shell completion offers for an argument of a command: the first
 // one, or each one with list.
 type sdkArg struct {
-	name          bool // <sdk>
-	versions      bool // <sdk>@<version>, installed versions and aliases
-	system        bool // <sdk>@system
-	installedOnly bool // only SDKs with an installed version
-	list          bool // later arguments too, without the SDKs already given
+	name            bool // <sdk>
+	versions        bool // <sdk>@<version>, installed versions and aliases
+	system          bool // <sdk>@system
+	installedOnly   bool // only SDKs with an installed version
+	available       bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
+	list            bool // later arguments too, without the SDKs already given
+	severalVersions bool // with list: other versions of an SDK already given too
 }
 
 // completeSdkArg completes a flag, or the arguments of a command that arg says.
@@ -61,19 +63,35 @@ func completeSdkArg(arg sdkArg) cli.ShellCompleteFunc {
 		if len(given) > 0 && !arg.list {
 			return
 		}
+		// install --all takes no SDK, and install --as takes one.
+		if arg.available && (cmd.Bool("all") || cmd.IsSet("as") && len(given) > 0) {
+			return
+		}
 		manager, err := internal.NewReadOnlySdkManager()
 		if err != nil {
 			return
 		}
 		defer manager.Close()
+		// A plugin can list a version twice, or list latest itself: offer each
+		// once, and no word that is given already.
+		offered := make(map[string]bool)
 		for i, word := range given {
-			name, _ := parseSdkArg(word)
+			name, version, pinned := strings.Cut(word, "@")
 			given[i] = strings.ToLower(name)
+			if pinned {
+				offered[given[i]+"@"+version] = true
+			} else {
+				offered[given[i]] = true
+			}
 		}
 		for _, candidate := range sdkCandidates(manager, arg) {
-			if name, _ := parseSdkArg(candidate); slices.Contains(given, name) {
+			if name, _ := parseSdkArg(candidate); !arg.severalVersions && slices.Contains(given, name) {
 				continue
 			}
+			if offered[candidate] {
+				continue
+			}
+			offered[candidate] = true
 			_, _ = fmt.Fprintln(cmd.Root().Writer, candidate)
 		}
 	}
@@ -127,6 +145,12 @@ func sdkCandidates(manager *internal.Manager, arg sdkArg) []string {
 					candidates = append(candidates, name+"@"+alias)
 				}
 			}
+		}
+		if arg.available {
+			for _, version := range sdk.CachedAvailableVersions(manager.RuntimeEnvContext, name) {
+				candidates = append(candidates, name+"@"+string(version))
+			}
+			candidates = append(candidates, name+"@latest")
 		}
 		if arg.system {
 			candidates = append(candidates, name+"@"+string(sdk.SystemVersion))

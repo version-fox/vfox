@@ -424,7 +424,7 @@ func TestResolveExecSDKVersionReadsLegacyVersionFiles(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
 	manager := f.manager(t)
 
-	got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
 	must(t, err)
 	if got != "1.0.0" {
 		t.Errorf("exec resolved %q, want the version named by the legacy file", got)
@@ -456,7 +456,7 @@ func TestExecFallsBackWhenALegacyVersionFileIsNotInstalled(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte(tc.file+"\n"), 0644))
 			manager := f.manager(t)
 
-			got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+			got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
 			must(t, err)
 			if string(got) != tc.want {
 				t.Errorf("exec resolved %q, want %q: %s", got, tc.want, tc.why)
@@ -475,7 +475,7 @@ func TestExecFallsBackForALegacyVersionWhateverTheSDKNameCase(t *testing.T) {
 	manager := f.manager(t)
 
 	for _, name := range []string{"legacy", "Legacy", "LEGACY"} {
-		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: name})
+		got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: name})
 		must(t, err)
 		if got != "24.0.0" {
 			t.Errorf("exec %s resolved %q, want the installed global 24.0.0", name, got)

@@ -23,6 +23,7 @@ import (
 	"compress/bzip2"
 	"compress/gzip"
 	"encoding/base64"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -947,6 +948,57 @@ func TestTarDecompressorsExtractGNUSparseFiles(t *testing.T) {
 			}
 			if runtime.GOOS != "windows" && info.Mode().Perm()&0100 == 0 {
 				t.Errorf("tool: expected an executable, got mode %v", info.Mode())
+			}
+		})
+	}
+}
+
+// bsdtar, the tar of macOS and Windows, stores a symlink once for each time it
+// is named, as in "tar -czf a.tar.gz root root/bin". A symlink listed again
+// with another target is refused.
+func TestTarDecompressorsAcceptRepeatedSymlinks(t *testing.T) {
+	skipWithoutSymlinks(t)
+	symlinkEntry := func(name, target string) tarEntry {
+		return tarEntry{header: tar.Header{Name: "root/bin/" + name, Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: target}}
+	}
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			tempDir := t.TempDir()
+			archivePath := filepath.Join(tempDir, format.archive)
+			dest := filepath.Join(tempDir, "dest")
+			writeTar(t, archivePath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				{header: tar.Header{Name: "root/bin/other", Mode: 0755, Typeflag: tar.TypeReg}, body: "other"},
+				{header: tar.Header{Name: "root/lib/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				symlinkEntry("same", "tool"),
+				symlinkEntry("once", "tool"),
+				symlinkEntry("same", "tool"),
+				symlinkEntry("dir", "../lib"),
+				symlinkEntry("dir/through", "tool"),
+				symlinkEntry("dir", "../lib"),
+			})
+
+			if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+				t.Fatalf("Failed to decompress: %v", err)
+			}
+			for name, want := range map[string]string{"same": "tool", "once": "tool", "dir/through": "tool"} {
+				link := filepath.Join(dest, "bin", name)
+				if target, err := os.Readlink(link); err != nil || target != want {
+					t.Errorf("%s: expected a symlink to %q, got %q, %v", name, want, target, err)
+				}
+				if content, err := os.ReadFile(link); err != nil || string(content) != want {
+					t.Errorf("%s: expected the content %q, got %q, %v", name, want, content, err)
+				}
+			}
+
+			changedPath := filepath.Join(tempDir, "changed-"+format.archive)
+			writeTar(t, changedPath, format.compress, []tarEntry{
+				{header: tar.Header{Name: "root/bin/tool", Mode: 0755, Typeflag: tar.TypeReg}, body: "tool"},
+				symlinkEntry("changed", "other"),
+				symlinkEntry("changed", "tool"),
+			})
+			if err := NewDecompressor(changedPath).Decompress(filepath.Join(tempDir, "changed")); !errors.Is(err, os.ErrExist) {
+				t.Errorf("expected a symlink with two targets to be refused, got %v", err)
 			}
 		})
 	}

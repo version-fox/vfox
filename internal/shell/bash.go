@@ -65,8 +65,12 @@ if [[ "$_vfox_exit_trap" != *_vfox_cleanup* ]]; then
     # In a subshell, trap -p prints the trap of the parent, which only the parent runs.
     trap -- '_vfox_cleanup' EXIT;
   else
-    # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT
+    # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT.
+    # With no trap, bash --posix prints "trap -- - EXIT". "-" is not a command.
     eval "_vfox_exit_trap=($_vfox_exit_trap)";
+    if [[ "${_vfox_exit_trap[2]:-}" == "-" ]]; then
+      _vfox_exit_trap[2]="";
+    fi
     trap -- "${_vfox_exit_trap[2]:-}"$'\n''_vfox_cleanup' EXIT;
   fi
 fi

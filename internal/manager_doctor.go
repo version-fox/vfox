@@ -33,8 +33,8 @@ import (
 )
 
 // VersionInEffect says which version of an SDK the shell uses, or "" when it
-// uses none.
-type VersionInEffect func(s sdk.Sdk) sdk.Version
+// uses none, and the options of the entry that selects it.
+type VersionInEffect func(s sdk.Sdk) (version sdk.Version, options map[string]string)
 
 // VersionRequired says which version of an SDK the version files ask for
 // first, and the scope that asks for it, or "" when they ask for none.
@@ -82,11 +82,13 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		meta := s.Metadata()
 		findings = append(findings, pluginFindings(meta)...)
 
-		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name)}
+		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name), Redact: m.RedactFindings}
+		current, options := versionInUse(s, inEffect)
+		opts.Selected, opts.ToolOptions = current, options
 		// Only the version in effect can be shadowed in a way that matters.
 		if version != "" {
 			opts.PathFor = version
-		} else if current := versionInUse(s, inEffect); current != "" {
+		} else if current != "" {
 			opts.PathFor = current
 		} else {
 			opts.NoPath = true
@@ -108,11 +110,11 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 	return findings, nil
 }
 
-func versionInUse(s sdk.Sdk, inEffect VersionInEffect) sdk.Version {
+func versionInUse(s sdk.Sdk, inEffect VersionInEffect) (sdk.Version, map[string]string) {
 	if inEffect != nil {
 		return inEffect(s)
 	}
-	return s.Current()
+	return s.Current(), nil
 }
 
 func (m *Manager) ignores(id, sdkName, version string) bool {
@@ -518,17 +520,9 @@ func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
 // requested. Copies made with `vfox install --as` are left out. It returns ""
 // when no installed version was requested as version.
 func installedAs(s sdk.Sdk, version sdk.Version) sdk.Version {
-	for _, installed := range s.InstalledList() {
-		if installed == version {
-			continue
-		}
-		inst, err := s.Installation(installed)
-		if err != nil || inst.Receipt == nil || inst.Receipt.IsCopy() {
-			continue
-		}
-		if sdk.Version(inst.Receipt.Requested) == version {
-			return installed
-		}
+	installed, _ := sdk.Installations(s) // one that cannot be read is left out
+	if versions := sdk.RequestedAs(installed, version); len(versions) > 0 {
+		return versions[0]
 	}
 	return ""
 }

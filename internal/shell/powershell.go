@@ -106,7 +106,7 @@ try {
 <# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>
 if ($env:__VFOX_INITIALIZED -ne $pid) {
 	$env:__VFOX_INITIALIZED = $pid;
-	Register-EngineEvent -SourceIdentifier VfoxCleanup -Action {
+	Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
         & {{.SelfPath}} env --cleanup
     } | Out-Null;
 }

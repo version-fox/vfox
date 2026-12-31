@@ -130,6 +130,8 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "use -g plain@1.0.0 Alpha@1.1.0", want: useBeta},
 		{args: "use alpha beta@2.0.0"},
 		{args: "uninstall", want: versions},
+		{args: "uninstall alpha@sys", want: []string{"alpha@1.1.0", "alpha@spare", "alpha@work", "beta@2.0.0"}},
+		{args: "uninstall alpha@sys beta@2.0.0", want: []string{"alpha@1.1.0", "alpha@spare", "alpha@work"}},
 		{args: "un", want: versions},
 		{args: "exec", want: exec},
 		{args: "x", want: exec},
@@ -150,6 +152,8 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "include-path", want: info},
 		{args: "lib-path", want: info},
 		{args: "unuse", want: added},
+		{args: "unuse alpha", want: []string{"beta", "capital", "delta", "plain"}},
+		{args: "unuse alpha -g", want: []string{"beta", "capital", "delta", "plain"}},
 		{args: "list", want: added},
 		{args: "ls", want: added},
 		{args: "current", want: added},
@@ -160,9 +164,10 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "cd -p", want: added},
 		{args: "update", want: added},
 		{args: "remove", want: added},
+		{args: "remove alpha beta", want: []string{"capital", "delta", "plain"}},
 		{args: "prune", want: added},
 		{args: "prune --dry-run", want: added},
-		{args: "prune alpha"},
+		{args: "prune alpha", want: []string{"beta", "capital", "delta", "plain"}},
 		{args: "link", want: added},
 		{args: "ln --detect", want: added},
 		{args: "link alpha@x"},
@@ -172,6 +177,73 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "alias unset", want: added},
 	} {
 		f.mustComplete(t, strings.Fields(tt.args), tt.want)
+	}
+}
+
+// Without a cached answer of the Available hook only the versions are missing.
+func TestCompletionOfInstall(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, true)
+	const available = `
+function PLUGIN:Available(ctx)
+  local first = os.getenv("ALPHA_FIRST") or "3.0.0-rc1"
+  return {{version=first}, {version="2.0.0", note="LTS"}, {version="1.0 beta"}, {version="1.0.0$(touch evaluated)"}, {version="1.0.0"}}
+end
+`
+	f.writePlugin(t, "alpha", alphaPlugin+available)
+	uncached := []string{"alpha", "alpha@latest", "plain", "plain@latest"}
+	cached := []string{"alpha", "alpha@3.0.0-rc1", "alpha@2.0.0", "alpha@1.0.0", "alpha@latest", "plain", "plain@latest"}
+	f.mustComplete(t, []string{"install"}, uncached)
+	f.run(t, "search", "alpha").mustSucceed(t, "search")
+	f.writePlugin(t, "alpha", "this is not Lua")
+
+	for _, tt := range []struct {
+		args string
+		want []string
+	}{
+		{args: "install", want: cached},
+		{args: "i", want: cached},
+		{args: "install -y", want: cached},
+		{args: "install --as spare", want: cached},
+		{args: "install --as"},
+		{args: "install --as spare alpha@2.0.0"},
+		{args: "install --all"},
+		{args: "install alpha@2.0.0", want: []string{"alpha", "alpha@3.0.0-rc1", "alpha@1.0.0", "alpha@latest", "plain", "plain@latest"}},
+		{args: "install alpha@2.0.0 plain -y", want: []string{"alpha", "alpha@3.0.0-rc1", "alpha@1.0.0", "alpha@latest", "plain@latest"}},
+	} {
+		f.mustComplete(t, strings.Fields(tt.args), tt.want)
+	}
+
+	// The hook read ALPHA_FIRST, so its answer does not count for another value.
+	f.env["ALPHA_FIRST"] = "9.0.0"
+	f.mustComplete(t, []string{"install"}, uncached)
+	delete(f.env, "ALPHA_FIRST")
+	f.mustComplete(t, []string{"install"}, cached)
+
+	f.writeUserConfig(t, "cache:\n  availableHookDuration: 0\n")
+	f.mustComplete(t, []string{"install"}, uncached)
+	f.writeUserConfig(t, "cache:\n  availableHookDuration: 12h\n")
+	f.mustComplete(t, []string{"install"}, cached)
+
+	must(t, os.WriteFile(filepath.Join(f.shared, "plugin", "alpha", ".available.cache"), []byte("cut off"), 0644))
+	f.mustComplete(t, []string{"install"}, uncached)
+}
+
+// A plugin can list a version twice, such as one release per channel, and can list
+// latest itself.
+func TestCompletionOffersEachVersionOnce(t *testing.T) {
+	for name, tt := range map[string]struct {
+		available string
+		want      []string
+	}{
+		"a version listed twice": {`{version="2.0.0"}, {version="1.0.0"}, {version="2.0.0"}`, []string{"alpha", "alpha@2.0.0", "alpha@1.0.0", "alpha@latest"}},
+		"latest listed":          {`{version="latest"}, {version="1.0.0"}`, []string{"alpha", "alpha@latest", "alpha@1.0.0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			f.writePlugin(t, "alpha", alphaPlugin+"\nfunction PLUGIN:Available(ctx) return {"+tt.available+"} end\n")
+			f.run(t, "search", "alpha").mustSucceed(t, "search")
+			f.mustComplete(t, []string{"install"}, tt.want)
+		})
 	}
 }
 

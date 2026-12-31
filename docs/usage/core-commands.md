@@ -124,7 +124,7 @@ vfox i <sdk-name>@<version>
 
 **Options**
 
-- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. If you answer no, `install --all` leaves out these plugins and their SDKs, names them, and still installs the SDKs of plugins that are already added. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added. The [attributes](../guides/quick-start.md#tool-attributes) of a tool are passed to its plugin, as they are by `vfox install <sdk-name>` when the project sets the version.
+- `-a, --all`: Install all SDK versions recorded in .vfox.toml. A plugin named there that is not added yet is listed with the download URL from its registry manifest, and adding it runs the plugin's code, so it is added only after you confirm; the question defaults to no. If you answer no, `install --all` leaves out these plugins and their SDKs, names them, and still installs the SDKs of plugins that are already added. With `--yes`, `install --all` does not add such a plugin: it exits with status 1, names the plugin, and tells you to run `vfox add <name>` first, while the SDKs of plugins that are already added still install. Without `--yes` and without a terminal, `install --all` refuses and asks for `--yes`, whether or not a plugin would be added. The [attributes](../guides/quick-start.md#tool-attributes) of a tool are passed to its plugin, as they are by `vfox install <sdk-name>` when the project sets the version. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: Quick installation, skip interactive prompts. `install --all` does not add plugins that only a `.vfox.toml` names; run `vfox add <name>` for each of them first.
 - `-u, --use`: Use the installed version in the current shell session, as `vfox use` would, so it needs an activated shell (`vfox activate`) the same way. Cannot be combined with `--all`, takes a version (no picker) and one version per SDK.
 - `--reinstall`: Replace an installed version with a fresh copy, for example after the SDK modified itself in place (see [Doctor](#doctor)). Give the version exactly as it is installed. A version registered with [`vfox link`](#link) cannot be reinstalled. A copy made with `--as` is reinstalled from the version it was asked for, under its own name, and only if that still resolves to the version it was installed as. The plugin gets the [attributes](../guides/quick-start.md#tool-attributes) that the version was installed with. If the reinstall fails, the installed version stays as it was; if it is interrupted, for example with Ctrl-C, the next `vfox install` or `vfox uninstall` of the version puts it back first. Until the reinstall is finished, both copies take up disk space. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
@@ -205,6 +205,23 @@ vfox use -p nodejs@20.0.0 golang@1.23.0   # both for the current directory
 vfox use -s nodejs@system   # this shell uses the nodejs on PATH outside vfox
 ```
 
+### The name a version was installed as <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#installed-as}
+
+A plugin can turn a name such as `stable` or `lts` into a release: `vfox install flutter@stable` keeps the release under its version number. `use`, `uninstall`, `info`, `include-path` and `lib-path` accept that name too:
+
+```shell
+vfox install flutter@stable     # installs 3.24.0, for example
+vfox use -p flutter@stable      # writes 3.24.0 into .vfox.toml
+vfox uninstall flutter@stable   # removes 3.24.0
+```
+
+- The name is looked up last. An installed version or an [alias](#alias) of that name comes first. For `use`, so do the version the plugin selects for it and the newest version that starts with it (`20.19.0` for `20`), and the other commands follow `use` when a version was installed as the name.
+- When several versions were installed as the name, the newest one is used. `uninstall` removes nothing then and lists them, also when `use` would select another version for the name, or when vfox cannot tell what a version was installed as, for example because its installation was interrupted.
+- The name is the one given to the install that created the version. Installing `stable` again while its release is already installed adds nothing, `install --reinstall` keeps the name although you give it the version, and neither versions installed before vfox kept receipts nor copies made with `install --as` are found this way. `latest` and `system` never are.
+- Only what you type is looked up. A version file has to name the version.
+
+[`vfox exec`](#exec) follows the channel instead: it asks the plugin which release `stable` is now, and installs that release if it is missing. So once a channel has moved, `use` and `exec` can pick different releases. Only when the plugin cannot say, for example without a network, does `exec` run the installed version.
+
 ## Unuse
 
 Unset the runtime version from a specific scope.
@@ -247,9 +264,11 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK name
 
-`version`: The specific version number. It is required: `vfox uninstall <sdk-name>@` with nothing after the `@` is refused.
+`version`: The specific version number. It is required: `vfox uninstall <sdk-name>@` with nothing after the `@` is refused. A [name the version was installed as](#installed-as), such as `stable`, works when it stands for one installed version only.
 
 If the version is the global version, the newest other installed version becomes the global version. Copies made with `install --as` are used only when nothing else is left. A version the plugin cannot set up is skipped with a warning, and if no version can take over, nothing is removed. When it was the only installed version, the global version is unset. A version that is linked into the directory of the one being uninstalled cannot take over either: it stops working, and a warning names it. If it is the global version, nothing is removed until the global version is switched or unset. The entry of a version that stops working is kept, and [`vfox doctor`](#doctor) reports it. If some files of the version, or global links to it, cannot be deleted, the version is uninstalled all the same, the command fails and says what is left, and the next uninstall of that version deletes the rest, whether it was installed again or not.
+
+If `install --reinstall` failed and the version is gone, `vfox uninstall` removes the receipt `vfox` kept to repeat it. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` if that directory contains any of `plugin`, `temp`, `tmp`, `sdks`, `config.yaml`, `projects`, `.vfox.toml`, `vfox.toml`, or `.tool-versions`, otherwise `~/.vfox`) cannot be read, for example because of a syntax error, no version of any SDK is uninstalled, as the file may name that version or one linked into it. Correct the file, or delete it, and try again.
 
@@ -576,9 +595,13 @@ Give an installed version a short name of your own.
 
 ```shell
 vfox alias set <sdk-name> <alias> <version>
-vfox alias list [<sdk-name>]
+vfox alias list [--json] [<sdk-name>]
 vfox alias unset <sdk-name> <alias>
 ```
+
+**Options**
+
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: For `alias list`, output the aliases as JSON, for editors and other tools.
 
 **Examples**
 
@@ -586,6 +609,18 @@ vfox alias unset <sdk-name> <alias>
 vfox alias set java j17 17.0.9-tem
 vfox use java@j17
 ```
+
+With `--json`, `vfox alias list` prints the aliases in the order of the text output, by SDK and then by alias:
+
+```json
+{
+  "aliases": [
+    {"sdk": "java", "alias": "j17", "version": "17.0.9-tem"}
+  ]
+}
+```
+
+Without any alias, the output is `{"aliases": []}` and the exit status is `0`, as for the text output.
 
 ::: tip Aliases stay on your machine
 Aliases are stored in your `config.yaml` and are resolved only for what you type on the command line: `use`, `uninstall`, `info`, `exec`, `doctor`, `include-path` and `lib-path`. `vfox use -p java@j17` writes the real version into `.vfox.toml`, so the file keeps working for teammates who do not have the alias.
@@ -608,10 +643,11 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **Options**
 
 - `--json`: Output the findings as JSON.
+- `--report`: Print the environment that a bug report needs before the findings: the `vfox` version and path, the system, the shell, the directories and config files in use, `path.mode`, the added plugins, the current versions and `PATH`. The home directory is shown as `~`, and of a proxy, registry or GitHub mirror only whether one is set. Read the output before you paste it into an issue, since `PATH` and directory names can hold private words. With `--json`, the same items are under `environment`, also when the SDK cannot be checked; the reason is then under `error`. Cannot be used with `--adopt`. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--ignore <finding-id>[:<sdk>[@<version>]]`: Ignore a finding for this run, in addition to [`diagnostics.ignore`](../guides/configuration.md#diagnostics-settings). Can be repeated. A program that runs `vfox` without an activated shell can use `vfox doctor --json --ignore path.not-activated`.
 - `--adopt`: Write a receipt for versions installed before `vfox` kept them, taking their current state as the one to compare against later.
 
-`vfox` writes a small receipt (`.vfox-receipt.json`) into the directory of every version it installs or links. It records where the version came from, the [attributes](../guides/quick-start.md#tool-attributes) it was installed with and, if the plugin implements [`Fingerprint`](../plugins/create/howto.md#fingerprint), the facts that identify it.
+`vfox` writes a small receipt (`.vfox-receipt.json`) into the directory of every version it installs or links. It records where the version came from, the [attributes](../guides/quick-start.md#tool-attributes) it was installed with <Badge type="tip" text=">= 1.1.2" vertical="middle" /> and, if the plugin implements [`Fingerprint`](../plugins/create/howto.md#fingerprint), the facts that identify it.
 
 | Finding                   | Level   | Meaning                                                                                                                  |
 | :------------------------ | :------ | :----------------------------------------------------------------------------------------------------------------------- |
@@ -625,6 +661,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.payload-empty`       | error (warn if the directory exists but holds no command) | The directories the plugin puts on `PATH` inside the SDK do not exist or hold no command; directories you added yourself, such as the `bin` of a GOPATH, count only when none is inside the SDK                                               |
 | `sdk.envkeys-failed`      | error   | The plugin could not say what to put in the environment                                                                  |
 | `sdk.legacy-parse-failed` | warn    | The plugin could not parse a legacy project version file, such as `.nvmrc`, or the file is not a regular file. The message names the file and the first line of the error; `vfox --debug doctor` shows the full plugin error. |
+| `config.unreadable` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | error | A version file (`.vfox.toml`, `vfox.toml`, or `.tool-versions`) in the global, session, or project scope could not be read or parsed. Each unreadable file is reported with its scope, absolute path, and reason. Only the bare ID can be ignored with `diagnostics.ignore` or `--ignore`. |
 | `sdk.install-interrupted` | warn    | An installation was interrupted                                                                                          |
 | `sdk.not-installed`       | warn    | The version your project (`.vfox.toml` or a legacy version file), session or global settings ask for first is not installed, so `vfox env` falls back to another one or to none. Fix: `vfox install <sdk>@<version>`, or `vfox install --all` if the tool has [attributes](../guides/quick-start.md#tool-attributes) in `.vfox.toml`, which a typed version does not get. `vfox env` matches the version as written, while install resolves `latest` and a partial version such as `22` to a full version and drops the `v` of `v1.0.0` (not of a name such as `vendor`), so for these the version file must name the version install put there; when it is already installed, no install is suggested. That is also the case for a version that install renamed, such as `21.0.5-tem` installed as `21.0.5+11-tem`, which doctor finds through the receipt. A version such as `8.10` may be a release of its own, so for it the install stays the fix and an installed `8.10.2` is offered as an alternative. Copies made with `vfox install --as` are left out, as by `vfox use`. A broken version on disk, such as a dangling link, gets only its own finding. A version that is not a usable version name, such as a range or one holding `;`, `$(`, a newline or an escape sequence, is shown quoted in the message only, with no fix, since the project file that holds it may come from anyone. Doctor does not run the plugin's `PreUse` hook to match versions. `system` is not reported, since vfox installs nothing for it |
 | `sdk.dependency-unselected` | warn  | The plugin of an SDK in use declares that it [`depends`](../plugins/create/howto.md#depends) on another one, and nothing selects a version of that one, or its plugin is not added. Fix: `vfox install <sdk>@<version>`, then `vfox use <sdk>@<version>` |
@@ -895,7 +932,7 @@ In VS Code, you can use the `exec` command to ensure your project uses the corre
 
 ::: tip Auto Install
 
-If the specified version is not installed, `exec` will automatically install it.
+If the specified version is not installed, `exec` will automatically install it. A name such as `stable` stands for the release the plugin resolves it to now, not for [the version that was installed as it](#installed-as).
 
 :::
 
@@ -913,16 +950,19 @@ The `exec` command sets the correct environment variables (such as PATH, JAVA_HO
 
 ## Shell completion {#completion}
 
-With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDK a command takes as its first argument (`use`: as any argument):
+With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDKs a command takes:
 
 | Command | What Tab offers |
 |---|---|
 | `use` | SDKs with an installed version, their installed versions and aliases, and `<sdk>@system` |
 | `exec` | SDKs with an installed version, their installed versions and aliases |
+| `install` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | Added plugins, the versions `vfox search <sdk>` last found, and `<sdk>@latest` |
 | `uninstall` | Installed versions and aliases |
 | `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
 | `unuse`, `list`, `current`, `search`, `latest`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
 
 For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
 
-Tab only offers what is on this machine: it runs no plugin and fetches nothing. It does not offer SDKs or versions for `install`, or plugins for `add`. A version whose name holds anything but letters, digits, `.`, `_`, `+` and `-` is left out.
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> `use`, `install`, `uninstall`, `unuse`, `remove` and `prune` take several SDKs, and Tab completes each of them. For the other commands it completes the first argument only.
+
+Tab only offers what is on this machine: it runs no plugin and fetches nothing. For `install`, it offers versions only while the result of `vfox search <sdk>` is [cached](../guides/configuration.md#cache-settings). It does not offer plugins that are not added yet. A version whose name holds anything but letters, digits, `.`, `_`, `+` and `-` is left out.
