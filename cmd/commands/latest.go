@@ -87,7 +87,7 @@ func latestVersion(source sdk.Sdk, name string, request sdk.Version) (sdk.Versio
 		}
 		return version, nil
 	}
-	version, err := source.ResolveRequest(request)
+	version, err := source.ResolveRequest(request, nil)
 	if err != nil {
 		return "", fmt.Errorf("%s@%s: %w", name, request, err)
 	}

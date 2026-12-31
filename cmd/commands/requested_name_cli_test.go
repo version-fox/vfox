@@ -493,10 +493,11 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 			}
 		}},
 		{name: "failed reinstallation of another name", usable: true, damage: func(t *testing.T, f *cliFixture) {
-			f.run(t, "install", "--reinstall", "theta@3.3.0").mustSucceed(t, "install --reinstall")
+			f.run(t, "uninstall", "theta@3.3.0").mustSucceed(t, "uninstall")
+			installWith(t, f, "theta", "3.3.0", "3.3.0")
 			must(t, os.WriteFile(marker(f, "3.3.0"), nil, 0644))
 			f.env["THETA_URL"] = "http://127.0.0.1:1/theta.tar.gz"
-			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "a second install --reinstall")
+			f.run(t, "install", "--reinstall", "theta@3.3.0").mustFail(t, "install --reinstall")
 			delete(f.env, "THETA_URL")
 		}},
 		{name: "the files are gone", damage: func(t *testing.T, f *cliFixture) {
@@ -527,7 +528,8 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 			must(t, os.MkdirAll(filepath.Join(filepath.Dir(f.thetaDir("x")), ".v-3.3.0.removing-old"), 0755))
 		}},
 		{name: "installed as another name", usable: true, damage: func(t *testing.T, f *cliFixture) {
-			f.run(t, "install", "--reinstall", "theta@3.3.0").mustSucceed(t, "install --reinstall")
+			f.run(t, "uninstall", "theta@3.3.0").mustSucceed(t, "uninstall")
+			installWith(t, f, "theta", "3.3.0", "3.3.0")
 			must(t, os.RemoveAll(filepath.Join(f.thetaDir("3.3.0"), "theta-3.3.0")))
 		}},
 		{name: "interrupted copy", usable: true, damage: func(t *testing.T, f *cliFixture) {
@@ -562,6 +564,24 @@ func TestAnIncompleteInstallationMayBeTheOneInstalledAsTheName(t *testing.T) {
 				t.Error("uninstall removed the version that works")
 			}
 		})
+	}
+}
+
+// A reinstallation is given the version, and the version keeps the name.
+func TestAReinstalledVersionKeepsTheNameItWasInstalledAs(t *testing.T) {
+	f := newChannelFixture(t, false)
+	f.channel(t, "3.2.0")
+	f.env["THETA_STABLE"] = "3.3.0" // the channel has moved on
+	for range 2 {
+		f.run(t, "install", "--reinstall", "theta@3.2.0").mustSucceed(t, "install --reinstall")
+	}
+	info := f.run(t, "info", "theta@stable").mustSucceed(t, "info")
+	if got := strings.TrimSpace(info.stdout); got != f.thetaDir("3.2.0") {
+		t.Errorf("info printed %q, want %q", got, f.thetaDir("3.2.0"))
+	}
+	f.run(t, "uninstall", "theta@stable").mustSucceed(t, "uninstall theta@stable")
+	if got := f.thetaVersions(t); got != "" {
+		t.Errorf("%q is still installed", got)
 	}
 }
 

@@ -39,6 +39,10 @@ var List = &cli.Command{
 			Name:  "json",
 			Usage: "Output the versions as JSON",
 		},
+		&cli.BoolFlag{
+			Name:  "outdated",
+			Usage: "Show which versions in use are behind",
+		},
 	},
 	ShellComplete: completeSdkArg(sdkArg{name: true}),
 	Action:        listCmd,
@@ -65,6 +69,9 @@ type listedVersion struct {
 func listCmd(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Len() > 1 {
 		return cli.Exit("usage: vfox list [<sdk>]", 1)
+	}
+	if cmd.Bool("outdated") {
+		return listOutdated(cmd)
 	}
 	if cmd.Bool("json") {
 		// The JSON goes to cmd.Writer: what plugins print as they load goes to stderr.

@@ -74,7 +74,7 @@ type Sdk interface {
 	InstallResolved(version Version, reinstall bool) (Version, error)                 // Install and report the version that ended up on disk
 	InstallResolvedWithOptions(version Version, opts InstallOptions) (Version, error) // InstallResolved with explicit behavior options
 	InstallAs(version Version, name Version) (Version, error)                         // Install version as a second copy kept under name
-	ResolveRequest(request Version) (Version, error)                                  // The version PreInstall resolves a request to, without installing it
+	ResolveRequest(request Version, options map[string]string) (Version, error)       // The version PreInstall resolves a request to, without installing it
 	Uninstall(version Version, fallbacks ...Version) error                            // Uninstall a runtime; the first usable fallback takes over as global
 	Available(args []string) ([]*AvailableRuntimePackage, error)                      // List available runtime of the SDK
 	EnvKeys(pkg *RuntimePackage, options map[string]string) (*env.Envs, error)        // Get environment variables for a specific runtime of the SDK, with options as ctx.options
@@ -481,8 +481,10 @@ func (b *impl) InstallAs(version Version, name Version) (Version, error) {
 // was typed and not to an installation under another name. What is installed is not
 // looked at either: the hook is also called for a version that is installed. The request
 // is passed on as it is, so for a copy give the version it was made from, not its name.
-func (b *impl) ResolveRequest(request Version) (Version, error) {
-	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, nil)
+// The options are the tool attributes the plugin gets as ctx.options, such as those in the
+// receipt of an installed version.
+func (b *impl) ResolveRequest(request Version, options map[string]string) (Version, error) {
+	info, err := b.callPreInstall(request, "", b.Label(request), map[string]*plugin.InstalledPackageItem{}, options)
 	if err != nil {
 		return "", err
 	}
@@ -564,6 +566,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", fmt.Errorf("cannot install %s: %w", b.Label(version), err)
 		}
 	}
+	requested := version // what the receipt says the version was asked for as
 	var receipt *Receipt // of the version to reinstall
 	if reinstall && name == "" && plain {
 		var err error
@@ -575,6 +578,9 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 		if receipt != nil && receipt.Options != nil {
 			opts.ToolOptions = receipt.Options
+		}
+		if receipt != nil && receipt.Requested != "" {
+			requested = Version(receipt.Requested)
 		}
 		if receipt.IsCopy() {
 			version, name, exact = Version(receipt.Requested), version, Version(receipt.Resolved)
@@ -1109,7 +1115,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
-	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
+	b.recordInstall(requested, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
 	if err := os.Remove(markerPath); err != nil {
 		return "", fmt.Errorf("finish installation: %w", err)
 	}

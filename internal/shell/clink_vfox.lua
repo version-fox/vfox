@@ -102,7 +102,9 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
     end
 
     local vfox_sdk = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--help", "-h")
-    local vfox_list = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--help", "-h")
+    local vfox_search = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--help", "-h")
+    local vfox_list =
+        clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--outdated", "--help", "-h")
     local vfox_use = clink
         .argmatcher()
         :nofiles()
@@ -165,7 +167,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         "unuse" .. vfox_unuse,
         "info" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--format", "-f", "--help", "-h"),
         "remove" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--yes", "-y", "--help", "-h"),
-        "search" .. vfox_list,
+        "search" .. vfox_search,
         "update" .. vfox_update,
         "available" .. vfox_help,
         "upgrade" .. vfox_help,
