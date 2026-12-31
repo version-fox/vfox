@@ -232,6 +232,12 @@ Remove the vfox binary:
 sudo rm /usr/local/bin/vfox
 ```
 
+If you installed it with `install.sh --user`, the binary is in your home directory:
+
+```shell
+rm ~/.local/bin/vfox
+```
+
 :::
 
 ## 3. Clean Up vfox Data (Optional)
