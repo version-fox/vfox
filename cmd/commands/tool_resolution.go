@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/version-fox/vfox/internal"
@@ -30,7 +32,8 @@ import (
 // and lets the legacy version files of the project (.nvmrc and the like) set
 // the tools that .vfox.toml does not. It is how the versions of a shell are
 // worked out, so `vfox env`, `vfox activate`, `vfox doctor`, `vfox current`,
-// `vfox exec` and the path commands all use it.
+// `vfox list`, `vfox cd`, `vfox exec`, `vfox use`, `vfox install --use` and the
+// path commands all use it.
 func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	return loadToolChainForSDK(manager, "", scopes...)
 }
@@ -38,6 +41,10 @@ func loadToolChain(manager *internal.Manager, scopes ...env.UseScope) (env.VfoxT
 // loadToolChainForSDK limits legacy file discovery to the requested SDK.
 // An empty name selects all SDKs, as for the shell environment.
 func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.UseScope) (env.VfoxTomlChain, error) {
+	return loadToolChainWithLegacyErrors(manager, name, nil, scopes...)
+}
+
+func loadToolChainWithLegacyErrors(manager *internal.Manager, name string, onError func(sdkName string, err error), scopes ...env.UseScope) (env.VfoxTomlChain, error) {
 	runtimeEnvContext := manager.RuntimeEnvContext
 	chain, err := runtimeEnvContext.LoadVfoxTomlChainByScopes(scopes...)
 	if err != nil {
@@ -48,16 +55,25 @@ func loadToolChainForSDK(manager *internal.Manager, name string, scopes ...env.U
 	if !ok || projectToml == nil {
 		return chain, nil
 	}
-	// Give a chance to legacy file to set tool versions if not already set in vfox.toml
-	// This allows backward compatibility with older projects using legacy files
-	// New projects should use vfox.toml directly
-	_ = manager.ParseLegacyFileForSDK(runtimeEnvContext.CurrentWorkingDir, name, func(sdkname, version string) {
+	addLegacyVersions(manager, projectToml, runtimeEnvContext.CurrentWorkingDir, name, onError)
+	return chain, nil
+}
+
+// addLegacyVersions gives the legacy version files in dir a chance to set the tools
+// that projectToml, the .vfox.toml of dir, does not. This allows backward compatibility
+// with older projects using legacy files; new projects should use .vfox.toml directly.
+// An empty name selects all SDKs. onError, if not nil, hears about each file that is
+// there but gave no version.
+func addLegacyVersions(manager *internal.Manager, projectToml *pathmeta.VfoxToml, dir, name string, onError func(sdkName string, err error)) {
+	_ = manager.ParseLegacyFileForSDKWithErrors(dir, name, func(sdkname, version, file string) {
 		// Set only if not already set in vfox.toml
 		if _, ok := projectToml.GetToolVersion(sdkname); !ok {
 			projectToml.SetTool(sdkname, version)
+			if config, ok := projectToml.GetToolConfig(sdkname); ok {
+				config.LegacyFile = file
+			}
 		}
-	})
-	return chain, nil
+	}, onError)
 }
 
 // versionFromLegacyFile reports whether the version the chain holds for name can
@@ -79,7 +95,7 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 		}
 	}
 	fromLegacyFile := false
-	_ = manager.ParseLegacyFile(manager.RuntimeEnvContext.CurrentWorkingDir, func(sdkName, sdkVersion string) {
+	_ = manager.ParseLegacyFileForSDK(manager.RuntimeEnvContext.CurrentWorkingDir, name, func(sdkName, sdkVersion, _ string) {
 		// SDK names are not case-sensitive, as in the version files above.
 		if strings.EqualFold(sdkName, name) && sdkVersion == version {
 			fromLegacyFile = true
@@ -112,8 +128,8 @@ func versionInEffect(manager *internal.Manager) internal.VersionInEffect {
 // versionRequired tells `vfox doctor` which version of an SDK the version files
 // ask for first, and in which scope: what `vfox current` reports (see
 // currentVersionOf). It returns nil when the version files cannot be read.
-func versionRequired(manager *internal.Manager) internal.VersionRequired {
-	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+func versionRequired(manager *internal.Manager, onLegacyError func(sdkName string, err error)) internal.VersionRequired {
+	chain, err := loadToolChainWithLegacyErrors(manager, "", onLegacyError, env.Global, env.Session, env.Project)
 	if err != nil {
 		logger.Debugf("Cannot tell which versions are required: %v\n", err)
 		return nil
@@ -127,14 +143,56 @@ func versionRequired(manager *internal.Manager) internal.VersionRequired {
 	}
 }
 
+// currentVersionForSDK is what `vfox current <name>` reports for s. As there,
+// version files that cannot be read configure nothing.
+func currentVersionForSDK(manager *internal.Manager, name string, s sdk.Sdk) currentVersion {
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		chain = env.NewVfoxTomlChain()
+	}
+	return currentVersionOf(chain, s)
+}
+
+// cdVersion is the version whose directory `vfox cd <name>` opens: the current
+// one, or "" when there is none. When only a legacy version file names a version
+// that is not installed, it is the one `vfox env` falls back to, as for exec. env
+// falls back to none for system, which has no directory to open: cd then opens the
+// version the .vfox.toml files select.
+func cdVersion(manager *internal.Manager, name string, s sdk.Sdk) sdk.Version {
+	current := currentVersionForSDK(manager, name, s)
+	if current.Installed {
+		return sdk.Version(*current.Required)
+	}
+	fallback := s.Current()
+	if current.Active != nil {
+		fallback = sdk.Version(*current.Active)
+	}
+	if fallback == "" || current.Required == nil ||
+		!versionFromLegacyFile(manager, s.Metadata().Name, *current.Required) {
+		return ""
+	}
+	fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
+		name, *current.Required, fallback)
+	return fallback
+}
+
 // pathCommandVersion is the version include-path and lib-path use when none is
 // named: the one `vfox exec` selected for this process, whose commands are the
 // ones on PATH then, or else installedVersionInEffect.
 func pathCommandVersion(manager *internal.Manager, s sdk.Sdk) (sdk.Version, error) {
 	if selection, ok := env.ExecSelections()[strings.ToLower(s.Metadata().Name)]; ok {
+		if sdk.Version(selection.Version) == sdk.SystemVersion {
+			return "", nil
+		}
 		return sdk.Version(selection.Version), nil
 	}
 	return installedVersionInEffect(manager, s)
+}
+
+func systemVersionError(verb, name string) error {
+	return fmt.Errorf("cannot %s %s@%s: %q is reserved and leaves the SDK to PATH; select it with 'vfox use %s@%s'",
+		verb, name, sdk.SystemVersion, sdk.SystemVersion, name, sdk.SystemVersion)
 }
 
 // installedVersionInEffect is the version of an SDK that a shell in this
@@ -152,26 +210,101 @@ func installedVersionInEffect(manager *internal.Manager, s sdk.Sdk) (sdk.Version
 	return version, nil
 }
 
+// dependencyInEffect is the version of the SDK called name, which a plugin
+// declares in PLUGIN.depends, that a shell in this directory uses (see
+// installedVersionInEffect), or sdk.SystemVersion when it is left to PATH. It is
+// "" when there is none, also because the plugin is not added or the version
+// files cannot be read: what a plugin declares never fails a command.
+func dependencyInEffect(manager *internal.Manager, name string) sdk.Version {
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		return ""
+	}
+	source, err := manager.LookupSdk(name)
+	if err != nil {
+		logger.Debugf("Cannot load the dependency %s: %v\n", name, err)
+	} else if _, _, version, ok := resolveInstalledToolConfig(chain, source, source.Metadata().Name); ok {
+		return version
+	}
+	// No installed version comes before system, or it would have been found.
+	if internal.SelectsSystem(chain, name) {
+		return sdk.SystemVersion
+	}
+	return ""
+}
+
 func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (*pathmeta.ToolConfig, env.UseScope, sdk.Version, bool) {
-	toolConfigs := chain.GetToolConfigsByPriority(sdkName)
-	if len(toolConfigs) == 0 {
+	toolConfig, ok := effectiveToolConfig(chain, sdkObj, sdkName)
+	if !ok {
 		return nil, env.Global, "", false
 	}
+	version := sdk.Version(toolConfig.Config.Version)
+	if version == sdk.SystemVersion {
+		// The SDK is left to PATH: no lower scope applies.
+		logger.Debugf("SDK %s is system in %s scope, leaving it to PATH", sdkName, toolConfig.Scope.String())
+		return nil, env.Global, "", false
+	}
+	return toolConfig.Config, toolConfig.Scope, version, true
+}
 
-	for _, toolConfig := range toolConfigs {
+// effectiveToolConfig returns the configuration that decides what the shell runs
+// for an SDK: the first one, highest priority first, that selects system or an
+// installed version.
+func effectiveToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (env.ScopedToolConfig, bool) {
+	for _, toolConfig := range chain.GetToolConfigsByPriority(sdkName) {
 		version := sdk.Version(toolConfig.Config.Version)
-		if version == sdk.SystemVersion {
-			// The SDK is left to PATH: no lower scope applies.
-			logger.Debugf("SDK %s is system in %s scope, leaving it to PATH", sdkName, toolConfig.Scope.String())
-			return nil, env.Global, "", false
-		}
-		if sdkObj.CheckRuntimeExist(version) {
-			return toolConfig.Config, toolConfig.Scope, version, true
+		if version == sdk.SystemVersion || sdkObj.CheckRuntimeExist(version) {
+			return toolConfig, true
 		}
 		logger.Debugf("SDK %s@%s from %s scope not installed, trying lower-priority config",
 			sdkName, version, toolConfig.Scope.String())
 	}
 
 	logger.Debugf("No installed configured version found for SDK %s", sdkName)
-	return nil, env.Global, "", false
+	return env.ScopedToolConfig{}, false
+}
+
+// namesInstalledAs returns the names to look up in the receipts for a version typed on
+// the command line. An alias stands for its version and nothing else. With a leading
+// "v" there are two: `install --all` records the version as the file has it, and
+// `install <sdk>@<version>` without the "v".
+func namesInstalledAs(manager *internal.Manager, sdkName string, s sdk.Removable, typed sdk.Version) []sdk.Version {
+	resolved := manager.ResolveVersionName(sdkName, s, typed)
+	_, aliased := manager.AliasesFor(sdkName)[string(typed)]
+	if aliased || resolved == typed || resolved != sdk.StripVersionPrefix(s, typed) {
+		return []sdk.Version{resolved}
+	}
+	return []sdk.Version{typed, resolved}
+}
+
+// installedVersionFor returns the installed version that a version typed on the command
+// line stands for, for the commands that only read it. When nothing is installed under
+// the name but a version was installed as it, that is the version `vfox use` selects.
+// Otherwise the name comes back as Manager.ResolveVersionName gives it. The error says
+// why vfox cannot tell; a version that is not installed is no error. The PreUse hook
+// can print, so the caller redirects stdout.
+func installedVersionFor(manager *internal.Manager, sdkName string, s sdk.Sdk, typed sdk.Version) (sdk.Version, error) {
+	version := manager.ResolveVersionName(sdkName, s, typed)
+	if s.CheckRuntimeExist(version) {
+		return version, nil
+	}
+	matches, unknown := s.InstalledAs(namesInstalledAs(manager, sdkName, s, typed)...)
+	if len(matches) == 0 {
+		if unknown != nil {
+			return version, fmt.Errorf("%s@%s is not installed; %w", sdkName, version, unknown)
+		}
+		return version, nil
+	}
+	selected, err := s.ResolveInstalledVersion(version)
+	if err != nil {
+		return version, fmt.Errorf("failed to resolve %s@%s: %w", sdkName, version, err)
+	}
+	if s.CheckRuntimeExist(selected) {
+		return selected, nil
+	}
+	if unknown != nil {
+		fmt.Fprintf(os.Stderr, "Using %s@%s, although %v\n", sdkName, matches[0], unknown)
+	}
+	return matches[0], nil
 }

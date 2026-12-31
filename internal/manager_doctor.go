@@ -17,6 +17,7 @@
 package internal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,9 +59,18 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		if err != nil {
 			return nil, fmt.Errorf("%s not supported, error: %w", name, err)
 		}
+		// HasVersion also counts what the checks report on: an interrupted
+		// installation, a dangling link, a directory without a runtime.
+		if version != "" && !s.HasVersion(version) {
+			return nil, fmt.Errorf("%s@%s is not installed", name, version)
+		}
 		sdks = append(sdks, s)
 	} else {
-		all, err := m.LoadAllSdk()
+		all, err := m.loadAllSdk(false, func(name, path string, err error) {
+			if m.isAddedPlugin(name, path) {
+				findings = append(findings, pluginLoadFinding(name, path, err))
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -72,7 +82,7 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 		meta := s.Metadata()
 		findings = append(findings, pluginFindings(meta)...)
 
-		opts := sdk.DiagnoseOptions{Version: version}
+		opts := sdk.DiagnoseOptions{Version: version, WithOptions: m.VersionWithOptions(meta.Name), Redact: m.RedactFindings}
 		// Only the version in effect can be shadowed in a way that matters.
 		if version != "" {
 			opts.PathFor = version
@@ -86,7 +96,10 @@ func (m *Manager) Diagnose(name string, version sdk.Version, inEffect VersionInE
 
 		if version == "" {
 			findings = append(findings, m.aliasFindings(s)...)
-			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, sdkFindings)...)
+			findings = append(findings, m.notInstalledFindings(s, required, opts.PathFor, opts.WithOptions, sdkFindings)...)
+			if opts.PathFor != "" {
+				findings = append(findings, m.dependencyFindings(s, required)...)
+			}
 		}
 	}
 
@@ -194,6 +207,61 @@ func pluginFindings(meta *sdk.Metadata) []sdk.Finding {
 	}}
 }
 
+// isAddedPlugin tells a plugin that does not load from a directory that only
+// happens to be in the plugin directory, such as .git: a plugin has a file to
+// load, or it is a link, or its SDK has installed versions. An older vfox kept the
+// spelling it was given for the install directory too, so that is matched in any case.
+func (m *Manager) isAddedPlugin(name, path string) bool {
+	if util.FileExists(filepath.Join(path, "main.lua")) || util.FileExists(filepath.Join(path, "metadata.lua")) {
+		return true
+	}
+	if plugin.IsValidName(name) && env.IsDirSymlink(path) {
+		return true
+	}
+	installs := m.RuntimeEnvContext.PathMeta.Shared.Installs
+	entries, err := os.ReadDir(installs)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name(), name) && hasInstalledVersions(filepath.Join(installs, entry.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInstalledVersions reports whether dir, the install directory of an SDK,
+// has a version directory.
+func hasInstalledVersions(dir string) bool {
+	children, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, child := range children {
+		if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
+			return true
+		}
+	}
+	return false
+}
+
+// pluginLoadFinding reports a plugin that is added but does not load, so that
+// the commands that go through all SDKs leave its SDK out. There is no fix to
+// run as it is: where the plugin came from is not known.
+func pluginLoadFinding(name, path string, err error) sdk.Finding {
+	return sdk.Finding{
+		ID:       sdk.FindingPluginLoadFailed,
+		Severity: sdk.SeverityError,
+		SDK:      name,
+		Message:  fmt.Sprintf("The %s plugin does not load, so vfox leaves %s out: %s", name, name, strings.TrimSpace(err.Error())),
+		Detail:   map[string]string{"path": path},
+		Hints: []string{
+			"To repair it, " + pluginRepair(name, path) + ". The installed versions are kept.",
+		},
+	}
+}
+
 // orphanedInstallFindings reports SDK directories that have installed versions
 // but no plugin to manage them.
 func (m *Manager) orphanedInstallFindings() []sdk.Finding {
@@ -205,24 +273,17 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 	}
 	var findings []sdk.Finding
 	for _, entry := range entries {
-		if !entry.IsDir() || util.FileExists(plugin.DirPath(plugins, entry.Name())) {
+		if !entry.IsDir() || plugin.IsAdded(plugin.DirPath(plugins, entry.Name())) {
 			continue
 		}
-		children, err := os.ReadDir(filepath.Join(installs, entry.Name()))
-		if err != nil {
-			continue
-		}
-		for _, child := range children {
-			if child.IsDir() && strings.HasPrefix(child.Name(), "v-") {
-				findings = append(findings, sdk.Finding{
-					ID:       sdk.FindingPluginMissing,
-					Severity: sdk.SeverityWarn,
-					SDK:      strings.ToLower(entry.Name()),
-					Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
-					Fix:      []string{"vfox add " + entry.Name()},
-				})
-				break
-			}
+		if hasInstalledVersions(filepath.Join(installs, entry.Name())) {
+			findings = append(findings, sdk.Finding{
+				ID:       sdk.FindingPluginMissing,
+				Severity: sdk.SeverityWarn,
+				SDK:      strings.ToLower(entry.Name()),
+				Message:  fmt.Sprintf("%s has installed versions, but its plugin is not added.", entry.Name()),
+				Fix:      []string{"vfox add " + entry.Name()},
+			})
 		}
 	}
 	return findings
@@ -232,8 +293,9 @@ func (m *Manager) orphanedInstallFindings() []sdk.Finding {
 // installed, so the shell uses inUse, the installed version of a lower scope
 // that `vfox env` falls back to, or none at all. A version that is already
 // reported among found, such as a dangling link, is left to that finding, whose
-// fix is the right one: installing it again may not even be possible.
-func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse sdk.Version, found []sdk.Finding) []sdk.Finding {
+// fix is the right one: installing it again may not even be possible. withOptions
+// is DiagnoseOptions.WithOptions.
+func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUse, withOptions sdk.Version, found []sdk.Finding) []sdk.Finding {
 	if required == nil {
 		return nil
 	}
@@ -296,12 +358,22 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 		} else {
 			msg += "." + advice
 		}
-		if reported {
+		// With options, the way to install it is --all once the file names it.
+		if reported || version == withOptions {
 			fix = nil
 		}
 		return []sdk.Finding{{ID: sdk.FindingNotInstalled, Severity: sdk.SeverityWarn, SDK: name, Version: string(version), Message: msg, Fix: fix}}
 	}
 	advice, fix := versionAdvice(s, name, scope, version)
+	if version == withOptions && len(fix) > 0 {
+		// A typed install would leave the options out. --all installs what the file
+		// names, which has to change first if vfox drops a leading v from it.
+		if fix[0] == fmt.Sprintf("vfox install %s@%s", name, version) {
+			fix = []string{"vfox install --all"}
+		} else {
+			fix = nil
+		}
+	}
 	return []sdk.Finding{{
 		ID:       sdk.FindingNotInstalled,
 		Severity: sdk.SeverityWarn,
@@ -310,6 +382,57 @@ func (m *Manager) notInstalledFindings(s sdk.Sdk, required VersionRequired, inUs
 		Message:  msg + advice,
 		Fix:      fix,
 	}}
+}
+
+// dependencyFindings reports the SDKs that the plugin of s declares in
+// PLUGIN.depends and that nothing selects, so a command of s that runs one of
+// theirs may not find it. A dependency set to system is left to PATH, and one
+// whose version is not installed is left to notInstalledFindings, just as a
+// plugin that does not load is left to pluginLoadFinding.
+func (m *Manager) dependencyFindings(s sdk.Sdk, required VersionRequired) []sdk.Finding {
+	if required == nil {
+		return nil
+	}
+	name := strings.ToLower(s.Metadata().Name)
+	var findings []sdk.Finding
+	for _, dependency := range s.Metadata().PluginMetadata.Depends {
+		finding := sdk.Finding{
+			ID:       sdk.FindingDependencyUnselected,
+			Severity: sdk.SeverityWarn,
+			SDK:      name,
+			Fix:      []string{fmt.Sprintf("vfox use %s@<version>", dependency)},
+		}
+		source, err := m.LookupSdk(dependency)
+		switch {
+		case errors.As(err, &NotFoundError{}):
+			if chain, err := m.RuntimeEnvContext.LoadVfoxTomlChainByScopes(env.Global, env.Session, env.Project); err == nil && SelectsSystem(chain, dependency) {
+				continue
+			}
+			finding.Message = fmt.Sprintf("%s needs %s at run time, but the %s plugin is not added.", name, dependency, dependency)
+		case err != nil:
+			continue
+		default:
+			if version, _ := required(source); version != "" {
+				continue
+			}
+			finding.Message = fmt.Sprintf("%s needs %s at run time, but no version of %s is selected.", name, dependency, dependency)
+		}
+		if source == nil || len(source.InstalledList()) == 0 {
+			finding.Fix = append([]string{fmt.Sprintf("vfox install %s@<version>", dependency)}, finding.Fix...)
+		}
+		findings = append(findings, finding)
+	}
+	return findings
+}
+
+// SelectsSystem reports whether a scope leaves the SDK called name to PATH.
+func SelectsSystem(chain env.VfoxTomlChain, name string) bool {
+	for _, toolConfig := range chain.GetToolConfigsByPriority(name) {
+		if sdk.Version(toolConfig.Config.Version) == sdk.SystemVersion {
+			return true
+		}
+	}
+	return false
 }
 
 // versionAdvice tells what to do about version, which a version file of scope
@@ -395,17 +518,9 @@ func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
 // requested. Copies made with `vfox install --as` are left out. It returns ""
 // when no installed version was requested as version.
 func installedAs(s sdk.Sdk, version sdk.Version) sdk.Version {
-	for _, installed := range s.InstalledList() {
-		if installed == version {
-			continue
-		}
-		inst, err := s.Installation(installed)
-		if err != nil || inst.Receipt == nil || inst.Receipt.IsCopy() {
-			continue
-		}
-		if sdk.Version(inst.Receipt.Requested) == version {
-			return installed
-		}
+	installed, _ := sdk.Installations(s) // one that cannot be read is left out
+	if versions := sdk.RequestedAs(installed, version); len(versions) > 0 {
+		return versions[0]
 	}
 	return ""
 }

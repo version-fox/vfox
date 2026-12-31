@@ -18,9 +18,12 @@ package sdk
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -86,6 +89,22 @@ func TestDiagnoseDrift(t *testing.T) {
 	f.current = map[string]string{"head": "9584c6713b324636289d067944a46fd6b49df14b", "extra": "new"}
 	if findings := s.Diagnose(DiagnoseOptions{Version: "1.0.0"}); len(findings) != 0 {
 		t.Errorf("extra facts reported as drift: %+v", findings)
+	}
+}
+
+// A fact is any text the plugin returns, so it is shortened by characters: half
+// of one would reach the terminal as broken text.
+func TestDiagnoseDriftShortensFactsByCharacter(t *testing.T) {
+	f := &facts{current: map[string]string{"channel": "稳定版本发布渠道"}}
+	s := installedSDK(t, withFacts(f))
+
+	f.current = map[string]string{"channel": "zażółć gęślą jaźń"}
+	drift := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingDrift)
+	if drift == nil {
+		t.Fatal("no sdk.drift finding")
+	}
+	if want := "channel: 稳定版本发布渠道 -> zażółć gęślą…"; !strings.Contains(drift.Message, want) {
+		t.Errorf("message %q lacks %q", drift.Message, want)
 	}
 }
 
@@ -210,6 +229,107 @@ func TestSdkInfoOfListsTheAdditionalRuntimes(t *testing.T) {
 	info := sdkInfoOf(pkg)
 	if len(info) != 2 || info["main"].Path != "/sdk/main" || info["extra"].Version != "2.0.0" || info["extra"].Path != "/sdk/extra" {
 		t.Errorf("sdkInfoOf = %+v, want the main runtime and the additional one, by name", info)
+	}
+}
+
+func TestSdkInfoOfKeepsTheKeysOfOtherRuntimes(t *testing.T) {
+	pkg := &RuntimePackage{
+		Runtime: &Runtime{Name: "main", Version: "1.0.0", Path: "/sdk/main"},
+		Additions: []*Runtime{
+			{Name: "add-main", Version: "1.0.0", Path: "/sdk/add-main"},
+			{Name: "add-extra", Version: "1.0.0", Path: "/sdk/add-extra"},
+			{Name: "add-add-extra", Version: "1.0.0", Path: "/sdk/add-add-extra"},
+		},
+	}
+	want := map[string]string{
+		"main":          "/sdk/main",
+		"add-main":      "/sdk/add-main",
+		"extra":         "/sdk/add-extra",
+		"add-extra":     "/sdk/add-extra",
+		"add-add-extra": "/sdk/add-add-extra",
+	}
+	info := sdkInfoOf(pkg)
+	if len(info) != len(want) {
+		t.Errorf("sdkInfoOf has %d entries, want %d", len(info), len(want))
+	}
+	for name, path := range want {
+		if info[name] == nil || info[name].Name != name || info[name].Path != path {
+			t.Errorf("sdkInfoOf[%q] = %+v, want the runtime at %s under that name", name, info[name], path)
+		}
+	}
+}
+
+// Every hook that is given ctx.sdkInfo finds the same keys in it, an addition
+// under the name PreInstall gave it included (#1039).
+func TestHooksSeeTheSameSdkInfo(t *testing.T) {
+	seen := map[string]string{}
+	record := func(hook string, info map[string]*plugin.InstalledPackageItem) {
+		if item := info["extra"]; item != nil && item.Name == "extra" {
+			seen[hook] = item.Path
+		}
+		if keys := strings.Join(slices.Sorted(maps.Keys(info)), " "); keys != "add-extra extra test-sdk" {
+			t.Errorf("%s was given the keys %q", hook, keys)
+		}
+	}
+	p := &testPlugin{
+		preInstall: func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			return &plugin.PreInstallHookResult{
+				PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version},
+				Addition:              []*plugin.PreInstallPackageItem{{Name: "extra", Version: ctx.Version}},
+			}, nil
+		},
+		postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+			record("PostInstall", ctx.SdkInfo)
+			return writeTestCommandAt(filepath.Join(ctx.SdkInfo["test-sdk"].Path, "bin"), "tool")
+		},
+		envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+			record("EnvKeys", ctx.SdkInfo)
+			return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")}}, nil
+		},
+		fingerprint: func(ctx *plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+			record("Fingerprint", ctx.SdkInfo)
+			return &plugin.FingerprintHookResult{Facts: map[string]string{"packages": strconv.Itoa(len(ctx.SdkInfo))}}, nil
+		},
+		paths: func(ctx *plugin.PathsHookCtx) (*plugin.PathsHookResult, error) {
+			record("Paths", ctx.SdkInfo)
+			return &plugin.PathsHookResult{}, nil
+		},
+		preUninstall: func(ctx *plugin.PreUninstallHookCtx) error {
+			record("PreUninstall", ctx.SdkInfo)
+			return nil
+		},
+	}
+	s := newTestSDK(t, p)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "1.0.0")
+	want := filepath.Join(s.packagePath("1.0.0"), "add-extra-1.0.0")
+	if seen["Fingerprint"] != want {
+		t.Errorf("Fingerprint after the install found extra at %q, want %q", seen["Fingerprint"], want)
+	}
+	delete(seen, "Fingerprint")
+
+	pkg, err := s.GetRuntimePackage("1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnvKeys(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReportedPath("1.0.0", "include"); err != nil {
+		t.Fatal(err)
+	}
+	// The plugin reports the size of the table, so a later call with other keys is drift.
+	if findings := s.Diagnose(DiagnoseOptions{Version: "1.0.0"}); len(findings) > 0 {
+		t.Errorf("findings right after the install = %+v, want none", findings)
+	}
+	if err := s.Uninstall("1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	for _, hook := range []string{"PostInstall", "EnvKeys", "Fingerprint", "Paths", "PreUninstall"} {
+		if seen[hook] != want {
+			t.Errorf("%s found extra at %q, want %q", hook, seen[hook], want)
+		}
 	}
 }
 

@@ -18,12 +18,15 @@ package sdk
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -776,5 +779,223 @@ func TestInterruptedMigrationMarkerRefusesWritesAndAllowsUninstall(t *testing.T)
 	}
 	if exists(s.packagePath("1.0")) {
 		t.Fatalf("1.0 still exists after Uninstall")
+	}
+}
+
+// installingVersions must probe only versions that have an .installing marker
+// or an existing version directory, never orphaned .v-<version>.lock files of
+// uninstalled versions.
+func TestInstallingVersionsSkipsOrphanedLockFiles(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "2.0.0")
+	mustInstall(t, s, "4.0.0")
+
+	// Orphaned lock file of an uninstalled version (neither v-1.0.0 nor .v-1.0.0.installing).
+	orphanLock, err := acquireInstallLock(s.versionLockPath("1.0.0"), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer orphanLock.Close()
+
+	// Intact installed version whose lock is held (as during --reinstall --locked).
+	reinstallLock, err := acquireInstallLock(s.versionLockPath("2.0.0"), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reinstallLock.Close()
+
+	// Pending fresh install with .installing marker and held lock.
+	if err := os.WriteFile(s.installMarkerPath("3.0.0"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pendingLock, err := acquireInstallLock(s.versionLockPath("3.0.0"), exclusiveLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pendingLock.Close()
+
+	got := s.installingVersions()
+	if got["1.0.0"] {
+		t.Error("installingVersions() reported orphaned lock 1.0.0 as installing")
+	}
+	if !got["2.0.0"] {
+		t.Error("installingVersions() missed installed version 2.0.0 with held lock")
+	}
+	if !got["3.0.0"] {
+		t.Error("installingVersions() missed pending version 3.0.0 with marker and held lock")
+	}
+	if got["4.0.0"] {
+		t.Error("installingVersions() reported idle installed version 4.0.0 as installing")
+	}
+}
+
+// installationRunning probes with a shared lock so concurrent probes do not
+// block each other, while non-blocking exclusive claims retry briefly past a
+// transient shared probe and still fail promptly on a genuine exclusive holder.
+func TestInstallationRunningSharedProbeAndTransientAcquireRetry(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+	mustInstall(t, s, "1.0.0")
+	lockPath := s.versionLockPath("1.0.0")
+
+	// A shared lock held by another probe must not make installationRunning report busy.
+	sharedHeld1, err := acquireInstallLock(lockPath, sharedLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.installationRunning("1.0.0") {
+		_ = sharedHeld1.Close()
+		t.Fatal("installationRunning(1.0.0) = true while only a shared probe lock is held")
+	}
+
+	// Release the transient shared lock shortly; exclusive acquire must retry and succeed.
+	released1 := make(chan struct{})
+	time.AfterFunc(15*time.Millisecond, func() {
+		_ = sharedHeld1.Close()
+		close(released1)
+	})
+	claimed, err := acquireInstallLock(lockPath, exclusiveLock)
+	<-released1
+	if err != nil {
+		t.Fatalf("acquireInstallLock failed on transient shared probe: %v", err)
+	}
+	// While exclusive lock is held, installationRunning must report true, and
+	// both acquireInstallLock and tryLockVersionForUninstall must fail promptly.
+	if !s.installationRunning("1.0.0") {
+		_ = claimed.Close()
+		t.Fatal("installationRunning(1.0.0) = false while exclusive lock is held")
+	}
+	if second, err := acquireInstallLock(lockPath, exclusiveLock); err == nil {
+		_ = second.Close()
+		_ = claimed.Close()
+		t.Fatal("acquireInstallLock succeeded while exclusive lock is held")
+	} else if !IsInstallLockHeld(err) {
+		_ = claimed.Close()
+		t.Fatalf("acquireInstallLock error = %v, want IsInstallLockHeld", err)
+	}
+	if ulock, err := s.tryLockVersionForUninstall("1.0.0"); err == nil {
+		if ulock != nil {
+			_ = ulock.Close()
+		}
+		_ = claimed.Close()
+		t.Fatal("tryLockVersionForUninstall succeeded while exclusive lock is held")
+	} else if !IsInstallLockHeld(err) {
+		_ = claimed.Close()
+		t.Fatalf("tryLockVersionForUninstall error = %v, want IsInstallLockHeld", err)
+	}
+	if err := claimed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// tryLockVersionForUninstall must also ride out a transient shared probe.
+	sharedHeld2, err := acquireInstallLock(lockPath, sharedLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released2 := make(chan struct{})
+	time.AfterFunc(15*time.Millisecond, func() {
+		_ = sharedHeld2.Close()
+		close(released2)
+	})
+	ulock, err := s.tryLockVersionForUninstall("1.0.0")
+	<-released2
+	if err != nil {
+		t.Fatalf("tryLockVersionForUninstall failed on transient shared probe: %v", err)
+	}
+	if ulock != nil {
+		_ = ulock.Close()
+	}
+}
+
+// Parallel install/uninstall cycles across distinct versions with many other
+// installed versions, leftover orphaned .v-<version>.lock files, and concurrent
+// lock probes must complete with zero transient lock failures.
+func TestParallelInstallUninstallWithOrphanedLocksAndProbes(t *testing.T) {
+	s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+
+	// Seed 10 baseline installed versions so installingVersions probes many
+	// existing version directories on every install.
+	for i := range 10 {
+		mustInstall(t, s, Version(fmt.Sprintf("1.%d.0", i)))
+	}
+	// Seed orphaned .v-<version>.lock files from previously uninstalled versions.
+	for i := range 6 {
+		v := Version(fmt.Sprintf("9.%d.0", i))
+		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const (
+		workers = 4
+		rounds  = 40
+	)
+	// Pre-create orphaned lock files for the worker versions as well.
+	for w := range workers {
+		v := Version(fmt.Sprintf("2.%d.0", w))
+		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hammer installingVersions and HasVersionDirs concurrently throughout the run.
+	var stopProbes atomic.Bool
+	var probeWG sync.WaitGroup
+	for range 2 {
+		probeWG.Add(1)
+		go func() {
+			defer probeWG.Done()
+			for !stopProbes.Load() {
+				_ = s.installingVersions()
+				_ = s.HasVersionDirs()
+			}
+		}()
+	}
+
+	errCh := make(chan error, workers*rounds*2)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		v := Version(fmt.Sprintf("2.%d.0", w))
+		// Give each worker its own SDK/plugin instance over the same install root
+		// (mirroring independent vfox processes without sharing mutable testPlugin fields).
+		workerSDK := &impl{
+			Name:        s.Name,
+			InstallPath: s.InstallPath,
+			envContext:  s.envContext,
+			plugin: &plugin.Wrapper{
+				Metadata: &plugin.Metadata{Name: s.Name},
+				Plugin:   (&testPlugin{}).withCommand(t, "tool"),
+			},
+		}
+		go func() {
+			defer wg.Done()
+			for r := range rounds {
+				if err := workerSDK.Install(v); err != nil {
+					errCh <- fmt.Errorf("worker %d round %d install %s: %w", w, r, v, err)
+					return
+				}
+				if err := workerSDK.Uninstall(v); err != nil {
+					errCh <- fmt.Errorf("worker %d round %d uninstall %s: %w", w, r, v, err)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	stopProbes.Store(true)
+	probeWG.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Error(err)
 	}
 }

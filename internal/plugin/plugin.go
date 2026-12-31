@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,6 +57,10 @@ type (
 		// ShadowHints explain, per shadowing executable, how to get the SDK's
 		// commands back in front of PATH. Optional.
 		ShadowHints []ShadowHint `json:"shadowHints"`
+		// Depends names the plugins whose SDKs this one needs at run time, in
+		// lower case. It is read by dependsOf, which skips what is not usable: the
+		// decoder would refuse the whole plugin. Optional.
+		Depends []string `json:"-"`
 	}
 
 	// Plugin is the interface that all plugins must implement.
@@ -93,6 +98,10 @@ var (
 		"Detect":          {Name: "Detect", Required: false, Filename: "detect"},
 		"Paths":           {Name: "Paths", Required: false, Filename: "paths", MayBeField: true},
 	}
+
+	// OptionalHooks names the hooks of HookFuncMap that a plugin may leave out,
+	// in the order they are listed to users.
+	OptionalHooks = []string{"PostInstall", "PreUse", "ParseLegacyFile", "PreUninstall", "Fingerprint", "Detect", "Paths"}
 )
 
 // ShowNotes prints the notes of the plugin.
@@ -153,10 +162,11 @@ func IsValidName(name string) bool {
 // DirPath returns the directory of the plugin called name in pluginsDir.
 // Plugins are added under their lower case name, but an older vfox kept the
 // spelling it was given, so a directory that differs only in case is found too.
+// A link whose target is gone is found like any other.
 // When there is neither, it returns the lower case path.
 func DirPath(pluginsDir, name string) string {
 	path := filepath.Join(pluginsDir, strings.ToLower(name))
-	if util.FileExists(path) {
+	if IsAdded(path) {
 		return path
 	}
 	entries, err := os.ReadDir(pluginsDir)
@@ -164,11 +174,34 @@ func DirPath(pluginsDir, name string) string {
 		return path
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && strings.EqualFold(entry.Name(), name) {
-			return filepath.Join(pluginsDir, entry.Name())
+		if !strings.EqualFold(entry.Name(), name) {
+			continue
+		}
+		// DirEntry.IsDir() is false for a symlink or junction.
+		dir := filepath.Join(pluginsDir, entry.Name())
+		info, err := os.Stat(dir)
+		if (err == nil && info.IsDir()) || (err != nil && env.IsDirSymlink(dir)) {
+			return dir
 		}
 	}
 	return path
+}
+
+// IsAdded reports whether there is a plugin at path, a result of DirPath. A link
+// whose target is gone counts: that plugin does not load, but it is added.
+func IsAdded(path string) bool {
+	return util.FileExists(path) || env.IsDirSymlink(path)
+}
+
+// MayReadLegacyFiles reports whether the plugin in pluginDirPath names legacy
+// version files, going by the text that defines PLUGIN and without running it.
+func MayReadLegacyFiles(pluginDirPath string) bool {
+	for _, name := range []string{"main.lua", "metadata.lua"} {
+		if content, err := os.ReadFile(filepath.Join(pluginDirPath, name)); err == nil {
+			return bytes.Contains(content, []byte("legacyFilenames"))
+		}
+	}
+	return false
 }
 
 func isLuaPluginDir(pluginDirPath string) bool {

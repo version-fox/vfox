@@ -1,5 +1,3 @@
-//go:build !windows
-
 /*
  *    Copyright 2026 Han Li and contributors
  *
@@ -14,12 +12,30 @@
  *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
+ *
  */
 
-package commands
+package luai
 
-import "os/exec"
+import (
+	"strings"
+	"testing"
+)
 
-func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
-	return exec.Command(execPath, args...), nil
+func TestPrepareTurnsOsExitIntoAnError(t *testing.T) {
+	for script, want := range map[string]string{
+		"os.exit()":  "os.exit(0) called",
+		"os.exit(3)": "os.exit(3) called",
+	} {
+		t.Run(script, func(t *testing.T) {
+			vm := NewLuaVM()
+			defer vm.Close()
+			if err := vm.Prepare(nil); err != nil {
+				t.Fatal(err)
+			}
+			if err := vm.Instance.DoString(script); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("error = %v, want %s", err, want)
+			}
+		})
+	}
 }

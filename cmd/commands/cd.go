@@ -25,8 +25,9 @@ import (
 )
 
 var Cd = &cli.Command{
-	Name:  "cd",
-	Usage: "Launch a shell in the VFOX_HOME or SDK directory",
+	Name:      "cd",
+	Usage:     "Launch a shell in the VFOX_HOME or SDK directory",
+	ArgsUsage: "[<sdk-name>]",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "plugin",
@@ -34,7 +35,8 @@ var Cd = &cli.Command{
 			Usage:   "Launch a shell in the plugin directory",
 		},
 	},
-	Action: cdCmd,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        cdCmd,
 }
 
 func cdCmd(ctx context.Context, cmd *cli.Command) error {
@@ -45,10 +47,9 @@ func cdCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	runtimeEnvContext := manager.RuntimeEnvContext
 
 	if cmd.Args().Len() == 0 {
-		dir = runtimeEnvContext.PathMeta.User.Home
+		dir = manager.RuntimeEnvContext.PathMeta.Shared.Root
 	} else {
 		sdkName := cmd.Args().First()
 		sdk, err := manager.LookupSdk(sdkName)
@@ -58,7 +59,7 @@ func cdCmd(ctx context.Context, cmd *cli.Command) error {
 		if cmd.Bool("plugin") {
 			dir = sdk.Metadata().PluginInstalledPath
 		} else {
-			current := sdk.Current()
+			current := cdVersion(manager, sdkName, sdk)
 			if current == "" {
 				return fmt.Errorf("no current version of %s", sdkName)
 			}

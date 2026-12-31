@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -3096,4 +3097,113 @@ func TestMigrateCleansAndSkipsLeftoverMigratingTempFiles(t *testing.T) {
 			t.Fatalf("MigrateSdkPath with directory .vfox-migrating-userdir = %v, want unmanaged entry refusal", err)
 		}
 	})
+}
+
+func TestFormatMigrateValidateError(t *testing.T) {
+	cases := []struct {
+		name     string
+		dest     string
+		probeDir string
+		err      error
+		want     string
+	}{
+		{
+			name:     "unwritable ancestor for nonexistent destination",
+			dest:     "/nonexistent/dir/x",
+			probeDir: "/",
+			err:      &fs.PathError{Op: "open", Path: "/.vfox-write-check-123", Err: syscall.EACCES},
+			want:     "cannot create /nonexistent/dir/x: / is not writable (" + syscall.EACCES.Error() + ")",
+		},
+		{
+			name:     "unwritable existing destination",
+			dest:     "/ro-dest",
+			probeDir: "/ro-dest",
+			err:      &fs.PathError{Op: "open", Path: "/ro-dest/.vfox-write-check-999", Err: fs.ErrPermission},
+			want:     "/ro-dest is not writable (permission denied)",
+		},
+		{
+			name:     "other path error on ancestor",
+			dest:     "/mnt/x",
+			probeDir: "/mnt",
+			err:      &fs.PathError{Op: "open", Path: "/mnt/.vfox-write-check-1", Err: syscall.EROFS},
+			want:     "cannot create /mnt/x: " + syscall.EROFS.Error(),
+		},
+		{
+			name:     "other path error on destination",
+			dest:     "/ro-dest",
+			probeDir: "/ro-dest",
+			err:      &fs.PathError{Op: "open", Path: "/ro-dest/.vfox-write-check-1", Err: syscall.EROFS},
+			want:     "/ro-dest: " + syscall.EROFS.Error(),
+		},
+		{
+			name:     "non-path error kept as is",
+			dest:     "/some/file",
+			probeDir: "/some/file",
+			err:      errors.New("/some/file is not a directory"),
+			want:     "/some/file is not a directory",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatMigrateValidateError(tc.dest, tc.probeDir, tc.err)
+			if got == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if strings.Contains(got.Error(), ".vfox-write-check-") {
+				t.Fatalf("error leaked probe filename: %q", got.Error())
+			}
+			if got.Error() != tc.want {
+				t.Fatalf("got %q, want %q", got.Error(), tc.want)
+			}
+		})
+	}
+}
+
+// The last step of migrate waits for a command that is changing config.yaml,
+// such as `vfox config`, and keeps its change. The test is that command: it loads
+// the file, and saves it once migrate had the time to do so as well.
+func TestCommitSdkPathWaitsForAChangeOfTheConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	dest := t.TempDir()
+	lock, err := config.LockFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	committed := make(chan error, 1)
+	go func() { committed <- commitSdkPath(path, dest) }()
+	select {
+	case err := <-committed:
+		t.Errorf("commitSdkPath returned (%v) while another command was changing the config", err)
+		committed <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	if err := file.Set("path.mode", "legacy"); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-committed; err != nil {
+		t.Fatal(err)
+	}
+	saved, err := config.LoadConfigWithFallback(path, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Storage.SdkPath != dest {
+		t.Errorf("storage.sdkPath = %q, want %q", saved.Storage.SdkPath, dest)
+	}
+	if saved.Path == nil || saved.Path.Mode != "legacy" {
+		t.Errorf("path = %+v, want the mode that the other command set", saved.Path)
+	}
 }

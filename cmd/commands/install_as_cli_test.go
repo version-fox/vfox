@@ -182,3 +182,43 @@ func TestInstallReinstallOfACopy(t *testing.T) {
 	out := f.run(t, "install", "--reinstall", "gamma@3.12-db").mustSucceed(t, "install --reinstall copy").output()
 	mustContain(t, "install --reinstall copy", out, "gamma@3.12-db")
 }
+
+// thetaPlugin installs an additional runtime with a command of its own and puts
+// every runtime on PATH, as the Kotlin plugin does with Kotlin/Native.
+const thetaPlugin = `PLUGIN = {name="theta", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="3.12.7"}} end
+function PLUGIN:PreInstall(ctx)
+  return {version="3.12.7", addition={{name="native", version="3.12.7"}}}
+end
+function PLUGIN:EnvKeys(ctx)
+  local keys = {}
+  for _, sdk in pairs(ctx.sdkInfo) do table.insert(keys, {key="PATH", value=sdk.path .. "/bin"}) end
+  return keys
+end
+`
+
+// A copy has the commands of the additional runtimes too, like the version it copies.
+func TestInstallAsKeepsTheAdditionsOnPath(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "theta", thetaPlugin)
+	f.run(t, "install", "--as", "3.12-db", "theta@3.12").mustSucceed(t, "install --as")
+	pkg := filepath.Join(f.shared, "cache", "theta", "v-3.12-db")
+	for dir, command := range map[string]string{"theta-3.12-db": "theta", "add-native-3.12.7": "theta-native"} {
+		bin := filepath.Join(pkg, dir, "bin")
+		must(t, os.MkdirAll(bin, 0755))
+		writeCommand(t, bin, command)
+	}
+
+	f.run(t, "use", "-g", "theta@3.12-db").mustSucceed(t, "use -g")
+	out := f.run(t, "env", "-s", "bash").mustSucceed(t, "env -s bash").stdout
+	links := filepath.Join(f.userHome, "sdks")
+	mustContain(t, "env -s bash", out, shellPath(filepath.Join(links, "theta", "bin")), shellPath(filepath.Join(links, "add-native", "bin")))
+	if !exists(filepath.Join(links, "add-native", "bin", commandFile("theta-native"))) {
+		t.Error("the global link of the additional runtime does not reach the copy")
+	}
+
+	f.run(t, "unuse", "-g", "theta").mustSucceed(t, "unuse -g")
+	if exists(filepath.Join(links, "add-native")) {
+		t.Error("unuse left the link of the additional runtime")
+	}
+}

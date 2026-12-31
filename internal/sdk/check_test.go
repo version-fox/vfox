@@ -484,3 +484,160 @@ func TestShadowChecksNeedWhatTheyLookAt(t *testing.T) {
 		t.Errorf("shadowHints = %v, want none without a plugin", got)
 	}
 }
+
+func TestDiagnoseEmptyPayloadIgnoresCommandsOutsideTheInstallation(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	t.Setenv("PATH", t.TempDir())
+	external := newExternalSDK(t, "tool")
+	mustLink(t, s, "linked", external)
+	if err := os.RemoveAll(filepath.Join(external, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty)
+	if f == nil {
+		t.Fatalf("no %s finding: the user's own directory made the installation look complete", FindingPayloadEmpty)
+	}
+	own := filepath.Join(s.mainRuntimePath("linked"), "bin")
+	if f.Severity != SeverityError {
+		t.Errorf("severity = %s, want error: the installation's own directory is gone", f.Severity)
+	}
+	if f.Detail["directories"] != own {
+		t.Errorf("directories = %q, want %q", f.Detail["directories"], own)
+	}
+	if want := "test-sdk@linked has no command in " + own + "."; f.Message != want {
+		t.Errorf("message = %q, want %q", f.Message, want)
+	}
+}
+
+func TestDiagnoseEmptyPayloadWhenNoDirectoryOnPathIsInside(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	t.Run("an outside directory with a command", func(t *testing.T) {
+		tools := filepath.Join(t.TempDir(), "bin")
+		writeTestCommand(t, tools, "mytool")
+		s := newTestSDK(t, pathPlugin(tools))
+		mustLink(t, s, "linked", newExternalSDK(t))
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty); f != nil {
+			t.Errorf("finding = %+v, want none: the commands are on PATH", f)
+		}
+	})
+	t.Run("an outside directory without one", func(t *testing.T) {
+		tools := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(tools, 0755); err != nil {
+			t.Fatal(err)
+		}
+		s := newTestSDK(t, pathPlugin(tools))
+		// Linking is refused for such a plugin, so link while a command exists.
+		writeTestCommand(t, tools, "mytool")
+		mustLink(t, s, "linked", newExternalSDK(t))
+		if err := os.Remove(commandFile(tools, "mytool")); err != nil {
+			t.Fatal(err)
+		}
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingPayloadEmpty)
+		if f == nil || f.Detail["directories"] != tools {
+			t.Errorf("finding = %+v, want one naming %s", f, tools)
+		}
+	})
+}
+
+func TestDiagnoseEmptyPayloadCountsDirectoriesBesideTheMainRuntimeAsInside(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	s := newTestSDK(t, &testPlugin{
+		postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+			return writeTestCommandAt(filepath.Join(filepath.Dir(ctx.SdkInfo["test-sdk"].Path), "extra", "bin"), "addcmd")
+		},
+		envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+			return []*plugin.EnvKeysHookResultItem{
+				{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")},
+				{Key: "PATH", Value: filepath.Join(filepath.Dir(ctx.Path), "extra", "bin")},
+			}, nil
+		},
+	})
+	mustInstall(t, s, "1.0.0")
+	if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingPayloadEmpty); f != nil {
+		t.Errorf("finding = %+v, want none: a command in a directory beside the main runtime counts", f)
+	}
+}
+
+func TestDiagnoseUnverifiedReceipt(t *testing.T) {
+	t.Run("source with url and no checksum", func(t *testing.T) {
+		s := installedSDK(t)
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz"}}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified)
+		if f == nil || f.Severity != SeverityInfo || !strings.Contains(f.Message, "https://example.com/tool.tar.gz") {
+			t.Fatalf("finding = %+v, want info sdk.unverified naming the URL", f)
+		}
+		if f.Detail["sources"] != "https://example.com/tool.tar.gz" {
+			t.Errorf("detail = %v", f.Detail)
+		}
+		if fast := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0", Fast: true}), FindingUnverified); fast != nil {
+			t.Errorf("Fast Diagnose must not report sdk.unverified: %+v", fast)
+		}
+	})
+
+	t.Run("several sources", func(t *testing.T) {
+		s := installedSDK(t)
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{
+			{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz"},
+			{Name: "verified", Version: "1.0.0", URL: "https://example.com/verified.tar.gz", Checksum: "sha256:abc"},
+			{Name: "extra", Version: "1.0.0", URL: "https://example.com/extra.tar.gz"},
+			{Name: "nothing", Version: "1.0.0"}, // no url
+		}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+
+		f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified)
+		if f == nil || !strings.Contains(f.Message, "without verifying a checksum for 2 sources.") {
+			t.Fatalf("finding = %+v, want sdk.unverified for 2 sources", f)
+		}
+		if want := "https://example.com/tool.tar.gz, https://example.com/extra.tar.gz"; f.Detail["sources"] != want {
+			t.Errorf("sources = %q, want %q", f.Detail["sources"], want)
+		}
+	})
+
+	t.Run("silent for checksum, no url, no receipt, and linked", func(t *testing.T) {
+		s := installedSDK(t)
+		// Source with checksum
+		receipt, err := readReceipt(s.packagePath("1.0.0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.Sources = []ReceiptSource{
+			{Name: "test-sdk", Version: "1.0.0", URL: "https://example.com/tool.tar.gz", Checksum: "sha256:abc"},
+			{Name: "extra", Version: "1.0.0"}, // no url
+		}
+		if err := writeReceipt(s.packagePath("1.0.0"), receipt); err != nil {
+			t.Fatal(err)
+		}
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified); f != nil {
+			t.Errorf("verified source and url-less source must not report sdk.unverified: %+v", f)
+		}
+
+		// No receipt
+		if err := os.Remove(receiptPath(s.packagePath("1.0.0"))); err != nil {
+			t.Fatal(err)
+		}
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "1.0.0"}), FindingUnverified); f != nil {
+			t.Errorf("version without receipt must not report sdk.unverified: %+v", f)
+		}
+
+		// Linked version
+		external := newExternalSDK(t, "tool")
+		mustLink(t, s, "linked", external)
+		if f := findingByID(s.Diagnose(DiagnoseOptions{Version: "linked"}), FindingUnverified); f != nil {
+			t.Errorf("linked version must not report sdk.unverified: %+v", f)
+		}
+	})
+}

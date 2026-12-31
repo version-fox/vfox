@@ -32,6 +32,7 @@ var Fish Shell = fish{}
 const fishHook = `
 {{.EnvContent}}
 
+` + fishSessionDir + `
 set -x -g __VFOX_PID %self;
 set -x -g __VFOX_SHELL 'fish';
 function __vfox_export_eval --on-event fish_prompt;
@@ -42,13 +43,13 @@ function __vfox_export_eval --on-event fish_prompt;
     end;
     {{end}}
 
-	"{{.SelfPath}}" env -s fish | source;
+	{{.SelfPath}} env -s fish | source;
 	if test "$vfox_fish_mode" != "disable_arrow";
 		function __vfox_cd_hook --on-variable PWD;
 			if test "$vfox_fish_mode" = "eval_after_arrow";
 				set -g __vfox_export_again 0;
 			else;
-				"{{.SelfPath}}" env -s fish | source;
+				{{.SelfPath}} env -s fish | source;
 			end;
 		end;
 	end;
@@ -57,7 +58,7 @@ end;
 function __vfox_export_eval_2 --on-event fish_preexec;
 	if set -q __vfox_export_again;
 		set -e __vfox_export_again;
-		"{{.SelfPath}}" env -s fish | source;
+		{{.SelfPath}} env -s fish | source;
 		echo;
 	end;
 
@@ -65,12 +66,29 @@ function __vfox_export_eval_2 --on-event fish_preexec;
 end;
 function cleanup_on_exit --on-process-exit %self
 
-	"{{.SelfPath}}" env --cleanup
+	{{.SelfPath}} env --cleanup
 end;
 `
 
+// fishSessionDir names the session directory after the Windows PID of the fish
+// process in MSYS2 or Cygwin, the only shells with a winpid file. There the
+// activation runs vfox under a process of its own, which ends with the command,
+// so the directory is named after a process that has already ended. The cleanup
+// of another shell would then delete it the next day under a running session.
+// Fish keeps the PID of the shell in $fish_pid, not in /proc/self. A shell
+// started from one with a Windows PID keeps the directory of that shell.
+const fishSessionDir = `
+{{if not .SharesParentSession}}
+if test -r /proc/$fish_pid/winpid;
+  read -l _vfox_winpid < /proc/$fish_pid/winpid;
+  set -x -g __VFOX_CURTMPPATH (string replace -r -- '-[0-9]+$' "-$_vfox_winpid" "$__VFOX_CURTMPPATH");
+  set -e _vfox_winpid;
+end;
+{{end}}
+`
+
 func (sh fish) Activate(config ActivateConfig) (string, error) {
-	return fishHook, nil
+	return withSelfPath(fishHook, sh.escape(config.SelfPath)), nil
 }
 
 func (sh fish) Export(e env.Vars) (out string) {

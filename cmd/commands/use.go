@@ -21,6 +21,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/version-fox/vfox/internal/env"
@@ -36,9 +39,10 @@ import (
 )
 
 var Use = &cli.Command{
-	Name:    "use",
-	Aliases: []string{"u"},
-	Usage:   "Use a version of the target SDK",
+	Name:      "use",
+	Aliases:   []string{"u"},
+	Usage:     "Use a version of one or more SDKs",
+	ArgsUsage: "<sdk-name>[@<version>]...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -53,28 +57,40 @@ var Use = &cli.Command{
 		&cli.BoolFlag{
 			Name:    "session",
 			Aliases: []string{"s"},
-			Usage:   "Used with the current shell session (default)",
+			Usage:   "Used with the current shell session",
 		},
 		&cli.BoolFlag{
 			Name:  "unlink",
 			Usage: "Do not create symlinks for project scope (downgrade to session scope)",
 		},
 	},
-	Action:   useCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true, system: true, installedOnly: true, list: true}),
+	Action:        useCmd,
+	Category:      CategorySDK,
 }
 
 func useCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkArg := cmd.Args().First()
-	if len(sdkArg) == 0 {
+	args := cmd.Args()
+	if args.First() == "" {
 		return fmt.Errorf("invalid parameter. format: <sdk-name>[@<version>]")
 	}
+	list := args.Len() > 1
+	if list {
+		if err := checkUseList(args.Slice()); err != nil {
+			return err
+		}
+	}
 
-	// Parse SDK name and version
-	name, version := parseSdkArg(sdkArg)
-
-	// Determine scope
 	scope := determineScopeFromFlags(cmd)
+	// For a list the missing hook is dealt with once and not for every SDK.
+	openShell := false
+	if list && !env.IsHookEnv() {
+		var err error
+		if scope, err = sdk.ScopeWithoutHook(scope); err != nil {
+			return err
+		}
+		openShell = true
+	}
 
 	manager, err := internal.NewSdkManager()
 	if err != nil {
@@ -86,7 +102,34 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 		sdk.PrintFindings(manager.PathFindings(), sdk.SeverityWarn)
 	}
 
-	// Lookup SDK
+	// Only valid for project scope
+	unlink := cmd.Bool("unlink")
+	used := false
+	err = forEachArg(cmd, func(sdkArg string) error {
+		if err := useSdk(manager, sdkArg, scope, unlink, list); err != nil {
+			return err
+		}
+		used = true
+		return nil
+	})
+	// Without the hook, Windows applies the version globally whatever was asked for.
+	if used && scope == env.Project && env.IsHookEnv() {
+		recordProject(manager)
+	}
+	if used && openShell {
+		// It blocks until the user leaves it, so it comes after the last SDK.
+		if shellErr := sdk.OpenShell(); err == nil {
+			err = shellErr
+		}
+	}
+	return err
+}
+
+// useSdk selects the version that sdkArg names in scope. In a list it never asks
+// for a version, and leaves the new shell of a shell without the hook to the caller.
+func useSdk(manager *internal.Manager, sdkArg string, scope env.UseScope, unlink, list bool) error {
+	name, version := parseSdkArg(sdkArg)
+
 	sdkSource, err := manager.LookupSdk(name)
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w", name, err)
@@ -95,18 +138,138 @@ func useCmd(ctx context.Context, cmd *cli.Command) error {
 	// Resolve version (with interactive prompt if needed). The system version is
 	// not installed, so there is nothing to resolve.
 	resolvedVersion := version
+	var installedAs []sdk.Version
 	if version != sdk.SystemVersion {
-		resolvedVersion, err = resolveVersion(sdkSource, manager, version, name)
+		// Only a typed name is looked up in the receipts, not one from a version file.
+		installedAs = namesInstalledAs(manager, name, sdkSource, version)
+		resolvedVersion, err = resolveVersion(sdkSource, manager, version, name, !list)
 		if err != nil {
 			return err
 		}
 	}
 
-	// Determine if should unlink (only valid for project scope)
-	unlink := cmd.IsSet("unlink")
+	use := sdkSource.UseWithConfig
+	if list {
+		use = sdkSource.UseWithoutShell
+	}
+	if err := use(resolvedVersion, scope, unlink, installedAs...); err != nil {
+		return err
+	}
+	warnScopeShadowed(manager, sdkSource, scope)
+	return nil
+}
 
-	// Execute use operation
-	return sdkSource.UseWithConfig(resolvedVersion, scope, unlink)
+// checkUseList refuses a list that cannot be what the user meant, before
+// anything changes: a version typed as an argument of its own, and two versions
+// of one SDK. After an SDK without a version, any name that is not an added
+// plugin counts as a version, because it can be one such as stable or lts.
+func checkUseList(args []string) error {
+	const usage = "usage: vfox use <sdk>[@<version>]..."
+	var added []string // the plugins, read when an argument may be a version
+	for i, arg := range args {
+		if name, _ := parseSdkArg(arg); name == "" {
+			return cli.Exit(usage, 1)
+		}
+		followsBareName := i > 0 && !strings.Contains(args[i-1], "@")
+		if strings.Contains(arg, "@") || !followsBareName && !looksLikeVersion(arg) {
+			continue
+		}
+		if added == nil {
+			// Refusing creates nothing, not even the directories of vfox.
+			manager, err := internal.NewReadOnlySdkManager()
+			if err != nil {
+				return err
+			}
+			added = append([]string{}, manager.PluginNames()...)
+			manager.Close()
+		}
+		if slices.Contains(added, strings.ToLower(arg)) {
+			continue
+		}
+		message := usage
+		if followsBareName {
+			message += fmt.Sprintf("\nIf %s is a version, use %s@%s", arg, args[i-1], arg)
+		}
+		return cli.Exit(message, 1)
+	}
+
+	seen := make(map[string]bool, len(args))
+	for _, arg := range args {
+		name, _ := parseSdkArg(arg)
+		name = strings.ToLower(name)
+		if seen[name] {
+			return cli.Exit(fmt.Sprintf("use cannot switch two versions of %s, give one", name), 1)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// versionLikePattern matches 3.2.0 and v20, and the names vfox reserves.
+var versionLikePattern = regexp.MustCompile(`^(?i:v?[0-9].*|latest|system)$`)
+
+// looksLikeVersion reports whether arg reads as a version and not as an SDK. A
+// plugin can still have such a name, v8 for one.
+func looksLikeVersion(arg string) bool {
+	return versionLikePattern.MatchString(arg)
+}
+
+// warnScopeShadowed says so when the version just written to scope is not the one
+// the shell runs in this directory, because a closer scope selects another one.
+func warnScopeShadowed(manager *internal.Manager, s sdk.Sdk, scope env.UseScope) {
+	// Without the hook nothing runs `vfox env`, so no scope takes precedence.
+	if scope == env.Project || !env.IsHookEnv() || !manager.DiagnosticsOnUse() {
+		return
+	}
+	name := s.Metadata().Name
+	chain, err := loadToolChainForSDK(manager, name, env.Global, env.Session, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot tell which version of %s is in effect: %v\n", name, err)
+		return
+	}
+	written, ok := chain.GetTomlByScope(scope)
+	if !ok {
+		return
+	}
+	// Not the version that was asked for: the PreUse hook may have chosen another.
+	selected, _ := written.GetToolVersion(name)
+	winner, ok := effectiveToolConfig(chain, s, name)
+	if !ok || winner.Config.Version == selected {
+		return
+	}
+
+	where, flag, source := "globally", "-p", "a legacy version file"
+	if scope == env.Session {
+		where = "for this shell session"
+	}
+	if winner.Scope == env.Session {
+		flag, source = "-s", "this shell session"
+	} else if project, err := manager.RuntimeEnvContext.LoadVfoxTomlByScope(env.Project); err == nil {
+		// The chain holds the versions of the legacy files too, the file does not.
+		if _, ok := project.GetToolVersion(name); ok {
+			source = project.Path
+			// Where vfox may not create it, the versions come from .tool-versions.
+			if !util.FileExists(source) {
+				source = filepath.Join(filepath.Dir(source), ".tool-versions")
+			}
+		}
+	}
+	// Not that it runs: vfox may be unable to create the links of the project.
+	picks := fmt.Sprintf("picks %s@%s", name, winner.Config.Version)
+	if winner.Config.Version == string(sdk.SystemVersion) {
+		picks = fmt.Sprintf("leaves %s to PATH", name)
+	}
+	findings := []sdk.Finding{{
+		ID:       sdk.FindingScopeShadowed,
+		Severity: sdk.SeverityWarn,
+		SDK:      name,
+		Version:  selected,
+		Message: fmt.Sprintf("%s@%s is selected %s, but %s selects %s@%s and the %s scope comes first, so vfox %s in this directory.",
+			name, selected, where, source, name, winner.Config.Version, winner.Scope, picks),
+		Fix: []string{fmt.Sprintf("vfox use %s %s@%s", flag, name, selected)},
+	}}
+	sdk.ApplyIgnore(findings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+	sdk.PrintFindings(findings, sdk.SeverityWarn)
 }
 
 // parseSdkArg parses the SDK argument in format "name@version". The version is
@@ -123,18 +286,19 @@ func parseSdkArg(sdkArg string) (name string, version sdk.Version) {
 
 // determineScopeFromFlags determines the scope based on command flags
 func determineScopeFromFlags(cmd *cli.Command) env.UseScope {
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		return env.Global
 	}
-	if cmd.IsSet("project") {
+	if cmd.Bool("project") {
 		return env.Project
 	}
 	// Default to session if no scope specified
 	return env.Session
 }
 
-// resolveVersion resolves the version, with interactive selection if needed
-func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Version, name string) (sdk.Version, error) {
+// resolveVersion resolves the version, with interactive selection if needed.
+// Where interactive is false it is an error if there is a choice to make.
+func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Version, name string, interactive bool) (sdk.Version, error) {
 	// A name the user gave to an installed version stands for that version. A
 	// leading 'v' (v20.0.0 for 20.0.0) only goes when nothing has the name as typed.
 	version = manager.ResolveVersionName(name, sdkSource, version)
@@ -145,17 +309,19 @@ func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Ve
 		if err != nil {
 			return "", fmt.Errorf("failed to get available versions for %s: %w", name, err)
 		}
-		if len(availableVersions) == 0 {
+		latestVersion, ok := sdk.LatestAvailable(availableVersions)
+		if !ok {
 			return "", fmt.Errorf("no available versions for %s", name)
 		}
-		// Use the first available version (should be the latest)
-		latestVersion := availableVersions[0].Version
 		pterm.Printf("Using latest version: %s\n", pterm.LightGreen(latestVersion))
 		version = latestVersion
 	}
 
 	// Try to resolve version first
-	resolvedVersion := manager.ResolveVersion(name, version)
+	resolvedVersion, err := manager.ResolveVersion(name, version)
+	if err != nil {
+		return "", err
+	}
 	if resolvedVersion != "" {
 		return resolvedVersion, nil
 	}
@@ -166,6 +332,9 @@ func resolveVersion(sdkSource sdk.Sdk, manager *internal.Manager, version sdk.Ve
 		return "", fmt.Errorf("no versions available for %s", name)
 	}
 
+	if !interactive {
+		return "", fmt.Errorf("give a version, for example %s@%s", name, installedVersions[0])
+	}
 	if util.IsNonInteractiveTerminal() {
 		return "", cli.Exit("Please specify a version to use in non-interactive environments", 1)
 	}

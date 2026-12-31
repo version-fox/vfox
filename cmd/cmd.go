@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/urfave/cli/v3"
 
@@ -38,6 +39,9 @@ type cmd struct {
 }
 
 func (c *cmd) Execute(args []string) {
+	if isCompletionAfterSeparator(args) {
+		return
+	}
 	if c.app.Metadata == nil {
 		c.app.Metadata = make(map[string]any, 1)
 	}
@@ -46,6 +50,14 @@ func (c *cmd) Execute(args []string) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// isCompletionAfterSeparator reports whether a shell asks for completions on a
+// line that holds "--". There urfave/cli drops the flag and runs the command,
+// so pressing Tab would do what was being typed. Nothing is completed instead.
+func isCompletionAfterSeparator(args []string) bool {
+	last := len(args) - 1
+	return last >= 0 && args[last] == "--generate-shell-completion" && slices.Contains(args[:last], "--")
 }
 
 func newCmd() *cmd {
@@ -97,11 +109,14 @@ func newCmd() *cmd {
 		commands.Unuse,
 		commands.List,
 		commands.Uninstall,
+		commands.Prune,
+		commands.Lock,
 		commands.Link,
 		commands.Alias,
 		commands.Doctor,
 		commands.Available,
 		commands.Search,
+		commands.Latest,
 		commands.Update,
 		commands.Upgrade,
 		commands.Remove,

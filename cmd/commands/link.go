@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -27,6 +28,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
@@ -53,8 +56,9 @@ var Link = &cli.Command{
 			Usage:   "With --detect, link everything found without asking",
 		},
 	},
-	Action:   linkCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true}),
+	Action:        linkCmd,
+	Category:      CategorySDK,
 }
 
 func linkCmd(ctx context.Context, cmd *cli.Command) error {
@@ -110,7 +114,7 @@ func linkDetected(cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("%s not supported, error: %w (add its plugin first: vfox add %s)", name, err, name)
 	}
-	found, err := source.Detect()
+	found, unusable, err := source.Detect()
 	if errors.Is(err, sdk.ErrDetectNotSupported) {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -118,7 +122,8 @@ func linkDetected(cmd *cli.Command) error {
 		return err
 	}
 
-	candidates, skipped := detectCandidates(source, found, manager.AliasesFor(name))
+	candidates, skipped := detectCandidates(source, found, manager.AliasesFor(name), vfoxDirectories(manager.RuntimeEnvContext.PathMeta))
+	skipped = append(unusable, skipped...)
 	for _, line := range skipped {
 		pterm.Println(pterm.LightYellow("Skipping " + line))
 	}
@@ -159,14 +164,75 @@ func linkDetected(cmd *cli.Command) error {
 	return nil
 }
 
+// vfoxDirectory is a directory that vfox manages, with the name a user reads.
+type vfoxDirectory struct {
+	path string
+	name string
+}
+
+func vfoxDirectories(meta *pathmeta.PathMeta) []vfoxDirectory {
+	return []vfoxDirectory{
+		{meta.Shared.Installs, "install directory"},
+		{meta.Working.GlobalSdkDir, "global link directory"},
+		{meta.Working.ProjectSdkDir, "project link directory"},
+		{meta.Working.SessionSdkDir, "session link directory"},
+		{meta.Shared.Plugins, "plugin directory"},
+	}
+}
+
+// directoryAbove returns the directory of dirs that is path or one of its
+// parents. It compares the directories themselves rather than their names, so a
+// link in the spelling of either does not hide the match.
+func directoryAbove(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
+	for current := path; ; current = filepath.Dir(current) {
+		if info, err := os.Stat(current); err == nil {
+			for _, dir := range dirs {
+				if owned, err := os.Stat(dir.path); err == nil && os.SameFile(info, owned) {
+					return dir, true
+				}
+			}
+		}
+		if current == filepath.Dir(current) {
+			return vfoxDirectory{}, false
+		}
+	}
+}
+
+// The plugin can report a moving link like "current". Check where it is
+// written as well as where it leads, then pin the version at its destination.
+func detectedTarget(path string, managed []vfoxDirectory) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if dir, ok := directoryAbove(abs, managed); ok {
+		return "", fmt.Errorf("%s is inside vfox's own %s", path, dir.name)
+	}
+	resolved, err := env.EvalDirLinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve %s: %w", path, err)
+	}
+	if resolved != abs {
+		if dir, ok := directoryAbove(resolved, managed); ok {
+			return "", fmt.Errorf("%s is inside vfox's own %s", path, dir.name)
+		}
+	}
+	return resolved, nil
+}
+
 // detectCandidates drops what is already registered: a name that is taken, a name
-// that is an alias of the SDK, or a directory some version already links to. It
+// that is an alias of the SDK, a directory some version already links to, or a
+// directory inside one of managed, which vfox changes or removes itself. It
 // explains each omission. aliases maps the SDK's aliases to the versions they name.
-func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string]string) (candidates []sdk.DetectedRuntime, skipped []string) {
+func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string]string, managed []vfoxDirectory) (candidates []sdk.DetectedRuntime, skipped []string) {
 	linkedTargets := make(map[string]sdk.Version)
 	for _, version := range s.InstalledList() {
 		if installation, err := s.Installation(version); err == nil && installation.Target != "" {
-			linkedTargets[filepath.Clean(installation.Target)] = version
+			// Resolve the parents, but keep the last name. A link to
+			// "current" follows upgrades and does not pin today's release.
+			if target, err := env.AbsDirPathText(installation.Target); err == nil {
+				linkedTargets[filepath.Clean(target)] = version
+			}
 		}
 	}
 	for _, candidate := range found {
@@ -174,12 +240,26 @@ func detectCandidates(s sdk.Sdk, found []sdk.DetectedRuntime, aliases map[string
 			skipped = append(skipped, fmt.Sprintf("%s: a version of that name is already installed", candidate.Version))
 			continue
 		}
+		if s.HasVersion(candidate.Version) {
+			skipped = append(skipped, fmt.Sprintf("%s: a version of that name exists but cannot be used; uninstall it first", candidate.Version))
+			continue
+		}
 		if target, isAlias := aliases[string(candidate.Version)]; isAlias {
 			skipped = append(skipped, fmt.Sprintf("%s: an alias of that name already points to %s", candidate.Version, target))
 			continue
 		}
-		if version, linked := linkedTargets[filepath.Clean(candidate.Path)]; linked {
+		resolved, err := detectedTarget(candidate.Path, managed)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
+			continue
+		}
+		if version, linked := linkedTargets[resolved]; linked {
 			skipped = append(skipped, fmt.Sprintf("%s: %s is already linked as %s", candidate.Version, candidate.Path, version))
+			continue
+		}
+		candidate.Path = resolved
+		if err := s.CheckLinkTarget(candidate.Version, candidate.Path); err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s: %v", candidate.Version, err))
 			continue
 		}
 		candidates = append(candidates, candidate)

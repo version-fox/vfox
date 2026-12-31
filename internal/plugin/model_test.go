@@ -15,6 +15,7 @@
 package plugin
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/shared"
@@ -103,6 +104,36 @@ func TestPreInstallPackageItem_Checksum(t *testing.T) {
 			t.Errorf("Expected NoneChecksum when all checksum fields are empty, got %v", checksum)
 		}
 	})
+}
+
+func TestPreInstallPackageItem_Checksums(t *testing.T) {
+	item := &PreInstallPackageItem{Name: "test-sdk", Version: "1.0.0"}
+	if got := item.Checksums(); len(got) != 0 {
+		t.Errorf("Checksums() = %v without a CheckSumItem, want none", got)
+	}
+	item.CheckSumItem = &CheckSumItem{}
+	if got := item.Checksums(); len(got) != 0 {
+		t.Errorf("Checksums() = %v for empty fields, want none", got)
+	}
+
+	item.CheckSumItem = &CheckSumItem{Sha256: "a", Sha512: "b", Sha1: "c", Md5: "d"}
+	var got []shared.Checksum
+	for _, checksum := range item.Checksums() {
+		got = append(got, *checksum)
+	}
+	want := []shared.Checksum{
+		{Type: "sha256", Value: "a"},
+		{Type: "md5", Value: "d"},
+		{Type: "sha1", Value: "c"},
+		{Type: "sha512", Value: "b"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Checksums() = %v, want %v", got, want)
+	}
+	// The receipt records this one.
+	if first := item.Checksum(); *first != want[0] {
+		t.Errorf("Checksum() = %v, want %v", *first, want[0])
+	}
 }
 
 func TestInstalledPackageItem_Note(t *testing.T) {

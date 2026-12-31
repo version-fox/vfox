@@ -18,13 +18,17 @@ package http
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -128,6 +132,59 @@ func TestDownloadFile(t *testing.T) {
 	}
 	if util.FileExists(missingPath) {
 		t.Error("a 404 must not create the target file")
+	}
+}
+
+func TestGzipEncodedResponse(t *testing.T) {
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	if _, err := zw.Write([]byte("the tar inside")); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("compress: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(archive.Bytes())
+	}))
+	defer srv.Close()
+
+	// download_file saves the file as the server has it; get still decodes text.
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "sdk.tar.gz"))
+	eval(fmt.Sprintf(`
+	local http = require("http")
+	local err = http.download_file({ url = %q }, %q)
+	assert(err == nil, tostring(err))
+	local resp, err = http.get({ url = %q })
+	assert(err == nil, tostring(err))
+	assert(resp.body == "the tar inside", resp.body)
+	`, srv.URL+"/sdk.tar.gz", target, srv.URL+"/sdk.tar.gz"), t)
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read downloaded file: %v", err)
+	}
+	if !bytes.Equal(got, archive.Bytes()) {
+		t.Fatalf("saved %d bytes %q, want the %d bytes the server sent", len(got), got, archive.Len())
+	}
+}
+
+func TestDownloadFileKeepsAcceptEncodingOfThePlugin(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Accept-Encoding")
+		_, _ = w.Write([]byte("the archive bytes"))
+	}))
+	defer srv.Close()
+
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "sdk.tar.gz"))
+	eval(fmt.Sprintf(`
+	local http = require("http")
+	local err = http.download_file({ url = %q, headers = { ["Accept-Encoding"] = "br" } }, %q)
+	assert(err == nil, tostring(err))
+	`, srv.URL+"/sdk.tar.gz", target), t)
+	if got != "br" {
+		t.Fatalf("Accept-Encoding = %q, want the %q the plugin set", got, "br")
 	}
 }
 
@@ -390,5 +447,331 @@ func TestDownloadUsesSeparateDeadline(t *testing.T) {
 	body, err := os.ReadFile(destination)
 	if err != nil || string(body) != "complete download" {
 		t.Fatalf("download = %q, err = %v", body, err)
+	}
+}
+
+// retryServer answers by the path: /STATUS/N fails the first N requests with
+// STATUS, /cut/N breaks off their body, and the ones after that get "body".
+// The returned function tells how many requests a path has had.
+func retryServer(t *testing.T) (string, func(path string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	seen := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.URL.Path]++
+		count := seen[r.URL.Path]
+		mu.Unlock()
+		var kind string
+		var failures int
+		if _, err := fmt.Sscanf(strings.ReplaceAll(r.URL.Path, "/", " "), "%s %d", &kind, &failures); err != nil {
+			t.Errorf("path %q: %v", r.URL.Path, err)
+		}
+		w.Header().Set("X-Request", fmt.Sprint(count))
+		if after := r.URL.Query().Get("after"); after != "" {
+			w.Header().Set("Retry-After", after)
+		}
+		var status int
+		switch {
+		case count > failures:
+			_, _ = w.Write([]byte("body"))
+		case kind == "cut":
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte("longer than the body"))
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		default:
+			_, _ = fmt.Sscan(kind, &status)
+			w.WriteHeader(status)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func(path string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return seen[path]
+	}
+}
+
+func TestRetries(t *testing.T) {
+	url, seen := retryServer(t)
+	target := filepath.ToSlash(filepath.Join(t.TempDir(), "file"))
+	for _, tc := range []struct {
+		name, path, script string
+		requests           int
+	}{
+		{"get", "/503/2", `
+			local resp, err = http.get({url = url, retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 200 and resp.body == "body", tostring(err))
+			assert(resp.attempts == 3 and resp.headers["X-Request"] == "3")`, 3},
+		{"get used up", "/503/99", `
+			local resp, err = http.get({url = url, retries = 2, retry_wait = 0})
+			assert(err == nil and resp.status_code == 503 and resp.body == "", tostring(err))
+			assert(resp.attempts == 3 and resp.headers["X-Request"] == "3")`, 3},
+		{"get cut", "/cut/1", `
+			local resp, err = http.get({url = url, retries = 1, retry_wait = 0})
+			assert(err == nil and resp.body == "body" and resp.attempts == 2, tostring(err))`, 2},
+		{"get cut without retries", "/cut/98", `
+			local resp, err = http.get({url = url})
+			assert(resp == nil and err == "unexpected EOF", tostring(err))`, 1},
+		{"get 404", "/404/99", `
+			local resp, err = http.get({url = url, retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 404 and resp.attempts == 1, tostring(err))`, 1},
+		{"get without retries", "/503/98", `
+			local resp, err = http.get({url = url})
+			assert(err == nil and resp.status_code == 503 and resp.attempts == 1, tostring(err))`, 1},
+		{"get with a long Retry-After", "/429/99", `
+			local resp, err = http.get({url = url .. "?after=120", retries = 3, retry_wait = 0})
+			assert(err == nil and resp.status_code == 429 and resp.attempts == 1, tostring(err))
+			assert(resp.headers["Retry-After"] == "120")`, 1},
+		{"head", "/502/1", `
+			local resp, err = http.head({url = url, retries = 1, retry_wait = 0})
+			assert(err == nil and resp.status_code == 200 and resp.attempts == 2, tostring(err))
+			assert(resp.body == nil and resp.content_length == 4)`, 2},
+		{"download", "/500/1", `
+			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
+			assert(err == nil, tostring(err))
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 2},
+		{"download cut", "/cut/2", `
+			local err = http.download_file({url = url, retries = 2, retry_wait = 0}, target)
+			assert(err == nil, tostring(err))
+			local f = assert(io.open(target))
+			local body = f:read("*a")
+			f:close()
+			assert(body == "body")`, 3},
+		{"download used up", "/504/99", `
+			local err = http.download_file({url = url, retries = 1, retry_wait = 0}, target)
+			assert(string.find(err, "504 Gateway Timeout", 1, true), tostring(err))`, 2},
+		{"download without retries", "/503/97", `
+			local err = http.download_file({url = url}, target)
+			assert(string.find(err, "503 Service Unavailable", 1, true), tostring(err))`, 1},
+		{"download with a long Retry-After", "/429/98", `
+			local err = http.download_file({url = url .. "?after=120", retries = 3}, target)
+			assert(string.find(err, "429 Too Many Requests", 1, true), tostring(err))
+			assert(string.find(err, "asked to wait 2m0s", 1, true), tostring(err))`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eval(fmt.Sprintf("local http, url, target = require('http'), %q, %q\n", url+tc.path, target)+tc.script, t)
+			if got := seen(tc.path); got != tc.requests {
+				t.Errorf("the server saw %d requests, want %d", got, tc.requests)
+			}
+		})
+	}
+}
+
+// For an https: URL the proxy answers the CONNECT.
+func TestRetriesOfTheStatusOfAProxy(t *testing.T) {
+	var requests atomic.Int32
+	var after atomic.Value
+	after.Store("")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", after.Load().(string))
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	s := lua.NewState()
+	defer s.Close()
+	Preload(s, &config.Proxy{Enable: true, Url: proxy.URL}, nil)
+	for _, tc := range []struct {
+		after, want string
+		requests    int32
+	}{
+		{"", "Bad Gateway", 2},
+		{"120", "asked to wait 2m0s", 1},
+	} {
+		after.Store(tc.after)
+		for _, call := range []string{"local _, err = http.get(request)", "local err = http.download_file(request, 'unused')"} {
+			requests.Store(0)
+			if err := s.DoString(fmt.Sprintf(`
+				local http = require("http")
+				local request = {url = "https://vfox.invalid/", retries = 1, retry_wait = 0}
+				%s
+				assert(string.find(err, %q, 1, true), tostring(err))`, call, tc.want)); err != nil {
+				t.Error(err)
+			}
+			if got := requests.Load(); got != tc.requests {
+				t.Errorf("%s: the proxy saw %d requests, want %d", call, got, tc.requests)
+			}
+		}
+	}
+}
+
+func TestRetriesRejectBadValues(t *testing.T) {
+	url, seen := retryServer(t)
+	for _, field := range []string{
+		"retries = -1", "retries = 2147483648", "retries = 1.5", "retries = 0/0", "retries = math.huge", "retries = '3'", "retries = true",
+		"retry_wait = -1", "retry_wait = 0/0", "retry_wait = '3'", "retry_wait = {}",
+	} {
+		name, _, _ := strings.Cut(field, " ")
+		eval(fmt.Sprintf(`
+			local http = require("http")
+			local request = {url = %q, %s}
+			for _, call in ipairs({http.get, http.head}) do
+				local resp, err = call(request)
+				assert(resp == nil and string.find(err, "%s must be", 1, true), tostring(err))
+			end
+			local err = http.download_file(request, "unused")
+			assert(string.find(err, "%s must be", 1, true), tostring(err))
+		`, url+"/200/0", field, name, name), t)
+	}
+	if got := seen("/200/0"); got != 0 {
+		t.Errorf("the server saw %d requests, want none", got)
+	}
+}
+
+// The setting gives the wait of a call that asks for retries, but its number of
+// retries is for the archives that vfox downloads.
+func TestRetriesAndTheSettings(t *testing.T) {
+	url, seen := retryServer(t)
+	s := lua.NewState()
+	defer s.Close()
+	Preload(s, config.EmptyProxy, &config.HTTP{Retries: 5, RetryWait: 300 * time.Millisecond})
+	run := func(path, fields string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		if err := s.DoString(fmt.Sprintf(`assert(require("http").get({url = %q%s}))`, url+path, fields)); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	run("/503/99", "")
+	if got := seen("/503/99"); got != 1 {
+		t.Errorf("a call without retries made %d requests, want 1", got)
+	}
+	if took := run("/503/1", ", retries = 1"); took < 300*time.Millisecond || seen("/503/1") != 2 {
+		t.Errorf("a call with retries made %d requests in %s, want 2 and the wait of the setting", seen("/503/1"), took)
+	}
+}
+
+// sentRequest is a request as it leaves the module.
+type sentRequest struct{ method, url, authorization string }
+
+// fakeTransport records each request and answers it with the status and the
+// Location that answer returns, so that no test reaches GitHub.
+type fakeTransport struct {
+	sent   []sentRequest
+	answer func(req *http.Request) (status int, location string)
+}
+
+func (f *fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.sent = append(f.sent, sentRequest{req.Method, req.URL.String(), strings.Join(req.Header.Values("Authorization"), ",")})
+	status, location := http.StatusOK, ""
+	if f.answer != nil {
+		status, location = f.answer(req)
+	}
+	header := http.Header{}
+	if location != "" {
+		header.Set("Location", location)
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: http.NoBody, Request: req}, nil
+}
+
+// runWithTransport runs script with http, and target, a file to download to.
+func runWithTransport(t *testing.T, transport *fakeTransport, script string) {
+	t.Helper()
+	s := lua.NewState()
+	defer s.Close()
+	PreloadWithOptions(s, config.EmptyProxy, nil, Options{
+		Output:        &bytes.Buffer{},
+		WrapTransport: func(http.RoundTripper) http.RoundTripper { return transport },
+	})
+	s.SetGlobal("target", lua.LString(filepath.Join(t.TempDir(), "file")))
+	if err := s.DoString("local http = require('http')\n" + script); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitHubTokenIsForTheGitHubAPIOnly(t *testing.T) {
+	const api = "https://api.github.com/repos/acme/tool/releases"
+	for _, tc := range []struct{ name, token, url, headers, want string }{
+		{"api", "secret", api, "", "Bearer secret"},
+		{"api with its port", "secret", "https://api.github.com:443/x", "", "Bearer secret"},
+		{"token with spaces around it", " secret\n", api, "", "Bearer secret"},
+		{"no token", "", api, "", ""},
+		{"blank token", " \n", api, "", ""},
+		{"header of the plugin", "secret", api, `["authorization"] = "token mine"`, "token mine"},
+		{"empty header of the plugin", "secret", api, `Authorization = ""`, ""},
+		{"not encrypted", "secret", "http://api.github.com/x", "", ""},
+		{"another port", "secret", "https://api.github.com:8443/x", "", ""},
+		{"longer host", "secret", "https://api.github.com.example/x", "", ""},
+		{"subdomain", "secret", "https://x.api.github.com/x", "", ""},
+		{"download from github.com", "secret", "https://github.com/acme/tool/releases/download/v1/tool.zip", "", ""},
+		{"mirror with the API in its path", "secret", "https://mirror.example/https://api.github.com/x", "", ""},
+		{"API as the user of another host", "secret", "https://api.github.com@mirror.example/x", "", "Basic YXBpLmdpdGh1Yi5jb206"},
+		{"user in the URL", "secret", "https://me:pw@api.github.com/x", "", "Basic bWU6cHc="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", tc.token)
+			transport := &fakeTransport{}
+			runWithTransport(t, transport, fmt.Sprintf(`
+				local request = {url = %q, headers = {%s}}
+				assert(http.get(request))
+				assert(http.head(request))
+				assert(http.download_file(request, target) == nil)`, tc.url, tc.headers))
+			if len(transport.sent) != 3 {
+				t.Fatalf("sent %v, want one request for each function", transport.sent)
+			}
+			for _, sent := range transport.sent {
+				if sent.authorization != tc.want {
+					t.Errorf("%s %s: Authorization = %q, want %q", sent.method, sent.url, sent.authorization, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestGitHubTokenThatIsRefused(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret")
+	const url = "https://api.github.com/x"
+	refuse := func(req *http.Request) (int, string) {
+		if req.Header.Get("Authorization") != "" {
+			return http.StatusUnauthorized, ""
+		}
+		return http.StatusOK, ""
+	}
+	alwaysRefuse := func(*http.Request) (int, string) { return http.StatusUnauthorized, "" }
+	repeated := func(method string) []sentRequest {
+		return []sentRequest{{method, url, "Bearer secret"}, {method, url, ""}}
+	}
+	for _, tc := range []struct {
+		name, script string
+		answer       func(*http.Request) (int, string)
+		want         []sentRequest
+	}{
+		{"get", `local r = http.get({url = url}); assert(r.status_code == 200 and r.attempts == 1)`, refuse, repeated("GET")},
+		{"head", `assert(http.head({url = url}).status_code == 200)`, refuse, repeated("HEAD")},
+		{"download", `assert(http.download_file({url = url}, target) == nil)`, refuse, repeated("GET")},
+		{"without the token too", `assert(http.get({url = url}).status_code == 401)`, alwaysRefuse, repeated("GET")},
+		{"header of the plugin", `assert(http.get({url = url, headers = {Authorization = "mine"}}).status_code == 401)`,
+			alwaysRefuse, []sentRequest{{"GET", url, "mine"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := &fakeTransport{answer: tc.answer}
+			runWithTransport(t, transport, fmt.Sprintf("local url = %q\n", url)+tc.script)
+			if !slices.Equal(transport.sent, tc.want) {
+				t.Errorf("sent %v, want %v", transport.sent, tc.want)
+			}
+		})
+	}
+}
+
+// GitHub redirects the download of a release asset to another host.
+func TestGitHubTokenIsNotSentAfterARedirect(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "secret")
+	const asset, storage = "https://api.github.com/repos/acme/tool/releases/assets/1", "https://storage.example/tool.zip"
+	transport := &fakeTransport{answer: func(req *http.Request) (int, string) {
+		if req.URL.Host == "api.github.com" {
+			return http.StatusFound, storage
+		}
+		return http.StatusUnauthorized, ""
+	}}
+	runWithTransport(t, transport, fmt.Sprintf(`assert(http.get({url = %q}).status_code == 401)`, asset))
+	want := []sentRequest{{"GET", asset, "Bearer secret"}, {"GET", storage, ""}}
+	if !slices.Equal(transport.sent, want) {
+		t.Errorf("sent %v, want %v", transport.sent, want)
 	}
 }

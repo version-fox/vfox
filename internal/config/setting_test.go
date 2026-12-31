@@ -29,7 +29,10 @@ import (
 // they are edited in the file.
 func TestEverySettingOfConfigCanBeSet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	sample := func(typ reflect.Type) (string, bool) {
+	sample := func(key string, typ reflect.Type) (string, bool) {
+		if choices, ok := settingChoices[key]; ok {
+			return choices[0], true
+		}
 		switch {
 		case typ == durationType, typ == cacheDurationType:
 			return "1m", true
@@ -63,7 +66,10 @@ func TestEverySettingOfConfigCanBeSet(t *testing.T) {
 					t.Errorf("Set(%s) = %v, want it refused as a list or a table", key, err)
 				}
 			default:
-				value, ok := sample(fieldType)
+				value, ok := sample(key, fieldType)
+				if key == "storage.sdkPath" {
+					value, ok = filepath.Join(t.TempDir(), "sdks"), true
+				}
 				if !ok {
 					t.Errorf("%s has the type %s, which `vfox config` cannot set: teach parseSetting about it", key, fieldType)
 					continue
@@ -81,6 +87,59 @@ func TestEverySettingOfConfigCanBeSet(t *testing.T) {
 	if _, err := NewConfigWithPath(path); err != nil {
 		t.Errorf("the file with every setting set does not load: %v:\n%s", err, readConfigFile(t, path))
 	}
+}
+
+func TestSetTakesOnlyTheChoicesOfASetting(t *testing.T) {
+	path := writeConfigFile(t, "")
+	// The values are written out here, not read from settingChoices, so that a
+	// change to that table has to change this test too.
+	for key, c := range map[string]struct {
+		accepted []string
+		refused  string
+	}{
+		"legacyVersionFile.strategy": {[]string{"specified", "latest_installed", "latest_available"}, "installed"},
+		"path.mode":                  {[]string{"legacy", "baseline", "aggressive"}, "agressive"},
+	} {
+		for _, choice := range c.accepted {
+			for _, text := range []string{choice, strings.ToUpper(choice)} {
+				setKey(t, path, key, text)
+				if got := readConfigFile(t, path); !strings.Contains(got, ": "+choice+"\n") {
+					t.Errorf("Set(%s, %q) wrote:\n%s", key, text, got)
+				}
+			}
+		}
+
+		for _, text := range []string{c.refused, "", c.accepted[0] + " "} {
+			file, err := LoadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = file.Set(key, text); err == nil {
+				t.Errorf("Set(%s, %q) was accepted", key, text)
+				continue
+			}
+			if want := "is not one of " + strings.Join(c.accepted, ", "); !strings.HasPrefix(err.Error(), key+": ") || !strings.Contains(err.Error(), want) {
+				t.Errorf("Set(%s, %q) = %v, want it to name the choices", key, text, err)
+			}
+		}
+	}
+}
+
+// Only `vfox config` is strict: a file that already holds another text loads.
+func TestAnUnknownChoiceInTheFileLoads(t *testing.T) {
+	path := writeConfigFile(t, "legacyVersionFile:\n  strategy: installed\npath:\n  mode: agressive\n")
+	loaded, err := NewConfigWithPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.LegacyVersionFile.Strategy; got != "installed" {
+		t.Errorf("strategy = %q", got)
+	}
+	if got := loaded.Path.EffectiveMode(); got != DefaultPathMode {
+		t.Errorf("mode = %q, want %q", got, DefaultPathMode)
+	}
+	// Another setting of that file can still be set.
+	setKey(t, path, "proxy.enable", "true")
 }
 
 func TestParseSettingOfWholeNumbers(t *testing.T) {

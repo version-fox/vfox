@@ -29,13 +29,22 @@ import (
 	"github.com/version-fox/vfox/internal/plugin/luai/module/html"
 	"github.com/version-fox/vfox/internal/plugin/luai/module/http"
 	"github.com/version-fox/vfox/internal/plugin/luai/module/json"
+	"github.com/version-fox/vfox/internal/plugin/luai/module/managers"
+	"github.com/version-fox/vfox/internal/plugin/luai/module/process"
 	"github.com/version-fox/vfox/internal/plugin/luai/module/string"
+	"github.com/version-fox/vfox/internal/plugin/luai/module/version"
 )
 
 type PreloadOptions struct {
 	Config        *config.Config
 	HTTPTransport func(nethttp.RoundTripper) nethttp.RoundTripper
 	Output        io.Writer
+	// Getenv replaces os.Getenv for http and vfox.managers.
+	Getenv http.Getenv
+	// DisableProcessRun makes process.run raise an error, as in `vfox plugin test`.
+	DisableProcessRun bool
+	// NoDefaultPrefix keeps vfox.managers to the directories that Getenv names.
+	NoDefaultPrefix bool
 }
 
 func Preload(L *lua.LState, options *PreloadOptions) {
@@ -46,6 +55,7 @@ func Preload(L *lua.LState, options *PreloadOptions) {
 	http.PreloadWithOptions(L, cfg.Proxy, cfg.Plugin.HTTP, http.Options{
 		WrapTransport: options.HTTPTransport,
 		Output:        options.Output,
+		Getenv:        options.Getenv,
 	})
 	json.Preload(L)
 	html.Preload(L)
@@ -53,4 +63,7 @@ func Preload(L *lua.LState, options *PreloadOptions) {
 	archiver.Preload(L)
 	cache.Preload(L)
 	fs.Preload(L, "")
+	process.Preload(L, process.Options{Output: options.Output, RunDisabled: options.DisableProcessRun})
+	version.Preload(L)
+	managers.Preload(L, managers.Options{Getenv: options.Getenv, NoDefaultPrefix: options.NoDefaultPrefix})
 }

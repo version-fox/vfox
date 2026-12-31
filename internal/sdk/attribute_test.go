@@ -1,6 +1,5 @@
-//go:build !windows
-
 /*
+ *
  *    Copyright 2026 Han Li and contributors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,16 +13,24 @@
  *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
+ *
  */
 
-package env
+package sdk
 
-import "os"
+import (
+	"maps"
+	"testing"
 
-// renameMayBeBusy is always false: on Unix a rename replaces a file that
-// another process has open, so there is nothing to wait for.
-func renameMayBeBusy(error, string) bool { return false }
+	"github.com/version-fox/vfox/internal/pathmeta"
+)
 
-// readStateFile reads path. On Unix a rename over the file neither blocks nor
-// is blocked by a reader, so os.ReadFile is enough.
-func readStateFile(path string) ([]byte, error) { return os.ReadFile(path) }
+func TestToolOptions(t *testing.T) {
+	attr := pathmeta.Attr{UnLinkAttrFlag: BoolYes, "vendor": "acme"}
+	if got, want := ToolOptions(attr), map[string]string{"vendor": "acme"}; !maps.Equal(got, want) {
+		t.Errorf("ToolOptions() = %v, want %v", got, want)
+	}
+	if !IsUseUnLink(attr) {
+		t.Error("ToolOptions() changed the attributes it was given")
+	}
+}

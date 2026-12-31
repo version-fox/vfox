@@ -17,6 +17,8 @@
 package sdk
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -363,6 +365,11 @@ func TestInstallReportsLockFailuresAsTheyAre(t *testing.T) {
 	err := s.Install("2.0")
 	if err == nil || !strings.Contains(err.Error(), "cannot install test-sdk@2.0: open installation lock") || strings.Contains(err.Error(), "another installation") {
 		t.Errorf("Install(2.0) into a read-only installation root = %v, want the error opening the lock, without another installation", err)
+	}
+	// The lock file does not exist yet, but what stops the installation is that it
+	// cannot be created.
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Install(2.0) into a read-only installation root = %v, want a permission error", err)
 	}
 }
 

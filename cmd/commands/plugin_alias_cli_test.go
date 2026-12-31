@@ -17,6 +17,9 @@
 package commands
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +29,28 @@ import (
 
 	"github.com/version-fox/vfox/internal/env"
 )
+
+// The CLI names the SDK as it was added; hooks and additional packages keep
+// the names that the plugin declared.
+func TestInstallReportsPluginAlias(t *testing.T) {
+	f := newCLIFixture(t, false)
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	f.writePlugin(t, "gizmo-dev", gizmoPlugin+fmt.Sprintf(`
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "2.0" then return {version="2.0.1", url=%q} end
+  return {version="1.0.1", addition={{name="native", version="3.0"}}}
+end
+function PLUGIN:PostInstall(ctx)
+  assert(ctx.sdkInfo.gizmo and ctx.sdkInfo.native and not ctx.sdkInfo["gizmo-dev"])
+end
+`, server.URL+"/missing.zip"))
+
+	out := f.run(t, "install", "--as", "copy", "gizmo-dev@1.0").mustSucceed(t, "install aliased SDK").output()
+	mustContain(t, "install", out, "Preinstalling gizmo-dev@1.0.1", "Preinstalling native@3.0", "gizmo-dev@copy")
+	out = f.run(t, "install", "gizmo-dev@2.0").mustFail(t, "download aliased SDK").output()
+	mustContain(t, "download", out, "failed to download gizmo-dev@2.0.1 file")
+}
 
 // removeLinks removes every global link, so that the next env run has to work
 // out what to link again instead of reading its cache, which is keyed by them.

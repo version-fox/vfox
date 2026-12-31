@@ -25,6 +25,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 type doctorJSON struct {
@@ -173,6 +175,94 @@ func TestDoctorReportsInstalledVersionsWithoutPlugin(t *testing.T) {
 
 	r := f.run(t, "doctor").mustSucceed(t, "doctor")
 	mustContain(t, "doctor", r.stdout, "warn   sdk.plugin-missing  orphan", "fix: vfox add orphan")
+}
+
+func TestDoctorReportsAPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.writePlugin(t, "alpha", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "alpha")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a plugin that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "parse error", dir, "vfox add --source <url-or-path> alpha")
+
+	report := parseDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json with a plugin that does not load"))
+	if severity, _ := report.find("plugin.load-failed"); report.OK || severity != "error" {
+		t.Errorf("report = %+v, want the plugin as an error", report)
+	}
+	// It is added, only broken.
+	if _, found := report.find("sdk.plugin-missing"); found {
+		t.Errorf("report = %+v, want no missing plugin", report)
+	}
+
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:alpha").mustSucceed(t, "doctor with the plugin ignored")
+}
+
+// `vfox add` does not replace a link, so doctor must not suggest it.
+func TestDoctorReportsALinkedPluginThatDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "alpha")
+	target := filepath.Join(f.root, "vfox-alpha")
+	must(t, os.Rename(dir, target))
+	must(t, env.CreateDirSymlink(target, dir))
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a linked plugin that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  alpha", "To repair it, correct the plugin that the link "+dir+" leads to.")
+	if strings.Contains(r.stdout, "vfox add") {
+		t.Errorf("doctor suggests vfox add, which refuses a link:\n%s", r.stdout)
+	}
+}
+
+// An older vfox kept the spelling a plugin was added under; the SDK is lower case.
+func TestDoctorReportsAPluginThatDoesNotLoadInLowerCase(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "Beta", "this is not lua (")
+	dir := filepath.Join(f.shared, "plugin", "Beta")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  beta", dir, "vfox add --source <url-or-path> beta")
+	f.run(t, "doctor", "--ignore", "plugin.load-failed:beta").mustSucceed(t, "doctor ignoring the plugin")
+}
+
+// The install directory can have the old spelling as well.
+func TestDoctorReportsAMixedCasePluginThatLostItsFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", "Gamma"), 0755))
+	f.installOnDisk(t, "Gamma", "1.0.0", "gammatool")
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with an empty mixed-case plugin directory")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  gamma")
+}
+
+// A plugin without main.lua is loaded from metadata.lua and its hooks.
+func TestDoctorReportsAPluginWhoseMetadataDoesNotLoad(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", strings.Replace(plainPlugin, `name="plain"`, `name="alpha"`, 1))
+	dir := filepath.Join(f.shared, "plugin", "delta")
+	must(t, os.MkdirAll(filepath.Join(dir, "hooks"), 0755))
+	must(t, os.WriteFile(filepath.Join(dir, "metadata.lua"), []byte("this is not lua ("), 0644))
+
+	r := f.run(t, "doctor").mustFail(t, "doctor with a metadata.lua that does not load")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  delta", "parse error")
+}
+
+func TestDoctorLeavesOutDirectoriesThatAreNoPlugin(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "plain", plainPlugin)
+	for _, name := range []string{".git", "my.dir", "node_modules", "empty"} {
+		must(t, os.MkdirAll(filepath.Join(f.shared, "plugin", name), 0755))
+	}
+	r := f.run(t, "doctor").mustSucceed(t, "doctor with stray directories")
+	mustContain(t, "doctor", r.stdout, "No problems found.")
+
+	// With installed versions, the directory is a plugin that lost its files.
+	f.installOnDisk(t, "empty", "1.0.0", "emptytool")
+	r = f.run(t, "doctor").mustFail(t, "doctor with an empty plugin directory of an installed SDK")
+	mustContain(t, "doctor", r.stdout, "error  plugin.load-failed  empty")
+	if strings.Contains(r.stdout, ".git") || strings.Contains(r.stdout, "node_modules") {
+		t.Errorf("doctor reports a stray directory:\n%s", r.stdout)
+	}
 }
 
 func TestDoctorReportsAPluginThatNeedsANewerVfox(t *testing.T) {
@@ -344,6 +434,111 @@ func TestDoctorFollowsALegacyVersionFileLikeEnv(t *testing.T) {
 	// Switched off, the file is not read by env either, so nothing is in use.
 	f.writeUserConfig(t, "legacyVersionFile:\n  enable: false\n")
 	mustNotContain(t, "doctor legacy", f.run(t, "doctor", "legacy").mustSucceed(t, "doctor legacy").stdout, "path.shadowed")
+}
+
+// A plugin can fail to interpret an existing project version file even though
+// its installations are healthy. This should be visible to doctor, not env.
+func TestDoctorReportsLegacyHookFailure(t *testing.T) {
+	f := newCLIFixture(t, false)
+	const readVersion = `  local version = content:gsub("%s+", "")`
+	const validateVersion = `  if not version:match("^%d+%.%d+%.%d+$") then error("expected a numeric version") end`
+	if !strings.Contains(legacyPlugin, readVersion) {
+		t.Fatal("legacy fixture no longer reads the version as expected")
+	}
+	picky := strings.Replace(legacyPlugin, readVersion, readVersion+"\n"+validateVersion, 1)
+	f.writePlugin(t, "legacy", picky)
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\n"), 0644))
+	f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+	f.run(t, "doctor", "--adopt", "legacy@1.0.0").mustSucceed(t, "adopt legacy test installation")
+	file := filepath.Join(f.work, ".legacy-version")
+	doctor := func(spec string) doctorJSON {
+		return parseDoctor(t, f.run(t, "doctor", spec, "--json").mustSucceed(t, "doctor "+spec+" --json"))
+	}
+	const findingID = "sdk.legacy-parse-failed"
+	for _, value := range []string{"", "1.0.0\n"} {
+		if value != "" {
+			must(t, os.WriteFile(file, []byte(value), 0644))
+		}
+		if got := doctor("legacy"); len(got.Findings) != 0 {
+			t.Errorf("doctor for %q = %+v, want no findings", value, got)
+		}
+	}
+	must(t, os.Remove(file))
+	withoutFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env without file").output()
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	withInvalidFile := f.run(t, "env", "-s", "bash").mustSucceed(t, "env with invalid file").output()
+	if withoutFile != withInvalidFile {
+		t.Errorf("legacy parse failure changed env: before %q, after %q", withoutFile, withInvalidFile)
+	}
+	report := doctor("legacy")
+	if !report.OK || len(report.Findings) != 1 {
+		t.Fatalf("doctor = %+v, want one non-fatal finding", report)
+	}
+	finding := report.Findings[0]
+	if finding.ID != findingID || finding.Severity != "warn" || finding.SDK != "legacy" || finding.Ignored {
+		t.Errorf("finding = %+v, want active warning for legacy", finding)
+	}
+	mustContain(t, "doctor finding message", finding.Message, ".legacy-version")
+	// The reason belongs in the message, as `vfox current` says it (#1138).
+	mustContain(t, "doctor finding reason", finding.Message, "expected a numeric version")
+	text := f.run(t, "doctor", "legacy").mustSucceed(t, "plain doctor").stdout
+	mustContain(t, "plain doctor", text, "sdk.legacy-parse-failed", "warn", ".legacy-version")
+	mustNotContain(t, "explicit installed version", f.run(t, "doctor", "legacy@1.0.0").mustSucceed(t, "doctor legacy@1.0.0").stdout, findingID)
+
+	// A file that exists but is not a regular file never reaches the plugin,
+	// and it is reported all the same.
+	must(t, os.Remove(file))
+	must(t, os.Mkdir(file, 0755))
+	notRegular := doctor("legacy")
+	if len(notRegular.Findings) != 1 || notRegular.Findings[0].ID != findingID {
+		t.Fatalf("doctor for a directory = %+v, want one legacy-parse finding", notRegular)
+	}
+	mustContain(t, "not a regular file", notRegular.Findings[0].Message, ".legacy-version", "is not an ordinary file")
+	must(t, os.Remove(file))
+	// A link to a device would make the plugin's read hang, so it is refused too.
+	// On Windows a link to NUL reads as an ordinary empty file, so this is not
+	// the same case there.
+	if runtime.GOOS == "windows" {
+		t.Logf("skipping the link to %s on Windows", os.DevNull)
+	} else if err := os.Symlink(os.DevNull, file); err != nil {
+		t.Logf("cannot create a symlink: %v", err)
+	} else {
+		linked := doctor("legacy")
+		if len(linked.Findings) != 1 || linked.Findings[0].ID != findingID {
+			t.Fatalf("doctor for a link to %s = %+v, want one legacy-parse finding", os.DevNull, linked)
+		}
+		mustContain(t, "link to a device", linked.Findings[0].Message, "is not an ordinary file")
+		must(t, os.Remove(file))
+	}
+
+	// The callback hears about every SDK, so one SDK's failing file must not be
+	// reported for another.
+	other := strings.NewReplacer(`name="legacy"`, `name="other"`, `".legacy-version"`, `".other-version"`).Replace(legacyPlugin)
+	f.writePlugin(t, "other", strings.Replace(other, readVersion, readVersion+"\n"+validateVersion, 1))
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("legacy true\nother true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".other-version"), []byte("lts/*\n"), 0644))
+	must(t, os.WriteFile(file, []byte("lts/*\n"), 0644))
+	for _, finding := range doctor("legacy").Findings {
+		if finding.SDK == "other" || strings.Contains(finding.Message, ".other-version") {
+			t.Errorf("doctor legacy = %+v, want nothing about another SDK's file", finding)
+		}
+	}
+	otherParseFindings := 0
+	for _, finding := range doctor("other").Findings {
+		if finding.ID == findingID {
+			otherParseFindings++
+			mustContain(t, "other sdk failure", finding.Message, ".other-version", "expected a numeric version")
+		}
+	}
+	if otherParseFindings != 1 {
+		t.Fatalf("doctor other = %+v, want its own legacy-parse finding", doctor("other").Findings)
+	}
+
+	f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - sdk.legacy-parse-failed:legacy\n")
+	ignored := doctor("legacy")
+	if len(ignored.Findings) != 1 || !ignored.Findings[0].Ignored {
+		t.Errorf("ignored doctor = %+v, want marked ignored finding", ignored)
+	}
 }
 
 // Linking a system or Homebrew installation is the usual way to meet this: a
@@ -794,6 +989,24 @@ func TestDoctorDoesNotPrintAnUnsafeVersionAsIs(t *testing.T) {
 	}
 }
 
+// A health check of one version must not pass because the version is not there.
+func TestDoctorRefusesAVersionThatIsNotInstalled(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.1.0", "alphatool")
+	f.run(t, "doctor", "alpha@1.1.0").mustSucceed(t, "doctor of an installed version")
+
+	for _, spec := range []string{"alpha@9.9.9", "alpha@1.1"} {
+		for _, args := range [][]string{{"doctor", spec}, {"doctor", "--json", spec}, {"doctor", "--ignore", "sdk.not-installed", spec}} {
+			what := strings.Join(args, " ")
+			r := f.run(t, args...).mustFail(t, what)
+			mustContain(t, what, r.stderr, spec+" is not installed")
+			if r.stdout != "" {
+				t.Errorf("%s printed a report: %q", what, r.stdout)
+			}
+		}
+	}
+}
+
 func TestDoctorRefusesAVersionThatIsAPath(t *testing.T) {
 	f := newCLIFixture(t, false)
 	notes := filepath.Join(f.root, "Documents", "notes.txt")
@@ -891,4 +1104,339 @@ func TestDoctorAdvisesOnWhatAnAliasStandsFor(t *testing.T) {
 	mustFindNotInstalledWithFix(t, f, "alpha", "work",
 		asks+"vfox env does not resolve aliases: work is an alias for 2. vfox install may resolve 2 to another version, which the project version file then has to name.",
 		"vfox install alpha@2")
+}
+
+func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
+	const findingID = "config.unreadable"
+	brokenTOML := "[tools]\nalpha = \"3.1.0\n"
+
+	parseDetailDoctor := func(t *testing.T, r cliResult) []struct {
+		ID       string
+		Severity string
+		SDK      string
+		Message  string
+		Detail   map[string]string
+		Fix      []string
+		Ignored  bool
+	} {
+		t.Helper()
+		var report struct {
+			OK       bool
+			Findings []struct {
+				ID       string
+				Severity string
+				SDK      string
+				Message  string
+				Detail   map[string]string
+				Fix      []string
+				Ignored  bool
+			}
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatalf("doctor --json printed %q: %v", r.stdout, err)
+		}
+		if len(report.Findings) > 0 && !report.Findings[0].Ignored && report.Findings[0].Severity == "error" && report.OK {
+			t.Errorf("report.OK = true with active error finding: %+v", report)
+		}
+		return report.Findings
+	}
+
+	t.Run("each scope independently", func(t *testing.T) {
+		for _, tc := range []struct {
+			scope string
+			file  func(f *cliFixture) string
+		}{
+			{"global", func(f *cliFixture) string { return filepath.Join(f.userHome, ".vfox.toml") }},
+			{"session", func(f *cliFixture) string {
+				return filepath.Join(f.userHome, "tmp", "test-session", ".vfox.toml")
+			}},
+			{"project", func(f *cliFixture) string { return filepath.Join(f.work, ".vfox.toml") }},
+		} {
+			t.Run(tc.scope, func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				cfgPath := tc.file(f)
+				must(t, os.MkdirAll(filepath.Dir(cfgPath), 0755))
+				must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+
+				r := f.run(t, "doctor").mustFail(t, "doctor with broken "+tc.scope+" config")
+				mustContain(t, "plain doctor", r.stdout, "error  "+findingID, tc.scope, cfgPath, "strings cannot contain newlines", "fix: correct line 2 of "+cfgPath)
+
+				findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+				if len(findings) != 1 {
+					t.Fatalf("findings = %+v, want 1", findings)
+				}
+				got := findings[0]
+				if got.ID != findingID || got.Severity != "error" || got.SDK != "" || got.Ignored {
+					t.Errorf("finding = %+v, want active unscoped config.unreadable error", got)
+				}
+				if got.Detail["scope"] != tc.scope || got.Detail["path"] != cfgPath {
+					t.Errorf("detail = %+v, want scope=%s path=%s", got.Detail, tc.scope, cfgPath)
+				}
+				mustContain(t, "message", got.Message, "vfox env fails until it is fixed.")
+				mustNotContain(t, "message", got.Message, "vfox env, use and exec fail")
+
+				// doctor <sdk> still reports config.unreadable.
+				sdkRes := f.run(t, "doctor", "alpha").mustFail(t, "doctor alpha")
+				mustContain(t, "doctor alpha", sdkRes.stdout, findingID, cfgPath)
+
+				// Ignoring with an SDK suffix does not silence it; bare ID does.
+				f.run(t, "doctor", "--ignore", findingID+":alpha").mustFail(t, "scoped ignore must not match")
+				ignoredRes := f.run(t, "doctor", "--ignore", findingID, "--json").mustSucceed(t, "bare --ignore")
+				ignored := parseDetailDoctor(t, ignoredRes)
+				if len(ignored) != 1 || !ignored[0].Ignored {
+					t.Errorf("ignored = %+v, want 1 ignored finding", ignored)
+				}
+
+				// vfox current keeps reporting no configured version as before.
+				cur := f.run(t, "current", "alpha").mustFail(t, "current alpha")
+				mustContain(t, "current alpha", cur.output(), "no current version of alpha")
+			})
+		}
+	})
+
+	t.Run("multiple broken scopes are all reported", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		globalCfg := filepath.Join(f.userHome, ".vfox.toml")
+		sessionDir := filepath.Join(f.userHome, "tmp", "test-session")
+		sessionCfg := filepath.Join(sessionDir, "vfox.toml")
+		projectCfg := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.MkdirAll(sessionDir, 0755))
+		must(t, os.WriteFile(globalCfg, []byte(brokenTOML), 0644))
+		must(t, os.WriteFile(sessionCfg, []byte(brokenTOML), 0644))
+		must(t, os.WriteFile(projectCfg, []byte(brokenTOML), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 3 {
+			t.Fatalf("findings = %+v, want 3 findings (one per scope)", findings)
+		}
+		scopes := make(map[string]string, 3)
+		for _, got := range findings {
+			scopes[got.Detail["scope"]] = got.Detail["path"]
+		}
+		if scopes["global"] != globalCfg || scopes["session"] != sessionCfg || scopes["project"] != projectCfg {
+			t.Errorf("scopes = %+v", scopes)
+		}
+
+		// diagnostics.ignore with bare ID silences all of them and exits 0.
+		f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - config.unreadable\n")
+		ignored := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustSucceed(t, "doctor --json with diagnostics.ignore"))
+		if len(ignored) != 3 {
+			t.Fatalf("ignored = %+v, want 3 ignored findings", ignored)
+		}
+		for _, got := range ignored {
+			if !got.Ignored {
+				t.Errorf("finding not ignored: %+v", got)
+			}
+		}
+	})
+
+	t.Run("inside vfox home reports the shared file once", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.userHome, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+		f.work = f.userHome
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 {
+			t.Fatalf("findings = %+v, want 1 finding when cwd is vfox home", findings)
+		}
+		if findings[0].Detail["path"] != cfgPath {
+			t.Errorf("detail = %+v, want path=%s", findings[0].Detail, cfgPath)
+		}
+	})
+
+	t.Run("unreadable .tool-versions", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		tvPath := filepath.Join(f.work, ".tool-versions")
+		must(t, os.Mkdir(tvPath, 0755))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		if findings[0].Detail["scope"] != "project" || findings[0].Detail["path"] != tvPath {
+			t.Errorf("detail = %+v, want scope=project path=%s", findings[0].Detail, tvPath)
+		}
+		mustContain(t, "message", findings[0].Message, tvPath, "not a regular file")
+	})
+
+	t.Run("duplicate key drops trailing period and points to its line", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("[tools]\nalpha = \"1.0.0\"\nalpha = \"2.0.0\"\n"), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustContain(t, "message", findings[0].Message, "has already been defined. vfox env fails until it is fixed.")
+		mustNotContain(t, "message", findings[0].Message, "..")
+		mustContain(t, "fix", strings.Join(findings[0].Fix, " "), "correct line 3 of "+cfgPath)
+	})
+
+	t.Run("wrong value type falls back to generic hint", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		content := "\n\n[tools]\n\n\n\n\nalpha = 3\n"
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		fix := strings.Join(findings[0].Fix, " ")
+		mustContain(t, "fix", fix, "fix or remove "+cfgPath)
+		mustNotContain(t, "fix", fix, "correct line")
+	})
+
+	t.Run("reason is capped at 200 characters", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		longKey := strings.Repeat("k", 240)
+		content := fmt.Sprintf("[tools]\n%s = \"1.0.0\"\n%s = \"2.0.0\"\n", longKey, longKey)
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		msg := findings[0].Message
+		const prefix = "cannot be read: "
+		const suffix = " vfox env fails until it is fixed."
+		_, rest, ok := strings.Cut(msg, prefix)
+		if !ok {
+			t.Fatalf("message %q missing %q", msg, prefix)
+		}
+		reason, ok := strings.CutSuffix(rest, suffix)
+		if !ok {
+			t.Fatalf("message %q missing %q", msg, suffix)
+		}
+		if got := len([]rune(reason)); got != 203 || !strings.HasSuffix(reason, "...") {
+			t.Errorf("reason = %q (len=%d runes), want 200 runes plus ellipsis", reason, got)
+		}
+		mustNotContain(t, "message", msg, "....", longKey)
+	})
+
+	t.Run("newline-sensitive syntax errors point to the mistake line", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			content  string
+			wantLine int
+		}{
+			{name: "table header LF", content: "[tools\nalpha = \"1\"\n", wantLine: 1},
+			{name: "dotted table header LF", content: "[tools.alpha\nalpha = \"1\"\n", wantLine: 1},
+			{name: "array table header LF", content: "[[tools]\nalpha = \"1\"\n", wantLine: 1},
+			{name: "table header CRLF", content: "[tools\r\nalpha = \"1\"\r\n", wantLine: 1},
+			{name: "table header on line 2 LF", content: "\n[tools\nalpha = \"1\"\n", wantLine: 2},
+			{name: "table header trailing LF only", content: "[tools\n", wantLine: 1},
+			{name: "bare plus LF", content: "[tools]\nalpha = +\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare minus LF", content: "[tools]\nalpha = -\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare plus CRLF", content: "[tools]\r\nalpha = +\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape LF", content: "[tools]\nalpha = \"1\\\nbeta = \"1\"\n", wantLine: 2},
+			{name: "trailing backslash escape CRLF", content: "[tools]\r\nalpha = \"1\\\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape EOF line 1", content: "alpha = \"1\\", wantLine: 1},
+			{name: "trailing backslash escape EOF line 2", content: "[tools]\nalpha = \"1\\", wantLine: 2},
+			{name: "short unicode escape LF", content: "[tools]\nalpha = \"\\u12\nbeta = \"1\"\n", wantLine: 2},
+			{name: "short unicode escape CRLF", content: "[tools]\r\nalpha = \"\\u12\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "hex escape LF", content: "[tools]\nalpha = \"\\x1\nbeta = \"1\"\n", wantLine: 2},
+			{name: "hex escape CRLF", content: "[tools]\r\nalpha = \"\\x1\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "long unicode escape LF", content: "[tools]\nalpha = \"\\U1234\nbeta = \"1\"\n", wantLine: 2},
+			{name: "multiline string hex escape LF", content: "[tools]\nalpha = \"\"\"\nline3\n\\x1\n\"\"\"\n", wantLine: 4},
+			{name: "unclosed basic string CRLF line 1", content: "alpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 1},
+			{name: "unclosed basic string CRLF line 2", content: "[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed raw string CRLF line 2", content: "[tools]\r\nalpha = '1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed basic string BOM CRLF line 2", content: "\xef\xbb\xbf[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "incomplete hex number LF", content: "[tools]\nalpha = 0x\nbeta = \"1\"\n", wantLine: 2},
+			{name: "key without equals LF", content: "[tools]\nalpha\nbeta = \"1\"\n", wantLine: 2},
+			{name: "missing value LF", content: "[tools]\nalpha =\nbeta = \"1\"\n", wantLine: 2},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				cfgPath := filepath.Join(f.work, ".vfox.toml")
+				must(t, os.WriteFile(cfgPath, []byte(tc.content), 0644))
+
+				findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+				if len(findings) != 1 || findings[0].ID != findingID {
+					t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+				}
+				want := fmt.Sprintf("correct line %d of %s", tc.wantLine, cfgPath)
+				mustContain(t, "fix", strings.Join(findings[0].Fix, " "), want)
+			})
+		}
+	})
+
+	t.Run("null byte file falls back to generic hint", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("a=\nb\x00\n"), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		fix := strings.Join(findings[0].Fix, " ")
+		mustContain(t, "fix", fix, "fix or remove "+cfgPath)
+		mustNotContain(t, "fix", fix, "correct line")
+	})
+
+	t.Run("control characters in reason are stripped", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		content := "[tools]\n\"\\u001b[31mboom\\u0007\" = 3\n"
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		plain := f.run(t, "doctor").mustFail(t, "doctor with control chars in reason")
+		mustNotContain(t, "plain stdout", plain.stdout, "\x1b", "\x07")
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustNotContain(t, "message", findings[0].Message, "\x1b", "\x07")
+		mustContain(t, "message", findings[0].Message, "[31mboom")
+	})
+
+	t.Run("control characters in path are stripped from display text only", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows forbids control characters in directory names")
+		}
+		f := newCLIFixture(t, false)
+		evilDir := filepath.Join(f.root, "esc\x1b[31m\ndir")
+		must(t, os.MkdirAll(evilDir, 0755))
+		cfgPath := filepath.Join(evilDir, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+		f.work = evilDir
+
+		plain := f.run(t, "doctor").mustFail(t, "doctor in directory with control chars")
+		mustNotContain(t, "plain stdout", plain.stdout, "\x1b")
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		if findings[0].Detail["path"] != cfgPath {
+			t.Errorf("detail.path = %q, want raw path %q", findings[0].Detail["path"], cfgPath)
+		}
+		mustNotContain(t, "message", findings[0].Message, "\x1b", "\n")
+		mustNotContain(t, "fix", strings.Join(findings[0].Fix, " "), "\x1b", "\n")
+	})
+
+	t.Run("permission denied", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("file read permission check is not enforced on Windows or as root")
+		}
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("[tools]\nalpha = \"3.1.0\"\n"), 0644))
+		must(t, os.Chmod(cfgPath, 0))
+		t.Cleanup(func() { _ = os.Chmod(cfgPath, 0644) })
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustContain(t, "message", findings[0].Message, cfgPath, "permission denied")
+		mustContain(t, "fix", strings.Join(findings[0].Fix, " "), "check permissions of "+cfgPath)
+	})
 }

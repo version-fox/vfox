@@ -1,4 +1,4 @@
-# Cache 标准库
+# Cache 标准库 <Badge type="tip" text="&gt;= 1.1.1" vertical="middle" />
 
 `vfox` 为插件提供了一个简单的持久化键值缓存。在 Lua 脚本中，你可以使用 `require("vfox.cache")` 来访问它。
 

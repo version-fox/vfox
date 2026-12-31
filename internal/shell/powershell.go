@@ -33,7 +33,8 @@ var Pwsh Shell = pwsh{}
 
 // hook is a template. {{.EnvContent}} is the export of the environment, and
 // {{.SelfPath}} stands for the vfox executable: Activate puts that in as a
-// PowerShell expression, see PowerShellEscape.
+// PowerShell expression, see PowerShellEscape. Comments in it are <# #>: a
+// profile that runs Invoke-Expression "$(vfox activate pwsh)" joins the lines.
 const hook = `
 {{.EnvContent}}
 
@@ -45,21 +46,66 @@ Due to a bug in PowerShell, we have to cleanup first when the shell open.
 $env:__VFOX_PID = $pid;
 $env:__VFOX_SHELL = 'pwsh';
 
-$OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
+<#
+ConstrainedLanguage mode refuses the console property setters, which would report errors during activation.
+#>
+if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') {
+	$OutputEncoding = [console]::InputEncoding = [console]::OutputEncoding = [Text.UTF8Encoding]::UTF8;
+}
 
-if (-not $env:__VFOX_INITIALIZED) {
-	$env:__VFOX_INITIALIZED = '1';
-	$originalPrompt = $function:prompt;
-	function prompt {
-		[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingInvokeExpression', '', Justification = 'vfox env -s pwsh prints code for this session to run, as eval does in the other shells.')]
-		param()
-		$export = & {{.SelfPath}} env -s pwsh;
-		if ($export) {
-			Invoke-Expression -Command $export;
+<#
+Set while a hook draws the prompt it wraps. The prompt of a virtualenv, of conda or of an editor calls the one it
+replaced, so an older hook can be below: the outer one has asked vfox already, and the older one only passes on.
+#>
+$env:__VFOX_IN_PROMPT = $null;
+
+<#
+A profile that is read again can define its own prompt again, which drops the hook: look at the prompt, not at the flag.
+The session draws the global prompt. A function that reads the profile runs this in its own scope, which ends with it.
+Each hook keeps the prompt it wraps in its own global variable: ConstrainedLanguage mode refuses GetNewClosure() and the
+method calls a closure needs.
+#>
+if ("$function:global:prompt" -notmatch 'vfoxPromptHook') {
+	& {
+		$__vfoxPromptId = 1;
+		while (Test-Path -Path "variable:global:__VFOX_PROMPT_$__vfoxPromptId") {
+			$__vfoxPromptId += 1;
 		}
-		&$originalPrompt;	
+		$__vfoxPromptName = "__VFOX_PROMPT_$__vfoxPromptId";
+		Set-Variable -Name $__vfoxPromptName -Value $function:global:prompt -Scope Global;
+		Set-Variable -Name "__VFOX_SELF_$__vfoxPromptId" -Value {{.SelfPath}} -Scope Global;
+		$__vfoxPromptBody = '<# vfoxPromptHook #>
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute(''PSAvoidUsingInvokeExpression'', '''', Justification = ''vfox env -s pwsh prints code for this session to run, as eval does in the other shells.'')]
+param()
+<# The original prompt may show the status of the last command, which the commands below overwrite. #>
+$previousSuccess = $?;
+$previousExitCode = $global:LASTEXITCODE;
+$inPrompt = $env:__VFOX_IN_PROMPT;
+if (-not $inPrompt) {
+	$export = & $global:__VFOX_SELF_@@ID@@ env -s pwsh;
+	if ($export) {
+		Invoke-Expression -Command $export;
 	}
-		
+	$global:LASTEXITCODE = $previousExitCode;
+}
+try {
+	$env:__VFOX_IN_PROMPT = 1;
+	<# $? cannot be assigned: a failure that is not reported sets it to False. #>
+	if (-not $previousSuccess) {
+		Write-Error ''status'' -ErrorAction Ignore;
+	}
+	&$global:__VFOX_PROMPT_@@ID@@;
+} finally {
+	$env:__VFOX_IN_PROMPT = $inPrompt;
+}
+';
+		Set-Item -Path function:global:prompt -Value $__vfoxPromptBody.Replace('@@ID@@', $__vfoxPromptId);
+	}
+}
+
+<# A PowerShell started from this one inherits the flag, but it needs its own cleanup. #>
+if ($env:__VFOX_INITIALIZED -ne $pid) {
+	$env:__VFOX_INITIALIZED = $pid;
 	Register-EngineEvent -SourceIdentifier PowerShell.Exiting -Action {
         & {{.SelfPath}} env --cleanup
     } | Out-Null;

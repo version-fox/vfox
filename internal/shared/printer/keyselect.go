@@ -157,7 +157,7 @@ func (s *KeySelect) draw(drawn int, filter string, matches []*KV, highlight int,
 
 // confirmKeys asks a yes-or-no question with key presses, on a terminal in raw
 // mode when terminal is set: y or n settles it, Enter gives the default, and
-// Ctrl-C refuses.
+// Ctrl-C, Ctrl-D or the end of the input gives no and ErrNoAnswer.
 func confirmKeys(terminal *os.File, in io.Reader, out io.Writer, p pterm.InteractiveConfirmPrinter, text string) (bool, error) {
 	if terminal != nil {
 		restore, err := enterRawMode(terminal)
@@ -183,7 +183,7 @@ func confirmKeys(terminal *os.File, in io.Reader, out io.Writer, p pterm.Interac
 		press, err := readKey(input)
 		if err == io.EOF {
 			_, _ = fmt.Fprintln(out)
-			return false, nil
+			return false, ErrNoAnswer
 		}
 		if err != nil {
 			return false, fmt.Errorf("read answer: %w", err)
@@ -192,7 +192,10 @@ func confirmKeys(terminal *os.File, in io.Reader, out io.Writer, p pterm.Interac
 		case keyEnter:
 			return p.DefaultValue, answered(out, p, p.DefaultValue)
 		case keyCancel:
-			return false, answered(out, p, false)
+			if err := answered(out, p, false); err != nil {
+				return false, err
+			}
+			return false, ErrNoAnswer
 		case keyRune:
 			switch strings.ToLower(string(press.r)) {
 			case yes:

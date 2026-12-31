@@ -23,8 +23,8 @@ The directory structure is as follows:
 ```
 
 - `hooks` directory is used to store the plugin's hook functions. **One hook function corresponds to one `.lua` file.**
-- `lib` directory is used to store the plugin's dependent libraries. `vfox` will automatically load all `.lua` files in this directory. **If placed in other directories, it will not be loaded.**
-- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc.
+- `lib` directory is used to store the Lua modules the plugin depends on. `vfox` does not run these files by itself: a hook loads one with `require("name")`, and `require("a.b")` loads `a/b.lua`. `hooks` is searched before `lib`, so `hooks/name.lua` hides `lib/name.lua`. **A file in any other directory is not found by `require` unless the plugin adds that directory to `package.path`.** A plugin that uses `main.lua` instead of `metadata.lua` and `hooks` has only its own directory on the search path, so it loads `lib/name.lua` with `require("lib.name")`.
+- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames`, [`shadowHints`](#shadowhints) and [`depends`](#depends). Any other field, such as a misspelled name, is ignored without a warning.
 - `README.md` Plugin documentation.
 - `LICENSE` Plugin license.
 -
@@ -54,6 +54,78 @@ Every hook can read the current vfox runtime information from the global `RUNTIM
 `RUNTIME.archType`, `RUNTIME.version`, and `RUNTIME.pluginDirPath`. The `ctx` tables below contain only the
 values specific to each hook.
 
+On Linux, `RUNTIME.envType` gives `"gnu"` or `"musl"` when vfox recognizes the interpreter of the host shell
+(or `/usr/bin/env` if the shell has none). On other systems, on older vfox, or when detection fails it is `nil`.
+Read the field directly: the host is probed only on first access, so `pairs(RUNTIME)` does not enumerate the
+field before a successful lookup. Keep any plugin-specific override ahead of this check.
+
+`RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` are the GitHub web and API bases that the user's
+[`github.baseUrl`](../../guides/configuration.md#plugin-registry-address) selects, `https://github.com` and
+`https://api.github.com` when it is unset (also in `vfox plugin test` and `vfox plugin run`, which read no user
+configuration). A plugin that builds its own GitHub URLs can use them to follow the user's mirror. vfox 1.1.1 and
+earlier do not set them, so keep a default:
+
+```lua
+local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
+```
+
+::: warning Closures after a caught error
+When `pcall` catches an error, every function that is still running loses the link to the closures it created earlier:
+a closure and its function no longer share their local variables, and neither sees what the other assigns afterwards.
+This also happens when a helper or a required module catches the error. In Lua 5.1 they stay connected; this is an
+[open bug](https://github.com/yuin/gopher-lua/issues/448) of the Lua library `vfox` uses.
+
+Keep the shared value in a table field, or pass it to the closure as an argument:
+
+```lua
+local found = false
+local state = { found = false }
+local function wrong() return found end
+local function right() return state.found end
+
+pcall(error, "caught")
+
+found = true
+state.found = true
+print(wrong(), right()) --- false true
+```
+
+:::
+
+## Reporting a failure
+
+Some failures are not bugs in the plugin but answers for the user: a version has no build for this machine, or the
+install path has a character that the build cannot accept. To refuse with only a message, raise a table with a string
+`message`:
+
+```lua
+error({ message = "alpha does not publish 1.2.3 for linux/arm64" })
+```
+
+| The hook raises                                     | `vfox` prints                                                                 |
+| :-------------------------------------------------- | :---------------------------------------------------------------------------- |
+| `error({ message = "..." })`                        | The message only. With `--debug`, also the stack traceback.                   |
+| `error("...")`, a runtime error, or any other value | The name of the hook for most hooks, the error, and the Lua stack traceback.  |
+
+Both fail the command in the same way: a failed `PreInstall` or `PostInstall` leaves no installed version behind.
+`vfox env` and `vfox activate` print neither, and leave the SDK out; `vfox doctor` shows the message. Other fields of
+the table are ignored, and a table whose `message` is blank or not a string is treated as any other error.
+
+- The return value of `PostInstall` is ignored, so returning a value there does not stop the installation. Raise an error.
+- Do not call `os.exit` in a hook. It raises an ordinary error, with a traceback.
+
+vfox 1.1.1 and earlier print such a table as `table: 0x...`. A plugin that supports them can check `RUNTIME.version`:
+
+```lua
+-- at_least is the plugin's own version comparison.
+local function refuse(message)
+    if at_least(RUNTIME.version, "1.1.2") then
+        error({ message = message })
+    end
+    error(message, 0)
+end
+```
+
 ## Required hook functions
 
 ### PreInstall
@@ -62,18 +134,37 @@ This hook function is called before the installation of the SDK. It is used to r
 such as
 the specific version, download source, and other information. `vfox` will help you download these files to a specific
 directory
-in advance. If it is a compressed package such as `tar`, `tar.gz`, `tar.xz`, `zip`, `vfox` will help you to decompress
-it directly.
+in advance. If the file is a `.tar.gz`, `.tgz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.tzst`, `.zip` or `.7z` file, `vfox`
+decompresses it directly. The extension must be in lower case. Any other file, including a plain `.tar`, is moved into
+the install directory as it is, and `PostInstall` can handle it.
+
+A remote URL is downloaded, checked against the checksum and unpacked. A local file path is moved, not copied, into the install directory as it is, without being unpacked. Its checksums are checked just before it is moved. If the install fails later, in `PostInstall` too, local files that were already moved are moved back. If one cannot be moved back, for example because another file is at its old path, the files are kept in a `kept-` directory next to the versions, and the error says where. A checksum given with a directory is ignored. `file://` URLs are not supported.
 
 By default, `vfox` reads the file name from the URL. If the last item in the URL is not a valid file name, you should
 specify the file name by appending a fragment at the end, so that `vfox` can identify the file format and decompress it.
 For example: `https://example.com/1234567890#/filename.zip`.
 
+A plugin does not need a retry loop of its own: users can turn on retries for this download with `plugin.http.retries`, and the functions of the `http` module take `retries`. See [HTTP Library](../library/http.md).
+
 if the return value of version is empty, it means that the version is not found, and `vfox` will ask the user whether to perform a search operation.
 
 The version returned, and the `name` and `version` of each item in `addition`, become parts of folder names, so they must not be `.` or `..` or contain `/` or `\`. `vfox` refuses such a result before it writes anything, with an error such as `plugin [PreInstall] method error: invalid version "x/.."` (`invalid addition name` or `invalid addition version` for an addition). The version asked for may hold a slash (for example `lts/*`), as long as `PreInstall` resolves it to a version that does not.
 
+To check a build path before downloading, pass the version you will **return** to `ctx.installPathFor(version)`, not a request such as `lts/*`. It returns the main runtime path that `PostInstall` will see in `ctx.sdkInfo[PLUGIN.name].path`, or `nil, message` for an invalid version. It creates nothing. Use the path as returned rather than reconstructing it: it accounts for `VFOX_HOME`, `storage.sdkPath` and plugin aliases. For `install --as`, the copy name fixes the path regardless of the argument. On older vfox versions the function is absent, so check `if ctx.installPathFor then` first.
+
 `ctx.installedSdks` lists the installed versions, keyed by version string, in the same shape as in `PreUse` (a copy made with `vfox install --as` is left out). It also lists a version that another `vfox` is installing or reinstalling at that moment; if the version returned is one of those, `vfox` waits for that installation to finish and then calls `PreInstall` again. It also calls it again if another installation changed the list while `PreInstall` ran, so `PreInstall` can be called more than once for one install. Keep it free of steps that must not repeat, such as downloads or questions to the user: `vfox` downloads what it returns. A `PostInstall` cannot install a version that its plugin's `PreInstall` maps onto the version being installed: that install would wait for the installation that runs it, so it fails at once and says so. In a plain `vfox install`, if the version returned is already installed, `vfox` reports it as installed and downloads nothing. A plugin that renamed its versions can use this to return the name an existing installation has, so the same release is not installed twice under two names. For `vfox install --as` and `vfox install --reinstall` the table is empty, so the version is resolved as it was typed and the copy or the reinstalled version gets its payload from what `PreInstall` returns for it, as without this table. The name of a copy cannot be returned: `vfox` refuses it, also while `vfox install --as` is still making the copy.
+
+`ctx.options` holds the [attributes](../../guides/quick-start.md#tool-attributes) of the `.vfox.toml` entry that the version comes from: with `vfox install --all`, and with `vfox install alpha` when the project sets the version. For `alpha = { version = "1.0.0", flavor = "zts" }`, `ctx.options.flavor` is `"zts"`. `PostInstall` receives the same table.
+
+- Every value is a string: `static = true` arrives as `"true"`, and `static = false` as `"false"`, which is true in a Lua condition. Compare it: `ctx.options.static == "true"`.
+- `version` and `unlink` are not in the table.
+- The table is empty for a tool without attributes and for a version that was typed, such as `vfox install alpha@1.0.0`. On older vfox versions it is absent, so read it with `local options = ctx.options or {}`.
+- `vfox` records the options in the receipt of the version, and `vfox install --reinstall` passes the recorded ones again, whatever `.vfox.toml` says by then, also after a reinstall that failed. For a version without recorded options, which an older `vfox` installed, it passes those of the entry if the version comes from one.
+- Options do not change the name a version is installed under.
+
+::: warning
+Options come from a file in a project that the user may have just cloned. Check a value before you use it in a path or a URL, and never put one into a shell command.
+:::
 
 ```lua
 function PLUGIN:PreInstall(ctx)
@@ -85,16 +176,18 @@ function PLUGIN:PreInstall(ctx)
     --- For example, if "OTP-29.1.2" is installed:
     --- local sdkInfo = ctx.installedSdks['OTP-29.1.2']
     local installedSdks = ctx.installedSdks
+    --- attributes of the tool in .vfox.toml, as strings
+    local options = ctx.options or {}
     return {
         --- sdk version
         version = "xxx",
-        --- remote URL or local file path [optional]
+        --- remote URL (http:// or https://) or local file path [optional]
         url = "xxx",
         --- request headers for remote URL [optional]
         headers = {
             ["xxx"] = "xxx",
         },
-        --- note information [optional]
+        --- note information [optional]; passed unchanged to PostInstall, for example to carry the resolved release
         note = "xxx",
         --- SHA256 checksum [optional]
         sha256 = "xxx",
@@ -116,11 +209,15 @@ function PLUGIN:PreInstall(ctx)
 end
 ```
 
+A URL fragment that sets the file name must start with `/` and contain a `.`: `#filename.zip` is ignored. Without such a fragment, if the last item of the URL path has no `.`, `vfox` takes the name from the URL it was redirected to. A file whose name is not recognised as an archive is not unpacked, and the install is still reported as successful.
+
+A checksum is the bare hexadecimal digest of the downloaded file. A trailing newline or space, a whole line from `sha256sum`, or a `sha256:` prefix makes the install fail with `checksum error`. Write the digest in lower case: `vfox` 1.1.1 and earlier do not accept upper case. Every one of `sha256`, `md5`, `sha1` and `sha512` that is not empty must match; `vfox` 1.1.1 and earlier check only the first, in that order, and do not check local files. If all are empty, the file is not checked unless [`security.requireChecksum`](../../guides/configuration.md#security-settings) is enabled, in which case `vfox` refuses the install before downloading anything; `vfox doctor` also notes versions installed without a checksum as `sdk.unverified`. `security.requireChecksum` only covers files returned from `PreInstall`, not downloads a plugin performs itself (with `http` in `PreInstall` or in `PostInstall`) or installers it runs.
+
 ### Available
 
 This hook function is called when the `vfox search` command is executed. It is used to return the current available
 version
-list. If there is no version, return an empty array.
+list. Return an empty array if there are no versions, or raise an error if the version list could not be read.
 
 ```lua
 function PLUGIN:Available(ctx)
@@ -141,10 +238,12 @@ function PLUGIN:Available(ctx)
 end
 ```
 
+An entry can set `prerelease = true` (default: `false`). `vfox install <sdk>@latest` and `vfox use <sdk>@latest` take the first unmarked entry, or the first entry if all are marked. Marked versions still appear in `vfox search` and can be installed by name.
+
 ::: warning Cache
 
-`vfox` will cache the results of the `Available` hook to reduce the number of network requests. The default cache time is
-`12h`. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
+`vfox` caches non-empty results from the `Available` hook to reduce network requests. The default cache time is `12h`.
+After an empty result, the next search runs the hook again. For details, see [Cache Settings](../../guides/configuration.md#cache-settings).
 
 A search with plugin arguments, such as `vfox search <sdk-name> --no-cache`, is not cached, so the hook runs every time. If
 your plugin refreshes its list on such a flag, also delete `.available.cache` in the plugin directory, so that the next
@@ -184,6 +283,11 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+`ctx.sdkInfo` lists the main runtime under the plugin's name and each `addition` under the `name` that `PreInstall`
+returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that run after the installation, such as
+`EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
+that goes through the whole table meets an addition twice.
+
 ## Optional hook functions
 
 ::: warning
@@ -196,20 +300,27 @@ This hook function is called after the `PreInstall` function is executed. It is 
 such
 as compiling source code, etc. Implement as needed.
 
+To run a program such as `./configure` or `make`, use the [Process Library](../library/process.md): it takes a list of arguments, so paths need no quoting for a shell.
+
 ```lua
 function PLUGIN:PostInstall(ctx)
     --- SDK installation root path
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
-    ---  Get it from the name returned by PreInstall
+    --- Main SDK entry
     local sdkInfo = ctx.sdkInfo['sdk-name']
     local path = sdkInfo.path
+    --- Installed name: resolved release, or copy name from --as
     local version = sdkInfo.version
     local name = sdkInfo.name
+    --- Resolved release, when PreInstall returns it as note
+    local resolvedVersion = sdkInfo.note
+    --- Attributes of the tool in .vfox.toml, as in PreInstall
+    local options = ctx.options or {}
 end
 ```
 
-For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to.
+For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release. The `note` value reaches `PostInstall` and only the first `Fingerprint` call after the install; when `vfox doctor` runs `Fingerprint` again later, `sdkInfo.note` is an empty string.
 
 ### PreUse
 
@@ -338,7 +449,7 @@ function PLUGIN:Fingerprint(ctx)
     --- main runtime directory
     local path = ctx.path
     local version = ctx.version
-    --- other SDK information, same as in PostInstall
+    --- Main SDK entry, same table as in PostInstall; note is set only on the first call
     local sdkInfo = ctx.sdkInfo['sdk-name']
 
     --- A flat table of facts. Values are compared as text.
@@ -358,11 +469,14 @@ Facts are also recorded for an SDK registered with `vfox link`, but a change in 
 ### Detect
 
 This hook finds SDKs that are already on the machine and that `vfox` did not install, such as the JDKs of the system
-package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls it and links what it returns.
+package manager, of an IDE or of a CI runner. `vfox link --detect <sdk>` calls it. If you return a link such as
+`current`, vfox links the directory it points to at detection time, so the version stays on that release. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 Return the SDK directory (the one `EnvKeys` expects as `ctx.path`) and the name to link it under. The name is used as
 written, so make it something a user would type, like `21.0.3-tem`. It may contain letters, digits, `.`, `_`, `+` and
-`-`, and must not be `latest`. Entries that are already linked or installed, or whose name is an alias of the SDK, are skipped by `vfox`.
+`-`, and must not be `latest`. Entries that are already linked or installed, whose name is an alias of the SDK, or whose path is inside a directory of `vfox` itself (installed versions, `sdks` links, plugins), are skipped by `vfox`.
+
+[`vfox.managers`](../library/managers.md) lists what mise, asdf, Scoop, Homebrew and nvm installed, so the hook does not have to know their directories. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 **Location**: `hooks/detect.lua`
 
@@ -430,6 +544,8 @@ This is metadata, not a hook. After `vfox use`, `vfox` tells the user when a com
 because another executable sits earlier in `PATH`. A plugin knows the usual culprits, so it can say what to do about them.
 Each entry matches part of the path of the shadowing executable (case-insensitive) and adds a message and, optionally, a link.
 
+Every entry whose `match` is part of the path is shown, in the order of the list, so give each message the narrowest `match` that fits. The path is compared as the operating system writes it: `/` is not changed into `\`, so list both spellings if a plugin needs both. An entry with an empty `match` is skipped.
+
 **Location**: `metadata.lua`
 
 ```lua
@@ -443,6 +559,37 @@ PLUGIN.shadowHints = {
 ```
 
 Detecting the shadowing itself is done by `vfox` for every plugin; there is no need to scan `PATH` in `PreUse`.
+
+### depends
+
+This is metadata, not a hook. It names the plugins whose SDKs this one needs at run time, as Elixir needs Erlang/OTP and Maven needs a JDK.
+
+**Location**: `metadata.lua`
+
+```lua
+PLUGIN.depends = { "erlang" }
+```
+
+`vfox` installs nothing because of it and picks no version. It uses the version of each dependency that is in effect:
+
+- [`vfox exec`](../../usage/core-commands.md#exec) adds the dependencies, and what those depend on, behind the SDKs named on the command line.
+- [`vfox doctor`](../../usage/core-commands.md#doctor) reports `sdk.dependency-unselected` when nothing selects a dependency.
+- `vfox install` prints a line before the installation when a dependency has no version in effect.
+
+List plugin names without versions. An SDK that was added under another name with `vfox add --alias` is not matched. Entries that are not plugin names, and the plugin's own name, are ignored. An older `vfox` ignores the field.
+
+## Wait in a hook
+
+`os.sleep(seconds)` waits, for example before a hook asks a busy server again. It works the same on every platform, so a plugin does not have to run `sleep` or `ping` through `os.execute`.
+
+```lua
+os.sleep(5)
+os.sleep(0.5)
+```
+
+`seconds` may have a fraction. A missing or negative value, NaN, infinity, a number of seconds beyond about 292 years, or a value that is not a number raises a Lua error. Under `vfox plugin test` and `vfox plugin run`, the wait also ends with a Lua error when `--timeout` expires.
+
+`os.sleep` is not in vfox 1.1.1 and earlier. A plugin that needs it sets `minRuntimeVersion` in `metadata.lua` to the first vfox release that has it, so that an older vfox refuses the plugin. A plugin that also has to work on an older vfox can check `if os.sleep then` and keep its own way to wait.
 
 ## Test Plugin
 

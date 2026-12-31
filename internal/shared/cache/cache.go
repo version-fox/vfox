@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +59,11 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 	}
 	switch va := data.(type) {
 	case int:
+		// The numbers MarshalYAML writes. Any other has no unit: 3600 would be
+		// read as nanoseconds, which turns the cache off.
+		if va != 0 && va != -1 {
+			return notADuration(node)
+		}
 		*d = Duration(va)
 	case string:
 		// Read what "vfox config" accepts: a quoted -1, and units in any case.
@@ -76,8 +82,21 @@ func (d *Duration) UnmarshalYAML(node *yaml.Node) error {
 			return fmt.Errorf("invalid cache duration %q: must be at least 1s", va)
 		}
 		*d = Duration(pd)
+	default:
+		return notADuration(node)
 	}
 	return nil
+}
+
+func notADuration(node *yaml.Node) error {
+	value := strconv.Quote(node.Value)
+	switch node.Kind { // these have no value of their own
+	case yaml.SequenceNode:
+		value = "(a list)"
+	case yaml.MappingNode:
+		value = "(a mapping)"
+	}
+	return fmt.Errorf("line %d: invalid cache duration %s: must be -1 (never expires), 0 (does not cache) or a duration such as 12h", node.Line, value)
 }
 
 func (d Duration) String() string {

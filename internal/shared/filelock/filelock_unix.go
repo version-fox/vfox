@@ -16,7 +16,7 @@
  *    limitations under the License.
  */
 
-package sdk
+package filelock
 
 import (
 	"errors"
@@ -26,9 +26,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func lockInstallFile(file *os.File, mode installLockMode) error {
+// TryLock locks file without waiting. Closing the file releases the lock.
+func TryLock(file *os.File, mode Mode) error {
 	how := unix.LOCK_NB
-	if mode == sharedLock {
+	if mode == Shared {
 		how |= unix.LOCK_SH
 	} else {
 		how |= unix.LOCK_EX
@@ -36,14 +37,14 @@ func lockInstallFile(file *os.File, mode installLockMode) error {
 	return unix.Flock(int(file.Fd()), how)
 }
 
-// installLockHeld reports whether lockInstallFile failed because another
+// IsHeld reports whether TryLock failed because another
 // descriptor holds the lock.
-func installLockHeld(err error) bool {
+func IsHeld(err error) bool {
 	return errors.Is(err, unix.EWOULDBLOCK)
 }
 
-// isReadOnlyOpenError reports whether opening a lock file failed because the
+// IsReadOnlyOpenError reports whether opening a lock file failed because the
 // user cannot write it or the filesystem is mounted read-only.
-func isReadOnlyOpenError(err error) bool {
+func IsReadOnlyOpenError(err error) bool {
 	return errors.Is(err, fs.ErrPermission) || errors.Is(err, unix.EROFS)
 }

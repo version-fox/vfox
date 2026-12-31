@@ -34,14 +34,43 @@ import (
 )
 
 var Search = &cli.Command{
-	Name:  "search",
-	Usage: "Search a version of the target SDK",
+	Name:      "search",
+	Usage:     "Search a version of the target SDK",
+	ArgsUsage: "<sdk-name> [...optionArgs]",
+	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:  "json",
+			Usage: "Output the available versions as JSON",
+		},
+	},
 	// The arguments after the SDK name belong to the plugin's Available hook,
 	// also the ones that start with a dash: vfox search clang --no-cache.
 	// searchArgs reads vfox's own options.
 	SkipFlagParsing: true,
+	ShellComplete:   completeSdkArg(sdkArg{name: true}),
 	Action:          searchCmd,
 	Category:        CategorySDK,
+}
+
+// searchedSDK is an SDK in `vfox search --json`, with its available versions
+// in the order returned by the plugin's Available hook.
+type searchedSDK struct {
+	SDK      string            `json:"sdk"`
+	Versions []searchedVersion `json:"versions"`
+}
+
+// searchedVersion is an available version in `vfox search --json`.
+type searchedVersion struct {
+	Version   string             `json:"version"`
+	Note      *string            `json:"note"`
+	Additions []searchedAddition `json:"additions"`
+	Installed bool               `json:"installed"`
+}
+
+// searchedAddition is an additional runtime listed with an available version.
+type searchedAddition struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 func RunSearch(sdkName string, availableArgs []string) error {
@@ -50,13 +79,13 @@ func RunSearch(sdkName string, availableArgs []string) error {
 		return err
 	}
 	defer manager.Close()
-	source, err := manager.LookupSdkWithInstall(sdkName, false)
+	source, err := manager.LookupSdkForSearch(sdkName)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+		return err
 	}
 	result, err := source.Available(availableArgs)
 	if err != nil {
-		return fmt.Errorf("plugin [Available] method error: %w", err)
+		return err
 	}
 	if len(result) == 0 {
 		return fmt.Errorf("no available version")
@@ -136,6 +165,56 @@ func RunSearch(sdkName string, availableArgs []string) error {
 	return source.Install(sdk.Version(version.Key))
 }
 
+func runSearchJSON(cmd *cli.Command, sdkName string, availableArgs []string) error {
+	manager, err := internal.NewSdkManager()
+	if err != nil {
+		return err
+	}
+	defer manager.Close()
+	source, err := manager.LookupSdkForSearchNonInteractive(sdkName)
+	if err != nil {
+		return err
+	}
+	result, err := source.Available(availableArgs)
+	if err != nil {
+		return err
+	}
+
+	installedVersions := util.NewSet[string]()
+	for _, version := range source.InstalledList() {
+		installedVersions.Add(string(version))
+	}
+
+	versions := make([]searchedVersion, 0, len(result))
+	for _, p := range result {
+		v := searchedVersion{
+			Version:   string(p.Version),
+			Additions: make([]searchedAddition, 0, len(p.Additions)),
+			Installed: installedVersions.Contains(string(p.Version)),
+		}
+		if p.Note != "" {
+			note := p.Note
+			v.Note = &note
+		}
+		for _, a := range p.Additions {
+			v.Additions = append(v.Additions, searchedAddition{
+				Name:    a.Name,
+				Version: string(a.Version),
+			})
+		}
+		versions = append(versions, v)
+	}
+
+	return writeJSON(cmd, struct {
+		SDKs []searchedSDK `json:"sdks"`
+	}{
+		SDKs: []searchedSDK{{
+			SDK:      source.Metadata().Name,
+			Versions: versions,
+		}},
+	})
+}
+
 // versionInstaller is what installing a chosen version needs from sdk.Sdk.
 type versionInstaller interface {
 	Install(version sdk.Version) error
@@ -167,17 +246,18 @@ type searchCall struct {
 	pluginArgs []string
 	help       bool
 	debug      bool
+	json       bool
 }
 
 // searchArgs splits the search arguments. Before a "--", vfox reads its own
-// options wherever they are: -h, -help and -debug, each with one or two dashes
-// and an optional =value, as the flag parser read them. The first other argument
-// is the SDK name, and the rest go to the plugin in their order. After a "--",
-// every argument goes to the plugin, except the SDK name if it is not given yet.
-// -v, -V and --version are not vfox options here: after the SDK name they go
-// to the plugin like any other argument. An SDK name that starts with a dash is
-// an error. An empty SDK name stays empty, so the call fails with "sdk name is
-// required" instead of taking the next argument as the SDK name.
+// options wherever they are: -h, -help, -debug and -json, each with one or two
+// dashes and an optional =value, as the flag parser read them. The first other
+// argument is the SDK name, and the rest go to the plugin in their order. After
+// a "--", every argument goes to the plugin, except the SDK name if it is not
+// given yet. -v, -V and --version are not vfox options here: after the SDK name
+// they go to the plugin like any other argument. An SDK name that starts with a
+// dash is an error. An empty SDK name stays empty, so the call fails with "sdk
+// name is required" instead of taking the next argument as the SDK name.
 func searchArgs(args []string) (searchCall, error) {
 	var opts searchCall
 	own := true
@@ -190,7 +270,7 @@ func searchArgs(args []string) (searchCall, error) {
 			}
 			if strings.HasPrefix(arg, "-") {
 				name, value, hasValue := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
-				if name == "h" || name == "help" || name == "debug" {
+				if name == "h" || name == "help" || name == "debug" || name == "json" {
 					on := true
 					if hasValue {
 						var err error
@@ -198,9 +278,12 @@ func searchArgs(args []string) (searchCall, error) {
 							return opts, fmt.Errorf("invalid value %q for flag -%s: parse error", value, name)
 						}
 					}
-					if name == "debug" {
+					switch name {
+					case "debug":
 						opts.debug = on
-					} else {
+					case "json":
+						opts.json = on
+					default:
 						opts.help = on
 					}
 					continue
@@ -234,6 +317,12 @@ func searchCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	if opts.sdkName == "" {
 		return cli.Exit("sdk name is required", 1)
+	}
+	if opts.json {
+		// The JSON goes to cmd.Writer: what plugins print as they load or run Available goes to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+		return runSearchJSON(cmd, opts.sdkName, opts.pluginArgs)
 	}
 	return RunSearch(opts.sdkName, opts.pluginArgs)
 }

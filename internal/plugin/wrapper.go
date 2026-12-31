@@ -21,7 +21,23 @@ package plugin
 import (
 	"errors"
 	"fmt"
+
+	"github.com/version-fox/vfox/internal/plugin/luai"
 )
+
+// RefusalError is what a hook returns when it raises a table with a string
+// `message`.
+type RefusalError = luai.RefusalError
+
+// HookError puts prefix, which names the hook, in front of the error of a hook
+// call. A refusal is meant for the user to read, so it stays as it is.
+func HookError(prefix string, err error) error {
+	var refusal *RefusalError
+	if errors.As(err, &refusal) {
+		return err
+	}
+	return fmt.Errorf("%s%w", prefix, err)
+}
 
 // Wrapper wraps a Plugin with its metadata and installed path.
 type Wrapper struct {

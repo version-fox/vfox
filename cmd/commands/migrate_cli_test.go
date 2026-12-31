@@ -386,6 +386,13 @@ func TestMigrateRejectsUnwritableDestination(t *testing.T) {
 
 	res := f.run(t, "migrate", dest).mustFail(t, "unwritable destination")
 	mustContain(t, "unwritable destination", res.output(), "permission denied")
+	mustNotContain(t, "unwritable destination", res.output(), ".vfox-write-check-")
+
+	nested := filepath.Join(dest, "sub", "deeper")
+	nestedRes := f.run(t, "migrate", nested).mustFail(t, "unwritable ancestor")
+	mustContain(t, "unwritable ancestor", nestedRes.output(), "cannot create "+nested)
+	mustContain(t, "unwritable ancestor", nestedRes.output(), "permission denied")
+	mustNotContain(t, "unwritable ancestor", nestedRes.output(), ".vfox-write-check-")
 	if !exists(runtime) {
 		t.Fatal("source install was moved")
 	}

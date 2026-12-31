@@ -117,6 +117,7 @@ func TestShellCommandUnix(t *testing.T) {
 }
 
 func TestWindowsCmdLine(t *testing.T) {
+	noProgram := func(string) bool { return false }
 	cases := []struct {
 		comSpec string
 		command string
@@ -134,8 +135,112 @@ func TestWindowsCmdLine(t *testing.T) {
 		{`C:\My Tools\cmd.exe`, `echo hello`, `"C:\My Tools\cmd.exe" /d /c echo hello`},
 	}
 	for _, tc := range cases {
-		if got := windowsCmdLine(tc.comSpec, tc.command); got != tc.want {
+		if got := windowsCmdLine(tc.comSpec, tc.command, noProgram); got != tc.want {
 			t.Errorf("windowsCmdLine(%q, %q) = %q, want %q", tc.comSpec, tc.command, got, tc.want)
+		}
+	}
+}
+
+// A command gets a pair of quotes for cmd.exe to remove when it starts with the
+// quoted name of an existing program that would not run without it, and reaches
+// cmd.exe unchanged otherwise.
+func TestWindowsCmdLineOuterQuotes(t *testing.T) {
+	t.Setenv("VFOX_AMP", `C:\R&D`)
+	t.Setenv("VFOX_SPACE", `C:\Program Files (x86)`)
+	t.Setenv("VFOX_BLANK", `C:\R D`)
+	t.Setenv("VFOX_PLAIN", `C:\RD`)
+	t.Setenv("VFOX_QUOTED", `"C:\R D"`)
+	programs := map[string]bool{}
+	for _, name := range []string{
+		`C:\RD\tool.exe`, `C:\RD\tool`, `C:\R D\tool.exe`, `C:\R@D\tool.exe`, `C:\R D\R@D\tool.exe`,
+		`C:\R&D\tool.exe`, `C:\R&D\tool`, `C:/R&D/tool`, `..\R&D\tool`, `C:\R&D\to&ol.exe`,
+		`C:\R(D)\tool.exe`, `C:\R^D\tool.exe`, `C:\R,D\tool.exe`, `C:\R;D\tool.exe`, `C:\R=D\tool.exe`,
+		`C:\R&D\my-tools\new dir\tool.exe`, `C:\Program Files (x86)\tool.exe`, `C:\%NONE%&\tool.exe`, `tool`,
+	} {
+		programs[name] = true
+	}
+	isProgram := func(name string) bool { return programs[name] }
+
+	for _, command := range []string{
+		// A path that cmd.exe splits without the quotes.
+		`"C:\R&D\tool.exe" --version`,
+		`"C:\R&D\tool.exe"`,
+		`"C:\R&D\tool.exe" `,
+		"\"C:\\R&D\\tool.exe\"\t",
+		"\t\"C:\\R&D\\tool.exe\" --version",
+		` "C:\R&D\tool.exe" --version`,
+		`"C:\R&D\tool.exe" 2>nul`,
+		`"C:\R&D\tool" 2>nul`,
+		`"C:/R&D/tool" 2>nul`,
+		`"..\R&D\tool" 2>nul`,
+		`"C:\R&D\to&ol.exe" a`,
+		`"C:\R(D)\tool.exe"`,
+		`"C:\R^D\tool.exe"`,
+		`"C:\R,D\tool.exe"`,
+		`"C:\R;D\tool.exe"`,
+		`"C:\R=D\tool.exe"`,
+		`"C:\R D\R@D\tool.exe"`,
+		`"C:\R&D\my-tools\new dir\tool.exe"`,
+		`"C:\R&D\my-tools\new dir\tool.exe" 2>nul`,
+		// A variable.
+		`"%VFOX_AMP%\tool.exe"`,
+		`"%VFOX_SPACE%\tool.exe" 2>nul`,
+		`"%VFOX_BLANK%\tool.exe" a`,
+		`"C:\%NONE%&\tool.exe"`,
+		// Another quote after the program, in any folder.
+		`"C:\RD\tool.exe" "C:\c d"`,
+		`"C:\R D\tool.exe" > "C:\c d"`,
+		`"C:\RD\tool"&echo "x"`,
+		`"%VFOX_PLAIN%\tool.exe" "C:\c d"`,
+		`"tool" /c:ok "C:\c d"`,
+	} {
+		if got, want := windowsCmdLine(`cmd.exe`, command, isProgram), `cmd.exe /d /s /c "`+command+`"`; got != want {
+			t.Errorf("windowsCmdLine(%q) = %q, want %q", command, got, want)
+		}
+	}
+
+	for _, command := range []string{
+		// Does not start with a quote, or has only one.
+		`set X="a b"`,
+		`C:\R&D\tool.exe" "C:\c d"`,
+		`"C:\R&D\tool.exe`,
+		"\n\"C:\\R&D\\tool.exe\" --version",
+		// A whole command that the plugin wrapped already.
+		`"echo hello"`,
+		`"echo hello" 2>nul`,
+		`"echo a, b (c)" 2>nul`,
+		`"echo %VFOX_AMP%\a" c`,
+		`"findstr /c:"ok" "C:\c d""`,
+		`"echo x>"C:\c d""`,
+		`"dir /b /ad "C:\a b" 2>nul"`,
+		`""C:\R&D\tool.exe" --version 2>nul"`,
+		`""C:\R&D\tool.exe" "C:\c d"" 2>nul`,
+		`"C:\RD\tool.exe"" "x"`,
+		// Two commands in one pair of quotes.
+		`"C:\RD\tool a & sub\tool.exe"`,
+		`"C:\RD\tool a && sub\tool.exe"`,
+		`"C:\RD\tool&sub\tool.exe"`,
+		`"C:\RD\tool a & %VFOX_PLAIN%\tool.exe"`,
+		`"C:\RD\tool a&sub\tool.exe" 2>nul`,
+		`"C:\tool.bat a & b\c.exe" 2>nul`,
+		`"C:\tool.cmd a & b\c.exe" 2>nul`,
+		`"C:\TOOL.EXE a & b\c.exe" 2>nul`,
+		`"C:\tool a & b\c.exe.bak" 2>nul`,
+		`"C:\7z x a.7z -o"C:\out dir""`,
+		// A caret that escapes, and a variable with its own quotes.
+		`"C:\R^&D\tool.exe" a`,
+		`"C:\R^(D^)\tool.exe" a`,
+		`"%VFOX_QUOTED%\tool.exe" a`,
+		// cmd.exe runs these as they are.
+		`"C:\RD\tool.exe" --version`,
+		`"C:\R D\tool.exe" --version`,
+		`"C:\R@D\tool.exe" --version`,
+		`"%VFOX_PLAIN%\tool.exe" --version`,
+		`"tool" --version`,
+		`"C:\R&D\missing.exe" "C:\c d"`,
+	} {
+		if got, want := windowsCmdLine(`cmd.exe`, command, isProgram), `cmd.exe /d /c `+command; got != want {
+			t.Errorf("windowsCmdLine(%q) = %q, want %q", command, got, want)
 		}
 	}
 }

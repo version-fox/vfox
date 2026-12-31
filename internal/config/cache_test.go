@@ -17,6 +17,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,44 @@ func TestCacheDuration_MarshalYAML(t *testing.T) {
 				t.Errorf("MarshalYAML() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A section without the duration, or with an empty one, keeps the default. It
+// does not switch the cache off.
+func TestCacheKeepsTheDefaultDuration(t *testing.T) {
+	for content, want := range map[string]cache.Duration{
+		"cache:\n":                              EmptyCache.AvailableHookDuration,
+		"cache: {}\n":                           EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration:\n":    EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration: ~\n":  EmptyCache.AvailableHookDuration,
+		"cache:\n  availableHookDuration: 0\n":  0,
+		"cache:\n  availableHookDuration: -1\n": -1,
+	} {
+		loaded, err := NewConfigWithPath(writeConfigFile(t, content))
+		if err != nil {
+			t.Errorf("%q: %v", content, err)
+		} else if got := loaded.Cache.AvailableHookDuration; got != want {
+			t.Errorf("%q = %v, want %v", content, got, want)
+		}
+	}
+	if EmptyCache.AvailableHookDuration != cache.Duration(12*time.Hour) {
+		t.Errorf("reading a file changed the default to %v", EmptyCache.AvailableHookDuration)
+	}
+}
+
+// The error says where the value is and what it is.
+func TestCacheDurationErrorNamesTheValue(t *testing.T) {
+	for value, want := range map[string]string{
+		"3600":        `line 2: invalid cache duration "3600": must be -1`,
+		"true":        `line 2: invalid cache duration "true": must be -1`,
+		"[12h]":       `line 2: invalid cache duration (a list): must be -1`,
+		"{hours: 12}": `line 2: invalid cache duration (a mapping): must be -1`,
+	} {
+		_, err := NewConfigWithPath(writeConfigFile(t, "cache:\n  availableHookDuration: "+value+"\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("availableHookDuration: %s gives the error %v, want %q in it", value, err, want)
+		}
 	}
 }
 

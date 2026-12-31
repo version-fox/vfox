@@ -21,11 +21,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 func TestConfigState_Load_NotExist(t *testing.T) {
@@ -564,7 +567,13 @@ func TestConfigStateConcurrentSavesKeepTheFileWhole(t *testing.T) {
 			continue
 		}
 		// Read as Load does: a real vfox env process is the reader here.
-		data, err := readStateFile(stateFile)
+		data, err := util.ReadReplacedFile(stateFile)
+		if runtime.GOOS == "windows" && os.IsNotExist(err) {
+			// On Windows the file is missing for a moment while a writer
+			// renames over it, and Load takes that as no state yet. Elsewhere
+			// rename replaces it in one step, so a missing file is a failure.
+			continue
+		}
 		if err != nil {
 			torn = fmt.Errorf("read %d: %v", reads, err)
 			continue

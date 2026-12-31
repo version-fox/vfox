@@ -17,12 +17,19 @@
 package commands
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -39,6 +46,16 @@ const (
 	SelfUpgradeName         = "upgrade"
 	maxReleaseResponseBytes = 1 << 20
 	defaultGitHubAPIBase    = "https://api.github.com"
+
+	checksumsFile = "checksums.txt"
+	// The files of a release from firstBundledRelease on include a Sigstore bundle,
+	// which is the signature that the release workflow makes for checksums.txt.
+	checksumsBundleFile = checksumsFile + ".sigstore.json"
+	firstBundledRelease = "1.0.10"
+	// The certificate in the bundle names the workflow that signed, at the tag of
+	// the release, and the service that vouched for it.
+	releaseSignerIdentity = `^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$`
+	releaseSignerIssuer   = "https://token.actions.githubusercontent.com"
 )
 
 var releaseTagPattern = regexp.MustCompile(`^v[0-9.]+$`)
@@ -84,38 +101,56 @@ func fetchLatestVersion(c *http.Client, github *config.GitHub) (string, error) {
 	return release.Tag, nil
 }
 
-func constructBinaryName(tagName string) string {
-	osType := strings.ToLower(runtime.GOOS)
-	if osType == "darwin" {
+// constructBinaryNameForPlatform mirrors the archive names and supported builds
+// in .goreleaser.yaml. Go's arm build is published for GOARM=7.
+func constructBinaryNameForPlatform(tagName, goos, goarch string) (string, error) {
+	osType, extName := goos, "tar.gz"
+	supported := false
+	switch goos {
+	case "linux":
+		supported = goarch == "386" || goarch == "amd64" || goarch == "arm" || goarch == "arm64" || goarch == "loong64"
+	case "darwin":
 		osType = "macos"
-	}
-
-	archType := runtime.GOARCH
-	if archType == "arm64" {
-		archType = "aarch64"
-	}
-	if archType == "amd64" {
-		archType = "x86_64"
-	}
-
-	extName := "tar.gz"
-	if osType == "windows" {
+		supported = goarch == "amd64" || goarch == "arm64"
+	case "windows":
 		extName = "zip"
+		supported = goarch == "386" || goarch == "amd64" || goarch == "arm64"
+	}
+	if !supported {
+		return "", fmt.Errorf("vfox has no prebuilt release archive for %s/%s", goos, goarch)
 	}
 
-	fileName := fmt.Sprintf("vfox_%s_%s_%s.%s", tagName[1:], osType, archType, extName)
-	return fileName
+	archType := goarch
+	switch goarch {
+	case "arm64":
+		archType = "aarch64"
+	case "amd64":
+		archType = "x86_64"
+	case "386":
+		archType = "i386"
+	case "arm":
+		archType = "armv7"
+	}
+	return fmt.Sprintf("vfox_%s_%s_%s.%s", tagName[1:], osType, archType, extName), nil
 }
 
-func generateUrls(currVersion string, tagName string, github *config.GitHub) (string, string) {
-	fileName := constructBinaryName(tagName)
+func generateUrls(currVersion, tagName, goos, goarch string, github *config.GitHub) (string, string, error) {
+	fileName, err := constructBinaryNameForPlatform(tagName, goos, goarch)
+	if err != nil {
+		return "", "", err
+	}
 	binURL := github.WebBase() + fmt.Sprintf("/version-fox/vfox/releases/download/%s/%s", tagName, fileName)
 	diffURL := github.WebBase() + fmt.Sprintf("/version-fox/vfox/compare/%s...%s", currVersion, tagName)
-	return binURL, diffURL
+	return binURL, diffURL, nil
 }
 
 func downloadFile(c *http.Client, filepath string, url string) error {
-	resp, err := c.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return util.RedactError(err)
+	}
+	util.KeepContentEncoding(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return util.RedactError(err)
 	}
@@ -136,7 +171,129 @@ func downloadFile(c *http.Client, filepath string, url string) error {
 	return out.Close()
 }
 
+var runUpgradeForPlatform = upgradeForPlatform
+
+// fetchReleaseFile returns the content of a small file of a release.
+func fetchReleaseFile(c *http.Client, url string) ([]byte, error) {
+	resp, err := c.Get(url)
+	if err != nil {
+		return nil, util.RedactError(err)
+	}
+	defer resp.Body.Close()
+
+	if err = util.UnexpectedStatusError(resp, url); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxReleaseResponseBytes))
+}
+
+// findChecksum returns the SHA-256 that checksums, the checksums.txt from url, lists for fileName.
+// A "*" before the name marks binary mode, as sha256sum -b writes it.
+func findChecksum(checksums []byte, url string, fileName string) (string, error) {
+	scanner := bufio.NewScanner(bytes.NewReader(checksums))
+	for scanner.Scan() {
+		if fields := strings.Fields(scanner.Text()); len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == fileName {
+			return fields[0], nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("no checksum for %s in %s", fileName, util.RedactSourceURL(url))
+}
+
+// verifyArchive compares the SHA-256 of the archive downloaded from archiveURL
+// with the one in the checksums.txt published next to it, and then checks the
+// signature of that checksums.txt.
+func verifyArchive(c *http.Client, archivePath, archiveURL, tag string) error {
+	releaseURL, fileName := path.Split(archiveURL)
+	checksums, err := fetchReleaseFile(c, releaseURL+checksumsFile)
+	if err != nil {
+		return err
+	}
+	want, err := findChecksum(checksums, releaseURL+checksumsFile, fileName)
+	if err != nil {
+		return err
+	}
+
+	archive, err := os.Open(archivePath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = archive.Close() }()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, archive); err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, want) {
+		return fmt.Errorf("SHA-256 of %s is %s, but checksums.txt lists %s", fileName, got, want)
+	}
+	return verifySignature(c, filepath.Dir(archivePath), releaseURL, tag, checksums)
+}
+
+// verifySignature lets cosign check that the release workflow of vfox signed
+// checksums, the checksums.txt of the release. It puts the files for cosign in dir.
+func verifySignature(c *http.Client, dir, releaseURL, tag string, checksums []byte) error {
+	// This vfox is newer than the releases without a bundle, so only a mirror that
+	// wants to skip the signature check can call one of them the latest.
+	if util.CompareVersion(strings.TrimPrefix(tag, "v"), firstBundledRelease) < 0 {
+		return fmt.Errorf("%s is not signed: releases before v%s have no %s", tag, firstBundledRelease, checksumsBundleFile)
+	}
+	// A release without the bundle is refused even when there is no cosign to read it.
+	bundle, err := fetchReleaseFile(c, releaseURL+checksumsBundleFile)
+	if err != nil {
+		return fmt.Errorf("no signature for %s: %w", checksumsFile, err)
+	}
+
+	cosign, err := exec.LookPath("cosign")
+	if errors.Is(err, exec.ErrNotFound) {
+		fmt.Printf("cosign is not on PATH, so the signature of %s was not checked.\n", checksumsFile)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	checksumsPath := filepath.Join(dir, checksumsFile)
+	if err := os.WriteFile(checksumsPath, checksums, 0644); err != nil {
+		return err
+	}
+	bundlePath := filepath.Join(dir, checksumsBundleFile)
+	if err := os.WriteFile(bundlePath, bundle, 0644); err != nil {
+		return err
+	}
+	cmd, err := util.ProgramCommand(cosign, []string{
+		"verify-blob", checksumsPath,
+		"--bundle", bundlePath,
+		"--certificate-identity-regexp", releaseSignerIdentity,
+		"--certificate-oidc-issuer", releaseSignerIssuer,
+	})
+	if err != nil {
+		return err
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		hint := ""
+		if bytes.Contains(output, []byte("bundle does not contain cert")) {
+			hint = "\nThis cosign is too old to read the signature: use 2.4.2 or later."
+		}
+		return fmt.Errorf("%s could not verify the signature of %s (%w):\n%s%s", cosign, checksumsFile, err, bytes.TrimSpace(output), hint)
+	}
+	fmt.Printf("cosign verified the signature of %s.\n", checksumsFile)
+	return nil
+}
+
 func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
+	// upgrade replaces vfox itself and takes no argument. A command that was
+	// not parsed has no arguments at all.
+	if args := cmd.Args(); args != nil && args.Len() > 0 {
+		return cli.Exit("usage: vfox upgrade", 1)
+	}
+	return runUpgradeForPlatform(runtime.GOOS, runtime.GOARCH, RequestPermission)
+}
+
+// Keep platform selection and permission checks explicit so unsupported
+// platforms can be tested without attempting to elevate or replace the executable.
+func upgradeForPlatform(goos, goarch string, requestPermission func() error) error {
 	exePath, err := os.Executable()
 	if err != nil {
 		return cli.Exit("Failed to get executable path: "+err.Error(), 1)
@@ -167,11 +324,25 @@ func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
 	if currVersion == latestVersion {
 		return cli.Exit("vfox is already up to date.", 0)
 	}
-	if err = RequestPermission(); err != nil {
+	// A mirror or a cached "latest" answer can name a release older than the
+	// running one. Installing it would silently downgrade vfox.
+	if util.CompareVersion(currVersion, latestVersion) > 0 {
+		return cli.Exit(fmt.Sprintf("vfox %s is newer than the latest release %s; not downgrading.", currVersion, latestVersion), 0)
+	}
+	binURL, diffURL, err := generateUrls(currVersion, latestVersion, goos, goarch, github)
+	if err != nil {
+		return cli.Exit(err.Error(), 1)
+	}
+	if err = requestPermission(); err != nil {
 		return err
 	}
+	return installRelease(httpClient, exePath, binURL, diffURL, latestVersion)
+}
+
+// installRelease replaces the executable at exePath with the one of the
+// latestVersion release.
+func installRelease(httpClient *http.Client, exePath, binURL, diffURL, latestVersion string) error {
 	exeDir, exeName := filepath.Split(exePath)
-	binURL, diffURL := generateUrls(currVersion, latestVersion, github)
 	tempFile := "vfox_latest.tar.gz"
 	if runtime.GOOS == "windows" {
 		tempFile = "vfox_latest.zip"
@@ -200,6 +371,9 @@ func upgradeCmd(ctx context.Context, cmd *cli.Command) error {
 
 	if err := downloadFile(httpClient, tempFile, binURL); err != nil {
 		return cli.Exit("Failed to download file: "+err.Error(), 1)
+	}
+	if err := verifyArchive(httpClient, tempFile, binURL, latestVersion); err != nil {
+		return cli.Exit("Failed to verify file: "+err.Error(), 1)
 	}
 	decompressor := util.NewDecompressor(tempFile)
 	if err := decompressor.Decompress(tempDir); err != nil {

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -359,6 +360,78 @@ func TestUninstallStillCleansInstalledVersions(t *testing.T) {
 	}
 }
 
+// Go keeps its module cache in directories nobody can write to, and the Go plugin
+// puts that cache in the version's directory.
+func TestAVersionWithReadOnlyDirectoriesCanBeDeleted(t *testing.T) {
+	for name, remove := range map[string]func(s *impl) error{
+		"uninstall": func(s *impl) error { return s.Uninstall("1.0.0") },
+		"reinstall": func(s *impl) error { return s.Reinstall("1.0.0") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestSDK(t, (&testPlugin{}).withCommand(t, "tool"))
+			mustInstall(t, s, "1.0.0")
+			dep := filepath.Join(s.mainRuntimePath("1.0.0"), "mod", "dep@v1.0.0")
+			if err := os.MkdirAll(dep, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dep, "dep.go"), nil, 0o444); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{dep, filepath.Dir(dep)} {
+				if err := os.Chmod(dir, 0o555); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := remove(s); err != nil {
+				t.Fatal(err)
+			}
+			if exists(dep) {
+				t.Error("the read-only directory is still there")
+			}
+			if left := s.leftoverPath("1.0.0", 0); exists(left) {
+				t.Errorf("%s is still there", left)
+			}
+		})
+	}
+}
+
+// A failed install removes what it wrote, read-only directories included:
+// the deferred cleanup of an install whose PostInstall fails.
+func TestAFailedInstallWithReadOnlyDirectoriesIsCleanedUp(t *testing.T) {
+	boom := errors.New("post install failed")
+	var dep string
+	s := newTestSDK(t, &testPlugin{postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+		dep = filepath.Join(ctx.SdkInfo["test-sdk"].Path, "mod", "dep@v1.0.0")
+		if err := os.MkdirAll(dep, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dep, "dep.go"), nil, 0o444); err != nil {
+			return err
+		}
+		for _, dir := range []string{dep, filepath.Dir(dep)} {
+			if err := os.Chmod(dir, 0o555); err != nil {
+				return err
+			}
+		}
+		return boom
+	}})
+
+	err := s.Install("1.0.0")
+	if !errors.Is(err, boom) {
+		t.Fatalf("Install: %v, want the PostInstall error", err)
+	}
+	if strings.Contains(err.Error(), "clean incomplete installation") {
+		t.Errorf("the cleanup failed: %v", err)
+	}
+	if dep == "" || exists(dep) {
+		t.Errorf("the read-only directory %q is still there", dep)
+	}
+	if exists(s.mainRuntimePath("1.0.0")) {
+		t.Errorf("%s is still there", s.mainRuntimePath("1.0.0"))
+	}
+}
+
 // Uninstall unsets the version in the global scope only when the global
 // config asks for it; a version only the project asks for leaves it alone.
 func TestUninstallFollowsTheGlobalVersion(t *testing.T) {
@@ -449,7 +522,7 @@ func TestALinkInsideAnInstalledVersionIsNotALinkedVersion(t *testing.T) {
 func TestDetect(t *testing.T) {
 	t.Run("plugin without the hook", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{})
-		if _, err := s.Detect(); !errors.Is(err, ErrDetectNotSupported) {
+		if _, _, err := s.Detect(); !errors.Is(err, ErrDetectNotSupported) {
 			t.Errorf("err = %v, want ErrDetectNotSupported", err)
 		}
 	})
@@ -457,12 +530,12 @@ func TestDetect(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return nil, plugin.ErrNoResultProvide
 		}})
-		found, err := s.Detect()
-		if err != nil || len(found) != 0 {
-			t.Errorf("found = %v, err = %v", found, err)
+		found, skipped, err := s.Detect()
+		if err != nil || len(found) != 0 || len(skipped) != 0 {
+			t.Errorf("found = %v, skipped = %v, err = %v", found, skipped, err)
 		}
 	})
-	t.Run("unusable entries are dropped", func(t *testing.T) {
+	t.Run("unusable entries are dropped and reported", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return []*plugin.DetectHookResultItem{
 				{Version: "21.0.3-tem", Path: "/jdk/21", Note: "found"},
@@ -474,7 +547,7 @@ func TestDetect(t *testing.T) {
 				{Version: "11", Path: "/jdk/11"},
 			}, nil
 		}})
-		found, err := s.Detect()
+		found, skipped, err := s.Detect()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,12 +555,16 @@ func TestDetect(t *testing.T) {
 		if len(found) != len(want) || found[0] != want[0] || found[1] != want[1] {
 			t.Errorf("found = %+v, want %+v", found, want)
 		}
+		wantSkipped := []string{"17: the plugin gave no path", `"latest": not a usable version name`, `"a/b": not a usable version name`}
+		if !slices.Equal(skipped, wantSkipped) {
+			t.Errorf("skipped = %q, want %q", skipped, wantSkipped)
+		}
 	})
 	t.Run("hook error", func(t *testing.T) {
 		s := newTestSDK(t, &testPlugin{detect: func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error) {
 			return nil, errors.New("boom")
 		}})
-		if _, err := s.Detect(); err == nil || !strings.Contains(err.Error(), "boom") {
+		if _, _, err := s.Detect(); err == nil || !strings.Contains(err.Error(), "boom") {
 			t.Errorf("err = %v", err)
 		}
 	})
@@ -644,8 +721,8 @@ func TestHasVersion(t *testing.T) {
 		t.Error("CheckRuntimeExist must stay the stricter question")
 	}
 	for version, want := range map[Version]bool{"gone": true, "1.2.3": false, "": false} {
-		if got := s.HasLeftovers(version); got != want {
-			t.Errorf("HasLeftovers(%q) = %v, want %v", version, got, want)
+		if got, err := s.HasLeftovers(version); err != nil || got != want {
+			t.Errorf("HasLeftovers(%q) = %v, %v, want %v", version, got, err, want)
 		}
 	}
 	// Leftovers do not change how a leading "v" is read.
@@ -654,5 +731,95 @@ func TestHasVersion(t *testing.T) {
 	}
 	if got := StripVersionPrefix(s, "v1.2.3"); got != "1.2.3" {
 		t.Errorf("StripVersionPrefix(v1.2.3) = %q, want 1.2.3", got)
+	}
+}
+
+// A plugin may also put a directory of the user's own on PATH, such as the bin
+// of a GOPATH. The commands in it say nothing about the directory being linked.
+func userToolsPlugin(t *testing.T) *testPlugin {
+	t.Helper()
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{
+			{Key: "PATH", Value: filepath.Join(ctx.Path, "bin")},
+			{Key: "PATH", Value: filepath.Join(tools, "bin")},
+		}, nil
+	}}
+}
+
+func TestLinkRejectsADirectoryWhenOnlyAUserDirectoryOnPathHoldsCommands(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	empty := newExternalSDK(t) // no bin directory at all
+
+	err := s.Link("nothing", empty, LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+	if exists(s.packagePath("nothing")) || len(s.InstalledList()) != 0 {
+		t.Error("a refused link must leave nothing behind")
+	}
+}
+
+func TestLinkAcceptsAnSDKNextToAUserDirectoryOnPath(t *testing.T) {
+	s := newTestSDK(t, userToolsPlugin(t))
+	mustLink(t, s, "ok", newExternalSDK(t, "tool"))
+}
+
+func TestLinkLooksAtAllDirectoriesWhenNoneIsInsideTheSDK(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools")
+	writeTestCommand(t, filepath.Join(tools, "bin"), "mytool")
+	s := newTestSDK(t, &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		return []*plugin.EnvKeysHookResultItem{{Key: "PATH", Value: filepath.Join(tools, "bin")}}, nil
+	}})
+	mustLink(t, s, "outside", newExternalSDK(t))
+}
+
+// pathPlugin puts the given directories on PATH: ctx.Path joined with each
+// relative one, and each absolute one as it is.
+func pathPlugin(dirs ...string) *testPlugin {
+	return &testPlugin{envKeys: func(ctx *plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error) {
+		var items []*plugin.EnvKeysHookResultItem
+		for _, dir := range dirs {
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(ctx.Path, dir)
+			}
+			items = append(items, &plugin.EnvKeysHookResultItem{Key: "PATH", Value: dir})
+		}
+		return items, nil
+	}}
+}
+
+func TestLinkRefusesWhenNoDirectoryOnPathIsInsideAndNoneHoldsCommands(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	if err := os.MkdirAll(tools, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin(tools))
+	err := s.Link("nothing", newExternalSDK(t), LinkOptions{})
+	if err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict", err)
+	}
+}
+
+func TestLinkRefusesAnSDKDirectoryBesideASiblingToolsDirectory(t *testing.T) {
+	parent := t.TempDir()
+	writeTestCommand(t, filepath.Join(parent, "stub-1.0-tools", "bin"), "mytool")
+	sdkDir := filepath.Join(parent, "stub-1.0")
+	if err := os.MkdirAll(sdkDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSDK(t, pathPlugin("bin", filepath.Join(parent, "stub-1.0-tools", "bin")))
+	if err := s.Link("beside", sdkDir, LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: a directory beside the SDK is not inside it", err)
+	}
+}
+
+func TestLinkRefusesAnSDKRootWithoutCommandsWhenThePluginPutsTheRootOnPath(t *testing.T) {
+	tools := filepath.Join(t.TempDir(), "tools", "bin")
+	writeTestCommand(t, tools, "mytool")
+	s := newTestSDK(t, pathPlugin(".", tools))
+	if err := s.Link("root", newExternalSDK(t), LinkOptions{}); err == nil || !strings.Contains(err.Error(), "does not look like") {
+		t.Fatalf("err = %v, want the plugin's verdict: the SDK root itself is inside the SDK", err)
 	}
 }

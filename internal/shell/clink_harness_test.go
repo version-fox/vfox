@@ -69,6 +69,9 @@ const clinkConfig = "proxy.url = \nproxy.enable = false\nstorage.sdkPath = \nreg
 // The plugins in testdata/clink/vfox_available.txt, in the order they are listed.
 var clinkPlugins = []string{"nodejs", "java", "golang", "python", "dotnet-core", "my-plugin"}
 
+// The directories that clink.dirmatches finds in testdata/clink/fake_clink.lua.
+var clinkDirectories = []string{`project\`, `vfox-alpha\`}
+
 // The SDKs in testdata/clink/vfox_ls.txt. python has no version installed.
 var (
 	clinkSdks        = []string{"golang", "java", "nodejs", "python"}
@@ -223,6 +226,13 @@ func (rt *clinkRuntime) complete(line string) []string {
 	result.ForEach(func(_, match lua.LValue) { matches = append(matches, match.String()) })
 	slices.Sort(matches)
 	return slices.Compact(matches)
+}
+
+// ClinkMatches returns the sorted matches Clink offers after line, for the tests
+// in package shell_test. Those can import cmd/commands, which imports this package.
+func ClinkMatches(t *testing.T, line string) []string {
+	t.Helper()
+	return loadedClink(t).complete(line)
 }
 
 // filterPrompt draws a prompt, which is when the script updates the environment.

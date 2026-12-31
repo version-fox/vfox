@@ -438,7 +438,7 @@ func TestInstallPluginToTempRedactsUnsupportedExtension(t *testing.T) {
 		UserConfig: &config.Config{Proxy: config.EmptyProxy},
 	}}
 
-	_, err := m.installPluginToTemp("http://user:s3cret@example.com/plugin.txt?token=abc123")
+	_, err := m.installPluginToTemp("http://user:s3cret@example.com/plugin.txt?token=abc123", nil)
 	if err == nil {
 		t.Fatal("installPluginToTemp() error = nil, want an unsupported type error")
 	}
@@ -1218,6 +1218,25 @@ func TestRemoveUnsetsGlobalVersionAndCleansLinksWhenRemoved(t *testing.T) {
 	globalLink := filepath.Join(f.meta.Working.GlobalSdkDir, "alpha")
 	if env.IsDirSymlink(globalLink) {
 		t.Fatalf("global symlink %q still exists after Remove", globalLink)
+	}
+}
+
+func TestRemoveDeletesReadOnlyDirectories(t *testing.T) {
+	f, s := setupGlobalAlphaForRemove(t)
+	installed := s.Metadata().SdkInstalledPath
+	dir := filepath.Join(installed, "v-1.0.0", "mod")
+	if err := os.MkdirAll(filepath.Join(dir, "dep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.Remove("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(installed); !os.IsNotExist(err) {
+		t.Fatalf("SDK directory should be gone: %v", err)
 	}
 }
 

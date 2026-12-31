@@ -24,6 +24,7 @@ import (
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t *testing.T) {
@@ -34,7 +35,7 @@ func TestRenderActivateScriptForIDEEnvironmentResolutionSkipsHookSessionState(t 
 		"PATH": &path,
 	}
 
-	got, err := renderActivateScript("zsh", "/usr/bin/vfox", nil, exportEnvs, false)
+	got, err := renderActivateScript("zsh", "/usr/bin/vfox", nil, exportEnvs, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestRenderActivateScriptPowerShellIsASCII(t *testing.T) {
 	got, err := renderActivateScript("pwsh", "C:/用户/vfox.exe", nil, env.Vars{
 		"PATH":           &path,
 		env.OrigPathFlag: &path,
-	}, false)
+	}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestRenderActivateScriptPowerShellIsASCII(t *testing.T) {
 func TestRenderActivateScriptPassesNushellConfigPath(t *testing.T) {
 	configDir := t.TempDir()
 
-	got, err := renderActivateScript("nushell", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false)
+	got, err := renderActivateScript("nushell", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -108,7 +109,7 @@ func TestRenderActivateScriptPassesNushellConfigPath(t *testing.T) {
 func TestRenderActivateScriptPassesNuConfigPath(t *testing.T) {
 	configDir := t.TempDir()
 
-	got, err := renderActivateScript("nu", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false)
+	got, err := renderActivateScript("nu", "/usr/bin/vfox", []string{configDir}, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
@@ -130,7 +131,7 @@ func TestRenderActivateScriptPassesNuConfigPath(t *testing.T) {
 func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 	for _, shellName := range []string{"nu", "nushell"} {
 		t.Run(shellName, func(t *testing.T) {
-			got, err := renderActivateScript(shellName, "/usr/bin/vfox", nil, env.Vars{}, false)
+			got, err := renderActivateScript(shellName, "/usr/bin/vfox", nil, env.Vars{}, false, false)
 			if err != nil {
 				t.Fatalf("renderActivateScript(%q) failed: %v", shellName, err)
 			}
@@ -154,11 +155,11 @@ func TestRenderActivateScriptNushellDirectOutput(t *testing.T) {
 	}
 }
 
-func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
+func TestRenderActivateScriptCallsTheSameExecutable(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake vfox is a shell script")
 	}
-	for _, name := range []string{"bash", "zsh"} {
+	for name, prompt := range map[string]string{"bash": "_vfox_hook", "zsh": "_vfox_hook", "fish": "emit fish_prompt"} {
 		t.Run(name, func(t *testing.T) {
 			shellPath, err := exec.LookPath(name)
 			if err != nil {
@@ -166,7 +167,7 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			}
 			dir := t.TempDir()
 			record := filepath.Join(dir, "args")
-			self := filepath.Join(dir, "not on PATH", "vfox")
+			self := filepath.Join(dir, "not on PATH $HOME\"`\\'{{ bs\\$x bsq\\\"d", "vfox")
 			if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -174,31 +175,142 @@ func TestRenderActivateScriptCleansUpWithTheSameExecutable(t *testing.T) {
 			if err := os.WriteFile(self, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			hook, err := renderActivateScript(name, self, nil, env.Vars{}, false)
-			if err != nil {
-				t.Fatalf("renderActivateScript() failed: %v", err)
-			}
-			cmd := exec.Command(shellPath, "-c", hook)
+			hook := activateWithExecutable(t, name, self)
+			cmd := exec.Command(shellPath, "-c", hook+"\n"+prompt)
 			cmd.Env = []string{"HOME=" + dir, "PATH=/usr/bin:/bin"}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s failed: %v\n%s", name, err, out)
 			}
 			got, _ := os.ReadFile(record)
-			if !strings.Contains(string(got), "env --cleanup") {
-				t.Fatalf("the EXIT trap did not run %s env --cleanup; it ran: %q", self, got)
+			for _, want := range []string{"env -s " + name, "env --cleanup"} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("the hook did not run %s %s; it ran: %q", self, want, got)
+				}
 			}
 		})
 	}
 }
 
+// Outside Windows a backslash is part of a name, so it must reach the hook as it is.
+func TestActivateKeepsBackslashInExecutablePath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows separates directories with a backslash")
+	}
+	const self = `/opt/back\slash/vfox`
+	for name, wants := range map[string][]string{
+		"pwsh": {
+			`Set-Variable -Name "__VFOX_SELF_$__vfoxPromptId" -Value '` + self + `' -Scope Global;`,
+			`& $global:__VFOX_SELF_@@ID@@ env -s pwsh;`,
+		},
+		"nushell": {`^'` + self + `' env -s nushell`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := activateWithExecutable(t, name, self)
+			for _, want := range wants {
+				if !strings.Contains(got, want) {
+					t.Fatalf("activate does not contain %s:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
+// activateWithExecutable returns what `vfox activate` prints when vfox is self.
+func activateWithExecutable(t *testing.T, shellName, self string) string {
+	t.Helper()
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	original := pathmeta.Executable
+	pathmeta.Executable = func() (string, error) { return self, nil }
+	t.Cleanup(func() { pathmeta.Executable = original })
+	out, _ := runInProcessCaptured(t, f, logger.InfoLevel, "activate", shellName)
+	return out
+}
+
 // The script that activate prints for Nushell is read as a template once more,
 // so a "{{" in the path of vfox must not reach it as it is.
 func TestRenderActivateScriptNushellDirectOutputKeepsBracesInPath(t *testing.T) {
-	got, err := renderActivateScript("nushell", "/opt/{{x}}/vfox", nil, env.Vars{}, false)
+	got, err := renderActivateScript("nushell", "/opt/{{x}}/vfox", nil, env.Vars{}, false, false)
 	if err != nil {
 		t.Fatalf("renderActivateScript() failed: %v", err)
 	}
 	if want := `^"/opt/\{\{x\}\}/vfox" env -s nushell --full`; !strings.Contains(got, want) {
 		t.Fatalf("direct activation script does not run %s:\n%s", want, got)
+	}
+}
+
+func TestActivateUsesStablePathOnlyForTheRunningExecutable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
+	}
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"same file", "link"},
+		{"different installation", "other"},
+		{"relative PATH entry", "relative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			self := filepath.Join(f.root, "Cellar", "vfox", "1.0", "bin", "vfox")
+			must(t, os.MkdirAll(filepath.Dir(self), 0o755))
+			must(t, os.WriteFile(self, nil, 0o755))
+			original := pathmeta.Executable
+			pathmeta.Executable = func() (string, error) { return self, nil }
+			t.Cleanup(func() { pathmeta.Executable = original })
+
+			link := filepath.Join(f.system, "vfox")
+			want := self
+			switch tc.path {
+			case "link":
+				must(t, os.Symlink(self, link))
+				want = link
+			case "other":
+				must(t, os.WriteFile(link, nil, 0o755))
+			case "relative":
+				must(t, os.Symlink(self, link))
+				relative, err := filepath.Rel(f.work, f.system)
+				must(t, err)
+				f.env["PATH"] = relative
+				t.Setenv("GODEBUG", "execerrdot=0")
+			}
+			out, _ := runInProcessCaptured(t, f, logger.InfoLevel, "activate", "bash")
+			if !strings.Contains(out, `"`+want+`" env -s bash`) {
+				t.Errorf("expected the hook to run %s:\n%s", want, out)
+			}
+		})
+	}
+}
+
+// A saved vfox.nu regenerates itself by invoking vfox by its absolute path.
+// The next shell may have a different PATH from the one that saved the script.
+func TestActivateKeepsNushellInvocationPath(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux resolves the vfox symlink through /proc/self/exe")
+	}
+	self, err := os.Executable()
+	must(t, err)
+	for _, name := range []string{"not on PATH", "another installation first", "another link first"} {
+		t.Run(name, func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			link := filepath.Join(f.root, "vfox")
+			linkFile(t, self, link)
+			original := os.Args[0]
+			os.Args[0] = link
+			t.Cleanup(func() { os.Args[0] = original })
+
+			switch name {
+			case "another installation first":
+				writeCommand(t, f.system, "vfox")
+				f.env["PATH"] = pathList(f.system, f.root)
+			case "another link first":
+				linkFile(t, self, filepath.Join(f.system, "vfox"))
+				f.env["PATH"] = pathList(f.system, f.root)
+			}
+
+			runInProcessCaptured(t, f, logger.InfoLevel, "activate", "nushell", f.work)
+			script := readFile(t, filepath.Join(f.work, "vfox.nu"))
+			mustContain(t, "saved vfox.nu", script, "^'"+link+"' activate nushell $nu.default-config-dir")
+		})
 	}
 }

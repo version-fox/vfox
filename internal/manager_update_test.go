@@ -28,8 +28,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // updateTestPlugin is a minimal SDK plugin whose version and manifestUrl are
@@ -47,7 +49,8 @@ func TestUpdateInstallsManifestUrlUpdate(t *testing.T) {
 	newPlugin := fmt.Sprintf(updateTestPlugin, "9.9.9", "")
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
-	entry, err := zw.CreateHeader(&zip.FileHeader{Name: "main.lua", Method: zip.Store})
+	stored := time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
+	entry, err := zw.CreateHeader(&zip.FileHeader{Name: "main.lua", Method: zip.Store, Modified: stored})
 	if err != nil {
 		t.Fatalf("create zip entry: %v", err)
 	}
@@ -103,6 +106,12 @@ func TestUpdateInstallsManifestUrlUpdate(t *testing.T) {
 	}
 	if !strings.Contains(string(content), `version="9.9.9"`) {
 		t.Fatalf("updated plugin = %q, want version 9.9.9 in the plugin directory", content)
+	}
+	// The cached output of vfox env is keyed by the time of the plugin's files.
+	if info, err := os.Stat(filepath.Join(pluginDir, "main.lua")); err != nil {
+		t.Fatal(err)
+	} else if info.ModTime().Equal(stored) {
+		t.Fatal("updated plugin has the time stored in the archive, want that of the update")
 	}
 
 	// Damage a stored entry, retaining the original ZIP checksum.
@@ -421,11 +430,32 @@ func TestInstallPluginToTempNamesFileWithAcceptedExtension(t *testing.T) {
 		"/dl?token=abc123&file=plugin.zip",
 	} {
 		t.Run(p, func(t *testing.T) {
-			wrapper, err := f.installPluginToTemp(srv.URL + p)
+			wrapper, err := f.installPluginToTemp(srv.URL+p, nil)
 			if err != nil {
 				t.Fatalf("installPluginToTemp() error = %v", err)
 			}
 			wrapper.Close()
 		})
+	}
+}
+
+func TestUpdateRefusesLinkedPlugin(t *testing.T) {
+	f := newManagerFixture(t)
+	pluginDir := filepath.Join(f.meta.Shared.Plugins, "demo")
+	if err := os.MkdirAll(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginDir, "main.lua"), []byte(fmt.Sprintf(updateTestPlugin, "0.0.1", "")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	dir := linkPluginDir(t, f, "demo")
+
+	err := f.Update("demo")
+	want := fmt.Sprintf("demo plugin not updated, its directory %s is a link, update the plugin it leads to", dir)
+	if err == nil || err.Error() != want {
+		t.Fatalf("Update() error = %v, want %q", err, want)
+	}
+	if !env.IsDirSymlink(dir) {
+		t.Error("Update replaced the link")
 	}
 }

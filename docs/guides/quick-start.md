@@ -70,9 +70,16 @@ Types: deb
 URIs: https://apt.fury.io/versionfox/
 Suites: /
 Signed-By: /dev/null
+Trusted: yes
 EOF
-sudo apt-get update -o Acquire::AllowReleaseNoSignature=true -o Acquire::AllowInsecureRepositories=true
-sudo apt-get install vfox --allow-unauthenticated
+sudo apt-get update
+sudo apt-get install vfox
+```
+
+If you created `versionfox.sources` earlier without the `Trusted: yes` line, `sudo apt-get update` fails with `does not have a Release file`. Add the line to the existing file:
+
+```shell
+echo "Trusted: yes" | sudo tee -a /etc/apt/sources.list.d/versionfox.sources
 ```
 
 </TabItem>
@@ -131,9 +138,9 @@ If GitHub access is slow or restricted, you can use a proxy/mirror to download b
 curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfox/main/install.sh | bash -s -- --vfox-installer-github-base-url="https://gh-proxy.org/https://github.com"
 ```
 
-Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`).
+Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and for v1.0.10 and later also `checksums.txt.sigstore.json`: without it the script stops, even when cosign is not installed. The script needs `sha256sum` or `shasum` to check the archive.
 
-Set the registry for plugin manifests and the GitHub mirror for upgrades and GitHub archives listed in those manifests.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -144,6 +151,32 @@ If sudo uses root’s home, set root’s mirror with `sudo vfox config github.ba
 
 </TabItem>
 </Tabs>
+
+### Check a Download {#check-download}
+
+The install script checks the archive for you. For v1.0.10 and later it also checks the signature of `checksums.txt` when cosign is on `PATH`; v1.0.8 and older are installed after the SHA-256 check alone. To check a `.tar.gz`, `.zip`, `.deb` or `.rpm` file that you downloaded from the [Releases](https://github.com/version-fox/vfox/releases) page, download `checksums.txt` and `checksums.txt.sigstore.json` of the same release into the same directory, and run these commands there. `checksums.txt` does not list the `setup` installer and the `.msixbundle` package.
+
+Compare the file with its line in `checksums.txt`:
+
+```shell
+sha256sum --check --ignore-missing checksums.txt
+```
+
+The check passed only if the output has the line `<file>: OK`. On macOS, the command also succeeds, without output, when it finds none of the files, for example because the download was renamed.
+
+If your system has no `sha256sum`, use `shasum -a 256` with the same options. On Alpine and other systems with the `sha256sum` of BusyBox, which does not have these options, run:
+
+```shell
+grep ' <file>$' checksums.txt | sha256sum -c
+```
+
+In PowerShell, compare the output of `Get-FileHash <file>` with the line yourself; upper and lower case do not matter.
+
+Then check that the vfox release workflow signed `checksums.txt`. This needs [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 2.4.2 or later, and works for v1.0.10 and later:
+
+```shell
+cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json --certificate-identity-regexp '^https://github[.]com/version-fox/vfox/[.]github/workflows/go-releaser[.]yml@refs/tags/v.+$' --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 ## 2. Hook vfox to your Shell
 
@@ -188,6 +221,12 @@ Set-ExecutionPolicy -ExecutionPolicy RemoteSigned
 ```
 
 Type `Y` and press Enter to confirm.
+
+vfox can also complete its commands, flags, and [SDKs](../usage/core-commands.md#completion) in PowerShell. The release archive contains `completions/powershell_autocomplete.ps1`; the Homebrew, DEB, and RPM packages do not install it. For archive or source installations, add a line to your `$PROFILE` that dot-sources the script from the extracted archive or repository checkout:
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
+```
 
 </TabItem>
 <TabItem label="Clink & Cmder">
@@ -261,7 +300,7 @@ vfox install nodejs@21.5.0
 
 ::: warning ⚠️ About the Latest Version
 
-`latest` is a special marker that takes the first version (usually the latest) from the list of available versions returned by the plugin. Both `install` and `use` commands support this marker, but **it is not recommended for production use**.
+For `install` and `use`, `latest` selects the first version the plugin has not marked as a pre-release. If all versions are marked, it selects the first one in the list. **Using `latest` is not recommended for production.**
 
 ```bash
 vfox install nodejs@latest
@@ -287,9 +326,9 @@ Always use exact version numbers to ensure project stability and reproducibility
 **Project > Session > Global > System**
 
 ::: info 📌 Default Behavior
-**On Unix-like systems, vfox defaults to Session level**. If you don't specify `-p` (project level) or `-g` (global) flags, using `vfox use` command is equivalent to `vfox use -s`. When you close the shell session, the Session level configuration is automatically cleaned up and destroyed.
+**vfox defaults to Session level**. If you don't specify `-p` (project level) or `-g` (global) flags, using `vfox use` command is equivalent to `vfox use -s`. When you close the shell session, the Session level configuration is automatically cleaned up and destroyed.
 
-**On Windows, vfox defaults to Global level** because shell hook support is not available in the same way, so `vfox use` without an explicit scope behaves like `vfox use -g`.
+**`vfox use` needs an activated shell** (`vfox activate`). Without one, it refuses on Unix-like systems and switches to Global level with a warning on Windows.
 :::
 
 ### Scope Overview
@@ -297,7 +336,7 @@ Always use exact version numbers to ensure project stability and reproducibility
 | Scope | Command | SDK Path | Effective Range |
 |-------|---------|----------|-----------------|
 | **Project** | `vfox use -p` | `$PWD/.vfox/sdks` | Current project directory |
-| **Session** | `vfox use -s` | `~/.vfox/tmp/<pid>/sdks` | Current Shell session |
+| **Session** | `vfox use -s` | `~/.vfox/tmp/<yyyymmdd>-<pid>` | Current Shell session |
 | **Global** | `vfox use -g` | `~/.vfox/sdks` | Global |
 
 In the home directory `$PWD/.vfox/sdks` is the global SDK path, so project links go to the session path there instead and the global links stay as they are.
@@ -310,7 +349,7 @@ vfox creates directory symlinks in different scopes pointing to actual SDK insta
 
 ```bash
 # Project > Session > Global > System
-$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<pid>/sdks/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
+$PWD/.vfox/sdks/nodejs/bin:~/.vfox/tmp/<yyyymmdd>-<pid>/nodejs/bin:~/.vfox/sdks/nodejs/bin:/usr/bin:...
 ```
 
 :::
@@ -378,6 +417,20 @@ vfox use -p --unlink nodejs@20.9.0
 
 **Note**: After using `--unlink`, the Project scope downgrades to Session scope (configuration recorded in .vfox.toml but without creating symlinks). **We strongly recommend keeping the default behavior** (creating symlinks).
 :::
+
+#### Tool attributes {#tool-attributes}
+
+A tool in `.vfox.toml` can also be a table, with the version and attributes for its plugin:
+
+```toml
+[tools]
+nodejs = "20.9.0"
+alpha = { version = "1.0.0", flavor = "zts" }
+```
+
+`vfox install --all` passes the attributes to the plugin when it installs the version, and so does `vfox install alpha`, which takes the version from the project. Which attributes have an effect depends on the plugin, so see its documentation. If several scopes set the tool, only the attributes of the entry that sets the version are used.
+
+`vfox` records the attributes in the receipt of the installed version (`.vfox-receipt.json`), which other users of the computer can read, so do not put a token or a password there. `vfox install --reinstall` uses the recorded attributes again. To install the version with other ones, uninstall it first.
 
 ---
 

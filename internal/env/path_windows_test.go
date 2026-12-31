@@ -27,14 +27,14 @@ import (
 )
 
 func TestWindowsPathFormatByShell(t *testing.T) {
-	for _, shell := range []string{"bash", "zsh", "pwsh", "clink", "nushell", ""} {
+	for _, shell := range []string{"bash", "zsh", "fish", "pwsh", "clink", "nushell", ""} {
 		t.Run(shell, func(t *testing.T) {
 			t.Setenv(HookFlag, shell)
 			paths := NewPaths(EmptyPaths)
 			paths.Add(`C:\Program Files\Git\bin`)
 			paths.Add(`D:\中文 目录\bin`)
 			want := `C:\Program Files\Git\bin;D:\中文 目录\bin`
-			if shell == "bash" || shell == "zsh" {
+			if shell == "bash" || shell == "zsh" || shell == "fish" {
 				want = "/c/Program Files/Git/bin:/d/中文 目录/bin"
 			}
 			if got := paths.String(); got != want {
@@ -81,5 +81,20 @@ func TestMSYSZshPATH(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "vfox-path-probe") {
 		t.Fatalf("tool absent from zsh PATH: %s", out)
+	}
+}
+
+// Only split names: this test does not connect to a share.
+func TestSplitDirBaseVerbatimUNC(t *testing.T) {
+	for _, tt := range []struct{ path, dir, base string }{
+		{`\\?\UNC\host\share`, `\\?\UNC\host\share`, ""},
+		{`\\?\unc\host\share\`, `\\?\unc\host\share`, ""},
+		{`//?/UNC/host/共享/`, `\\?\UNC\host\共享`, ""},
+		{`\\?\UNC\host\share\dir\child`, `\\?\UNC\host\share\dir`, "child"},
+	} {
+		dir, base := splitDirBaseUncleaned(tt.path)
+		if dir != tt.dir || base != tt.base {
+			t.Errorf("splitDirBaseUncleaned(%q) = (%q, %q), want (%q, %q)", tt.path, dir, base, tt.dir, tt.base)
+		}
 	}
 }

@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +125,16 @@ func TestSearchArgs(t *testing.T) {
 		{args: []string{"--version"}, error: true},
 		{args: []string{"--no-cache", "clang"}, error: true},
 		{args: []string{"--", "--version"}, error: true},
+		{args: []string{"clang", "--json"}, want: searchCall{sdkName: "clang", json: true}},
+		{args: []string{"--json", "clang"}, want: searchCall{sdkName: "clang", json: true}},
+		{args: []string{"clang", "-json=true"}, want: searchCall{sdkName: "clang", json: true}},
+		{args: []string{"clang", "--json=false"}, want: searchCall{sdkName: "clang"}},
+		{args: []string{"clang", "--json", "--json=false"}, want: searchCall{sdkName: "clang"}},
+		{args: []string{"clang", "--json=maybe"}, error: true},
+		{args: []string{"clang", "--", "--json"}, want: searchCall{sdkName: "clang", pluginArgs: []string{"--json"}}},
+		{args: []string{"--json", "clang", "--", "--json"}, want: searchCall{sdkName: "clang", json: true, pluginArgs: []string{"--json"}}},
+		{args: []string{"clang", "json"}, want: searchCall{sdkName: "clang", pluginArgs: []string{"json"}}},
+		{args: []string{"json"}, want: searchCall{sdkName: "json"}},
 		{args: []string{"", "echo"}, want: searchCall{pluginArgs: []string{"echo"}}},
 	} {
 		got, err := searchArgs(tc.args)
@@ -136,7 +148,7 @@ func TestSearchArgs(t *testing.T) {
 			t.Errorf("searchArgs(%q): %v", tc.args, err)
 			continue
 		}
-		if got.sdkName != tc.want.sdkName || got.help != tc.want.help || got.debug != tc.want.debug || !slices.Equal(got.pluginArgs, tc.want.pluginArgs) {
+		if got.sdkName != tc.want.sdkName || got.help != tc.want.help || got.debug != tc.want.debug || got.json != tc.want.json || !slices.Equal(got.pluginArgs, tc.want.pluginArgs) {
 			t.Errorf("searchArgs(%q) = %+v, want %+v", tc.args, got, tc.want)
 		}
 	}
@@ -195,4 +207,304 @@ func TestSearchWithPluginArgumentsSkipsTheCache(t *testing.T) {
 			t.Fatalf("step %d, search %v: want %s in %q", i+1, step.args, step.want, out)
 		}
 	}
+}
+
+func TestSearchPrintsEachErrorPrefixOnce(t *testing.T) {
+	const pluginTable = `PLUGIN = {name="bad", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`
+	for _, tc := range []struct {
+		name, plugin, prefix, reason string
+	}{
+		{
+			name:   "Available fails",
+			plugin: pluginTable + `function PLUGIN:Available(ctx) error("no versions today") end`,
+			prefix: "plugin [Available] method error:",
+			reason: "no versions today",
+		},
+		{
+			name:   "Available returns nil",
+			plugin: pluginTable + `function PLUGIN:Available(ctx) return nil end`,
+			prefix: "plugin [Available] method error:",
+			reason: "no available version provided",
+		},
+		{
+			name:   "the plugin cannot be loaded",
+			plugin: pluginTable + `error("this plugin cannot be loaded")`,
+			prefix: "bad not supported, error:",
+			reason: "this plugin cannot be loaded",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "bad", tc.plugin)
+
+			out := f.runHere(t, "search", "bad").mustFail(t, "search with a broken plugin").output()
+
+			mustContain(t, "search output", out, tc.reason)
+			if got := strings.Count(out, tc.prefix); got != 1 {
+				t.Fatalf("%q is printed %d times, want 1:\n%s", tc.prefix, got, out)
+			}
+		})
+	}
+}
+
+const richSearchPlugin = `PLUGIN = {name="rich", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx)
+  return {
+    {version="2.0.0", note="LTS", addition={{name="beta", version="11.1.0"}}},
+    {version="1.1.0"},
+    {version="1.0.0"},
+  }
+end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end
+`
+
+const richSearchJSON = `{
+  "sdks": [
+    {
+      "sdk": "rich",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "note": "LTS",
+          "additions": [
+            {
+              "name": "beta",
+              "version": "11.1.0"
+            }
+          ],
+          "installed": true
+        },
+        {
+          "version": "1.1.0",
+          "note": null,
+          "additions": [],
+          "installed": true
+        },
+        {
+          "version": "1.0.0",
+          "note": null,
+          "additions": [],
+          "installed": false
+        }
+      ]
+    }
+  ]
+}
+`
+
+const aliasedSearchJSON = `{
+  "sdks": [
+    {
+      "sdk": "rich-dev",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "note": "LTS",
+          "additions": [
+            {
+              "name": "beta",
+              "version": "11.1.0"
+            }
+          ],
+          "installed": false
+        },
+        {
+          "version": "1.1.0",
+          "note": null,
+          "additions": [],
+          "installed": false
+        },
+        {
+          "version": "1.0.0",
+          "note": null,
+          "additions": [],
+          "installed": true
+        }
+      ]
+    }
+  ]
+}
+`
+
+func TestSearchJSON(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "rich", richSearchPlugin)
+	// 2.0.0 is linked (counts as installed), 1.1.0 is installed normally, and
+	// 1.0.0 only has a copy named "db" made with install --as (leaves 1.0.0 uninstalled).
+	f.run(t, "link", "rich@2.0.0", f.external(t, "richtool")).mustSucceed(t, "link rich@2.0.0")
+	f.installOnDisk(t, "rich", "1.1.0", "richtool")
+	f.run(t, "install", "--as", "db", "rich@1.0.0").mustSucceed(t, "install --as db rich@1.0.0")
+
+	for _, noColor := range []string{"-", "1"} {
+		f.env["NO_COLOR"] = noColor
+		for _, args := range [][]string{
+			{"search", "--json", "rich"},
+			{"search", "rich", "--json"},
+			{"search", "RICH", "--json"},
+			{"search", "-json", "rich"},
+			{"search", "rich", "--json=true"},
+		} {
+			name := strings.Join(args, " ")
+			got := f.runProcess(t, args...).mustSucceed(t, name).stdout
+			if got != richSearchJSON {
+				t.Errorf("%s (NO_COLOR %s) = %s\nwant %s", name, noColor, got, richSearchJSON)
+			}
+			if strings.Contains(got, "\x1b") {
+				t.Errorf("%s (NO_COLOR %s) contains an ESC byte: %q", name, noColor, got)
+			}
+		}
+	}
+
+	// An added alias of the same plugin reports its alias as "sdk" and checks its
+	// own installed versions independently from the original SDK.
+	src := filepath.Join(t.TempDir(), "rich.lua")
+	must(t, os.WriteFile(src, []byte(richSearchPlugin), 0644))
+	f.run(t, "add", "--source", src, "--alias", "rich-dev").mustSucceed(t, "add --alias rich-dev")
+	f.run(t, "install", "rich-dev@1.0.0").mustSucceed(t, "install rich-dev@1.0.0")
+	for _, args := range [][]string{
+		{"search", "--json", "rich-dev"},
+		{"search", "RICH-DEV", "--json"},
+	} {
+		name := strings.Join(args, " ")
+		got := f.run(t, args...).mustSucceed(t, name).stdout
+		if got != aliasedSearchJSON {
+			t.Errorf("%s = %s\nwant %s", name, got, aliasedSearchJSON)
+		}
+	}
+}
+
+func TestSearchTextIsNotChangedByTheJSONFlag(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "rich", richSearchPlugin)
+	f.installOnDisk(t, "rich", "1.1.0", "richtool")
+	f.installOnDisk(t, "rich", "1.0.0", "richtool")
+
+	want := "Available versions:\n - 2.0.0 (LTS) [beta 11.1.0]\n - 1.1.0 (installed)\n - 1.0.0 (installed)\n"
+	for _, args := range [][]string{
+		{"search", "rich"},
+		{"search", "--json=false", "rich"},
+		{"search", "rich", "--json=false"},
+	} {
+		name := strings.Join(args, " ")
+		got := f.run(t, args...).mustSucceed(t, name).stdout
+		if got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSearchJSONEmptyListExitsZero(t *testing.T) {
+	f := newCLIFixture(t, false)
+	mustContain(t, "search plain", f.run(t, "search", "plain").mustFail(t, "search plain").stderr, "no available version")
+
+	want := "{\n  \"sdks\": [\n    {\n      \"sdk\": \"plain\",\n      \"versions\": []\n    }\n  ]\n}\n"
+	for _, args := range [][]string{
+		{"search", "--json", "plain"},
+		{"search", "plain", "--json"},
+	} {
+		name := strings.Join(args, " ")
+		got := f.run(t, args...).mustSucceed(t, name).stdout
+		if got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSearchJSONDoesNotPassFlagToPluginAndUsesCache(t *testing.T) {
+	t.Run("flag consumed before double dash and forwarded after", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "echo", echoPlugin)
+
+		wantArg1 := "{\n  \"sdks\": [\n    {\n      \"sdk\": \"echo\",\n      \"versions\": [\n        {\n          \"version\": \"arg1\",\n          \"note\": null,\n          \"additions\": [],\n          \"installed\": false\n        }\n      ]\n    }\n  ]\n}\n"
+		for _, args := range [][]string{
+			{"search", "--json", "echo", "arg1"},
+			{"search", "echo", "--json", "arg1"},
+		} {
+			name := strings.Join(args, " ")
+			got := f.runHere(t, args...).mustSucceed(t, name).stdout
+			if got != wantArg1 {
+				t.Errorf("%s = %s\nwant %s", name, got, wantArg1)
+			}
+		}
+
+		// After "--", --json goes to the plugin rather than enabling JSON output.
+		textOut := f.runHere(t, "search", "echo", "--", "--json").mustSucceed(t, "search echo -- --json").stdout
+		mustContain(t, "text after --", textOut, " - --json\n")
+
+		// --json before "--" enables JSON output while a second --json after "--" goes to the plugin.
+		jsonOut := f.runHere(t, "search", "--json", "echo", "--", "--json").mustSucceed(t, "search --json echo -- --json").stdout
+		wantLiteral := strings.Replace(wantArg1, `"arg1"`, `"--json"`, 1)
+		if jsonOut != wantLiteral {
+			t.Errorf("search --json echo -- --json = %s\nwant %s", jsonOut, wantLiteral)
+		}
+	})
+
+	t.Run("uses cache when no plugin args are passed", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "counter", counterPlugin)
+
+		wantCall1 := "{\n  \"sdks\": [\n    {\n      \"sdk\": \"counter\",\n      \"versions\": [\n        {\n          \"version\": \"call-1\",\n          \"note\": null,\n          \"additions\": [],\n          \"installed\": false\n        }\n      ]\n    }\n  ]\n}\n"
+		if got := f.runHere(t, "search", "--json", "counter").mustSucceed(t, "first json search").stdout; got != wantCall1 {
+			t.Fatalf("first search = %s\nwant %s", got, wantCall1)
+		}
+		if got := f.runHere(t, "search", "counter", "--json").mustSucceed(t, "cached json search").stdout; got != wantCall1 {
+			t.Fatalf("second search (cached) = %s\nwant %s", got, wantCall1)
+		}
+		wantCall2 := strings.Replace(wantCall1, `"call-1"`, `"call-2"`, 1)
+		if got := f.runHere(t, "search", "--json", "counter", "--no-cache").mustSucceed(t, "uncached json search").stdout; got != wantCall2 {
+			t.Fatalf("third search (with plugin arg) = %s\nwant %s", got, wantCall2)
+		}
+	})
+}
+
+func TestSearchJSONFailsWithNothingOnStdout(t *testing.T) {
+	f := newCLIFixture(t, false)
+	broken := `PLUGIN = {name="broken", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) error("boom") end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`
+	f.writePlugin(t, "broken", broken)
+
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"search", "--json", "nosuchsdk"}, "Plugin nosuchsdk is not installed"},
+		{[]string{"search", "--json", "broken"}, "boom"},
+		{[]string{"search", "--json"}, "sdk name is required"},
+		{[]string{"search", "--json=maybe", "alpha"}, "invalid value"},
+	} {
+		name := strings.Join(tt.args, " ")
+		r := f.run(t, tt.args...).mustFail(t, name)
+		if r.stdout != "" {
+			t.Errorf("%s wrote %q to stdout, want nothing", name, r.stdout)
+		}
+		mustContain(t, name+" stderr", r.stderr, tt.want)
+	}
+}
+
+func TestSearchJSONRedirectsPluginOutputToStderr(t *testing.T) {
+	noisyAvail := `print("noise: during load")
+PLUGIN = {name="chatty", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx)
+  print("noise: during Available")
+  return {{version="1.0.0"}}
+end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "chatty", noisyAvail)
+
+	r := f.run(t, "search", "--json", "chatty").mustSucceed(t, "search --json chatty")
+	want := "{\n  \"sdks\": [\n    {\n      \"sdk\": \"chatty\",\n      \"versions\": [\n        {\n          \"version\": \"1.0.0\",\n          \"note\": null,\n          \"additions\": [],\n          \"installed\": false\n        }\n      ]\n    }\n  ]\n}\n"
+	if r.stdout != want {
+		t.Errorf("stdout = %q, want %q", r.stdout, want)
+	}
+	mustContain(t, "stderr", r.stderr, "noise: during load", "noise: during Available")
 }

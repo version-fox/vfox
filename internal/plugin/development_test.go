@@ -25,6 +25,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,62 @@ assert(requests == 4)
 	}
 }
 
+func TestDevelopmentPreInstallPaths(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreInstall(ctx)
+  if ctx.version == "old" then
+    assert(ctx.installPathFor == nil)
+  else
+    assert(ctx.installPathFor("1.2.3") == "my sdks/example")
+    local path, err = ctx.installPathFor("unknown")
+    assert(path == nil and type(err) == "string")
+  end
+  return {version=ctx.version}
+end
+`)
+	file := writePluginFile(t, dir, "tests/path_test.lua", `
+local plugin = require("vfox.test").load()
+plugin:PreInstall({version="old"})
+plugin:PreInstall({version="1", installPaths={["1.2.3"]="my sdks/example"}})
+`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{`{"version":"old"}`, `{"version":"1","installPaths":{"1.2.3":"my sdks/example"}}`} {
+		if _, err := RunDevelopmentHook(context.Background(), dir, "PreInstall", []byte(input), developmentOptions()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDevelopmentInstallOptions(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local function flavor(ctx) return ctx.options.flavor or "none" end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version .. "-" .. flavor(ctx)} end
+function PLUGIN:PostInstall(ctx) assert(flavor(ctx) == ctx.rootPath) end
+`)
+	file := writePluginFile(t, dir, "tests/options_test.lua", `
+local plugin = require("vfox.test").load()
+assert(plugin:PreInstall({version="1"}).version == "1-none")
+assert(plugin:PreInstall({version="1", options={flavor="zts"}}).version == "1-zts")
+plugin:PostInstall({rootPath="none"})
+plugin:PostInstall({rootPath="zts", options={flavor="zts"}})
+`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+	for hook, input := range map[string]string{
+		"PreInstall":  `{"version":"1","options":{"flavor":"zts"}}`,
+		"PostInstall": `{"rootPath":"zts","options":{"flavor":"zts"}}`,
+	} {
+		if _, err := RunDevelopmentHook(context.Background(), dir, hook, []byte(input), developmentOptions()); err != nil {
+			t.Errorf("%s: %v", hook, err)
+		}
+	}
+}
+
 func TestDevelopmentLayouts(t *testing.T) {
 	for _, layout := range []string{"main", "metadata"} {
 		t.Run(layout, func(t *testing.T) {
@@ -179,12 +236,86 @@ function PLUGIN:Available(ctx) return {{version=util.value}} end`
 	}
 }
 
+// RUNTIME gives plugins the GitHub bases that github.baseUrl selects, and the
+// defaults where no user configuration is read, so that
+// `RUNTIME.githubApiBaseUrl or "https://api.github.com"` never keeps an empty string.
+func TestRuntimeGitHubBaseURLs(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", `PLUGIN = {name = "example", version = "0.0.1"}
+function PLUGIN:Available(ctx) return {{version = RUNTIME.githubBaseUrl, note = RUNTIME.githubApiBaseUrl}} end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version, url = "example.zip"} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	tests := []struct {
+		name, baseURL, web, api string
+	}{
+		{"unset", "", "https://github.com", "https://api.github.com"},
+		{"path proxy", "https://gh-proxy.org/https://github.com/", "https://gh-proxy.org/https://github.com", "https://gh-proxy.org/https://api.github.com"},
+		{"host only", "https://kkgithub.com", "https://kkgithub.com", "https://kkgithub.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			userConfig := *config.DefaultConfig
+			userConfig.GitHub = &config.GitHub{BaseURL: tt.baseURL}
+			p, err := CreatePlugin(dir, &env.RuntimeEnvContext{UserConfig: &userConfig})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Close()
+			versions, err := p.Available(&AvailableHookCtx{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := versions[0]; got.Version != tt.web || got.Note != tt.api {
+				t.Errorf("RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want %q, %q", got.Version, got.Note, tt.web, tt.api)
+			}
+		})
+	}
+
+	result, err := RunDevelopmentHook(context.Background(), dir, "Available", nil, developmentOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.([]*AvailableHookResultItem)[0]; got.Version != "https://github.com" || got.Note != "https://api.github.com" {
+		t.Errorf("vfox plugin run: RUNTIME.githubBaseUrl, githubApiBaseUrl = %q, %q, want the defaults", got.Version, got.Note)
+	}
+}
+
+// A test must not depend on the token of whoever runs it, nor see it.
+func TestDevelopmentGitHubToken(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "token-of-the-host")
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local http = require("http")
+function PLUGIN:Available(ctx) return {{version = http.get({url = "https://api.github.com/x"}).body}} end
+`)
+	for _, tc := range []struct{ name, options, want string }{
+		{"not set in the test", "", "none"},
+		{"absent", `env = {GITHUB_TOKEN = false},`, "none"},
+		{"set in the test", `env = {GITHUB_TOKEN = "token-of-the-test"},`, "Bearer token-of-the-test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := writePluginFile(t, dir, "tests/token_test.lua", fmt.Sprintf(`
+local plugin = require("vfox.test").load({ %s
+  http = function(request) return {status_code = 200, body = request.headers.Authorization or "none"} end,
+})
+local got = plugin:Available({})[1].version
+assert(got == %q, got)
+`, tc.options, tc.want))
+			if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentErrors(t *testing.T) {
 	for _, tc := range []struct{ name, source, script, want string }{
 		{"assert location", "", `local p=require("vfox.test").load()` + "\n" + `assert(false, "first failure")`, "case_test.lua:2: first failure"},
 		{"exit", "", `require("vfox.test").load(); os.exit(0)`, "os.exit(0)"},
 		{"execute", "", `require("vfox.test").load(); os.execute("echo forbidden")`, "os.execute is disabled"},
 		{"popen", "", `require("vfox.test").load(); io.popen("echo forbidden")`, "io.popen is disabled"},
+		{"process.run", "", `require("vfox.test").load(); require("vfox.process").run({program="echo"})`, "process.run is disabled in plugin tests"},
 		{"second instance", "", `local t=require("vfox.test"); t.load(); t.load()`, "once per test file"},
 		{"missing load", "", `assert(true)`, "did not load"},
 		{"missing optional", "", `require("vfox.test").load():PreUse({})`, "PreUse"},
@@ -339,6 +470,111 @@ func TestDevelopmentLuaTimeouts(t *testing.T) {
 	}
 }
 
+// os.sleep needs no stub in a plugin test, stops at the deadline of both
+// commands, and can be replaced as os.execute can.
+func TestDevelopmentSleep(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PostInstall(ctx) os.sleep(tonumber(ctx.rootPath)) end`)
+	short := writePluginFile(t, dir, "tests/short_test.lua", `require("vfox.test").load():PostInstall({rootPath="0.01"})`)
+	long := writePluginFile(t, dir, "tests/long_test.lua", `require("vfox.test").load():PostInstall({rootPath="60"})`)
+	stub := writePluginFile(t, dir, "tests/stub_test.lua", `
+local waits = {}
+os.sleep = function(seconds) waits[#waits+1] = seconds end
+require("vfox.test").load():PostInstall({rootPath="60"})
+assert(#waits == 1 and waits[1] == 60)`)
+	testFile := func(file string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		run     func(context.Context) error
+		want    string
+	}{
+		{"short", 30 * time.Second, testFile(short), ""},
+		{"stub", 30 * time.Second, testFile(stub), ""},
+		{"test deadline", 100 * time.Millisecond, testFile(long), "deadline exceeded"},
+		{"run deadline", 100 * time.Millisecond, func(ctx context.Context) error {
+			_, err := RunDevelopmentHook(ctx, dir, "PostInstall", []byte(`{"rootPath":"60"}`), developmentOptions())
+			return err
+		}, "deadline exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			start := time.Now()
+			err := tc.run(ctx)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Fatalf("took %s, so os.sleep(60) was not cut short", elapsed)
+			}
+		})
+	}
+}
+
+// Plugins find vfox.version in a plugin test too, in the hook and in the test.
+func TestDevelopmentVersionModule(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local version = require("vfox.version")
+function PLUGIN:Available(ctx)
+  local items = {{version="3.9.4"}, {version="3.14.0"}, {version="3.9.12"}}
+  table.sort(items, function(a, b) return version.compare(a.version, b.version) > 0 end)
+  return items
+end`)
+	file := writePluginFile(t, dir, "tests/version_test.lua", `
+local version = require("vfox.version")
+local versions = require("vfox.test").load():Available({})
+assert(#versions == 3 and versions[1].version == "3.14.0")
+assert(versions[2].version == "3.9.12" and versions[3].version == "3.9.4")
+assert(version.has_prefix(versions[1].version, "3.14"))`)
+	if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A plugin test gives vfox.managers its variables too, and none of the host's.
+func TestDevelopmentManagersModule(t *testing.T) {
+	host := t.TempDir()
+	t.Setenv("ASDF_DATA_DIR", host)
+	fake := t.TempDir()
+	for _, path := range []string{filepath.Join(host, "installs", "alpha", "1.0.0"), filepath.Join(fake, "installs", "alpha", "2.0.0")} {
+		if err := os.MkdirAll(path, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:Available(ctx)
+  local items = {}
+  for _, i in ipairs(require("vfox.managers").installs({ asdf = { "alpha" } })) do
+    table.insert(items, { version = i.name })
+  end
+  return items
+end`)
+	for name, tc := range map[string]struct{ options, want string }{
+		"variable of the test": {fmt.Sprintf("{ env = { ASDF_DATA_DIR = %q } }", fake), `#versions == 1 and versions[1].version == "2.0.0"`},
+		"no variable":          {"", "#versions == 0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file := writePluginFile(t, dir, "tests/managers_test.lua", `
+local versions = require("vfox.test").load(`+tc.options+`):Available({})
+assert(`+tc.want+`)`)
+			if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestDevelopmentHTTPDeadline(t *testing.T) {
 	for _, method := range []string{"get", "head", "download_file"} {
 		for _, stallBody := range []bool{false, true} {
@@ -377,6 +613,42 @@ end`, method, server.URL))
 				}
 			})
 		}
+	}
+}
+
+// A handler sees every attempt, and the nil, error it returns is a failure to
+// try again, as a refused connection is. A pause ends at the deadline.
+func TestDevelopmentHTTPRetries(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+function PLUGIN:PreUse(ctx)
+    local resp = assert(require("http").get({url="https://example.com", retries=3, retry_wait=tonumber(ctx.cwd)}))
+    return {version=resp.body .. resp.attempts}
+end`)
+	const script = `
+local calls = 0
+local plugin = require("vfox.test").load({http=function(request)
+    calls = calls + 1
+    if calls == 1 then return nil, "connection refused" end
+    if calls == 2 then return {status_code=503} end
+    return {status_code=200, body="ok"}
+end})
+assert(plugin:PreUse({cwd="%s"}).version == "ok3")`
+	run := func(timeout time.Duration, wait string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		file := writePluginFile(t, dir, "tests/retry_test.lua", fmt.Sprintf(script, wait))
+		return TestDevelopmentFile(ctx, dir, file, developmentOptions())
+	}
+	if err := run(30*time.Second, "0"); err != nil {
+		t.Error(err)
+	}
+	start := time.Now()
+	if err := run(200*time.Millisecond, "60"); err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+		t.Errorf("error = %v, want deadline exceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 20*time.Second {
+		t.Errorf("took %s, so the pause was not cut short", elapsed)
 	}
 }
 
@@ -422,5 +694,73 @@ end`)
 	content, err := os.ReadFile(filepath.Join(dir, "file-output"))
 	if err != nil || string(content) != "file-content" {
 		t.Fatalf("normal file IO = %q, %v", content, err)
+	}
+}
+
+// childProgram returns the options of process.run for a program of the system: one
+// that prints child-output, or one that waits for a minute.
+func childProgram(waits bool) string {
+	switch {
+	case runtime.GOOS == "windows" && waits:
+		return `program="ping", args={"-n", "60", "127.0.0.1"}`
+	case runtime.GOOS == "windows":
+		return `program="cmd", args={"/d", "/c", "echo child-output& echo child-error 1>&2"}`
+	case waits:
+		return `program="sleep", args={"60"}`
+	default:
+		return `program="sh", args={"-c", "echo child-output; echo child-error >&2"}`
+	}
+}
+
+func TestDevelopmentProcess(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFile(t, dir, "main.lua", minimalPlugin+`
+local process = require("vfox.process")
+function PLUGIN:PostInstall(ctx)
+  if ctx.rootPath == "wait" then process.run({`+childProgram(true)+`}) end
+  if ctx.rootPath == "wait in a group" then process.run({`+childProgram(true)+`, timeout=50}) end
+  local r = assert(process.run({`+childProgram(false)+`, stdout="inherit", stderr="inherit"}))
+  assert(r.ok and r.stdout == nil and r.stderr == nil)
+end`)
+
+	t.Run("test", func(t *testing.T) {
+		file := writePluginFile(t, dir, "tests/process_test.lua", `
+local process = require("vfox.process")
+local calls = {}
+process.run = function(options) calls[#calls+1] = options; return {ok=true, code=0} end
+assert(process.which("`+map[bool]string{true: "cmd", false: "sh"}[runtime.GOOS == "windows"]+`"))
+assert(process.which("vfox-no-such-tool") == nil)
+require("vfox.test").load():PostInstall({rootPath="x"})
+assert(#calls == 1 and calls[1].stdout == "inherit")`)
+		if err := TestDevelopmentFile(context.Background(), dir, file, developmentOptions()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("run", func(t *testing.T) {
+		var output bytes.Buffer
+		options := developmentOptions()
+		options.Output = &output
+		if _, err := RunDevelopmentHook(context.Background(), dir, "PostInstall", []byte(`{}`), options); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"child-output", "child-error"} {
+			if !strings.Contains(output.String(), want) {
+				t.Errorf("diagnostics missing %q: %s", want, &output)
+			}
+		}
+	})
+	for _, input := range []string{"wait", "wait in a group"} {
+		t.Run("deadline: "+input, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			start := time.Now()
+			_, err := RunDevelopmentHook(ctx, dir, "PostInstall", []byte(`{"rootPath":"`+input+`"}`), developmentOptions())
+			if err == nil || !strings.Contains(err.Error(), "deadline exceeded") {
+				t.Errorf("error = %v, want deadline exceeded", err)
+			}
+			if elapsed := time.Since(start); elapsed > 20*time.Second {
+				t.Errorf("the hook returned after %s", elapsed)
+			}
+		})
 	}
 }

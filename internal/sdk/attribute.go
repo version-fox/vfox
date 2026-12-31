@@ -18,14 +18,26 @@
 
 package sdk
 
-import "github.com/version-fox/vfox/internal/pathmeta"
+import (
+	"maps"
+
+	"github.com/version-fox/vfox/internal/pathmeta"
+)
 
 const (
 	BoolYes        = "true"
 	BoolNo         = "false"
-	UnLinkAttrFlag = "unlink"
+	UnLinkAttrFlag = pathmeta.UnLinkAttrFlag
 )
 
 func IsUseUnLink(attr pathmeta.Attr) bool {
 	return attr[UnLinkAttrFlag] == BoolYes
+}
+
+// ToolOptions returns the attributes that a plugin receives as ctx.options: all
+// but the unlink flag, which is vfox's own.
+func ToolOptions(attr pathmeta.Attr) map[string]string {
+	options := maps.Clone(attr)
+	delete(options, UnLinkAttrFlag)
+	return options
 }

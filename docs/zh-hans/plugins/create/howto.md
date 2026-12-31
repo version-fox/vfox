@@ -23,8 +23,8 @@
 ```
 
 - `hooks` 目录用于存放插件的钩子函数。**一个钩子函数对应一个`.lua`文件。**
-- `lib` 目录用于存放插件的依赖库。`vfox`会自动加载这个目录下的所有`.lua`文件。**放在其他目录下,则无法加载。**
-- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。
+- `lib` 目录用于存放插件依赖的 Lua 模块。`vfox` 不会自行执行这些文件：钩子通过 `require("name")` 加载，`require("a.b")` 加载 `a/b.lua`。先搜索 `hooks`，后搜索 `lib`，所以 `hooks/name.lua` 会盖住 `lib/name.lua`。**放在其他目录下的文件无法用 `require` 加载，除非插件自己把该目录加入 `package.path`。** 使用 `main.lua`（而非 `metadata.lua` 加 `hooks`）的插件，搜索路径只有插件目录本身，因此 `lib/name.lua` 要写成 `require("lib.name")`。
+- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。它设置 `PLUGIN` 表的字段。`vfox` 会读取 `name`（必填）、`version`、`description`、`homepage`、`license`、`notes`、`minRuntimeVersion`（需要更新版本 `vfox` 的插件会被拒绝）、`updateUrl` 和 `manifestUrl`（`vfox update` 据此查找更新）、`legacyFilenames`、[`shadowHints`](#shadowhints) 以及 [`depends`](#depends)。其他字段（例如拼错的字段名）会被忽略，且没有任何警告。
 - `README.md` 插件的说明文档。
 - `LICENSE` 插件的许可证。
 
@@ -53,19 +53,106 @@
 `RUNTIME.archType`、`RUNTIME.version` 和 `RUNTIME.pluginDirPath`。下面的 `ctx` 表只包含
 各钩子特有的值。
 
+在 Linux 上，vfox 根据系统 shell 的 ELF 解释器识别 libc；若 shell 没有解释器，则检查 `/usr/bin/env`。
+识别成功时，`RUNTIME.envType` 为 `"gnu"` 或 `"musl"`；在其他系统、旧版 vfox 或无法识别时为 `nil`。
+请直接读取此字段。vfox 在首次访问时才检测，所以成功读取前，`pairs(RUNTIME)` 不会列出它。
+插件自身的显式配置应优先于检测结果。
+
+`RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 是用户的
+[`github.baseUrl`](../../guides/configuration.md#插件注册表地址) 所选的 GitHub 网页地址和 API 地址，未设置时分别为
+`https://github.com` 和 `https://api.github.com`（`vfox plugin test` 和 `vfox plugin run` 不读取用户配置，也是这两个值）。
+自行构造 GitHub URL 的插件可以用它们来使用用户的镜像。vfox 1.1.1 及更早版本没有这两个字段，因此请保留默认值：
+
+```lua
+local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
+```
+
+::: warning 捕获错误之后的闭包
+当 `pcall` 捕获到错误时，所有仍在运行的函数都会与它们之前创建的闭包断开：闭包和函数不再共享局部变量，
+此后任何一方的赋值，另一方都看不到。错误在辅助函数或通过 `require` 加载的模块中被捕获时也是如此。
+在 Lua 5.1 中二者会保持共享；这是 `vfox` 所用 Lua 库的一个[尚未修复的 bug](https://github.com/yuin/gopher-lua/issues/448)。
+
+请把共享的值放在表的字段中，或者作为参数传给闭包：
+
+```lua
+local found = false
+local state = { found = false }
+local function wrong() return found end
+local function right() return state.found end
+
+pcall(error, "caught")
+
+found = true
+state.found = true
+print(wrong(), right()) --- false true
+```
+
+:::
+
+## 报告失败
+
+有些失败不是插件的 bug，而是给用户的答复：某个版本没有适用于这台机器的构建，或者安装路径含有编译不接受的字符。
+要只用一条消息来拒绝，请抛出一个带有字符串 `message` 的表：
+
+```lua
+error({ message = "alpha does not publish 1.2.3 for linux/arm64" })
+```
+
+| 钩子抛出                                 | `vfox` 打印                                          |
+| :--------------------------------------- | :--------------------------------------------------- |
+| `error({ message = "..." })`             | 只有这条消息。使用 `--debug` 时还有堆栈回溯。        |
+| `error("...")`、运行时错误或任何其他值   | 错误和 Lua 堆栈回溯，多数钩子前面还有钩子名称。      |
+
+两者都会以同样的方式让命令失败：`PreInstall` 或 `PostInstall` 失败后，不会留下已安装的版本。
+`vfox env` 和 `vfox activate` 两者都不打印，只是不包含该 SDK；`vfox doctor` 会显示这条消息。
+表中的其他字段会被忽略；`message` 为空白或不是字符串的表，按其他错误处理。
+
+- `PostInstall` 的返回值会被忽略，因此在那里返回一个值不会中止安装。请抛出错误。
+- 不要在钩子中调用 `os.exit`。它会抛出一个带有回溯的普通错误。
+
+vfox 1.1.1 及更早版本会把这样的表打印成 `table: 0x...`。需要支持这些版本的插件可以检查 `RUNTIME.version`：
+
+```lua
+-- at_least 是插件自己的版本比较函数。
+local function refuse(message)
+    if at_least(RUNTIME.version, "1.1.2") then
+        error({ message = message })
+    end
+    error(message, 0)
+end
+```
+
 ## 必须实现的钩子函数
 
 ### PreInstall
 
-返回预安装信息， 例如具体版本号、下载源等信息。 `vfox`会帮你提前将这些文件下载到特定目录下。如果是压缩包如`tar`、`tar.gz`、`tar.xz`、`zip`这四种压缩包， `vfox`会直接帮你解压处理。
+返回预安装信息， 例如具体版本号、下载源等信息。 `vfox`会帮你提前将这些文件下载到特定目录下。如果文件是 `.tar.gz`、`.tgz`、`.tar.xz`、`.tar.bz2`、`.tar.zst`、`.tzst`、`.zip` 或 `.7z`，`vfox` 会直接帮你解压。扩展名必须是小写。其他文件（包括普通的 `.tar`）会原样移动到安装目录，可在 `PostInstall` 中处理。
+
+远程地址会被下载、校验 checksum 并解压。本地文件路径会被原样移动（不是复制）到安装目录，不会解压。每个本地文件的 checksum 会在移动该文件之前校验。如果之后安装失败（包括 `PostInstall` 失败），已移动的本地文件会被移回原处。如果某个文件无法移回（例如原路径上已有其他文件），这些文件会保留在各版本目录旁以 `kept-` 开头的目录中，错误信息会给出其位置。为目录提供的 checksum 会被忽略。不支持 `file://`。
 
 `vfox`默认从下载链接中获取文件名，如果下载链接最后一项不是有效的文件名，可以通过在链接末尾附加 Fragment 来指定文件名，以便于`vfox`识别文件格式并解压。 如：`https://example.com/1234567890#/filename.zip`
+
+插件不需要自己编写重试循环：用户可以用 `plugin.http.retries` 为这里的下载开启重试，`http` 模块的函数也支持 `retries`。参见 [Http 标准库](../library/http.md)。
 
 如果版本的返回值为空，表示未找到版本，`vfox`会询问用户是否进行搜索操作。
 
 返回的版本，以及 `addition` 中每一项的 `name` 和 `version`，都会成为文件夹名的一部分，所以不能是 `.` 或 `..`，也不能包含 `/` 或 `\`。对这样的结果，`vfox` 会在写入任何内容之前拒绝，并报错，例如 `plugin [PreInstall] method error: invalid version "x/.."`（`addition` 中的项则为 `invalid addition name` 或 `invalid addition version`）。请求的版本可以包含斜杠（例如 `lts/*`），只要 `PreInstall` 把它解析成不含斜杠的版本即可。
 
+要在下载前检查编译路径，请把即将**返回**的版本号传给 `ctx.installPathFor(version)`，而不是传入 `lts/*` 这样的请求。它返回 `PostInstall` 在 `ctx.sdkInfo[PLUGIN.name].path` 中拿到的主运行时路径，版本号无效时返回 `nil, message`。它不会创建任何文件或目录。请直接使用返回的路径，不要自行拼接，因为它已考虑 `VFOX_HOME`、`storage.sdkPath` 和插件别名。用 `install --as` 安装时，路径由副本名称决定，与参数无关。旧版 vfox 没有这个函数，请先用 `if ctx.installPathFor then` 判断。
+
 `ctx.installedSdks` 列出已安装的版本，以版本号为键，结构与 `PreUse` 中相同（用 `vfox install --as` 做出的副本不在其中）。另一个 `vfox` 此时正在安装或重新安装的版本也在其中；如果返回的是这样的版本，`vfox` 会等那次安装结束后再次调用 `PreInstall`。如果 `PreInstall` 运行期间另一次安装改变了这个列表，`vfox` 也会再次调用它，所以一次安装中 `PreInstall` 可能被调用不止一次。不要在其中做不能重复的事，例如下载或向用户提问：`vfox` 会下载它返回的内容。`PostInstall` 不能安装一个会被本插件的 `PreInstall` 映射到正在安装的版本上的版本：那次安装会等待运行它的这次安装，所以会立即失败并说明原因。在普通的 `vfox install` 中，如果返回的版本已经安装，`vfox` 会提示已安装，不再下载。插件更改了版本命名时，可以借此返回已有安装所用的名字，避免同一个版本以两个名字安装两次。`vfox install --as` 和 `vfox install --reinstall` 时该表为空，版本按输入的写法解析，副本或重新安装的版本的内容来自 `PreInstall` 为它返回的结果，与没有这个表时相同。插件不能返回副本的名字，`vfox` 会拒绝；`vfox install --as` 仍在制作该副本时也是如此。
+
+`ctx.options` 包含提供版本的那个 `.vfox.toml` 条目的[属性](../../guides/quick-start.md#tool-attributes)：适用于 `vfox install --all`，以及由项目配置提供版本的 `vfox install alpha`。例如对于 `alpha = { version = "1.0.0", flavor = "zts" }`，`ctx.options.flavor` 的值是 `"zts"`。`PostInstall` 会收到同样的表。
+
+- 所有值都是字符串：`static = true` 会变成 `"true"`，`static = false` 会变成 `"false"`，而后者在 Lua 条件判断中为真。请直接比较：`ctx.options.static == "true"`。
+- 表中不包含 `version` 和 `unlink`。
+- 如果工具没有属性，或者版本是直接输入的（例如 `vfox install alpha@1.0.0`），该表为空。旧版 vfox 没有这个字段，请用 `local options = ctx.options or {}` 读取。
+- `vfox` 会把选项记录在该版本的回执里，`vfox install --reinstall` 会再次传入记录的选项，不管 `.vfox.toml` 此时的内容如何，上一次重新安装失败之后也是如此。对于没有记录选项的版本（由旧版 `vfox` 安装），如果版本来自某个条目，则传入该条目的选项。
+- 选项不会改变版本的安装名称。
+
+::: warning
+选项来自项目中的文件，而用户可能刚刚克隆了这个项目。在路径或 URL 中使用某个值之前请先检查，并且不要把它拼接到 shell 命令中。
+:::
 
 **位置**: `hooks/pre_install.lua`
 
@@ -79,16 +166,18 @@ function PLUGIN:PreInstall(ctx)
     --- 例如已安装 "OTP-29.1.2"：
     --- local sdkInfo = ctx.installedSdks['OTP-29.1.2']
     local installedSdks = ctx.installedSdks
+    --- 工具在 .vfox.toml 中的属性，值均为字符串
+    local options = ctx.options or {}
     return {
         --- 版本号
         version = "xxx",
-        --- 文件地址, 可以是远程地址或者本地文件路径 [可选]
+        --- 文件地址, 可以是远程地址（http:// 或 https://）或者本地文件路径 [可选]
         url = "xxx",
         --- 下载链接的请求头 [可选]
         headers = {
             ["xxx"] = "xxx",
         },
-        --- 备注信息 [可选]
+        --- 备注信息 [可选]；会原样传给 `PostInstall`，例如用来携带解析后的版本号
         note = "xxx",
         --- SHA256 checksum [optional]
         sha256 = "xxx",
@@ -110,9 +199,13 @@ function PLUGIN:PreInstall(ctx)
 end
 ```
 
+用来指定文件名的 Fragment 必须以 `/` 开头且含有 `.`：`#filename.zip` 会被忽略。没有这样的 Fragment 时，如果下载链接路径的最后一项不含 `.`，`vfox` 会从重定向后的链接中取文件名。文件名无法识别为压缩包的文件不会被解压，安装仍会显示成功。
+
+checksum 是下载文件的纯十六进制摘要。末尾的换行或空格、`sha256sum` 输出的整行、`sha256:` 前缀，都会使安装以 `checksum error` 失败。请使用小写：`vfox` 1.1.1 及更早版本不接受大写。`sha256`、`md5`、`sha1`、`sha512` 中每个非空的值都必须匹配；`vfox` 1.1.1 及更早版本只按此顺序校验第一个，且不校验本地文件。如果都为空，默认不校验文件，但启用 [`security.requireChecksum`](../../guides/configuration.md#%E5%AE%89%E5%85%A8%E8%AE%BE%E7%BD%AE) 后 `vfox` 会在下载前拒绝安装；`vfox doctor` 也会将未校验校验和安装的版本提示为 `sdk.unverified`。`security.requireChecksum` 只覆盖 `PreInstall` 返回的文件，不覆盖插件自行发起的下载（例如在 `PreInstall` 中使用 `http` 或在 `PostInstall` 中下载）以及插件运行的安装程序。
+
 ### Available
 
-返回当前可用版本列表。如没有则返回空数组。
+返回当前可用版本列表。如果没有可用版本，请返回空数组；如果无法读取版本列表，请抛出错误。
 
 **位置**: `hooks/available.lua`
 
@@ -135,9 +228,11 @@ function PLUGIN:Available(ctx)
 end
 ```
 
+可以为预发布版设置 `prerelease = true`（默认为 `false`）。`vfox install <sdk>@latest` 和 `vfox use <sdk>@latest` 会选取第一个未标为预发布版的版本。如果所有版本都标为预发布版，则选取第一项。`vfox search` 仍会列出预发布版，也可以指定版本号安装。
+
 ::: warning 缓存
 
-`vfox`会缓存`Available`返回的结果, 默认缓存时间为`12h`。请查看[配置#缓存](../../guides/configuration.md#%E7%BC%93%E5%AD%98)。
+`vfox` 只缓存 `Available` 返回的非空结果，默认缓存时间为 `12h`。如果结果为空，下次搜索会再次调用该钩子。请查看[配置#缓存](../../guides/configuration.md#%E7%BC%93%E5%AD%98)。
 
 带插件参数的搜索（例如 `vfox search <sdk-name> --no-cache`）不使用缓存，每次都会调用该钩子。如果插件通过这类参数刷新列表，也应删除插件目录下的 `.available.cache`，这样之后不带参数的搜索也能得到新结果。
 
@@ -177,6 +272,8 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+在所有能拿到 `ctx.sdkInfo` 的钩子里，主运行时以插件名为键，每个 `addition` 以 `PreInstall` 返回的 `name` 为键。在 `vfox` 1.1.1 及更早的版本中，安装完成之后运行的钩子（例如 `EnvKeys` 和 `PreUninstall`）只用 `add-<name>` 列出附加包。现在所有钩子里都同时有这个键，因此遍历整个表的插件会遇到同一个附加包两次。
+
 ## 可选钩子函数
 
 ::: warning
@@ -187,6 +284,8 @@ end
 
 拓展点，在`PreInstall`执行之后调用，用于执行额外的操作， 如编译源码等。根据需要实现。
 
+要运行 `./configure`、`make` 等程序，请使用 [Process 标准库](../library/process.md)：它接收参数列表，路径无需为 shell 加引号。
+
 **位置**: `hooks/post_install.lua`
 
 ```lua
@@ -194,16 +293,21 @@ function PLUGIN:PostInstall(ctx)
     --- ctx.rootPath SDK 安装目录
     local rootPath = ctx.rootPath
     local runtimeVersion = RUNTIME.version
-    --- 根据PreInstall返回的name获取
+    --- 主 SDK 条目
     local sdkInfo = ctx.sdkInfo['sdk-name']
     --- 文件存放路径
     local path = sdkInfo.path
+    --- 安装名称：普通安装是解析后的版本号，`--as` 副本则是副本名
     local version = sdkInfo.version
     local name = sdkInfo.name
+    --- 当 `PreInstall` 通过 `note` 返回时，这里取得解析后的版本号
+    local resolvedVersion = sdkInfo.note
+    --- 工具在 .vfox.toml 中的属性，与 PreInstall 相同
+    local options = ctx.options or {}
 end
 ```
 
-用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。
+用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 只会到达 `PostInstall`，以及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
 
 ### PreUse
 
@@ -326,7 +430,7 @@ function PLUGIN:Fingerprint(ctx)
     --- 主运行时目录
     local path = ctx.path
     local version = ctx.version
-    --- 其他 SDK 信息，与 PostInstall 中相同
+    --- 主 SDK 条目，与 PostInstall 中是同一张表；note 只在安装后的第一次调用中带有值
     local sdkInfo = ctx.sdkInfo['sdk-name']
 
     --- 一个扁平的事实表，值按文本比较。
@@ -344,9 +448,11 @@ end
 
 ### Detect
 
-这个钩子用来找出本机上已经存在、但不是 `vfox` 安装的 SDK，例如系统包管理器、IDE 或 CI runner 装的 JDK。`vfox link --detect <sdk>` 会调用它，并把返回的内容链接进来。
+这个钩子用来找出本机上已经存在、但不是 `vfox` 安装的 SDK，例如系统包管理器、IDE 或 CI runner 装的 JDK。`vfox link --detect <sdk>` 会调用这个钩子。如果返回的是 `current` 这样的链接，vfox 会链接到检测时它所指向的目录。即使之后 `current` 指向了新版本，已链接的版本也不会改变。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-返回 SDK 的目录（也就是 `EnvKeys` 里 `ctx.path` 期望的那个目录）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它可以包含字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`。已经链接或已经安装的条目，以及名字是该 SDK 别名的条目，`vfox` 会自动跳过。
+返回 SDK 的目录（也就是 `EnvKeys` 里 `ctx.path` 期望的那个目录）和链接时使用的名字。名字会原样使用，所以请取用户会输入的名字，比如 `21.0.3-tem`。它可以包含字母、数字、`.`、`_`、`+` 和 `-`，不能是 `latest`。已经链接或已经安装的条目、名字是该 SDK 别名的条目，以及路径位于 `vfox` 自己目录（已安装的版本、`sdks` 链接、插件）内的条目，`vfox` 会自动跳过。
+
+[`vfox.managers`](../library/managers.md) 可以列出 mise、asdf、Scoop、Homebrew 和 nvm 安装的版本，钩子无需了解它们的目录结构。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 **位置**: `hooks/detect.lua`
 
@@ -412,6 +518,8 @@ end
 
 这是元数据，不是钩子。`vfox use` 之后，如果 SDK 的某个命令没有被运行，因为 `PATH` 里更靠前的位置还有别的可执行文件，`vfox` 会告诉用户。插件了解常见的“罪魁祸首”，所以可以说明该怎么处理。每一项匹配遮蔽它的可执行文件路径的一部分（不区分大小写），并附上一段说明，还可以附一个链接。
 
+`match` 出现在路径中的每一项都会显示，顺序与列表相同，因此请为每条说明选择尽可能具体的 `match`。路径按操作系统的写法比较：`/` 不会被换成 `\`，需要两种写法时请分别列出。`match` 为空的项会被跳过。
+
 **位置**: `metadata.lua`
 
 ```lua
@@ -425,6 +533,37 @@ PLUGIN.shadowHints = {
 ```
 
 检测“被遮蔽”本身由 `vfox` 对所有插件统一完成，不需要再在 `PreUse` 里扫描 `PATH`。
+
+### depends
+
+这是元数据，不是钩子。它列出该 SDK 运行时需要哪些插件的 SDK，例如 Elixir 需要 Erlang/OTP，Maven 需要 JDK。
+
+**位置**: `metadata.lua`
+
+```lua
+PLUGIN.depends = { "erlang" }
+```
+
+`vfox` 不会因此安装任何东西，也不会选择版本，而是使用每个依赖当前生效的版本：
+
+- [`vfox exec`](../../usage/core-commands.md#exec) 会加入这些依赖以及它们自身的依赖，排在命令行指定的 SDK 之后。
+- 没有任何地方选择某个依赖时，[`vfox doctor`](../../usage/core-commands.md#doctor) 会报告 `sdk.dependency-unselected`。
+- 某个依赖没有生效的版本时，`vfox install` 会在安装之前输出一行提示。
+
+只写插件名，不写版本。用 `vfox add --alias` 以其他名称添加的 SDK 不会被匹配。不是插件名的条目以及插件自身的名称会被忽略。旧版 `vfox` 会忽略这个字段。
+
+## 在钩子中等待
+
+`os.sleep(seconds)` 用于等待一段时间，例如在钩子再次请求繁忙的服务器之前。它在所有平台上行为一致，插件不必再通过 `os.execute` 运行 `sleep` 或 `ping`。
+
+```lua
+os.sleep(5)
+os.sleep(0.5)
+```
+
+`seconds` 的单位为秒，可以是小数。缺少参数、负数、NaN、无穷大、超过约 292 年的秒数或非数字的值都会抛出 Lua 错误。在 `vfox plugin test` 和 `vfox plugin run` 下，`--timeout` 到期时等待也会以 Lua 错误结束。
+
+vfox 1.1.1 及更早版本没有 `os.sleep`。依赖它的插件应在 `metadata.lua` 中将 `minRuntimeVersion` 设为首个包含它的 vfox 版本，这样旧版 vfox 会拒绝该插件。如果插件还需要支持旧版 vfox，可以用 `if os.sleep then` 判断，并保留自己的等待方式。
 
 ## 测试插件
 
