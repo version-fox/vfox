@@ -22,6 +22,7 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSnapshotGroupOwnershipSkipsInaccessibleSubtree(t *testing.T) {
@@ -77,6 +78,192 @@ func TestRestoreGroupOwnershipDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if _, err := os.Lstat(link); err != nil {
 		t.Fatalf("symlink no longer exists: %v", err)
+	}
+}
+
+func TestMoveLinkedSourceAndRestoreOwnership(t *testing.T) {
+	targetParent := t.TempDir()
+	target := filepath.Join(targetParent, "payload")
+	if err := os.Mkdir(target, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(target, "tool")
+	if err := os.WriteFile(file, []byte("tool"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	linkParent := t.TempDir()
+	link := filepath.Join(linkParent, "payload-link")
+	relativeTarget, err := filepath.Rel(linkParent, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(relativeTarget, link); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := SnapshotGroupOwnership(link)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	if snapshot.root != target {
+		t.Fatalf("snapshot root = %q, want resolved target %q", snapshot.root, target)
+	}
+
+	destination := t.TempDir()
+	forceCrossDeviceRename(t)
+	if _, err := MoveFilesRecorded(link, destination); err != nil {
+		t.Fatalf("MoveFilesRecorded linked source: %v", err)
+	}
+	movedFile := filepath.Join(destination, "tool")
+	content, err := os.ReadFile(movedFile)
+	if err != nil || string(content) != "tool" {
+		t.Fatalf("linked source content = %q, %v", content, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("source link should remain: %v", err)
+	}
+
+	if err := InheritGroupSetgid(destination, destination); err != nil {
+		t.Fatalf("InheritGroupSetgid destination: %v", err)
+	}
+	if err := os.Mkdir(target, 0o750); err != nil && !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	if _, err := MoveFilesRecorded(destination, target); err != nil {
+		t.Fatalf("MoveFilesRecorded linked source back: %v", err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+
+	for _, path := range []string{target, file} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			continue
+		}
+		originalGID := -1
+		for _, entry := range snapshot.entries {
+			if filepath.Join(snapshot.root, entry.relative) == path {
+				originalGID = entry.gid
+				break
+			}
+		}
+		if originalGID >= 0 && int(stat.Gid) != originalGID {
+			t.Errorf("%s gid = %d, want %d", path, stat.Gid, originalGID)
+		}
+	}
+	targetInfo, err := os.Lstat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if targetInfo.Mode().Perm() != 0o750 {
+		t.Errorf("linked target mode = %04o, want 0750", targetInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o640 {
+		t.Errorf("linked target file mode = %04o, want 0640", fileInfo.Mode().Perm())
+	}
+}
+
+func TestRestoreGroupOwnershipCrossDeviceRestoresChangedDirectory(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "payload")
+	dst := filepath.Join(t.TempDir(), "destination")
+	if err := os.Mkdir(src, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dst, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(src, "bin")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(sub, "tool")
+	if err := os.WriteFile(file, []byte("tool"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := SnapshotGroupOwnership(src)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	forceCrossDeviceRename(t)
+	if _, err := MoveFilesRecorded(src, dst); err != nil {
+		t.Fatalf("MoveFilesRecorded to destination: %v", err)
+	}
+	if err := InheritGroupSetgid(dst, dst); err != nil {
+		t.Fatalf("InheritGroupSetgid destination: %v", err)
+	}
+	if err := os.Chtimes(filepath.Join(dst, "bin"), time.Unix(100, 0), time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MoveFilesRecorded(dst, src); err != nil {
+		t.Fatalf("MoveFilesRecorded back to source: %v", err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+
+	for _, path := range []string{src, sub} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o700 == 0 {
+			t.Fatalf("%s lost owner directory permissions: %04o", path, info.Mode().Perm())
+		}
+		if info.Mode()&os.ModeSetgid != 0 {
+			t.Errorf("%s setgid = true, want false", path)
+		}
+	}
+}
+
+func TestRestoreGroupOwnershipRestoresNewSameFilesystemFileToAncestor(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "payload")
+	sub := filepath.Join(src, "bin")
+	if err := os.MkdirAll(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "tool"), []byte("tool"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot, err := SnapshotGroupOwnership(src)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	shared := t.TempDir()
+	if err := InheritGroupSetgid(src, shared); err != nil {
+		t.Fatalf("InheritGroupSetgid payload: %v", err)
+	}
+	newFile := filepath.Join(sub, "new-tool")
+	if err := os.WriteFile(newFile, []byte("new"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+
+	ancestorGID := -1
+	for _, entry := range snapshot.entries {
+		if filepath.Join(snapshot.root, entry.relative) == sub {
+			ancestorGID = entry.gid
+			break
+		}
+	}
+	info, err := os.Stat(newFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok && ancestorGID >= 0 && int(stat.Gid) != ancestorGID {
+		t.Errorf("new file gid = %d, want nearest snapshot ancestor gid %d", stat.Gid, ancestorGID)
 	}
 }
 

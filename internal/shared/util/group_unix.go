@@ -110,6 +110,9 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 	if err != nil {
 		return GroupOwnership{}, err
 	}
+	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+		root = resolved
+	}
 	snapshot := GroupOwnership{root: root}
 	err = filepath.WalkDir(root, func(entryPath string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -152,7 +155,9 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 // paths. A copy made for a cross-device rollback has a new inode.
 func RestoreGroupOwnership(snapshot GroupOwnership) error {
 	var errs []error
+	entries := make(map[string]groupOwnershipEntry, len(snapshot.entries))
 	for _, entry := range snapshot.entries {
+		entries[filepath.Clean(entry.relative)] = entry
 		path := filepath.Join(snapshot.root, entry.relative)
 		info, err := os.Lstat(path)
 		if err != nil {
@@ -195,7 +200,77 @@ func RestoreGroupOwnership(snapshot GroupOwnership) error {
 			}
 		}
 	}
+	if err := restoreUntrackedGroupOwnership(snapshot.root, entries); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
+}
+
+func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnershipEntry) error {
+	var errs []error
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			errs = append(errs, err)
+			return nil
+		}
+		relative = filepath.Clean(relative)
+		if relative == "." {
+			return nil
+		}
+		if _, tracked := entries[relative]; tracked {
+			return nil
+		}
+		ancestor, ok := nearestSnapshotAncestor(relative, entries)
+		if !ok {
+			return nil
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
+			return nil
+		}
+		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Gid) != ancestor.gid {
+			if err := restoreLchown(path, -1, ancestor.gid); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		if info.IsDir() && !ancestor.info.IsDir() {
+			return nil
+		}
+		if info.IsDir() {
+			if err := restoreChmod(path, ancestor.mode); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func nearestSnapshotAncestor(relative string, entries map[string]groupOwnershipEntry) (groupOwnershipEntry, bool) {
+	for {
+		if entry, ok := entries[filepath.Clean(relative)]; ok {
+			return entry, true
+		}
+		parent := filepath.Dir(relative)
+		if parent == "." {
+			break
+		}
+		relative = parent
+	}
+	if entry, ok := entries["."]; ok {
+		return entry, true
+	}
+	return groupOwnershipEntry{}, false
 }
 
 func equivalentGroupOwnershipEntry(info os.FileInfo, entry groupOwnershipEntry, path string) bool {
@@ -210,7 +285,7 @@ func equivalentGroupOwnershipEntry(info os.FileInfo, entry groupOwnershipEntry, 
 		return err == nil && link == entry.link
 	}
 	if info.IsDir() {
-		return info.ModTime().Equal(entry.modTime)
+		return true
 	}
 	return info.Size() == entry.size && info.ModTime().Equal(entry.modTime)
 }
