@@ -1105,3 +1105,338 @@ func TestDoctorAdvisesOnWhatAnAliasStandsFor(t *testing.T) {
 		asks+"vfox env does not resolve aliases: work is an alias for 2. vfox install may resolve 2 to another version, which the project version file then has to name.",
 		"vfox install alpha@2")
 }
+
+func TestDoctorReportsUnreadableConfigFiles(t *testing.T) {
+	const findingID = "config.unreadable"
+	brokenTOML := "[tools]\nalpha = \"3.1.0\n"
+
+	parseDetailDoctor := func(t *testing.T, r cliResult) []struct {
+		ID       string
+		Severity string
+		SDK      string
+		Message  string
+		Detail   map[string]string
+		Fix      []string
+		Ignored  bool
+	} {
+		t.Helper()
+		var report struct {
+			OK       bool
+			Findings []struct {
+				ID       string
+				Severity string
+				SDK      string
+				Message  string
+				Detail   map[string]string
+				Fix      []string
+				Ignored  bool
+			}
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatalf("doctor --json printed %q: %v", r.stdout, err)
+		}
+		if len(report.Findings) > 0 && !report.Findings[0].Ignored && report.Findings[0].Severity == "error" && report.OK {
+			t.Errorf("report.OK = true with active error finding: %+v", report)
+		}
+		return report.Findings
+	}
+
+	t.Run("each scope independently", func(t *testing.T) {
+		for _, tc := range []struct {
+			scope string
+			file  func(f *cliFixture) string
+		}{
+			{"global", func(f *cliFixture) string { return filepath.Join(f.userHome, ".vfox.toml") }},
+			{"session", func(f *cliFixture) string {
+				return filepath.Join(f.userHome, "tmp", "test-session", ".vfox.toml")
+			}},
+			{"project", func(f *cliFixture) string { return filepath.Join(f.work, ".vfox.toml") }},
+		} {
+			t.Run(tc.scope, func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				cfgPath := tc.file(f)
+				must(t, os.MkdirAll(filepath.Dir(cfgPath), 0755))
+				must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+
+				r := f.run(t, "doctor").mustFail(t, "doctor with broken "+tc.scope+" config")
+				mustContain(t, "plain doctor", r.stdout, "error  "+findingID, tc.scope, cfgPath, "strings cannot contain newlines", "fix: correct line 2 of "+cfgPath)
+
+				findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+				if len(findings) != 1 {
+					t.Fatalf("findings = %+v, want 1", findings)
+				}
+				got := findings[0]
+				if got.ID != findingID || got.Severity != "error" || got.SDK != "" || got.Ignored {
+					t.Errorf("finding = %+v, want active unscoped config.unreadable error", got)
+				}
+				if got.Detail["scope"] != tc.scope || got.Detail["path"] != cfgPath {
+					t.Errorf("detail = %+v, want scope=%s path=%s", got.Detail, tc.scope, cfgPath)
+				}
+				mustContain(t, "message", got.Message, "vfox env fails until it is fixed.")
+				mustNotContain(t, "message", got.Message, "vfox env, use and exec fail")
+
+				// doctor <sdk> still reports config.unreadable.
+				sdkRes := f.run(t, "doctor", "alpha").mustFail(t, "doctor alpha")
+				mustContain(t, "doctor alpha", sdkRes.stdout, findingID, cfgPath)
+
+				// Ignoring with an SDK suffix does not silence it; bare ID does.
+				f.run(t, "doctor", "--ignore", findingID+":alpha").mustFail(t, "scoped ignore must not match")
+				ignoredRes := f.run(t, "doctor", "--ignore", findingID, "--json").mustSucceed(t, "bare --ignore")
+				ignored := parseDetailDoctor(t, ignoredRes)
+				if len(ignored) != 1 || !ignored[0].Ignored {
+					t.Errorf("ignored = %+v, want 1 ignored finding", ignored)
+				}
+
+				// vfox current keeps reporting no configured version as before.
+				cur := f.run(t, "current", "alpha").mustFail(t, "current alpha")
+				mustContain(t, "current alpha", cur.output(), "no current version of alpha")
+			})
+		}
+	})
+
+	t.Run("multiple broken scopes are all reported", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		globalCfg := filepath.Join(f.userHome, ".vfox.toml")
+		sessionDir := filepath.Join(f.userHome, "tmp", "test-session")
+		sessionCfg := filepath.Join(sessionDir, "vfox.toml")
+		projectCfg := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.MkdirAll(sessionDir, 0755))
+		must(t, os.WriteFile(globalCfg, []byte(brokenTOML), 0644))
+		must(t, os.WriteFile(sessionCfg, []byte(brokenTOML), 0644))
+		must(t, os.WriteFile(projectCfg, []byte(brokenTOML), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 3 {
+			t.Fatalf("findings = %+v, want 3 findings (one per scope)", findings)
+		}
+		scopes := make(map[string]string, 3)
+		for _, got := range findings {
+			scopes[got.Detail["scope"]] = got.Detail["path"]
+		}
+		if scopes["global"] != globalCfg || scopes["session"] != sessionCfg || scopes["project"] != projectCfg {
+			t.Errorf("scopes = %+v", scopes)
+		}
+
+		// diagnostics.ignore with bare ID silences all of them and exits 0.
+		f.writeUserConfig(t, "diagnostics:\n  ignore:\n    - config.unreadable\n")
+		ignored := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustSucceed(t, "doctor --json with diagnostics.ignore"))
+		if len(ignored) != 3 {
+			t.Fatalf("ignored = %+v, want 3 ignored findings", ignored)
+		}
+		for _, got := range ignored {
+			if !got.Ignored {
+				t.Errorf("finding not ignored: %+v", got)
+			}
+		}
+	})
+
+	t.Run("inside vfox home reports the shared file once", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.userHome, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+		f.work = f.userHome
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 {
+			t.Fatalf("findings = %+v, want 1 finding when cwd is vfox home", findings)
+		}
+		if findings[0].Detail["path"] != cfgPath {
+			t.Errorf("detail = %+v, want path=%s", findings[0].Detail, cfgPath)
+		}
+	})
+
+	t.Run("unreadable .tool-versions", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		tvPath := filepath.Join(f.work, ".tool-versions")
+		must(t, os.Mkdir(tvPath, 0755))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		if findings[0].Detail["scope"] != "project" || findings[0].Detail["path"] != tvPath {
+			t.Errorf("detail = %+v, want scope=project path=%s", findings[0].Detail, tvPath)
+		}
+		mustContain(t, "message", findings[0].Message, tvPath, "not a regular file")
+	})
+
+	t.Run("duplicate key drops trailing period and points to its line", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("[tools]\nalpha = \"1.0.0\"\nalpha = \"2.0.0\"\n"), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustContain(t, "message", findings[0].Message, "has already been defined. vfox env fails until it is fixed.")
+		mustNotContain(t, "message", findings[0].Message, "..")
+		mustContain(t, "fix", strings.Join(findings[0].Fix, " "), "correct line 3 of "+cfgPath)
+	})
+
+	t.Run("wrong value type falls back to generic hint", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		content := "\n\n[tools]\n\n\n\n\nalpha = 3\n"
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		fix := strings.Join(findings[0].Fix, " ")
+		mustContain(t, "fix", fix, "fix or remove "+cfgPath)
+		mustNotContain(t, "fix", fix, "correct line")
+	})
+
+	t.Run("reason is capped at 200 characters", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		longKey := strings.Repeat("k", 240)
+		content := fmt.Sprintf("[tools]\n%s = \"1.0.0\"\n%s = \"2.0.0\"\n", longKey, longKey)
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		msg := findings[0].Message
+		const prefix = "cannot be read: "
+		const suffix = " vfox env fails until it is fixed."
+		_, rest, ok := strings.Cut(msg, prefix)
+		if !ok {
+			t.Fatalf("message %q missing %q", msg, prefix)
+		}
+		reason, ok := strings.CutSuffix(rest, suffix)
+		if !ok {
+			t.Fatalf("message %q missing %q", msg, suffix)
+		}
+		if got := len([]rune(reason)); got != 203 || !strings.HasSuffix(reason, "...") {
+			t.Errorf("reason = %q (len=%d runes), want 200 runes plus ellipsis", reason, got)
+		}
+		mustNotContain(t, "message", msg, "....", longKey)
+	})
+
+	t.Run("newline-sensitive syntax errors point to the mistake line", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			content  string
+			wantLine int
+		}{
+			{name: "table header LF", content: "[tools\nalpha = \"1\"\n", wantLine: 1},
+			{name: "dotted table header LF", content: "[tools.alpha\nalpha = \"1\"\n", wantLine: 1},
+			{name: "array table header LF", content: "[[tools]\nalpha = \"1\"\n", wantLine: 1},
+			{name: "table header CRLF", content: "[tools\r\nalpha = \"1\"\r\n", wantLine: 1},
+			{name: "table header on line 2 LF", content: "\n[tools\nalpha = \"1\"\n", wantLine: 2},
+			{name: "table header trailing LF only", content: "[tools\n", wantLine: 1},
+			{name: "bare plus LF", content: "[tools]\nalpha = +\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare minus LF", content: "[tools]\nalpha = -\nbeta = \"1\"\n", wantLine: 2},
+			{name: "bare plus CRLF", content: "[tools]\r\nalpha = +\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape LF", content: "[tools]\nalpha = \"1\\\nbeta = \"1\"\n", wantLine: 2},
+			{name: "trailing backslash escape CRLF", content: "[tools]\r\nalpha = \"1\\\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "trailing backslash escape EOF line 1", content: "alpha = \"1\\", wantLine: 1},
+			{name: "trailing backslash escape EOF line 2", content: "[tools]\nalpha = \"1\\", wantLine: 2},
+			{name: "short unicode escape LF", content: "[tools]\nalpha = \"\\u12\nbeta = \"1\"\n", wantLine: 2},
+			{name: "short unicode escape CRLF", content: "[tools]\r\nalpha = \"\\u12\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "hex escape LF", content: "[tools]\nalpha = \"\\x1\nbeta = \"1\"\n", wantLine: 2},
+			{name: "hex escape CRLF", content: "[tools]\r\nalpha = \"\\x1\r\nbeta = \"1\"\r\n", wantLine: 2},
+			{name: "long unicode escape LF", content: "[tools]\nalpha = \"\\U1234\nbeta = \"1\"\n", wantLine: 2},
+			{name: "multiline string hex escape LF", content: "[tools]\nalpha = \"\"\"\nline3\n\\x1\n\"\"\"\n", wantLine: 4},
+			{name: "unclosed basic string CRLF line 1", content: "alpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 1},
+			{name: "unclosed basic string CRLF line 2", content: "[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed raw string CRLF line 2", content: "[tools]\r\nalpha = '1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "unclosed basic string BOM CRLF line 2", content: "\xef\xbb\xbf[tools]\r\nalpha = \"1\r\nbeta = \"2\"\r\n", wantLine: 2},
+			{name: "incomplete hex number LF", content: "[tools]\nalpha = 0x\nbeta = \"1\"\n", wantLine: 2},
+			{name: "key without equals LF", content: "[tools]\nalpha\nbeta = \"1\"\n", wantLine: 2},
+			{name: "missing value LF", content: "[tools]\nalpha =\nbeta = \"1\"\n", wantLine: 2},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newCLIFixture(t, false)
+				cfgPath := filepath.Join(f.work, ".vfox.toml")
+				must(t, os.WriteFile(cfgPath, []byte(tc.content), 0644))
+
+				findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+				if len(findings) != 1 || findings[0].ID != findingID {
+					t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+				}
+				want := fmt.Sprintf("correct line %d of %s", tc.wantLine, cfgPath)
+				mustContain(t, "fix", strings.Join(findings[0].Fix, " "), want)
+			})
+		}
+	})
+
+	t.Run("null byte file falls back to generic hint", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("a=\nb\x00\n"), 0644))
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		fix := strings.Join(findings[0].Fix, " ")
+		mustContain(t, "fix", fix, "fix or remove "+cfgPath)
+		mustNotContain(t, "fix", fix, "correct line")
+	})
+
+	t.Run("control characters in reason are stripped", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		content := "[tools]\n\"\\u001b[31mboom\\u0007\" = 3\n"
+		must(t, os.WriteFile(cfgPath, []byte(content), 0644))
+
+		plain := f.run(t, "doctor").mustFail(t, "doctor with control chars in reason")
+		mustNotContain(t, "plain stdout", plain.stdout, "\x1b", "\x07")
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustNotContain(t, "message", findings[0].Message, "\x1b", "\x07")
+		mustContain(t, "message", findings[0].Message, "[31mboom")
+	})
+
+	t.Run("control characters in path are stripped from display text only", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows forbids control characters in directory names")
+		}
+		f := newCLIFixture(t, false)
+		evilDir := filepath.Join(f.root, "esc\x1b[31m\ndir")
+		must(t, os.MkdirAll(evilDir, 0755))
+		cfgPath := filepath.Join(evilDir, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte(brokenTOML), 0644))
+		f.work = evilDir
+
+		plain := f.run(t, "doctor").mustFail(t, "doctor in directory with control chars")
+		mustNotContain(t, "plain stdout", plain.stdout, "\x1b")
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		if findings[0].Detail["path"] != cfgPath {
+			t.Errorf("detail.path = %q, want raw path %q", findings[0].Detail["path"], cfgPath)
+		}
+		mustNotContain(t, "message", findings[0].Message, "\x1b", "\n")
+		mustNotContain(t, "fix", strings.Join(findings[0].Fix, " "), "\x1b", "\n")
+	})
+
+	t.Run("permission denied", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("file read permission check is not enforced on Windows or as root")
+		}
+		f := newCLIFixture(t, false)
+		cfgPath := filepath.Join(f.work, ".vfox.toml")
+		must(t, os.WriteFile(cfgPath, []byte("[tools]\nalpha = \"3.1.0\"\n"), 0644))
+		must(t, os.Chmod(cfgPath, 0))
+		t.Cleanup(func() { _ = os.Chmod(cfgPath, 0644) })
+
+		findings := parseDetailDoctor(t, f.run(t, "doctor", "--json").mustFail(t, "doctor --json"))
+		if len(findings) != 1 || findings[0].ID != findingID {
+			t.Fatalf("findings = %+v, want 1 config.unreadable finding", findings)
+		}
+		mustContain(t, "message", findings[0].Message, cfgPath, "permission denied")
+		mustContain(t, "fix", strings.Join(findings[0].Fix, " "), "check permissions of "+cfgPath)
+	})
+}

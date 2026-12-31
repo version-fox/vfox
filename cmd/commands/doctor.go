@@ -17,17 +17,24 @@
 package commands
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/urfave/cli/v3"
 
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/config"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Doctor = &cli.Command{
@@ -113,9 +120,10 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if len(legacyFindings) > 0 {
-		sdk.ApplyIgnore(legacyFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
-		findings = append(findings, legacyFindings...)
+	extraFindings := append(unreadableConfigFindings(manager), legacyFindings...)
+	if len(extraFindings) > 0 {
+		sdk.ApplyIgnore(extraFindings, manager.RuntimeEnvContext.UserConfig.Diagnostics.Ignores)
+		findings = append(findings, extraFindings...)
 		sdk.SortFindings(findings)
 	}
 	ignore := &config.Diagnostics{Ignore: cmd.StringSlice("ignore")}
@@ -134,6 +142,191 @@ func doctorCmd(ctx context.Context, cmd *cli.Command) error {
 		return cli.Exit("", 1)
 	}
 	return nil
+}
+
+// unreadableConfigFindings checks each version-file scope independently so one
+// broken file never hides the others from `vfox doctor`.
+func unreadableConfigFindings(manager *internal.Manager) []sdk.Finding {
+	ctx := manager.RuntimeEnvContext
+	if ctx == nil || ctx.PathMeta == nil {
+		return nil
+	}
+	var findings []sdk.Finding
+	seenPaths := make(map[string]bool, 3)
+	var seenInfos []os.FileInfo
+	for _, scope := range []env.UseScope{env.Global, env.Session, env.Project} {
+		dir := configScopeDir(ctx, scope)
+		if dir == "" {
+			continue
+		}
+		dir = filepath.Clean(dir)
+		if seenPaths[dir] {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil {
+			dup := false
+			for _, prev := range seenInfos {
+				if os.SameFile(prev, info) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seenInfos = append(seenInfos, info)
+		}
+		seenPaths[dir] = true
+
+		if _, err := pathmeta.LoadConfig(dir); err != nil {
+			absPath := dir
+			var cfgErr *pathmeta.ConfigFileError
+			if errors.As(err, &cfgErr) {
+				absPath = cfgErr.Path
+			}
+			if abs, absErr := filepath.Abs(absPath); absErr == nil {
+				absPath = abs
+			}
+			displayPath := util.WithoutControls(absPath)
+			reason := configErrorReason(err)
+			sep := "."
+			if strings.HasSuffix(reason, "...") {
+				sep = ""
+			}
+			findings = append(findings, sdk.Finding{
+				ID:       sdk.FindingConfigUnreadable,
+				Severity: sdk.SeverityError,
+				Message:  fmt.Sprintf("The %s version file %s cannot be read: %s%s vfox env fails until it is fixed.", scope.String(), displayPath, reason, sep),
+				Detail:   map[string]string{"scope": scope.String(), "path": absPath},
+				Fix:      []string{configErrorFix(err, absPath, displayPath)},
+			})
+		}
+	}
+	return findings
+}
+
+func configScopeDir(ctx *env.RuntimeEnvContext, scope env.UseScope) string {
+	switch scope {
+	case env.Global:
+		return ctx.PathMeta.User.Home
+	case env.Session:
+		return ctx.PathMeta.Working.SessionSdkDir
+	case env.Project:
+		return ctx.PathMeta.Working.Directory
+	default:
+		return ""
+	}
+}
+
+func configErrorReason(err error) string {
+	var cfgErr *pathmeta.ConfigFileError
+	if errors.As(err, &cfgErr) {
+		err = cfgErr.Err
+	}
+	text := err.Error()
+	for _, prefix := range []string{"failed to parse vfox.toml: ", "failed to read vfox.toml: "} {
+		text = strings.TrimPrefix(text, prefix)
+	}
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, text)
+	text = util.WithoutControls(text)
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.TrimSuffix(text, ".")
+	const maxLen = 200
+	runes := []rune(text)
+	if len(runes) > maxLen {
+		return string(runes[:maxLen]) + "..."
+	}
+	return text
+}
+
+func configErrorFix(err error, absPath, displayPath string) string {
+	var parseErr toml.ParseError
+	if errors.As(err, &parseErr) {
+		if line := tomlErrorLine(parseErr, absPath); line > 0 {
+			return fmt.Sprintf("correct line %d of %s", line, displayPath)
+		}
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Sprintf("check permissions of %s", displayPath)
+	}
+	return fmt.Sprintf("fix or remove %s", displayPath)
+}
+
+// tomlErrorLine returns the 1-based line number of the mistake reported by
+// parseErr, or 0 when the line cannot be identified reliably.
+func tomlErrorLine(parseErr toml.ParseError, absPath string) int {
+	// BurntSushi/toml wraps Tools.UnmarshalTOML errors with the [tools] table
+	// header line rather than the entry inside it, and hardcodes line 1 for
+	// NUL-byte (UTF-16) errors regardless of which line holds the NUL byte.
+	if strings.HasPrefix(parseErr.Message, "failed to unmarshal tool ") ||
+		strings.Contains(parseErr.Message, "files cannot contain NULL bytes") {
+		return 0
+	}
+	if parseErr.Message == "strings cannot contain newlines" {
+		return tomlStringNewlineLine(parseErr, absPath)
+	}
+	// lexStringEscape at EOF hits lx.error -> errorPrevLine even though the
+	// preceding byte is '\' rather than '\n', leaving Position.Line 1 too low.
+	if parseErr.Message == "invalid escape in string '\\\x00'" {
+		return parseErr.Position.Line + 1
+	}
+	line := parseErr.Position.Line
+	if tomlErrorConsumedNewline(parseErr.Message) {
+		line--
+	}
+	if line > 0 {
+		return line
+	}
+	return 0
+}
+
+// tomlErrorConsumedNewline reports whether parseErr came from a BurntSushi/toml
+// lexer state that consumed '\n' (incrementing Position.Line) before reporting
+// the error without backing up or calling errorPrevLine.
+func tomlErrorConsumedNewline(msg string) bool {
+	switch {
+	case msg == "invalid escape in string '\\\n'":
+		return true
+	case msg == `expected a digit but got '\n'`:
+		return true
+	case strings.HasSuffix(msg, `, but got '\n' instead`):
+		return strings.Contains(msg, "to end table name") ||
+			strings.Contains(msg, "end of table array name delimiter")
+	case strings.HasSuffix(msg, `\n" instead`):
+		return strings.Contains(msg, "hexadecimal digits after")
+	default:
+		return false
+	}
+}
+
+// tomlStringNewlineLine resolves BurntSushi/toml's "strings cannot contain
+// newlines" line number: the lexer calls errorPrevLine for both '\n' and '\r',
+// which is right for LF but 1 too low for CRLF because '\r' does not advance
+// lx.line.
+func tomlStringNewlineLine(parseErr toml.ParseError, absPath string) int {
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return 0
+	}
+	// Match BurntSushi/toml's UTF-8 BOM stripping so Position.Start lines up.
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	start := parseErr.Position.Start
+	if start < 0 || start >= len(data) {
+		return 0
+	}
+	switch data[start] {
+	case '\r':
+		return parseErr.Position.Line + 1
+	case '\n':
+		return parseErr.Position.Line
+	default:
+		return 0
+	}
 }
 
 // splitDoctorSpec reads [<sdk>[@<version>]]. The version is returned as typed;

@@ -67,6 +67,7 @@ const (
 	FindingPayloadEmpty       = "sdk.payload-empty"
 	FindingEnvKeysFailed      = "sdk.envkeys-failed"
 	FindingLegacyParseFailed  = "sdk.legacy-parse-failed"
+	FindingConfigUnreadable   = "config.unreadable"
 	FindingNoReceipt          = "sdk.no-receipt"
 	FindingUnverified         = "sdk.unverified"
 	FindingInstallInterrupted = "sdk.install-interrupted"

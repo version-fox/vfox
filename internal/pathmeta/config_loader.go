@@ -35,6 +35,20 @@ var ConfigFileNames = []string{
 	"vfox.toml",  // priority 2
 }
 
+// ConfigFileError reports a version file (.vfox.toml, vfox.toml or
+// .tool-versions) that exists but could not be loaded.
+type ConfigFileError struct {
+	Filename string
+	Path     string
+	Err      error
+}
+
+func (e *ConfigFileError) Error() string {
+	return fmt.Sprintf("failed to load %s: %v", e.Filename, e.Err)
+}
+
+func (e *ConfigFileError) Unwrap() error { return e.Err }
+
 // LoadConfig loads the config file from the specified directory
 // Priority: .vfox.toml > vfox.toml > .tool-versions
 // If .tool-versions is read, it will be automatically saved as .vfox.toml (without deleting the original file)
@@ -78,7 +92,7 @@ func loadConfigInternal(dir string) (*VfoxToml, error) {
 		if util.FileExists(tomlPath) {
 			config, err := LoadVfoxToml(tomlPath)
 			if err != nil {
-				return nil, fmt.Errorf("failed to load %s: %w", filename, err)
+				return nil, &ConfigFileError{Filename: filename, Path: tomlPath, Err: err}
 			}
 
 			// Path is already set by LoadVfoxToml
@@ -100,7 +114,7 @@ func loadConfigInternal(dir string) (*VfoxToml, error) {
 	if util.FileExists(toolVersionsPath) {
 		config, err := loadFromToolVersions(toolVersionsPath)
 		if err != nil {
-			return nil, fmt.Errorf("failed to load .tool-versions: %w", err)
+			return nil, &ConfigFileError{Filename: ".tool-versions", Path: toolVersionsPath, Err: err}
 		}
 
 		config.Path = toolVersionsPath
