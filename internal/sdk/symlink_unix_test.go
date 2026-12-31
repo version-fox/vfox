@@ -180,11 +180,19 @@ func TestLinkFollowsSymlinksBeforeDotDot(t *testing.T) {
 	// SDKs of the same names beside the symlink to the project.
 	writeTestCommand(t, filepath.Join(root, "1.0", "tool", "bin"), "tool")
 	writeTestCommand(t, filepath.Join(root, "current", "tool", "bin"), "tool")
+	disk := filepath.Join(root, "disk")
+	writeTestCommand(t, filepath.Join(disk, "1.0", "tool", "bin"), "tool")
 	project, alias := filepath.Join(work, "project"), filepath.Join(root, "alias")
-	if err := os.Mkdir(project, 0755); err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{project, filepath.Join(disk, "sub")} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for link, target := range map[string]string{alias: project, filepath.Join(work, "current"): "1.0"} {
+	for link, target := range map[string]string{
+		alias:                            project,
+		filepath.Join(work, "current"):   "1.0",
+		filepath.Join(work, "elsewhere"): filepath.Join(disk, "sub"),
+	} {
 		if err := os.Symlink(target, link); err != nil {
 			t.Fatal(err)
 		}
@@ -196,6 +204,7 @@ func TestLinkFollowsSymlinksBeforeDotDot(t *testing.T) {
 		{"absolute", alias + "/../1.0/tool", "1.0/tool"},
 		{"ends in dots", "../1.0/tool/bin/..", "1.0/tool"},
 		{"later symlink is kept", "../current/tool", "current/tool"},
+		{"symlink before the second dots", "../elsewhere/../1.0/tool", "../disk/1.0/tool"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newTestSDK(t, &testPlugin{})
@@ -209,4 +218,12 @@ func TestLinkFollowsSymlinksBeforeDotDot(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("missing directory before the dots", func(t *testing.T) {
+		s := newTestSDK(t, &testPlugin{})
+		// Without "missing/.." this would be an SDK.
+		if err := s.Link("1.0.0", "../missing/../1.0/tool", LinkOptions{}); err == nil {
+			t.Error("Link accepted a path that the system cannot open")
+		}
+	})
 }

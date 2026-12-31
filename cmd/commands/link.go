@@ -201,9 +201,9 @@ func directoryAbove(path string, dirs []vfoxDirectory) (vfoxDirectory, bool) {
 // The plugin can report a moving link like "current". Check where it is
 // written as well as where it leads, then pin the version at its destination.
 func detectedTarget(path string, managed []vfoxDirectory) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := env.AbsPhysical(path)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("cannot resolve %s: %w", path, err)
 	}
 	if dir, ok := directoryAbove(abs, managed); ok {
 		return "", fmt.Errorf("%s is inside vfox's own %s", path, dir.name)

@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 
 	"github.com/pterm/pterm"
@@ -193,20 +192,9 @@ func (b *impl) CheckLinkTarget(version Version, target string) error {
 // directory that looks like one of the plugin's SDKs.
 func (b *impl) resolveLinkTarget(version Version, target string) (string, error) {
 	label := b.Label(version)
-	abs, err := filepath.Abs(target)
+	abs, err := env.AbsPhysical(target)
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", target, err)
-	}
-	// Outside Windows the system follows a symlink before it takes a "..", and the
-	// working directory can be reached through one. filepath.Abs takes the ".." from
-	// the text instead, as Windows does. What comes after the last ".." stays as
-	// given: a link there may follow upgrades.
-	if i := strings.LastIndex("/"+target+"/", "/../"); i >= 0 && runtime.GOOS != "windows" {
-		dir, err := env.AbsDirPathText(target[:i+len("..")])
-		if err != nil {
-			return "", fmt.Errorf("cannot link %s: %w", label, err)
-		}
-		abs = filepath.Join(dir, target[i+len(".."):])
+		return "", fmt.Errorf("cannot link %s: %w", label, err)
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
