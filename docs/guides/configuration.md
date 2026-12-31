@@ -121,7 +121,7 @@ registry:
 - <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
-Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests <Badge type="tip" text=">= 1.1.1" vertical="middle" />, and SDK archives that plugins download from GitHub <Badge type="tip" text=">= 1.1.2" vertical="middle" />.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -130,11 +130,11 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 Only `https://github.com` and `http://github.com`, and path-proxy bases ending in `/https://github.com` or `/http://github.com`, get the release API rewritten to `api.github.com`; a host-only mirror (such as `https://kkgithub.com`) is used as-is for the release API, so it must serve the GitHub API under its own host.
 
-Plugins can read the same two bases from `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` (`https://github.com` and `https://api.github.com` when `github.baseUrl` is unset), so a plugin that builds its own GitHub requests can follow the mirror. vfox does not rewrite the URLs of a plugin's own requests.
+Plugins can read the same two bases from `RUNTIME.githubBaseUrl` and `RUNTIME.githubApiBaseUrl` (`https://github.com` and `https://api.github.com` when `github.baseUrl` is unset), so a plugin that builds its own GitHub requests can follow the mirror. vfox does not rewrite the URLs of a plugin's own requests. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-If the environment variable `GITHUB_TOKEN` is set, vfox sends it with the requests that plugins make to `https://api.github.com` through the [HTTP library](../plugins/library/http.md), and never to a mirror. A plugin that uses `RUNTIME.githubApiBaseUrl` therefore gets no token while `github.baseUrl` names a mirror.
+If the environment variable `GITHUB_TOKEN` is set, vfox sends it with the requests that plugins make to `https://api.github.com` through the [HTTP library](../plugins/library/http.md), and never to a mirror. A plugin that uses `RUNTIME.githubApiBaseUrl` therefore gets no token while `github.baseUrl` names a mirror. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-When `PreInstall` returns a `url` that begins with `https://github.com/`, for the SDK itself or for an addition, `vfox install` downloads it from the mirror. Any other URL is used as it is. The checksums that the plugin returns still have to match, `Authorization`, `Proxy-Authorization` and `Cookie` headers from the plugin are not sent to the mirror, and the install receipt keeps the original URL. If the mirror does not have an archive, the error names the URL that was requested; unset `github.baseUrl` to download from GitHub again.
+When `PreInstall` returns a `url` that begins with `https://github.com/`, for the SDK itself or for an addition, `vfox install` downloads it from the mirror. Any other URL is used as it is. The checksums that the plugin returns still have to match, `Authorization`, `Proxy-Authorization` and `Cookie` headers from the plugin are not sent to the mirror, and the install receipt keeps the original URL. If the mirror does not have an archive, the error names the URL that was requested; unset `github.baseUrl` to download from GitHub again. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 If sudo uses root’s home, set root’s mirror with `sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`.
 
@@ -185,13 +185,13 @@ To disable via command:
 vfox config gitignore.enable false
 ```
 
-## Diagnostics Settings
+## Diagnostics Settings <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 After `vfox use`, `vfox` checks the version it just selected and prints what deserves attention, for example that the
 `node` you get is not the one you selected because another `node` sits earlier in `PATH`. These are the fast checks of
 [`vfox doctor`](../usage/core-commands.md#doctor); they never make `vfox use` fail.
 One more check, `scope.shadowed`, is made only after `vfox use`: it says so when a closer scope, such as the
-`.vfox.toml` of the project, selects another version.
+`.vfox.toml` of the project, selects another version. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```yaml
 diagnostics:
@@ -207,7 +207,7 @@ To switch the checks off via command:
 vfox config diagnostics.onUse false
 ```
 
-## PATH Order Settings
+## PATH Order Settings <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 `vfox` puts its own directories at the front of `PATH`, but it can leave other directories in front of them. That is
 what you want for a Python virtualenv that you activate after `vfox`, but not for the system directories: macOS
@@ -244,7 +244,7 @@ when that shell started; a shell that was started before `vfox` was upgraded has
 you open a new terminal.
 :::
 
-## Security Settings
+## Security Settings <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 By default, if a plugin returns a download without a checksum, `vfox` warns and installs it anyway. To refuse installs
 whose sources are not verified against a checksum, enable `security.requireChecksum`:
@@ -273,7 +273,7 @@ A value in a shared `config.yaml` applies to every user of that `VFOX_HOME` unle
 a `security` section. Downloads that a plugin performs itself (for example with `http` in `PreInstall` or in
 `PostInstall`) and installers it runs are outside what `vfox` sees and are not covered by this setting.
 
-## Aliases
+## Aliases <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 Names you give to installed versions with [`vfox alias`](../usage/core-commands.md#alias) are stored in the same file.
 They are resolved for what you type on the command line only, never in `.vfox.toml`. `vfox alias` changes the

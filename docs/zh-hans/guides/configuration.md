@@ -6,7 +6,7 @@
 如果你是首次运行`vfox`, 则会自动创建一个 config.yaml 文件。它只包含 `plugin`、`registry` 和 `storage` 配置段的默认值，其他配置段会继续沿用默认值和[共享配置](./multi-user-sharing.md)。
 :::
 
-## 兼容版本文件
+## 兼容版本文件 <Badge type="tip" text=">= 0.4.0" vertical="middle" />
 
 插件 **支持** 读取其他版本管理器的配置文件, 例如: Nodejs 的`nvm`的`.nvmrc`文件, Java 的`SDKMAN`的`.sdkmanrc`文件等。
 
@@ -112,7 +112,7 @@ registry:
 - <https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins>
   :::
 
-插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像。
+插件清单由注册表提供。升级、下载清单中的 GitHub 归档 <Badge type="tip" text=">= 1.1.1" vertical="middle" />，以及下载插件返回的 GitHub SDK 归档 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 时，使用 GitHub 镜像。
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
@@ -121,11 +121,11 @@ vfox config github.baseUrl https://gh-proxy.org/https://github.com
 
 只有 `https://github.com`、`http://github.com`，以及以 `/https://github.com` 或 `/http://github.com` 结尾的路径代理地址会将发布 API 重写为 `api.github.com`；仅替换域名的镜像（如 `https://kkgithub.com`）会原样用于发布 API，因此必须在自身域名下提供 GitHub API。
 
-插件可以从 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 读取这两个地址（未设置 `github.baseUrl` 时分别为 `https://github.com` 和 `https://api.github.com`），因此自行构造 GitHub 请求的插件也可以使用镜像。vfox 不会改写插件自己发出的请求的 URL。
+插件可以从 `RUNTIME.githubBaseUrl` 和 `RUNTIME.githubApiBaseUrl` 读取这两个地址（未设置 `github.baseUrl` 时分别为 `https://github.com` 和 `https://api.github.com`），因此自行构造 GitHub 请求的插件也可以使用镜像。vfox 不会改写插件自己发出的请求的 URL。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-如果设置了环境变量 `GITHUB_TOKEN`，插件通过 [HTTP 标准库](../plugins/library/http.md)访问 `https://api.github.com` 时，vfox 会带上该令牌，但绝不会把它发送到镜像。因此，当 `github.baseUrl` 指向镜像时，使用 `RUNTIME.githubApiBaseUrl` 的插件不会得到令牌。
+如果设置了环境变量 `GITHUB_TOKEN`，插件通过 [HTTP 标准库](../plugins/library/http.md)访问 `https://api.github.com` 时，vfox 会带上该令牌，但绝不会把它发送到镜像。因此，当 `github.baseUrl` 指向镜像时，使用 `RUNTIME.githubApiBaseUrl` 的插件不会得到令牌。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-如果 `PreInstall` 返回的 `url` 以 `https://github.com/` 开头（无论是 SDK 本身还是附加包），`vfox install` 会从镜像下载；其他 URL 保持不变。插件返回的校验和仍然必须匹配，插件提供的 `Authorization`、`Proxy-Authorization` 和 `Cookie` 请求头不会发送给镜像，安装回执中保留原始 URL。如果镜像中没有该归档，错误信息会给出实际请求的 URL；取消设置 `github.baseUrl` 即可恢复从 GitHub 下载。
+如果 `PreInstall` 返回的 `url` 以 `https://github.com/` 开头（无论是 SDK 本身还是附加包），`vfox install` 会从镜像下载；其他 URL 保持不变。插件返回的校验和仍然必须匹配，插件提供的 `Authorization`、`Proxy-Authorization` 和 `Cookie` 请求头不会发送给镜像，安装回执中保留原始 URL。如果镜像中没有该归档，错误信息会给出实际请求的 URL；取消设置 `github.baseUrl` 即可恢复从 GitHub 下载。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 如果 sudo 使用 root 的主目录，请为 root 配置镜像：`sudo vfox config github.baseUrl https://gh-proxy.org/https://github.com`。
 
@@ -175,9 +175,9 @@ gitignore:
 vfox config gitignore.enable false
 ```
 
-## 诊断设置
+## 诊断设置 <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
-执行 `vfox use` 之后，`vfox` 会检查刚选中的版本，并把值得注意的情况打印出来，例如你拿到的 `node` 并不是刚选中的那个，因为 `PATH` 里更靠前的位置还有另一个 `node`。这些就是 [`vfox doctor`](../usage/core-commands.md#doctor) 的快速检查，它们不会让 `vfox use` 失败。另有一项检查 `scope.shadowed` 只在 `vfox use` 之后进行：当更近的作用域（例如项目的 `.vfox.toml`）选择了另一个版本时，它会提示你。
+执行 `vfox use` 之后，`vfox` 会检查刚选中的版本，并把值得注意的情况打印出来，例如你拿到的 `node` 并不是刚选中的那个，因为 `PATH` 里更靠前的位置还有另一个 `node`。这些就是 [`vfox doctor`](../usage/core-commands.md#doctor) 的快速检查，它们不会让 `vfox use` 失败。另有一项检查 `scope.shadowed` 只在 `vfox use` 之后进行：当更近的作用域（例如项目的 `.vfox.toml`）选择了另一个版本时，它会提示你。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```yaml
 diagnostics:
@@ -193,7 +193,7 @@ diagnostics:
 vfox config diagnostics.onUse false
 ```
 
-## PATH 顺序设置
+## PATH 顺序设置 <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 `vfox` 会把自己的目录放到 `PATH` 的最前面，但可以让其他目录继续排在它们前面。对你在 `vfox` 之后才激活的 Python 虚拟环境，这正是想要的；对系统目录则不是：macOS 的 `path_helper` 会把系统目录挪到登录 shell 的最前面，Windows 的系统 `PATH` 排在 `vfox use -g` 写入的用户 `PATH` 之前；`pnpm setup` 也会往 shell 启动文件末尾追加一行，把 `$PNPM_HOME` 放到最前面。有了这样的目录在前面，不管 `vfox use` 怎么说，`node` 或 `java` 依然是系统（或 pnpm）的那一个。出现这种情况时 `vfox doctor` 会告诉你。`path.mode` 决定排在 `vfox` 目录之前的内容里哪些继续留在前面。
 
@@ -217,7 +217,7 @@ path:
 修改设置后，shell 在下一次提示符出现时生效。`baseline` 还需要 `vfox activate` 在该 shell 启动时记录下来的 `PATH`；在升级 `vfox` 之前启动的 shell 里没有这份记录，会按 `legacy` 处理，重新打开终端即可。
 :::
 
-## 安全设置
+## 安全设置 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 默认情况下，如果插件返回的下载链接没有提供校验和，`vfox` 会发出警告并继续安装。如果想拒绝任何来源缺少校验和的安装，可以启用 `security.requireChecksum`：
 
@@ -238,7 +238,7 @@ vfox config security.requireChecksum true
 
 共享 `config.yaml` 中的设置对该 `VFOX_HOME` 的所有用户生效，除非用户自己的 `config.yaml` 声明了 `security` 配置段。插件自行发起的下载（例如在 `PreInstall` 中调用 `http` 或在 `PostInstall` 中下载）以及插件自行运行的安装程序不在 `vfox` 的控制范围内，不受此设置约束。
 
-## 别名
+## 别名 <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 用 [`vfox alias`](../usage/core-commands.md#alias) 给已安装版本起的名字也保存在同一个文件里。它们只在命令行输入时解析，不会出现在 `.vfox.toml` 中。`vfox alias` 只修改 `aliases` 这一项，文件的其余部分保持原样，所以你没有设置的配置段会继续沿用共享配置。
 
