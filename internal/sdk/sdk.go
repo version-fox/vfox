@@ -983,13 +983,17 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 				}
 				return
 			}
-			if err := moves.undo(newDirPath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
+			undoErr := moves.undo(newDirPath, b.envContext.PathMeta.Shared.DirAuth())
+			if groupErr := moves.restoreGroups(); groupErr != nil {
+				installErr = errors.Join(installErr, fmt.Errorf("restore local file group ownership: %w", groupErr))
+			}
+			if undoErr != nil {
 				kept, keepErr := b.keepLocalFiles(key)
 				if keepErr != nil {
-					installErr = errors.Join(installErr, fmt.Errorf("%s holds local files that could not be moved back; move them out first, the next install of %s deletes them:\n%w", newDirPath, label, errors.Join(err, keepErr)))
+					installErr = errors.Join(installErr, fmt.Errorf("%s holds local files that could not be moved back; move them out first, the next install of %s deletes them:\n%w", newDirPath, label, errors.Join(undoErr, keepErr)))
 					return
 				}
-				installErr = errors.Join(installErr, fmt.Errorf("local files that could not be moved back were kept in %s:\n%w", kept, err))
+				installErr = errors.Join(installErr, fmt.Errorf("local files that could not be moved back were kept in %s:\n%w", kept, undoErr))
 			}
 			if setAside {
 				installErr = errors.Join(installErr, b.restorePrevious(key))
@@ -1494,13 +1498,16 @@ func reportMismatch(mismatch string) error {
 	return errors.New("checksum error")
 }
 
-// localMoves are the moves of local sources into a version directory, in order, each
-// with the entries it took from the source.
-type localMoves [][]localMove
-
 type localMove struct {
 	util.Move
 	info os.FileInfo // of the entry at Dst, right after the move
+}
+
+// localMoves are the moves of local sources into a version directory, in order, each
+// with the entries it took from the source.
+type localMoves struct {
+	batches   [][]localMove
+	ownership []util.GroupOwnership
 }
 
 // undo puts the sources back, the last one first, because one may have been taken out
@@ -1514,7 +1521,7 @@ func (m localMoves) undo(dir string, mode os.FileMode) error {
 		}
 		errs = append(errs, fmt.Errorf("%s was not moved back to %s: %w", path, source, err))
 	}
-	for _, moved := range slices.Backward(m) {
+	for _, moved := range slices.Backward(m.batches) {
 		var back []util.Move
 		for _, move := range moved {
 			current, err := os.Lstat(move.Dst)
@@ -1549,6 +1556,16 @@ func (m localMoves) undo(dir string, mode os.FileMode) error {
 	return errors.Join(errs...)
 }
 
+func (m localMoves) restoreGroups() error {
+	var errs []error
+	for _, ownership := range slices.Backward(m.ownership) {
+		if err := util.RestoreGroupOwnership(ownership); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // findEntry returns the path below dir of the entry that info describes, or "".
 func findEntry(dir string, info os.FileInfo) string {
 	found := ""
@@ -1574,7 +1591,7 @@ const keptPrefix = "kept-"
 // keepLocalFiles moves the directory of version out of the way of the next
 // installation and returns where it is.
 func (b *impl) keepLocalFiles(version Version) (string, error) {
-	dir, err := mkdirTempWithMode(b.InstallPath, keptPrefix+string(version)+"-", b.envContext.PathMeta.Shared.DirAuth())
+	dir, err := mkdirTempWithMode(b.InstallPath, keptPrefix+string(version)+"-", b.temporaryDirectoryMode())
 	if err != nil {
 		return "", err
 	}
@@ -1591,9 +1608,16 @@ func (b *impl) inheritSharedGroup(path string) {
 	if !b.envContext.PathMeta.Shared.Separate {
 		return
 	}
-	if err := util.InheritGroup(path, b.InstallPath); err != nil {
+	if err := util.InheritGroupSetgid(path, b.InstallPath); err != nil {
 		logger.Debugf("Failed to inherit the group of %s on %s: %v\n", b.InstallPath, path, err)
 	}
+}
+
+func (b *impl) temporaryDirectoryMode() os.FileMode {
+	if b.envContext.PathMeta.Shared.Separate {
+		return b.envContext.PathMeta.Shared.DirAuth()
+	}
+	return 0700
 }
 
 // moveLocalFile checks the local source and moves it, and adds what it moved to moves.
@@ -1626,7 +1650,16 @@ func (b *impl) moveLocalFileWithLocked(info *plugin.PreInstallPackageItem, targe
 	// A part of a downloaded package is not the user's, so it need not go back unless
 	// a local source was moved before it, which it may be a part of.
 	source, err := filepath.Abs(info.Path)
-	downloaded := len(*moves) == 0 && err == nil && leadsThrough(source, filepath.Dir(targetPath))
+	downloaded := len(moves.batches) == 0 && err == nil && leadsThrough(source, filepath.Dir(targetPath))
+	var ownership util.GroupOwnership
+	if b.envContext.PathMeta.Shared.Separate {
+		if _, statErr := os.Lstat(info.Path); statErr == nil {
+			ownership, err = util.SnapshotGroupOwnership(info.Path)
+			if err != nil {
+				return fmt.Errorf("snapshot local file group ownership: %w", err)
+			}
+		}
+	}
 	moved, err := util.MoveFilesRecorded(info.Path, targetPath)
 	if len(moved) > 0 && !downloaded {
 		var taken []localMove
@@ -1635,7 +1668,10 @@ func (b *impl) moveLocalFileWithLocked(info *plugin.PreInstallPackageItem, targe
 			os.SameFile(info, info) // Windows reads the file ID only now, by path.
 			taken = append(taken, localMove{Move: move, info: info})
 		}
-		*moves = append(*moves, taken)
+		moves.batches = append(moves.batches, taken)
+		if b.envContext.PathMeta.Shared.Separate {
+			moves.ownership = append(moves.ownership, ownership)
+		}
 	}
 	if err != nil {
 		var pathErr *fs.PathError
@@ -4003,7 +4039,7 @@ func (b *impl) download(label string, u *url.URL, headers map[string]string, fro
 	retry := util.Retry{Retries: retries, Wait: wait, Notify: func(reason string, pause time.Duration, attempt, attempts int) {
 		_, _ = fmt.Fprintf(os.Stderr, "%s: %s, trying again in %s (attempt %d of %d)\n", label, reason, pause, attempt, attempts)
 	}}
-	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath, dirMode: b.envContext.PathMeta.Shared.DirAuth()}
+	d := &archiveDownload{client: client, req: req, url: u, installPath: b.InstallPath, dirMode: b.temporaryDirectoryMode()}
 	// A plugin that asks for a range of its own gets the answer to that.
 	d.fromZero = fromZero || req.Header.Get("Range") != "" || req.Header.Get("If-Range") != ""
 	_, gaveUp := retry.Do(req.Context(), func() (failure *util.TransientFailure) {

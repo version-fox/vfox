@@ -16,5 +16,15 @@
 
 package util
 
+type GroupOwnership struct{}
+
 // InheritGroup is a no-op on Windows, which has no Unix group ownership.
 func InheritGroup(path, parent string) error { return nil }
+
+func InheritGroupSetgid(path, parent string) error { return nil }
+
+func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
+	return GroupOwnership{}, nil
+}
+
+func RestoreGroupOwnership(snapshot GroupOwnership) error { return nil }

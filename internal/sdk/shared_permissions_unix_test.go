@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/plugin"
 )
 
@@ -101,6 +102,60 @@ func TestSharedInstallTempDirectoriesRespectUmask(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0775 {
 		t.Errorf("shared download directory mode = %04o, want 0775", got)
+	}
+	packagePath := s.packagePath("kept")
+	if err := os.MkdirAll(packagePath, 0775); err != nil {
+		t.Fatal(err)
+	}
+	keptPath, err := s.keepLocalFiles("kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keptInfo, err := os.Stat(filepath.Dir(keptPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keptInfo.Mode().Perm(); got != 0775 {
+		t.Errorf("shared kept-files directory mode = %04o, want 0775", got)
+	}
+}
+
+func TestSingleUserTempDirectoriesStayPrivate(t *testing.T) {
+	old := syscall.Umask(002)
+	defer syscall.Umask(old)
+
+	s := newTestSDK(t, &testPlugin{})
+	u, err := url.Parse("https://example.com/sdk.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &archiveDownload{installPath: s.InstallPath, dirMode: s.temporaryDirectoryMode(), url: u}
+	if err := d.start(&http.Response{ContentLength: 1}); err != nil {
+		t.Fatal(err)
+	}
+	defer d.discard()
+	info, err := os.Stat(filepath.Dir(d.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0700 {
+		t.Errorf("single-user download directory mode = %04o, want 0700", got)
+	}
+
+	packagePath := s.packagePath("kept")
+	if err := os.MkdirAll(packagePath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	keptPath, err := s.keepLocalFiles("kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(filepath.Dir(keptPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0700 {
+		t.Errorf("single-user kept-files directory mode = %04o, want 0700", got)
 	}
 }
 
@@ -178,6 +233,7 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		}}, nil
 	}}
 	s := newTestSDK(t, p)
+	s.envContext.UserConfig.Proxy = config.EmptyProxy
 	s.envContext.PathMeta.Shared.Separate = true
 	installs := s.envContext.PathMeta.Shared.Installs
 	if err := os.MkdirAll(installs, 0777); err != nil {
@@ -276,7 +332,26 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		if err := os.WriteFile(postInstallFile, []byte("post install"), 0644); err != nil {
 			return err
 		}
-		return os.Chown(postInstallFile, -1, os.Getgid())
+		if err := os.Chown(postInstallFile, -1, os.Getgid()); err != nil {
+			return err
+		}
+		built := filepath.Join(s.mainRuntimePath("1.0"), "bin", "built")
+		if err := os.MkdirAll(filepath.Join(built, "module"), 0777); err != nil {
+			return err
+		}
+		for _, path := range []string{built, filepath.Join(built, "module")} {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if got := info.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+				t.Errorf("%s gid during PostInstall = %d, want inherited shared gid %d", path, got, wantGID)
+			}
+			if runtime.GOOS == "linux" && info.Mode()&os.ModeSetgid == 0 {
+				t.Errorf("%s mode during PostInstall = %v, want inherited setgid", path, info.Mode())
+			}
+		}
+		return nil
 	}
 	mustInstall(t, s, "1.0")
 	if err := <-additionChecked; err != nil {
@@ -299,6 +374,7 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	for _, path := range []string{
 		filepath.Join(s.packagePath("1.0"), "add-extra-1", "addition.bin"),
 		filepath.Join(s.packagePath("1.0"), "post-install-file"),
+		filepath.Join(s.mainRuntimePath("1.0"), "bin", "built", "module"),
 	} {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -306,6 +382,98 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		}
 		if got := info.Sys().(*syscall.Stat_t).Gid; got != parentGID {
 			t.Errorf("%s gid = %d, want shared install gid %d", path, got, parentGID)
+		}
+	}
+}
+
+func TestFailedInstallRestoresMovedLocalPayloadGroup(t *testing.T) {
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Skipf("Getgroups: %v", err)
+	}
+	group := -1
+	for _, gid := range groups {
+		if gid != os.Getgid() {
+			group = gid
+			break
+		}
+	}
+	if group < 0 {
+		t.Skip("no supplementary group different from the primary group")
+	}
+
+	source := filepath.Join(t.TempDir(), "source")
+	bin := filepath.Join(source, "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	payload := filepath.Join(bin, "tool")
+	if err := os.WriteFile(payload, []byte("tool"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p := &testPlugin{
+		preInstall: func(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+			return &plugin.PreInstallHookResult{
+				PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: ctx.Version, Path: source},
+			}, nil
+		},
+	}
+	s := newTestSDK(t, p)
+	p.postInstall = func(*plugin.PostInstallHookCtx) error {
+		path := filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool")
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(group) {
+			t.Errorf("moved payload gid during failed PostInstall = %d, want shared gid %d", got, group)
+		}
+		if runtime.GOOS == "linux" {
+			binInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin"))
+			if err != nil {
+				return err
+			}
+			if binInfo.Mode()&os.ModeSetgid == 0 {
+				t.Errorf("moved payload bin mode during failed PostInstall = %v, want setgid", binInfo.Mode())
+			}
+		}
+		return fmt.Errorf("intentional PostInstall failure")
+	}
+	s.envContext.UserConfig.Proxy = config.EmptyProxy
+	s.envContext.PathMeta.Shared.Separate = true
+	installs := s.envContext.PathMeta.Shared.Installs
+	if err := os.MkdirAll(installs, 0777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(installs, -1, group); err != nil {
+		t.Skipf("cannot set shared install group: %v", err)
+	}
+	if err := os.Chmod(installs, 0775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.InstallPath, 0775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(s.InstallPath, -1, group); err != nil {
+		t.Skipf("cannot set SDK install directory group: %v", err)
+	}
+	if err := os.Chmod(s.InstallPath, 0775|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Install("1.0"); err == nil {
+		t.Fatal("Install() error = nil, want PostInstall failure")
+	}
+	for _, path := range []string{source, bin, payload} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(os.Getgid()) {
+			t.Errorf("%s gid after rollback = %d, want original gid %d", path, got, os.Getgid())
+		}
+		if info.IsDir() && info.Mode()&os.ModeSetgid != 0 {
+			t.Errorf("%s mode after rollback = %v, want original mode without setgid", path, info.Mode())
 		}
 	}
 }

@@ -18,6 +18,7 @@ package sdk
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -149,6 +150,34 @@ func TestKeepReceiptReplacesAnOwnerOnlyFile(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
 		got := info.Mode().Perm()
 		t.Errorf("kept receipt mode = %04o, want 0644", got)
+	}
+}
+
+func TestWriteFileReplacingKeepsOldFileWhenTempWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".v-1.0.installing")
+	if err := os.WriteFile(path, []byte("old marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	createClosedTemp := func(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+		file, err := createTempFileWithMode(dir, prefix, mode)
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
+		return file, nil
+	}
+	if err := writeFileReplacingWith(path, []byte("new marker"), 0600, createClosedTemp); err == nil {
+		t.Fatal("writeFileReplacingWith() error = nil, want temp write failure")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old marker" {
+		t.Errorf("marker after failed replacement = %q, want original content", got)
 	}
 }
 

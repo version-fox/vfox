@@ -19,6 +19,7 @@ package util
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -77,6 +78,39 @@ func TestInheritGroupPreservesSetgid(t *testing.T) {
 	}
 	if info.Mode()&os.ModeSetgid == 0 {
 		t.Fatalf("directory mode = %v, want setgid preserved", info.Mode())
+	}
+}
+
+func TestInheritGroupSetgidPropagatesToNewDirectories(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "payload")
+	bin := filepath.Join(child, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o755|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := InheritGroupSetgid(child, parent); err != nil {
+		t.Fatalf("InheritGroupSetgid: %v", err)
+	}
+	created := filepath.Join(bin, "built")
+	if err := os.Mkdir(created, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	parentInfo, err := os.Stat(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdInfo, err := os.Stat(created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := createdInfo.Sys().(*syscall.Stat_t).Gid, parentInfo.Sys().(*syscall.Stat_t).Gid; got != want {
+		t.Errorf("new directory gid = %d, want inherited parent gid %d", got, want)
+	}
+	if runtime.GOOS == "linux" && createdInfo.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("new directory mode = %v, want inherited setgid", createdInfo.Mode())
 	}
 }
 

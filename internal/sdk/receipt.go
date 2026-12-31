@@ -176,7 +176,7 @@ func (b *impl) keepReceipt(version Version, receipt *Receipt) error {
 	return writeFileReplacing(b.keptReceiptPath(version), data, 0644)
 }
 
-func removeBeforeWrite(path string) error {
+func checkReplaceTarget(path string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -187,17 +187,18 @@ func removeBeforeWrite(path string) error {
 	if info.IsDir() {
 		return fmt.Errorf("cannot replace %s: it is a directory", path)
 	}
-	if err := os.Remove(path); err != nil {
-		return err
-	}
 	return nil
 }
 
 func writeFileReplacing(path string, data []byte, mode fs.FileMode) error {
-	if err := removeBeforeWrite(path); err != nil {
+	return writeFileReplacingWith(path, data, mode, createTempFileWithMode)
+}
+
+func writeFileReplacingWith(path string, data []byte, mode fs.FileMode, createTemp func(string, string, fs.FileMode) (*os.File, error)) error {
+	if err := checkReplaceTarget(path); err != nil {
 		return err
 	}
-	tmp, err := createTempFileWithMode(filepath.Dir(path), "."+filepath.Base(path)+"-", mode)
+	tmp, err := createTemp(filepath.Dir(path), "."+filepath.Base(path)+"-", mode)
 	if err != nil {
 		return err
 	}
