@@ -232,6 +232,12 @@ sudo rm /etc/yum.repos.d/versionfox.repo
 sudo rm /usr/local/bin/vfox
 ```
 
+如果您使用 `install.sh --user` 安装，二进制文件位于用户目录：
+
+```shell
+rm ~/.local/bin/vfox
+```
+
 :::
 
 ## 3. 清理 vfox 数据（可选）
