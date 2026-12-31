@@ -93,6 +93,28 @@ func TestCurrentAddsNoLegacyReasonWithoutAnUnreadableFile(t *testing.T) {
 	mustNotContain(t, "global version", out, "could not be read")
 }
 
+// When .vfox.toml explicitly names the SDK with no version, the legacy file
+// does not count, so `vfox current <sdk>` must not blame it.
+func TestCurrentAddsNoLegacyReasonWhenProjectEntryHasNoVersion(t *testing.T) {
+	cases := []struct {
+		name string
+		toml string
+	}{
+		{name: "empty string", toml: "[tools]\npicky = \"\"\n"},
+		{name: "table without version", toml: "[tools.picky]\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPickyLegacyFixture(t)
+			must(t, os.WriteFile(filepath.Join(f.work, ".picky-version"), []byte("lts/*\n"), 0644))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte(tc.toml), 0644))
+
+			out := f.run(t, "current", "picky").mustFail(t, "current picky with "+tc.name).output()
+			mustNotContain(t, tc.name, out, "could not be read")
+		})
+	}
+}
+
 // `vfox env` runs at every prompt, so it goes on as if the file were not there.
 func TestEnvSaysNothingAboutAnUnreadableLegacyFile(t *testing.T) {
 	f := newPickyLegacyFixture(t)

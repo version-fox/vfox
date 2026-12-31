@@ -193,6 +193,13 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled(long))
 		}
 		if len(legacyFailures) > 0 {
+			// Skip the legacy file reason when .vfox.toml already names this SDK
+			// (e.g. an empty string or a table without version), matching prune.go.
+			if projectToml, ok := chain.GetTomlByScope(env.Project); ok && projectToml != nil {
+				if _, set := projectToml.GetToolVersion(sdkName); set {
+					return fmt.Errorf("no current version of %s", sdkName)
+				}
+			}
 			failure := legacyFailures[0]
 			if reason := failure.Reason(); reason != "" {
 				return fmt.Errorf("no current version of %s (%s could not be read: %s)", sdkName, failure.Filename, reason)
