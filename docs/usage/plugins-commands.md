@@ -98,7 +98,7 @@ vfox info [options] <plugin-name>
 ```
 
 `plugin-name`: Plugin name, such as `nodejs`.
-`version`: Specific version of the plugin.
+`version`: Specific version of the plugin, or the [name it was installed as](./core-commands.md#installed-as), such as `stable`.
 
 **Options**
 

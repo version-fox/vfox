@@ -205,6 +205,23 @@ vfox use -p nodejs@20.0.0 golang@1.23.0   # both for the current directory
 vfox use -s nodejs@system   # this shell uses the nodejs on PATH outside vfox
 ```
 
+### The name a version was installed as <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#installed-as}
+
+A plugin can turn a name such as `stable` or `lts` into a release: `vfox install flutter@stable` keeps the release under its version number. `use`, `uninstall`, `info`, `include-path` and `lib-path` accept that name too:
+
+```shell
+vfox install flutter@stable     # installs 3.24.0, for example
+vfox use -p flutter@stable      # writes 3.24.0 into .vfox.toml
+vfox uninstall flutter@stable   # removes 3.24.0
+```
+
+- The name is looked up last. An installed version or an [alias](#alias) of that name comes first. For `use`, so do the version the plugin selects for it and the newest version that starts with it (`20.19.0` for `20`), and the other commands follow `use` when a version was installed as the name.
+- When several versions were installed as the name, the newest one is used. `uninstall` removes nothing then and lists them, also when `use` would select another version for the name, or when vfox cannot tell what a version was installed as, for example because its installation was interrupted.
+- The name is the one given to the install that created the version. Installing `stable` again while its release is already installed adds nothing, `install --reinstall` replaces the name with the version you give it, and neither versions installed before vfox kept receipts nor copies made with `install --as` are found this way. `latest` and `system` never are.
+- Only what you type is looked up. A version file has to name the version.
+
+[`vfox exec`](#exec) follows the channel instead: it asks the plugin which release `stable` is now, and installs that release if it is missing. So once a channel has moved, `use` and `exec` can pick different releases. Only when the plugin cannot say, for example without a network, does `exec` run the installed version.
+
 ## Unuse
 
 Unset the runtime version from a specific scope.
@@ -247,9 +264,11 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK name
 
-`version`: The specific version number. It is required: `vfox uninstall <sdk-name>@` with nothing after the `@` is refused.
+`version`: The specific version number. It is required: `vfox uninstall <sdk-name>@` with nothing after the `@` is refused. A [name the version was installed as](#installed-as), such as `stable`, works when it stands for one installed version only.
 
 If the version is the global version, the newest other installed version becomes the global version. Copies made with `install --as` are used only when nothing else is left. A version the plugin cannot set up is skipped with a warning, and if no version can take over, nothing is removed. When it was the only installed version, the global version is unset. A version that is linked into the directory of the one being uninstalled cannot take over either: it stops working, and a warning names it. If it is the global version, nothing is removed until the global version is switched or unset. The entry of a version that stops working is kept, and [`vfox doctor`](#doctor) reports it. If some files of the version, or global links to it, cannot be deleted, the version is uninstalled all the same, the command fails and says what is left, and the next uninstall of that version deletes the rest, whether it was installed again or not.
+
+If `install --reinstall` failed and the version is gone, `vfox uninstall` removes the receipt `vfox` kept to repeat it. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` if that directory contains any of `plugin`, `temp`, `tmp`, `sdks`, `config.yaml`, `projects`, `.vfox.toml`, `vfox.toml`, or `.tool-versions`, otherwise `~/.vfox`) cannot be read, for example because of a syntax error, no version of any SDK is uninstalled, as the file may name that version or one linked into it. Correct the file, or delete it, and try again.
 
@@ -846,7 +865,7 @@ In VS Code, you can use the `exec` command to ensure your project uses the corre
 
 ::: tip Auto Install
 
-If the specified version is not installed, `exec` will automatically install it.
+If the specified version is not installed, `exec` will automatically install it. A name such as `stable` stands for the release the plugin resolves it to now, not for [the version that was installed as it](#installed-as).
 
 :::
 

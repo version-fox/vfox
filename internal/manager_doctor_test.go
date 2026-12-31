@@ -17,6 +17,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -430,5 +431,82 @@ func TestDiagnoseReportsUnusablePathsAndWorkingDirectory(t *testing.T) {
 	}
 	if !sawTemp || !sawWD {
 		t.Fatalf("missing expected messages in %+v (sawTemp=%v sawWD=%v)", unusable, sawTemp, sawWD)
+	}
+}
+
+// A plugin resolves a name such as stable to a release, and only the receipt keeps the
+// name. The advice for a version file that asks for it is to name the newest release.
+func TestVersionAdviceNamesWhatTheNameWasInstalledAs(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		receipts map[string]*sdk.Receipt // of the installed versions, nil for none
+		damage   func(t *testing.T, dir string)
+		want     string // "" if installing stable is the advice
+	}{
+		{name: "the newest of two", want: "3.10.0", receipts: map[string]*sdk.Receipt{
+			"3.9.0": {Requested: "stable"}, "3.10.0": {Requested: "stable"}, "4.0.0": {Requested: "beta"},
+		}},
+		{name: "a newer copy", want: "3.9.0", receipts: map[string]*sdk.Receipt{
+			"3.9.0": {Requested: "stable"}, "4.0.0": {Requested: "stable", Resolved: "3.9.0"},
+		}},
+		{name: "only a copy", receipts: map[string]*sdk.Receipt{"4.0.0": {Requested: "stable", Resolved: "3.9.0"}}},
+		{name: "a newer one without a receipt", want: "3.9.0", receipts: map[string]*sdk.Receipt{
+			"3.9.0": {Requested: "stable"}, "4.0.0": nil,
+		}},
+		{name: "a newer one with a damaged receipt", want: "3.9.0", receipts: map[string]*sdk.Receipt{
+			"3.9.0": {Requested: "stable"}, "4.0.0": {Requested: "stable"},
+		}, damage: func(t *testing.T, dir string) {
+			if err := os.WriteFile(filepath.Join(dir, "v-4.0.0", ".vfox-receipt.json"), []byte("{"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a newer one that cannot be listed", want: "3.9.0", receipts: map[string]*sdk.Receipt{
+			"3.9.0": {Requested: "stable"}, "4.0.0": {Requested: "stable"},
+		}, damage: func(t *testing.T, dir string) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("needs a file mode that keeps the user out")
+			}
+			path := filepath.Join(dir, "v-4.0.0")
+			if err := os.Chmod(path, 0311); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, 0755) })
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newManagerFixture(t)
+			s := f.addSDK(t, "alpha")
+			dir := filepath.Join(f.meta.Shared.Installs, "alpha")
+			for version, receipt := range tt.receipts {
+				f.install(t, "alpha", version)
+				if receipt == nil {
+					continue
+				}
+				receipt.Schema, receipt.Version = 1, version
+				data, err := json.Marshal(receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "v-"+version, ".vfox-receipt.json"), data, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.damage != nil {
+				tt.damage(t, dir)
+			}
+
+			msg, fix := versionAdvice(s, "alpha", "project", "stable")
+			if tt.want == "" {
+				if msg != "" || len(fix) != 1 || fix[0] != "vfox install alpha@stable" {
+					t.Errorf("versionAdvice(stable) = %q, %q, want to install it", msg, fix)
+				}
+				return
+			}
+			want := " vfox install alpha@stable installed it as alpha@" + tt.want +
+				", which vfox env does not find under stable: the project version file must name " + tt.want + "."
+			if msg != want || fix != nil {
+				t.Errorf("versionAdvice(stable) = %q, %q, want %q and no fix", msg, fix, want)
+			}
+		})
 	}
 }

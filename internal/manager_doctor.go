@@ -518,17 +518,9 @@ func installedMatch(s sdk.Sdk, version sdk.Version) sdk.Version {
 // requested. Copies made with `vfox install --as` are left out. It returns ""
 // when no installed version was requested as version.
 func installedAs(s sdk.Sdk, version sdk.Version) sdk.Version {
-	for _, installed := range s.InstalledList() {
-		if installed == version {
-			continue
-		}
-		inst, err := s.Installation(installed)
-		if err != nil || inst.Receipt == nil || inst.Receipt.IsCopy() {
-			continue
-		}
-		if sdk.Version(inst.Receipt.Requested) == version {
-			return installed
-		}
+	installed, _ := sdk.Installations(s) // one that cannot be read is left out
+	if versions := sdk.RequestedAs(installed, version); len(versions) > 0 {
+		return versions[0]
 	}
 	return ""
 }

@@ -264,3 +264,47 @@ func effectiveToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string
 	logger.Debugf("No installed configured version found for SDK %s", sdkName)
 	return env.ScopedToolConfig{}, false
 }
+
+// namesInstalledAs returns the names to look up in the receipts for a version typed on
+// the command line. An alias stands for its version and nothing else. With a leading
+// "v" there are two: `install --all` records the version as the file has it, and
+// `install <sdk>@<version>` without the "v".
+func namesInstalledAs(manager *internal.Manager, sdkName string, s sdk.Removable, typed sdk.Version) []sdk.Version {
+	resolved := manager.ResolveVersionName(sdkName, s, typed)
+	_, aliased := manager.AliasesFor(sdkName)[string(typed)]
+	if aliased || resolved == typed || resolved != sdk.StripVersionPrefix(s, typed) {
+		return []sdk.Version{resolved}
+	}
+	return []sdk.Version{typed, resolved}
+}
+
+// installedVersionFor returns the installed version that a version typed on the command
+// line stands for, for the commands that only read it. When nothing is installed under
+// the name but a version was installed as it, that is the version `vfox use` selects.
+// Otherwise the name comes back as Manager.ResolveVersionName gives it. The error says
+// why vfox cannot tell; a version that is not installed is no error. The PreUse hook
+// can print, so the caller redirects stdout.
+func installedVersionFor(manager *internal.Manager, sdkName string, s sdk.Sdk, typed sdk.Version) (sdk.Version, error) {
+	version := manager.ResolveVersionName(sdkName, s, typed)
+	if s.CheckRuntimeExist(version) {
+		return version, nil
+	}
+	matches, unknown := s.InstalledAs(namesInstalledAs(manager, sdkName, s, typed)...)
+	if len(matches) == 0 {
+		if unknown != nil {
+			return version, fmt.Errorf("%s@%s is not installed; %w", sdkName, version, unknown)
+		}
+		return version, nil
+	}
+	selected, err := s.ResolveInstalledVersion(version)
+	if err != nil {
+		return version, fmt.Errorf("failed to resolve %s@%s: %w", sdkName, version, err)
+	}
+	if s.CheckRuntimeExist(selected) {
+		return selected, nil
+	}
+	if unknown != nil {
+		fmt.Fprintf(os.Stderr, "Using %s@%s, although %v\n", sdkName, matches[0], unknown)
+	}
+	return matches[0], nil
+}

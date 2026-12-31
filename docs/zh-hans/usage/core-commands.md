@@ -205,6 +205,23 @@ vfox use -p nodejs@20.0.0 golang@1.23.0   # 在当前目录中选择两个 SDK
 vfox use -s nodejs@system   # 当前 shell 使用 vfox 之外 PATH 上的 nodejs
 ```
 
+### 安装时使用的名称 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#installed-as}
+
+插件可以把 `stable`、`lts` 这样的名称解析为某个发行版：`vfox install flutter@stable` 会以版本号保存该发行版。`use`、`uninstall`、`info`、`include-path` 和 `lib-path` 也接受这个名称：
+
+```shell
+vfox install flutter@stable     # 例如安装 3.24.0
+vfox use -p flutter@stable      # 把 3.24.0 写入 .vfox.toml
+vfox uninstall flutter@stable   # 卸载 3.24.0
+```
+
+- 这个名称最后才查找。同名的已安装版本或[别名](#alias)优先。对 `use` 来说，插件为它选择的版本和以它开头的最新版本（`20` 对应 `20.19.0`）也优先；有版本以这个名称安装时，其他命令与 `use` 的选择一致。
+- 如果有多个版本以这个名称安装，则使用其中最新的一个。此时 `uninstall` 不会删除任何内容，而是列出这些版本；如果 `use` 会为这个名称选择另一个版本，或者 vfox 无法确定某个版本安装时使用的名称（例如它的安装被中断），也是如此。
+- 名称取自创建该版本的那次安装。`stable` 对应的发行版已经安装时，再次安装 `stable` 不会增加任何记录；`install --reinstall` 会把名称替换为你给出的版本号。在 vfox 开始保存回执之前安装的版本，以及用 `install --as` 创建的副本，都不会通过这种方式找到。`latest` 和 `system` 也不会。
+- 只查找你在命令行输入的名称。版本文件必须写明版本号。
+
+[`vfox exec`](#exec) 则跟随渠道：它会询问插件 `stable` 现在是哪个发行版，如果没有安装就安装它。因此渠道更新之后，`use` 和 `exec` 可能选择不同的发行版。只有在插件无法给出答案时（例如没有网络），`exec` 才会运行已安装的版本。
+
 ## Unuse
 
 从指定作用域取消设置运行时版本
@@ -246,9 +263,11 @@ vfox un <sdk-name>@<version>
 
 `sdk-name`: SDK 名
 
-`version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。
+`version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。也可以使用[安装时使用的名称](#installed-as)，例如 `stable`，前提是它只对应一个已安装的版本。
 
 如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
+
+如果 `install --reinstall` 失败且该版本已不存在，`vfox uninstall` 会删除 `vfox` 为重试而保留的回执。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
 
@@ -846,7 +865,7 @@ vfox x maven@3.9.1 -- mvn clean
 
 ::: tip 版本自动安装
 
-如果指定的版本尚未安装，`exec` 命令会自动安装它。
+如果指定的版本尚未安装，`exec` 命令会自动安装它。`stable` 这样的名称指的是插件现在解析出的发行版，而不是[以这个名称安装的版本](#installed-as)。
 
 :::
 
