@@ -105,8 +105,8 @@ func TestMoveLinkedSourceAndRestoreOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SnapshotGroupOwnership: %v", err)
 	}
-	if snapshot.root != target {
-		t.Fatalf("snapshot root = %q, want resolved target %q", snapshot.root, target)
+	if want := resolvedTestPath(t, target); snapshot.root != want {
+		t.Fatalf("snapshot root = %q, want resolved target %q", snapshot.root, want)
 	}
 
 	destination := t.TempDir()
@@ -504,4 +504,16 @@ func TestInheritGroupSupplementary(t *testing.T) {
 	if got := int(info.Sys().(*syscall.Stat_t).Gid); got != gid {
 		t.Errorf("child gid = %d, want supplementary gid %d", got, gid)
 	}
+}
+
+// resolvedTestPath resolves symlinks in a test path so it can be compared
+// with paths returned by ownership snapshot/restore helpers, which resolve
+// symlinks (for example /var -> /private/var for t.TempDir() on macOS).
+func resolvedTestPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q) error = %v", path, err)
+	}
+	return resolved
 }
