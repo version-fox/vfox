@@ -43,20 +43,33 @@ type RuntimeEnvContext struct {
 // LoadVfoxTomlByScope loads the config for the specified scope
 // pathmeta is not aware of scope, but we don't need to track it in VfoxToml
 func (m *RuntimeEnvContext) LoadVfoxTomlByScope(scope UseScope) (*pathmeta.VfoxToml, error) {
-	var dir string
+	dir, err := m.configDir(scope)
+	if err != nil {
+		return nil, err
+	}
+	return pathmeta.LoadConfig(dir)
+}
 
+// ScopeHasTool checks a selection without migrating the scope's .tool-versions.
+func (m *RuntimeEnvContext) ScopeHasTool(scope UseScope, name string) (bool, error) {
+	dir, err := m.configDir(scope)
+	if err != nil {
+		return false, err
+	}
+	return pathmeta.ConfigHasTool(dir, name)
+}
+
+func (m *RuntimeEnvContext) configDir(scope UseScope) (string, error) {
 	switch scope {
 	case Global:
-		dir = m.PathMeta.User.Home
+		return m.PathMeta.User.Home, nil
 	case Project:
-		dir = m.PathMeta.Working.Directory
+		return m.PathMeta.Working.Directory, nil
 	case Session:
-		dir = m.PathMeta.Working.SessionSdkDir
+		return m.PathMeta.Working.SessionSdkDir, nil
 	default:
-		return nil, fmt.Errorf("unknown scope: %v", scope)
+		return "", fmt.Errorf("unknown scope: %v", scope)
 	}
-
-	return pathmeta.LoadConfig(dir)
 }
 
 // vfoxTomlLockName is the lock file that a change of a scope's config takes. It

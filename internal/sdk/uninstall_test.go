@@ -85,6 +85,25 @@ func mustMakeGlobal(t *testing.T, s *impl, version Version) {
 	}
 }
 
+// Unlike unuse, use needs the hook even for a file scope on Unix.
+func TestUseWithoutTheHookRefusesOnUnix(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows falls back to the global scope")
+	}
+	s := installedSDK(t)
+	opened := stubShellAndRegistry(t)
+	t.Setenv(env.HookFlag, "")
+	for _, scope := range []env.UseScope{env.Session, env.Project, env.Global} {
+		err := s.UseWithConfig("1.0.0", scope, false)
+		if err == nil || !strings.Contains(err.Error(), "vfox requires hook support") {
+			t.Errorf("UseWithConfig(1.0.0, %s) = %v, want hook-support error", scope, err)
+		}
+	}
+	if *opened != 0 {
+		t.Errorf("opened %d shells, want none", *opened)
+	}
+}
+
 // use -g in a Windows shell without the hook still hands off to a new shell, so
 // that the user gets the new version right away. It warns of a switch to the
 // global scope only when another scope was asked for.

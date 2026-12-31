@@ -17,12 +17,17 @@
 package commands
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pterm/pterm"
+
+	"github.com/version-fox/vfox/internal/env"
 )
 
 // When `unuse -g` cannot save the global config, the SDK has to stay as it was
@@ -108,6 +113,41 @@ func TestUnuseOfAPluginThatDoesNotLoad(t *testing.T) {
 	}
 }
 
+func TestResolveUnuseScopeWithoutHook(t *testing.T) {
+	for _, tc := range []struct {
+		goos  string
+		scope env.UseScope
+		want  env.UseScope
+	}{
+		{"linux", env.Session, env.Session},
+		{"linux", env.Global, env.Global},
+		{"linux", env.Project, env.Project},
+		{"windows", env.Session, env.Global},
+		{"windows", env.Global, env.Global},
+		{"windows", env.Project, env.Project},
+	} {
+		t.Run(tc.goos+"/"+tc.scope.String(), func(t *testing.T) {
+			var out bytes.Buffer
+			pterm.SetDefaultOutput(&out)
+			t.Cleanup(func() { pterm.SetDefaultOutput(os.Stdout) })
+
+			got, err := resolveUnuseScope(tc.scope, false, tc.goos)
+			if tc.goos == "linux" && tc.scope == env.Session {
+				if err == nil || !strings.Contains(err.Error(), "vfox requires hook support") {
+					t.Errorf("got %v, want hook-support error", err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Errorf("got (%v, %v), want (%v, nil)", got, err, tc.want)
+			}
+			if tc.want != tc.scope {
+				mustContain(t, "unuse", out.String(), "Switching to global scope automatically")
+			} else if out.Len() != 0 {
+				t.Errorf("unexpected warning: %q", out.String())
+			}
+		})
+	}
+}
+
 // Without the hook there is no session scope. `unuse` then does what `use` does:
 // it refuses, and on Windows it goes to the global scope with a warning.
 func TestUnuseWithoutAHook(t *testing.T) {
@@ -147,6 +187,7 @@ func TestUnuseOfAFileScopeNeedsNoHook(t *testing.T) {
 		f.env["__VFOX_SHELL"] = "-"
 		out := f.run(t, "unuse", flag, "alpha").mustSucceed(t, "unuse "+flag+" without a hook").output()
 		mustContain(t, "unuse "+flag, out, "Unset", "successfully")
+		mustNotContain(t, "unuse "+flag, out, "Switching to global scope")
 		mustNotContain(t, "config of "+flag, readFile(t, config), "alpha")
 	}
 }
@@ -162,7 +203,7 @@ func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
 		"project": {"unuse", "-p", "alpha"},
 	} {
 		out := f.run(t, args...).mustSucceed(t, strings.Join(args, " ")).output()
-		mustContain(t, "unuse", out, "alpha is not set in the .vfox.toml of the "+scope+" scope.")
+		mustContain(t, "unuse", out, "alpha is not set in the .vfox.toml of the "+scope+" scope (currently set in global).")
 		mustNotContain(t, "unuse", out, "Unset")
 	}
 	mustContain(t, "global config", readFile(t, filepath.Join(f.userHome, ".vfox.toml")), `alpha = "1.0.0"`)
@@ -171,6 +212,53 @@ func TestUnuseSaysWhenTheScopeHasNoVersion(t *testing.T) {
 	mustContain(t, "unuse -g", out, "Unset", "successfully")
 	out = f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha again").output()
 	mustContain(t, "unuse -g again", out, "alpha is not set in the .vfox.toml of the global scope.")
+	mustNotContain(t, "unuse -g again", out, "currently set in")
+}
+
+func TestUnuseHintLeavesToolVersionsAlone(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.env["__VFOX_SHELL"] = "-"
+	f.env["__VFOX_CURTMPPATH"] = "-"
+	file := filepath.Join(f.work, ".tool-versions")
+	const versions = "alpha 1.0.0\n"
+	must(t, os.WriteFile(file, []byte(versions), 0644))
+
+	out := f.run(t, "unuse", "-g", "alpha").mustSucceed(t, "unuse -g alpha").output()
+	mustContain(t, "unuse -g", out, "global scope (currently set in project).")
+	if got := readFile(t, file); got != versions {
+		t.Errorf("unuse -g changed .tool-versions to %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(f.work, ".vfox.toml")); !os.IsNotExist(err) {
+		t.Errorf("unuse -g should not create a project .vfox.toml: %v", err)
+	}
+}
+
+func TestUnuseWithEmptySessionNamesBothFileScopes(t *testing.T) {
+	f := newCLIFixture(t, false)
+	const config = "[tools]\nalpha = \"9.9.9\"\n"
+	for _, dir := range []string{f.work, f.userHome} {
+		must(t, os.WriteFile(filepath.Join(dir, ".vfox.toml"), []byte(config), 0644))
+	}
+
+	out := f.run(t, "unuse", "alpha").mustSucceed(t, "unuse alpha").output()
+	mustContain(t, "unuse", out, "session scope (currently set in project, global).")
+	mustNotContain(t, "unuse", out, "Unset")
+	for _, dir := range []string{f.work, f.userHome} {
+		if got := readFile(t, filepath.Join(dir, ".vfox.toml")); got != config {
+			t.Errorf("unuse changed the config in %s to %q", dir, got)
+		}
+	}
+}
+
+func TestUnuseRemovesUninstalledProjectVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	config := filepath.Join(f.work, ".vfox.toml")
+	must(t, os.WriteFile(config, []byte("[tools]\nalpha = \"9.9.9\"\n"), 0644))
+
+	out := f.run(t, "unuse", "-p", "alpha").mustSucceed(t, "unuse -p alpha").output()
+	mustContain(t, "unuse -p", colorSequence.ReplaceAllString(out, ""), "Unset alpha successfully.")
+	mustNotContain(t, "unuse -p", out, "is not set")
+	mustNotContain(t, "project config", readFile(t, config), "alpha")
 }
 
 // A version that a file selects is set, whether or not `use` ever linked it. In
@@ -195,7 +283,7 @@ func TestUnuseOfAVersionThatWasNeverUsed(t *testing.T) {
 	// unuse leaves a legacy version file alone, so the project still selects the
 	// version in it, also when the .vfox.toml named another one.
 	for tools, want := range map[string]string{
-		"":                     "legacy is not set in the .vfox.toml of the project scope.",
+		"":                     "legacy is not set in the .vfox.toml of the project scope (currently set in global).",
 		"legacy = \"2.0.0\"\n": "Unset",
 	} {
 		t.Run("legacy file with .vfox.toml "+strings.TrimSpace(tools), func(t *testing.T) {

@@ -84,6 +84,17 @@ func LoadConfig(dir string) (*VfoxToml, error) {
 	return config, nil
 }
 
+// ConfigHasTool checks the same files as LoadConfig, but never migrates
+// .tool-versions just to report a selection.
+func ConfigHasTool(dir, name string) (bool, error) {
+	config, err := loadConfigInternal(dir)
+	if err != nil {
+		return false, err
+	}
+	_, ok := config.GetToolConfig(name)
+	return ok, nil
+}
+
 // loadConfigInternal internal loading logic
 func loadConfigInternal(dir string) (*VfoxToml, error) {
 	// 1. Try to load TOML config

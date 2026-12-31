@@ -19,10 +19,12 @@ package commands
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
+
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
@@ -55,6 +57,14 @@ var Unuse = &cli.Command{
 	Category:      CategorySDK,
 }
 
+func resolveUnuseScope(scope env.UseScope, hookEnv bool, goos string) (env.UseScope, error) {
+	// Only the session scope needs the hook. File scopes work on every platform.
+	if scope != env.Session || hookEnv {
+		return scope, nil
+	}
+	return sdk.ScopeWithoutHook(scope, goos)
+}
+
 func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
 	if args.Len() <= 1 && args.First() == "" {
@@ -68,12 +78,9 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 		scope = env.Project
 	}
 
-	// The session scope needs the hook, as with use.
-	if scope == env.Session && !env.IsHookEnv() {
-		var err error
-		if scope, err = sdk.ScopeWithoutHook(scope); err != nil {
-			return err
-		}
+	scope, err := resolveUnuseScope(scope, env.IsHookEnv(), runtime.GOOS)
+	if err != nil {
+		return err
 	}
 
 	manager, err := internal.NewSdkManager()
