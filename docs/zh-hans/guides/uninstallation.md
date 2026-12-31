@@ -108,8 +108,8 @@ Invoke-Expression "$(vfox activate pwsh)"
   rm ($nu.default-config-dir | path join "vfox.nu")
   ```
 
-- **直接写入配置方式**：打开您的 Nushell 配置文件（位置由 `$nu.config-path` 显示）并删除追加的 `vfox` 激活脚本代码块。
-- **Vendor autoload 方式**：删除 vendor autoload 目录下的激活脚本：
+- **直接写入配置方式** <Badge type="tip" text=">= 1.1.1" vertical="middle" />：打开您的 Nushell 配置文件（位置由 `$nu.config-path` 显示）并删除追加的 `vfox` 激活脚本代码块。
+- **Vendor autoload 方式** <Badge type="tip" text=">= 1.1.1" vertical="middle" />：删除 vendor autoload 目录下的激活脚本：
 
   ```shell
   rm ($nu.data-dir | path join "vendor/autoload/vfox.nu")
@@ -159,7 +159,7 @@ winget uninstall vfox
 
 :::
 
-::: details MSIX 安装包
+::: details MSIX 安装包 <Badge type="tip" text=">= 1.0.13" vertical="middle" />
 
 ```powershell
 Get-AppxPackage *vfox* | Remove-AppxPackage

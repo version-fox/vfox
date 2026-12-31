@@ -108,8 +108,8 @@ Depending on the configuration method used:
   rm ($nu.default-config-dir | path join "vfox.nu")
   ```
 
-- **Direct configuration**: Open your Nushell configuration file (shown by `$nu.config-path`) and remove the appended `vfox` activation script block.
-- **Vendor autoload**: Delete the activation script from the vendor autoload directory:
+- **Direct configuration** <Badge type="tip" text=">= 1.1.1" vertical="middle" />: Open your Nushell configuration file (shown by `$nu.config-path`) and remove the appended `vfox` activation script block.
+- **Vendor autoload** <Badge type="tip" text=">= 1.1.1" vertical="middle" />: Delete the activation script from the vendor autoload directory:
 
   ```shell
   rm ($nu.data-dir | path join "vendor/autoload/vfox.nu")
@@ -159,7 +159,7 @@ winget uninstall vfox
 
 :::
 
-::: details MSIX Bundle
+::: details MSIX Bundle <Badge type="tip" text=">= 1.0.13" vertical="middle" />
 
 ```powershell
 Get-AppxPackage *vfox* | Remove-AppxPackage
