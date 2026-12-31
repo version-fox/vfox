@@ -156,7 +156,7 @@ func (m *Manager) migrationFingerprints(dest string) map[string]*sdk.MigrationFi
 	if err != nil {
 		return nil
 	}
-	dest, err = absolutePath(dest)
+	dest, err = env.AbsPhysical(dest)
 	if err != nil || sameFile(source, dest) || pathInside(source, dest) || pathInside(dest, source) {
 		return nil
 	}

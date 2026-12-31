@@ -733,6 +733,7 @@ end
 func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name                   string
+		destinationAlias       string
 		invalidReceipt         bool
 		fingerprintBeforeFails bool
 		constantFact           bool
@@ -741,6 +742,9 @@ func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
 		receiptChange          string
 	}{
 		{name: "changed fact needs old path", fingerprintBeforeFails: true},
+		{name: "physical destination lexically equals source", fingerprintBeforeFails: true, destinationAlias: "/cache"},
+		{name: "physical destination lexically inside source", fingerprintBeforeFails: true, destinationAlias: "/cache/nested"},
+		{name: "physical destination lexically contains source", fingerprintBeforeFails: true, destinationAlias: "/"},
 		{name: "unchanged fact needs old path", fingerprintBeforeFails: true, constantFact: true},
 		{name: "interrupted reinstall needs old path", fingerprintBeforeFails: true, interruptedReinstall: true},
 		{name: "invalid receipt", invalidReceipt: true},
@@ -749,6 +753,9 @@ func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
 		{name: "receipt replaced by hook", receiptChange: "replace"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.destinationAlias != "" && runtime.GOOS == "windows" {
+				t.Skip("Windows resolves .. lexically even after a directory link")
+			}
 			f := newCLIFixtureWithoutRegistryGuard(t, false)
 			stubInstallRootRewrite(t)
 			main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
@@ -816,7 +823,17 @@ end
 				must(t, os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644))
 			}
 			dest := filepath.Join(f.root, "moved")
-			out := f.run(t, "migrate", dest).mustSucceed(t, "repair with receipt warning").output()
+			arg := dest
+			if tc.destinationAlias != "" {
+				external := filepath.Join(f.root, "external")
+				must(t, os.MkdirAll(filepath.Join(external, "sub"), 0755))
+				hop := filepath.Join(f.shared, "hop")
+				linkDirectory(t, filepath.Join(external, "sub"), hop)
+				// Preserve the typed path so the system follows hop before processing "..".
+				arg = hop + "/.." + tc.destinationAlias
+				dest = filepath.Join(external, strings.TrimPrefix(tc.destinationAlias, "/"))
+			}
+			out := f.run(t, "migrate", arg).mustSucceed(t, "repair with receipt warning").output()
 			moved := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
 			if !exists(filepath.Join(moved, "repaired")) {
 				t.Fatal("repair did not finish")

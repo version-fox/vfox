@@ -3408,6 +3408,93 @@ end
 	}
 }
 
+// A replacement can have the same receipt but different facts. Only the facts
+// of the installation that actually moves may be used to refresh its receipt.
+func TestMigrateRechecksFingerprintAfterRootLock(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		want    string
+	}{
+		{name: "unchanged installation", want: "repaired"},
+		{name: "replacement with identical receipt", replace: true, want: "original"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			installs, dest := filepath.Join(root, "cache"), filepath.Join(root, "moved")
+			main := writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "original")
+			pkg := filepath.Dir(main)
+			receipt := []byte(`{"schema":1,"sdk":"alpha","version":"1.0.0","origin":"installed","facts":{"launcher":"original"}}`)
+			if err := os.WriteFile(filepath.Join(pkg, ".vfox-receipt.json"), receipt, 0644); err != nil {
+				t.Fatal(err)
+			}
+			m := migrateManager(t, installs)
+			plugins := filepath.Join(root, "plugins")
+			m.RuntimeEnvContext.PathMeta.Shared.Plugins = plugins
+			m.RuntimeEnvContext.UserConfig = config.DefaultConfig.Clone()
+			dir := filepath.Join(plugins, "alpha")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			hook := `PLUGIN={name="alpha",version="1.0.0",description="test"}
+function PLUGIN:Available(ctx) return {} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+function PLUGIN:Fingerprint(ctx)
+  local f=assert(io.open(ctx.path.."/keep.txt","r"))
+  local fact=f:read("*a")
+  f:close()
+  return {facts={launcher=fact}}
+end
+function PLUGIN:PostMigrate(ctx)
+  local f=assert(io.open(ctx.sdkInfo.alpha.path.."/keep.txt","w"))
+  assert(f:write("repaired"))
+  assert(f:close())
+end
+`
+			if err := os.WriteFile(filepath.Join(dir, "main.lua"), []byte(hook), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.replace {
+				previous := afterMigrateRootLock
+				afterMigrateRootLock = func() {
+					// Keep the old directory alive so the filesystem cannot reuse
+					// its identity for the replacement installed at the same path.
+					if err := os.Rename(pkg, filepath.Join(root, "replaced")); err != nil {
+						t.Fatal(err)
+					}
+					writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "preexisting drift")
+					if err := os.WriteFile(filepath.Join(pkg, ".vfox-receipt.json"), receipt, 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Cleanup(func() { afterMigrateRootLock = previous })
+			}
+			silenceInstallRootRewrite(t)
+			if err := m.MigrateSdkPath(dest); err != nil {
+				t.Fatal(err)
+			}
+			moved := filepath.Join(dest, "alpha", "v-1.0.0")
+			if got, err := os.ReadFile(filepath.Join(moved, "alpha-1.0.0", "keep.txt")); err != nil || string(got) != "repaired" {
+				t.Fatalf("hook did not repair the moved installation: %q, %v", got, err)
+			}
+			data, err := os.ReadFile(filepath.Join(moved, ".vfox-receipt.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Facts map[string]string `json:"facts"`
+			}
+			if err := json.Unmarshal(data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Facts["launcher"] != tc.want {
+				t.Fatalf("receipt launcher = %q, want %q", got.Facts["launcher"], tc.want)
+			}
+			t.Logf("repaired runtime; receipt launcher = %q", got.Facts["launcher"])
+		})
+	}
+}
 func TestMigrateSnapshotDoesNotIdentifyReplacementDirectory(t *testing.T) {
 	dest := t.TempDir()
 	main := writeFakeSdkVersion(t, dest, "alpha", "1.0.0", "original")
