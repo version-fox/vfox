@@ -140,7 +140,7 @@ curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfo
 
 Note: the install script itself is also hosted on GitHub, so curl needs to go through the mirror to fetch it; the `--vfox-installer-github-base-url` flag then controls where vfox binaries and API requests are downloaded from. For gh-proxy style mirrors, the parameter value must include the proxied GitHub host (e.g. `https://gh-proxy.org/https://github.com`). The mirror must also serve the `checksums.txt` of the release with a line for the archive, and for v1.0.10 and later also `checksums.txt.sigstore.json`: without it the script stops, even when cosign is not installed. <Badge type="tip" text=">= 1.1.2" vertical="middle" /> The script needs `sha256sum` or `shasum` to check the archive.
 
-Set the registry for plugin manifests and the GitHub mirror <Badge type="tip" text=">= 1.1.1" vertical="middle" /> for upgrades, GitHub archives listed in those manifests, and SDK archives that plugins download from GitHub.
+Set the registry for plugin manifests and the GitHub mirror for upgrades, GitHub archives listed in those manifests <Badge type="tip" text=">= 1.1.1" vertical="middle" />, and SDK archives that plugins download from GitHub <Badge type="tip" text=">= 1.1.2" vertical="middle" />.
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins

@@ -140,7 +140,7 @@ curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/version-fox/vfo
 
 注意：安装脚本本身也托管在 GitHub，因此 curl 需要通过镜像下载脚本；参数 `--vfox-installer-github-base-url` 则控制脚本执行后 vfox 二进制文件和 API 请求的下载地址。对于 gh-proxy 这类镜像，参数值应包含被代理的 GitHub 主机（例如 `https://gh-proxy.org/https://github.com`）。镜像还必须提供该版本的 `checksums.txt`，且其中包含该归档文件的条目；对于 v1.0.10 及更高版本，还必须提供 `checksums.txt.sigstore.json`，缺少该文件时，即使没有安装 cosign，脚本也会停止。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />脚本需要 `sha256sum` 或 `shasum` 来校验归档文件。
 
-插件清单由注册表提供。升级、下载清单中的 GitHub 归档，以及下载插件返回的 GitHub SDK 归档时，使用 GitHub 镜像 <Badge type="tip" text=">= 1.1.1" vertical="middle" />。
+插件清单由注册表提供。升级、下载清单中的 GitHub 归档 <Badge type="tip" text=">= 1.1.1" vertical="middle" />，以及下载插件返回的 GitHub SDK 归档 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 时，使用 GitHub 镜像。
 
 ```sh
 vfox config registry.address https://rawcdn.githack.com/version-fox/vfox-plugins/main/plugins
