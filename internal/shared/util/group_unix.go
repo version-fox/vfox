@@ -244,7 +244,7 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 					errs = append(errs, err)
 				}
 			}
-			if info.Mode()&fs.ModeSymlink == 0 && info.Mode()&fs.ModeSetgid != 0 {
+			if info.Mode()&fs.ModeSymlink == 0 && info.Mode()&fs.ModeSetgid != 0 && trackedEntry.mode&fs.ModeSetgid == 0 {
 				if err := restoreChmod(path, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrPermission) {
 					errs = append(errs, err)
 				}
