@@ -106,7 +106,7 @@ func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
 	}
 	source := src
 	if link, lstatErr := os.Lstat(src); lstatErr == nil &&
-		link.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		link.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 && info.IsDir() {
 		if resolved, resolveErr := filepath.EvalSymlinks(src); resolveErr == nil {
 			source = resolved
 			info, err = os.Stat(source)

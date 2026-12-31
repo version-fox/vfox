@@ -18,6 +18,7 @@ package util
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -33,6 +34,7 @@ type groupOwnershipEntry struct {
 	modTime  time.Time
 	size     int64
 	link     string
+	identity string
 }
 
 // GroupOwnership is a snapshot used to undo group inheritance when an install
@@ -140,6 +142,7 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 			info:     info,
 			modTime:  info.ModTime(),
 			size:     info.Size(),
+			identity: fmt.Sprintf("%d:%d", stat.Dev, stat.Ino),
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			entrySnapshot.link, _ = os.Readlink(entryPath)
@@ -161,7 +164,7 @@ func RestoreGroupOwnership(snapshot GroupOwnership) error {
 		path := filepath.Join(snapshot.root, entry.relative)
 		info, err := os.Lstat(path)
 		if err != nil {
-			if !os.IsNotExist(err) {
+			if !os.IsNotExist(err) && !errors.Is(err, fs.ErrPermission) {
 				errs = append(errs, err)
 			}
 			continue
@@ -221,7 +224,31 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 		if relative == "." {
 			return nil
 		}
-		if _, tracked := entries[relative]; tracked {
+		if trackedEntry, tracked := entries[relative]; tracked {
+			info, err := os.Lstat(path)
+			if err != nil {
+				if !os.IsNotExist(err) && !errors.Is(err, fs.ErrPermission) {
+					errs = append(errs, err)
+				}
+				return nil
+			}
+			stat, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || trackedEntry.identity == "" || trackedEntry.identity == fmt.Sprintf("%d:%d", stat.Dev, stat.Ino) {
+				return nil
+			}
+			// Replaced after the snapshot (for example by sed -i): it
+			// inherited the shared group like a new file, so restore the
+			// original group, preserving its own mode apart from setgid.
+			if int(stat.Gid) != trackedEntry.gid {
+				if err := restoreLchown(path, -1, trackedEntry.gid); err != nil && !errors.Is(err, fs.ErrPermission) {
+					errs = append(errs, err)
+				}
+			}
+			if info.Mode()&fs.ModeSymlink == 0 && info.Mode()&fs.ModeSetgid != 0 {
+				if err := restoreChmod(path, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrPermission) {
+					errs = append(errs, err)
+				}
+			}
 			return nil
 		}
 		ancestor, ok := nearestSnapshotAncestor(relative, entries)
@@ -230,7 +257,7 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 		}
 		info, err := os.Lstat(path)
 		if err != nil {
-			if !os.IsNotExist(err) {
+			if !os.IsNotExist(err) && !errors.Is(err, fs.ErrPermission) {
 				errs = append(errs, err)
 			}
 			return nil
@@ -244,7 +271,7 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 			return nil
 		}
 		if info.IsDir() {
-			if err := restoreChmod(path, ancestor.mode); err != nil {
+			if err := restoreChmod(path, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrPermission) {
 				errs = append(errs, err)
 			}
 		}

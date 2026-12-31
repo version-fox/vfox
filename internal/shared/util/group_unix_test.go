@@ -517,3 +517,143 @@ func resolvedTestPath(t *testing.T, path string) string {
 	}
 	return resolved
 }
+
+func supplementaryGID(t *testing.T) int {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Skipf("Getgroups: %v", err)
+	}
+	for _, gid := range groups {
+		if gid != os.Getegid() {
+			return gid
+		}
+	}
+	t.Skip("no supplementary group different from primary group")
+	return 0
+}
+
+func sharedRoot(t *testing.T) (string, int) {
+	t.Helper()
+	gid := supplementaryGID(t)
+	root := t.TempDir()
+	if err := os.Chown(root, -1, gid); err != nil {
+		t.Skipf("Chown shared root: %v", err)
+	}
+	if err := os.Chmod(root, os.ModeSetgid|0o775); err != nil {
+		t.Fatal(err)
+	}
+	return root, gid
+}
+
+func TestRestoreGroupOwnershipKeepsPrivateDirectoryMode(t *testing.T) {
+	root, gid := sharedRoot(t)
+	snapshot, err := SnapshotGroupOwnership(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(root, "private")
+	if err := os.Mkdir(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(private, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 || info.Mode()&os.ModeSetgid != 0 {
+		t.Fatalf("private mode = %v, want 0700 without setgid", info.Mode())
+	}
+	if stat := info.Sys().(*syscall.Stat_t); int(stat.Gid) != gid {
+		t.Fatalf("private gid = %d, want shared %d", stat.Gid, gid)
+	}
+}
+
+func TestRestoreGroupOwnershipRestoresReplacedFileGroup(t *testing.T) {
+	root, _ := sharedRoot(t)
+	file := filepath.Join(root, "config")
+	if err := os.WriteFile(file, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(file, -1, os.Getegid()); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := SnapshotGroupOwnership(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := filepath.Join(root, ".config.tmp")
+	if err := os.WriteFile(tmp, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat := info.Sys().(*syscall.Stat_t); int(stat.Gid) != os.Getegid() {
+		t.Fatalf("replaced file gid = %d, want original %d", stat.Gid, os.Getegid())
+	}
+}
+
+func TestRestoreGroupOwnershipIgnoresNoExecDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses permission bits")
+	}
+	root := t.TempDir()
+	snapshot, err := SnapshotGroupOwnership(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership with no-exec directory: %v", err)
+	}
+}
+
+func TestMoveFilesRecordedKeepsLinkedFileTarget(t *testing.T) {
+	external := filepath.Join(t.TempDir(), "external.conf")
+	if err := os.WriteFile(external, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	link := filepath.Join(source, "config")
+	if err := os.Symlink(external, link); err != nil {
+		t.Fatal(err)
+	}
+	destination := t.TempDir()
+	if _, err := MoveFilesRecorded(link, destination); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(external); err != nil {
+		t.Fatalf("external target moved away: %v", err)
+	}
+	moved := filepath.Join(destination, "config")
+	target, err := os.Readlink(moved)
+	if err != nil {
+		t.Fatalf("moved entry is not a symlink: %v", err)
+	}
+	if target != external {
+		t.Fatalf("moved link target = %q, want %q", target, external)
+	}
+}
