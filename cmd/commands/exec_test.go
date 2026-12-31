@@ -17,6 +17,7 @@
 package commands
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -428,6 +429,49 @@ func TestResolveExecSDKVersionReadsLegacyVersionFiles(t *testing.T) {
 	must(t, err)
 	if got != "1.0.0" {
 		t.Errorf("exec resolved %q, want the version named by the legacy file", got)
+	}
+}
+
+// A blank version configures nothing, so the scope below it decides, for exec as
+// for `vfox env` and `vfox current`. The attributes come from the entry that sets
+// the version.
+func TestExecSkipsABlankVersionForTheOneBelow(t *testing.T) {
+	for name, blank := range map[string]string{
+		"empty":                     `""`,
+		"whitespace":                `" "`,
+		"attributes and no version": `{ vendor = "project" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+blank+"\n"), 0644))
+
+			_, _, err := resolveExecSDKVersion(f.manager(t), execSDKSpec{Name: "alpha"})
+			if err == nil || !strings.Contains(err.Error(), "no version configured for alpha") {
+				t.Errorf("exec without a version in any scope: error = %v, want no version configured", err)
+			}
+
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"global\" }\n"), 0644))
+			got, options, err := resolveExecSDKVersion(f.manager(t), execSDKSpec{Name: "alpha"})
+			must(t, err)
+			if got != "1.0.0" || !maps.Equal(options, map[string]string{"vendor": "global"}) {
+				t.Errorf("exec resolved %q with the options %v, want 1.0.0 with those of the global entry", got, options)
+			}
+		})
+	}
+}
+
+// A legacy version file does not count for a tool that .vfox.toml names, also
+// with a blank version, so exec must not name it as the source of the version.
+func TestExecDoesNotBlameALegacyFileForTheVersionBelowABlankOne(t *testing.T) {
+	f := newLegacyCurrentFixture(t, "2.0.0")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("2.0.0\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"\"\n"), 0644))
+
+	got, _, err := resolveExecSDKVersion(f.manager(t), execSDKSpec{Name: "legacy"})
+	must(t, err)
+	if got != "2.0.0" {
+		t.Errorf("exec resolved %q, want the global version as it is written", got)
 	}
 }
 

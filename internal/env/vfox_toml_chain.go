@@ -133,6 +133,18 @@ func (c *VfoxTomlChain) GetToolVersion(name string) (string, UseScope, bool) {
 	return "", Global, false
 }
 
+// GetRequestedTool returns the config that says which version of a tool is asked
+// for: the first one, highest priority first, whose version is not blank. A blank
+// version configures nothing, so the next scope down decides.
+func (c *VfoxTomlChain) GetRequestedTool(name string) (ScopedToolConfig, bool) {
+	for _, toolConfig := range c.GetToolConfigsByPriority(name) {
+		if strings.TrimSpace(toolConfig.Config.Version) != "" {
+			return toolConfig, true
+		}
+	}
+	return ScopedToolConfig{}, false
+}
+
 // GetToolConfigsByPriority returns all tool configs from high to low priority.
 func (c *VfoxTomlChain) GetToolConfigsByPriority(name string) []ScopedToolConfig {
 	result := make([]ScopedToolConfig, 0, len(*c))

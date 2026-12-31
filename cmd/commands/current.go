@@ -19,7 +19,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -70,18 +69,14 @@ type currentVersion struct {
 func currentVersionOf(chain env.VfoxTomlChain, s sdk.Sdk) currentVersion {
 	name := s.Metadata().Name
 	current := currentVersion{SDK: name}
-	for _, toolConfig := range chain.GetToolConfigsByPriority(name) {
+	if toolConfig, ok := chain.GetRequestedTool(name); ok {
 		version := toolConfig.Config.Version
-		if strings.TrimSpace(version) == "" {
-			continue
-		}
 		scopeName := toolConfig.Scope.String()
 		current.Required, current.Scope = &version, &scopeName
 		if toolConfig.Source != "" {
 			current.Source = &toolConfig.Source
 		}
 		current.Installed = s.CheckRuntimeExist(sdk.Version(version))
-		break
 	}
 	if _, _, version, ok := resolveInstalledToolConfig(chain, s, name); ok {
 		active := string(version)

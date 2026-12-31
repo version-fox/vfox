@@ -101,7 +101,7 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 		return false
 	}
 	if projectToml, ok := projectChain.GetTomlByScope(env.Project); ok && projectToml != nil {
-		if projectVersion, ok := projectToml.GetToolVersion(name); ok && projectVersion != "" {
+		if _, ok := projectToml.GetToolVersion(name); ok {
 			return false
 		}
 	}

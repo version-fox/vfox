@@ -480,15 +480,17 @@ func notInstalled(manager *internal.Manager) (plugins []string, sdks map[string]
 		pluginReadDone bool
 	)
 	for _, name := range toolNames {
-		version, _, _ := chain.GetToolVersion(name)
+		requested, ok := chain.GetRequestedTool(name)
+		if !ok {
+			continue // no scope sets a version, so there is nothing to install
+		}
+		version := requested.Config.Version
 		// The system version leaves the SDK to PATH: there is nothing to install.
 		if sdk.Version(version) == sdk.SystemVersion {
 			continue
 		}
 
-		if config, _, ok := chain.GetToolConfig(name); ok {
-			options[name] = sdk.ToolOptions(config.Attr)
-		}
+		options[name] = sdk.ToolOptions(requested.Config.Attr)
 
 		lookupSdk, err := manager.LookupSdk(name)
 		if err != nil {
