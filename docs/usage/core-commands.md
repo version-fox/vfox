@@ -662,6 +662,8 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+When no scope sets a version and a legacy version file of the project could not be read, `vfox current <sdk>` names that file and the reason.
+
 With `--long`, each version comes with its scope and the file to edit:
 
 ```shell
