@@ -69,8 +69,9 @@ var Install = &cli.Command{
 			Usage: "Install only what vfox.lock records, verifying downloads against its checksums before unpacking",
 		},
 	},
-	Action:   installCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, available: true, list: true, severalVersions: true}),
+	Action:        installCmd,
+	Category:      CategorySDK,
 }
 
 func installCmd(ctx context.Context, cmd *cli.Command) error {

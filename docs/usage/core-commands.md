@@ -884,16 +884,19 @@ The `exec` command sets the correct environment variables (such as PATH, JAVA_HO
 
 ## Shell completion {#completion}
 
-With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDK a command takes as its first argument (`use`: as any argument):
+With the completion script of Bash, Zsh, Fish or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDKs a command takes:
 
 | Command | What Tab offers |
 |---|---|
 | `use` | SDKs with an installed version, their installed versions and aliases, and `<sdk>@system` |
 | `exec` | SDKs with an installed version, their installed versions and aliases |
+| `install` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | Added plugins, the versions `vfox search <sdk>` last found, and `<sdk>@latest` |
 | `uninstall` | Installed versions and aliases |
 | `info`, `doctor`, `include-path`, `lib-path` | Added plugins, installed versions and aliases |
 | `unuse`, `list`, `current`, `search`, `latest`, `cd`, `update`, `remove`, `prune`, `link`, `alias set`, `alias list`, `alias unset` | Added plugins |
 
 For example, `vfox use nodejs@` and Tab lists the installed versions of Node.js.
 
-Tab only offers what is on this machine: it runs no plugin and fetches nothing. It does not offer SDKs or versions for `install`, or plugins for `add`. A version whose name holds anything but letters, digits, `.`, `_`, `+` and `-` is left out.
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> `use`, `install`, `uninstall`, `unuse`, `remove` and `prune` take several SDKs, and Tab completes each of them. For the other commands it completes the first argument only.
+
+Tab only offers what is on this machine: it runs no plugin and fetches nothing. For `install`, it offers versions only while the result of `vfox search <sdk>` is [cached](../guides/configuration.md#cache-settings). It does not offer plugins that are not added yet. A version whose name holds anything but letters, digits, `.`, `_`, `+` and `-` is left out.

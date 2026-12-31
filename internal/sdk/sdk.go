@@ -220,7 +220,7 @@ func (b *impl) invokeAvailable(args []string) ([]*AvailableRuntimePackage, error
 func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 	p := b.plugin
 	envCtx := b.envContext
-	cachePath := filepath.Join(p.InstalledPath, ".available.cache")
+	cachePath := availableCachePath(p.InstalledPath)
 	cacheDuration := envCtx.UserConfig.Cache.AvailableHookDuration
 	logger.Debugf("Available hook cache duration: %v\n", cacheDuration)
 	// Cache is disabled. A call with arguments is not cached either: they are
@@ -263,6 +263,36 @@ func (b *impl) Available(args []string) ([]*AvailableRuntimePackage, error) {
 	}
 
 	return result, nil
+}
+
+func availableCachePath(pluginDir string) string {
+	return filepath.Join(pluginDir, ".available.cache")
+}
+
+// CachedAvailableVersions returns the versions Available would answer from its cache, in
+// the order of the plugin, for shell completion: it neither loads the plugin nor writes the
+// cache, and returns nothing when Available would call the hook. It leaves out a version
+// whose name a shell could read as something else than a word.
+func CachedAvailableVersions(runtimeEnvContext *env.RuntimeEnvContext, sdkName string) []Version {
+	if runtimeEnvContext.UserConfig.Cache.AvailableHookDuration == 0 {
+		return nil
+	}
+	pluginDir := plugin.DirPath(runtimeEnvContext.PathMeta.Shared.Plugins, sdkName)
+	if env.IsDirSymlink(pluginDir) {
+		return nil // a linked plugin, whose cache Available does not read either
+	}
+	fileCache, err := cache.NewFileCache(availableCachePath(pluginDir))
+	if err != nil {
+		return nil
+	}
+	available, _ := cachedAvailable(fileCache, availableArgsKey(nil))
+	var versions []Version
+	for _, runtime := range available {
+		if runtime.AvailableRuntime != nil && versionNamePattern.MatchString(string(runtime.Version)) {
+			versions = append(versions, runtime.Version)
+		}
+	}
+	return versions
 }
 
 // maxAvailableEnvVariants bounds how many environment-specific results one
