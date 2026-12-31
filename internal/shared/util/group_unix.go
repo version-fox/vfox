@@ -38,14 +38,29 @@ func InheritGroup(path, parent string) error {
 		return nil
 	}
 	gid := int(stat.Gid)
-	if err := os.Lchown(path, -1, gid); err != nil {
+	if err := inheritEntryGroup(path, gid); err != nil {
 		return err
 	}
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || p == path {
 			return nil
 		}
-		_ = os.Lchown(p, -1, gid)
+		_ = inheritEntryGroup(p, gid)
 		return nil
 	})
+}
+
+func inheritEntryGroup(path string, gid int) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if err := os.Lchown(path, -1, gid); err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil
+	}
+	mode := info.Mode().Perm() | info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)
+	return os.Chmod(path, mode)
 }

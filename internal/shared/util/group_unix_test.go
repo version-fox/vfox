@@ -54,6 +54,32 @@ func TestInheritGroup(t *testing.T) {
 	}
 }
 
+func TestInheritGroupPreservesSetgid(t *testing.T) {
+	parent := t.TempDir()
+	child := filepath.Join(parent, "plugin")
+	if err := os.Mkdir(child, 0o755|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(child, 0o755|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(child); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on directories")
+	}
+	if err := InheritGroup(child, parent); err != nil {
+		t.Fatalf("InheritGroup: %v", err)
+	}
+	info, err := os.Stat(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("directory mode = %v, want setgid preserved", info.Mode())
+	}
+}
+
 func TestInheritGroupSupplementary(t *testing.T) {
 	gid := -1
 	groups, err := os.Getgroups()
