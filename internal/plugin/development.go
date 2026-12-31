@@ -88,8 +88,9 @@ func newDevelopmentVM(ctx context.Context, directory string, options Development
 	}
 	if err := d.vm.Prepare(&module.PreloadOptions{
 		Output:            options.Output,
-		HTTPGetenv:        getenv,
+		Getenv:            getenv,
 		DisableProcessRun: testing,
+		NoDefaultPrefix:   testing,
 		HTTPTransport: func(fallback http.RoundTripper) http.RoundTripper {
 			d.transport.fallback = fallback
 			return d.transport
