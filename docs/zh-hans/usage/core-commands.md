@@ -577,6 +577,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 **选项**
 
 - `--json`: 以 JSON 输出检查结果。
+- `--report`: 在检查结果之前打印报告问题所需的环境信息：`vfox` 的版本和路径、操作系统、shell、正在使用的目录和配置文件、`path.mode`、已添加的插件、当前版本以及 `PATH`。用户主目录显示为 `~`；对于代理、插件仓库和 GitHub 镜像，只显示是否已设置。`PATH` 和目录名可能包含隐私内容，粘贴到 issue 之前请先检查输出。与 `--json` 一起使用时，这些信息位于 `environment` 中；SDK 无法检查时也是如此，此时原因位于 `error` 中。不能与 `--adopt` 同时使用。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `--ignore <finding-id>[:<sdk>[@<version>]]`: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
 

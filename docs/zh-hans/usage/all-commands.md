@@ -22,6 +22,7 @@ vfox lock --check [--json]          将已安装的版本与 vfox.lock 进行比
 vfox link <sdk-name>@<version> <path>  把本机上已有的 SDK 当作一个版本来用（vfox link --detect <sdk-name> 让插件自己去找）
 vfox alias set|list|unset           给已安装的版本起自己的短名字
 vfox doctor [<sdk-name>[@<version>]] 检查 vfox 和已安装的 SDK 有没有问题
+vfox doctor --report [--json]     打印报告问题所需的环境信息，然后打印检查结果
 vfox use [--global --project --session] <sdk-name>[@<version>]...   Use the specified version of SDK for different scope
 vfox unuse [--global --project --session] <sdk-name>   Unset the SDK version from the specified scope
 vfox exec <sdk-name>[@<version>]... -- <command> [args...]   Execute a command in vfox managed environment

@@ -38,6 +38,12 @@ var hostEnvType = sync.OnceValue(func() string {
 	return detectEnvType("/bin/sh", "/usr/bin/env")
 })
 
+// HostEnvType is what plugins read in RUNTIME.envType: the C library of a Linux
+// host, "gnu" or "musl". It is "" elsewhere and when it cannot be told.
+func HostEnvType() string {
+	return hostEnvType()
+}
+
 func detectEnvType(paths ...string) string {
 	for _, file := range paths {
 		loader := interpreter(file)

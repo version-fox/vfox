@@ -74,6 +74,7 @@ type Arg struct {
 
 type Manager struct {
 	RuntimeEnvContext *env.RuntimeEnvContext // runtime environment context
+	RedactFindings    func(string) string    // see sdk.DiagnoseOptions.Redact; nil changes nothing
 	openSdks          map[string]sdk.Sdk
 	mu                sync.RWMutex // protects openSdks map
 	workingDirErr     error
