@@ -116,6 +116,31 @@ func TestSharedMarkerModesAreNotRestrictedByUmask(t *testing.T) {
 	}
 }
 
+func TestReceiptModeRespectsUmask022(t *testing.T) {
+	old := syscall.Umask(022)
+	defer syscall.Umask(old)
+
+	dir := t.TempDir()
+	controlPath := filepath.Join(dir, "control")
+	if err := os.WriteFile(controlPath, nil, 0666); err != nil {
+		t.Fatal(err)
+	}
+	controlInfo, err := os.Stat(controlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReceipt(dir, &Receipt{Schema: receiptSchema}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(receiptPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := info.Mode().Perm(), controlInfo.Mode().Perm(); got != want {
+		t.Errorf("receipt mode = %04o, want mode of a regular file created under the same umask and ACL (%04o)", got, want)
+	}
+}
+
 func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	groups, err := os.Getgroups()
 	if err != nil {
@@ -154,12 +179,56 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	if err := os.Chown(installs, -1, group); err != nil {
 		t.Skipf("cannot set shared install group: %v", err)
 	}
-	if err := os.Chmod(installs, 02775); err != nil {
+	if err := os.Chmod(installs, 0775|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
+	installRoot, err := os.Stat(installs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantGID := installRoot.Sys().(*syscall.Stat_t).Gid
 
 	old := syscall.Umask(002)
 	defer syscall.Umask(old)
+	receiptDir := filepath.Join(t.TempDir(), "version")
+	if err := os.Mkdir(receiptDir, 0775); err != nil {
+		t.Fatal(err)
+	}
+	controlPath := filepath.Join(receiptDir, "control")
+	if err := os.WriteFile(controlPath, nil, 0666); err != nil {
+		t.Fatal(err)
+	}
+	controlInfo, err := os.Stat(controlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReceipt(receiptDir, &Receipt{Schema: receiptSchema}); err != nil {
+		t.Fatal(err)
+	}
+	receiptInfo, err := os.Stat(receiptPath(receiptDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := receiptInfo.Mode().Perm(), controlInfo.Mode().Perm(); got != want {
+		t.Errorf("shared receipt mode = %04o, want mode of a regular file created under the same umask and ACL (%04o)", got, want)
+	}
+	p.postInstall = func(*plugin.PostInstallHookCtx) error {
+		rootInfo, err := os.Stat(s.packagePath("1.0"))
+		if err != nil {
+			return err
+		}
+		if rootInfo.Mode()&os.ModeSetgid == 0 {
+			t.Errorf("installation root mode = %v, want setgid before PostInstall", rootInfo.Mode())
+		}
+		payloadInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool"))
+		if err != nil {
+			return err
+		}
+		if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+			t.Errorf("moved payload gid during PostInstall = %d, want %d", got, wantGID)
+		}
+		return nil
+	}
 	mustInstall(t, s, "1.0")
 
 	parentInfo, err := os.Stat(s.InstallPath)
@@ -171,8 +240,8 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantGID := parentInfo.Sys().(*syscall.Stat_t).Gid
-	if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
-		t.Errorf("moved payload gid = %d, want shared install gid %d", got, wantGID)
+	parentGID := parentInfo.Sys().(*syscall.Stat_t).Gid
+	if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != parentGID {
+		t.Errorf("moved payload gid = %d, want shared install gid %d", got, parentGID)
 	}
 }

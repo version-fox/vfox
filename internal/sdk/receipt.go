@@ -116,32 +116,20 @@ func writeReceipt(packagePath string, receipt *Receipt) error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(packagePath, ".vfox-receipt-*.tmp")
+	tmpDir, err := os.MkdirTemp(packagePath, ".vfox-receipt-*")
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
+	tmpName := filepath.Join(tmpDir, receiptFilename)
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+		_ = os.Remove(tmpDir)
 	}
-	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	// Installations can be shared between users, so make the receipt readable.
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		cleanup()
-		return err
-	}
-	if err := removeBeforeWrite(receiptPath(packagePath)); err != nil {
-		cleanup()
+	defer cleanup()
+	if err := os.WriteFile(tmpName, append(data, '\n'), 0666); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpName, receiptPath(packagePath)); err != nil {
-		cleanup()
 		return err
 	}
 	return nil
@@ -213,7 +201,7 @@ func (b *impl) keptReceiptLeft(version Version) bool {
 // deleteKeptReceipt deletes what keptReceiptLeft reports. An installation holds the lock
 // of its version as long as it can need the receipt.
 func (b *impl) deleteKeptReceipt(version Version) error {
-	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return fmt.Errorf("cannot delete the receipt kept of %s: %w", b.Label(version), err)
 	}

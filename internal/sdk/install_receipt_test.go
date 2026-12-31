@@ -123,7 +123,6 @@ func TestInstallRecreatesMarkersWithSharedModes(t *testing.T) {
 	}
 	for _, path := range []string{
 		s.copyMarkerPath(key),
-		receiptPath(s.packagePath(key)),
 	} {
 		if err := writeMode(path, 0644); err != nil {
 			t.Error(err)

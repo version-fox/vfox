@@ -104,14 +104,6 @@ func TestWriteReceiptReplacesExistingFile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	info, err := os.Stat(receiptPath(dir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
-		got := info.Mode().Perm()
-		t.Errorf("receipt mode = %04o, want 0644 after replacing an owner-only receipt", got)
-	}
 	receipt, err := readReceipt(dir)
 	if err != nil || receipt.Facts["head"] != "two" {
 		t.Fatalf("receipt = %+v, err = %v", receipt, err)

@@ -791,14 +791,14 @@ func TestInstallingVersionsSkipsOrphanedLockFiles(t *testing.T) {
 	mustInstall(t, s, "4.0.0")
 
 	// Orphaned lock file of an uninstalled version (neither v-1.0.0 nor .v-1.0.0.installing).
-	orphanLock, err := acquireInstallLock(s.versionLockPath("1.0.0"), exclusiveLock)
+	orphanLock, err := acquireInstallLock(s.versionLockPath("1.0.0"), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer orphanLock.Close()
 
 	// Intact installed version whose lock is held (as during --reinstall --locked).
-	reinstallLock, err := acquireInstallLock(s.versionLockPath("2.0.0"), exclusiveLock)
+	reinstallLock, err := acquireInstallLock(s.versionLockPath("2.0.0"), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -808,7 +808,7 @@ func TestInstallingVersionsSkipsOrphanedLockFiles(t *testing.T) {
 	if err := os.WriteFile(s.installMarkerPath("3.0.0"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	pendingLock, err := acquireInstallLock(s.versionLockPath("3.0.0"), exclusiveLock)
+	pendingLock, err := acquireInstallLock(s.versionLockPath("3.0.0"), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -838,7 +838,7 @@ func TestInstallationRunningSharedProbeAndTransientAcquireRetry(t *testing.T) {
 	lockPath := s.versionLockPath("1.0.0")
 
 	// A shared lock held by another probe must not make installationRunning report busy.
-	sharedHeld1, err := acquireInstallLock(lockPath, sharedLock)
+	sharedHeld1, err := acquireInstallLock(lockPath, sharedLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -853,7 +853,7 @@ func TestInstallationRunningSharedProbeAndTransientAcquireRetry(t *testing.T) {
 		_ = sharedHeld1.Close()
 		close(released1)
 	})
-	claimed, err := acquireInstallLock(lockPath, exclusiveLock)
+	claimed, err := acquireInstallLock(lockPath, exclusiveLock, 0755)
 	<-released1
 	if err != nil {
 		t.Fatalf("acquireInstallLock failed on transient shared probe: %v", err)
@@ -864,7 +864,7 @@ func TestInstallationRunningSharedProbeAndTransientAcquireRetry(t *testing.T) {
 		_ = claimed.Close()
 		t.Fatal("installationRunning(1.0.0) = false while exclusive lock is held")
 	}
-	if second, err := acquireInstallLock(lockPath, exclusiveLock); err == nil {
+	if second, err := acquireInstallLock(lockPath, exclusiveLock, 0755); err == nil {
 		_ = second.Close()
 		_ = claimed.Close()
 		t.Fatal("acquireInstallLock succeeded while exclusive lock is held")
@@ -887,7 +887,7 @@ func TestInstallationRunningSharedProbeAndTransientAcquireRetry(t *testing.T) {
 	}
 
 	// tryLockVersionForUninstall must also ride out a transient shared probe.
-	sharedHeld2, err := acquireInstallLock(lockPath, sharedLock)
+	sharedHeld2, err := acquireInstallLock(lockPath, sharedLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +920,7 @@ func TestParallelInstallUninstallWithOrphanedLocksAndProbes(t *testing.T) {
 	// Seed orphaned .v-<version>.lock files from previously uninstalled versions.
 	for i := range 6 {
 		v := Version(fmt.Sprintf("9.%d.0", i))
-		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock)
+		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock, 0755)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -936,7 +936,7 @@ func TestParallelInstallUninstallWithOrphanedLocksAndProbes(t *testing.T) {
 	// Pre-create orphaned lock files for the worker versions as well.
 	for w := range workers {
 		v := Version(fmt.Sprintf("2.%d.0", w))
-		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock)
+		lock, err := acquireInstallLock(s.versionLockPath(v), exclusiveLock, 0755)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -47,8 +47,7 @@ type Decompressor interface {
 // DecompressOption changes how NewDecompressor extracts.
 type DecompressOption func(*entryTimes)
 
-// KeepModTimes gives files and directories the modification time the archive
-// stores for them, as tar -x does, instead of the time of the extraction.
+// WithDirMode sets the mode for directories created during extraction.
 func WithDirMode(mode os.FileMode) DecompressOption { return func(t *entryTimes) { t.dirMode = mode } }
 
 func (t *entryTimes) mode() os.FileMode {
@@ -58,6 +57,8 @@ func (t *entryTimes) mode() os.FileMode {
 	return 0755
 }
 
+// KeepModTimes gives files and directories the modification time the archive
+// stores for them, as tar -x does, instead of the time of the extraction.
 func KeepModTimes(t *entryTimes) { t.keep = true }
 
 // entryTimes sets the modification times of extracted entries. A time that

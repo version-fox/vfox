@@ -958,7 +958,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	markerPath := b.installMarkerPath(key)
 	markerWritten := false
 	writeMarker := func() error {
-		if err := os.WriteFile(markerPath, nil, 0600); err != nil {
+		if err := writeFileReplacing(markerPath, nil, 0600); err != nil {
 			return fmt.Errorf("mark installation in progress: %w", err)
 		}
 		markerWritten = true
@@ -1112,6 +1112,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}
 	installedPackage := hookSdkInfo(mainItem, additionItems)
+	b.inheritSharedGroup(newDirPath)
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
@@ -1126,7 +1127,6 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
-	b.inheritSharedGroup(newDirPath)
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
 	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)

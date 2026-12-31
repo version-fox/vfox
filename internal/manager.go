@@ -1164,7 +1164,7 @@ func (m *Manager) AddLink(dir, name string) (err error) {
 	if plugin.IsAdded(link) {
 		return errAdded
 	}
-	if err := ensureManageableDir(pluginsDir); err != nil {
+	if err := ensureManageableDir(pluginsDir, m.RuntimeEnvContext.PathMeta.Shared.DirAuth()); err != nil {
 		return preparePluginDirError(pluginsDir, err)
 	}
 	if err := env.NewDirSymlink(target, link); err != nil {
