@@ -546,9 +546,13 @@ Give an installed version a short name of your own.
 
 ```shell
 vfox alias set <sdk-name> <alias> <version>
-vfox alias list [<sdk-name>]
+vfox alias list [--json] [<sdk-name>]
 vfox alias unset <sdk-name> <alias>
 ```
+
+**Options**
+
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: For `alias list`, output the aliases as JSON, for editors and other tools.
 
 **Examples**
 
@@ -556,6 +560,18 @@ vfox alias unset <sdk-name> <alias>
 vfox alias set java j17 17.0.9-tem
 vfox use java@j17
 ```
+
+With `--json`, `vfox alias list` prints the aliases in the order of the text output, by SDK and then by alias:
+
+```json
+{
+  "aliases": [
+    {"sdk": "java", "alias": "j17", "version": "17.0.9-tem"}
+  ]
+}
+```
+
+Without any alias, the output is `{"aliases": []}` and the exit status is `0`, as for the text output.
 
 ::: tip Aliases stay on your machine
 Aliases are stored in your `config.yaml` and are resolved only for what you type on the command line: `use`, `uninstall`, `info`, `exec`, `doctor`, `include-path` and `lib-path`. `vfox use -p java@j17` writes the real version into `.vfox.toml`, so the file keeps working for teammates who do not have the alias.

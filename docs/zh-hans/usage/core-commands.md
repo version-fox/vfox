@@ -545,9 +545,13 @@ vfox uninstall java@17-system
 
 ```shell
 vfox alias set <sdk-name> <alias> <version>
-vfox alias list [<sdk-name>]
+vfox alias list [--json] [<sdk-name>]
 vfox alias unset <sdk-name> <alias>
 ```
+
+**选项**
+
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 用于 `alias list`，以 JSON 输出别名，供编辑器和其他工具使用。
 
 **示例**
 
@@ -555,6 +559,18 @@ vfox alias unset <sdk-name> <alias>
 vfox alias set java j17 17.0.9-tem
 vfox use java@j17
 ```
+
+使用 `--json` 时，`vfox alias list` 按文本输出的顺序输出别名，先按 SDK，再按别名：
+
+```json
+{
+  "aliases": [
+    {"sdk": "java", "alias": "j17", "version": "17.0.9-tem"}
+  ]
+}
+```
+
+没有任何别名时，输出为 `{"aliases": []}`，退出状态为 `0`，与文本输出相同。
 
 ::: tip 别名只留在你的机器上
 别名保存在你的 `config.yaml` 中，只在命令行输入时解析：`use`、`uninstall`、`info`、`exec`、`doctor`、`include-path` 和 `lib-path`。`vfox use -p java@j17` 写进 `.vfox.toml` 的是真实版本，所以没有这个别名的同事也能正常使用这个文件。

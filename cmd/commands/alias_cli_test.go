@@ -230,3 +230,78 @@ func TestAliasChangesLeaveTheRestOfTheUserConfigAlone(t *testing.T) {
 	user = readFile(t, filepath.Join(f.userHome, "config.yaml"))
 	mustNotContain(t, "user config", user, "path:", "diagnostics:", "stable")
 }
+
+// With --json, the aliases come in the order of the text output, by SDK and
+// then by alias, and an empty list is an answer: {"aliases": []} and exit 0.
+func TestAliasListJSON(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	empty := "{\n  \"aliases\": []\n}\n"
+	for _, args := range [][]string{
+		{"alias", "list", "--json"},
+		{"alias", "ls", "--json", "alpha"},
+		{"alias", "list", "--json", "nosuch"},
+	} {
+		name := strings.Join(args, " ")
+		if got := f.run(t, args...).mustSucceed(t, name).stdout; got != empty {
+			t.Errorf("%s = %q, want %q", name, got, empty)
+		}
+	}
+
+	f.writeUserConfig(t, "aliases:\n  beta:\n    b1: 2.0.0\n  alpha:\n    z1: 1.1.0\n    a1: 1.0.0\n")
+	all := `{
+  "aliases": [
+    {
+      "sdk": "alpha",
+      "alias": "a1",
+      "version": "1.0.0"
+    },
+    {
+      "sdk": "alpha",
+      "alias": "z1",
+      "version": "1.1.0"
+    },
+    {
+      "sdk": "beta",
+      "alias": "b1",
+      "version": "2.0.0"
+    }
+  ]
+}
+`
+	beta := `{
+  "aliases": [
+    {
+      "sdk": "beta",
+      "alias": "b1",
+      "version": "2.0.0"
+    }
+  ]
+}
+`
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"alias", "list", "--json"}, all},
+		{[]string{"alias", "ls", "--json"}, all},
+		{[]string{"alias", "list", "--json", "beta"}, beta},
+		{[]string{"alias", "list", "BETA", "--json"}, beta},
+		{[]string{"alias", "list", "--json", "plain"}, empty},
+	} {
+		name := strings.Join(tt.args, " ")
+		if got := f.run(t, tt.args...).mustSucceed(t, name).stdout; got != tt.want {
+			t.Errorf("%s = %q, want %q", name, got, tt.want)
+		}
+	}
+
+	// The text is for people and stays as it was, also with --json=false.
+	text := "alpha@a1 -> alpha@1.0.0\nalpha@z1 -> alpha@1.1.0\nbeta@b1 -> beta@2.0.0\n"
+	for _, args := range [][]string{{"alias", "list"}, {"alias", "list", "--json=false"}} {
+		name := strings.Join(args, " ")
+		if got := f.run(t, args...).mustSucceed(t, name).stdout; got != text {
+			t.Errorf("%s = %q, want %q", name, got, text)
+		}
+	}
+}
