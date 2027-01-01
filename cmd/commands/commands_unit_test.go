@@ -19,11 +19,13 @@ package commands
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -158,6 +160,31 @@ func resolvedDirectory(t *testing.T, dir string) string {
 	path, err := env.EvalDirLinks(dir)
 	must(t, err)
 	return path
+}
+
+// A blank version configures nothing, also when a version with that name is
+// installed, so the shell uses the scope below it, as exec and current do.
+func TestResolveInstalledToolConfigSkipsABlankVersion(t *testing.T) {
+	for _, blank := range []string{"", " ", "\t"} {
+		t.Run(fmt.Sprintf("%q", blank), func(t *testing.T) {
+			s := fakeSdk{installed: map[sdk.Version]string{sdk.Version(blank): "", "1.0.0": ""}}
+			global, project := pathmeta.NewVfoxToml(), pathmeta.NewVfoxToml()
+			project.SetTool("alpha", blank)
+			chain := env.NewVfoxTomlChain()
+			chain.Add(global, env.Global)
+			chain.Add(project, env.Project)
+
+			if _, _, version, ok := resolveInstalledToolConfig(chain, s, "alpha"); ok {
+				t.Errorf("without a version in any scope: resolved %q, want none", version)
+			}
+
+			global.SetTool("alpha", "1.0.0")
+			_, scope, version, ok := resolveInstalledToolConfig(chain, s, "alpha")
+			if !ok || version != "1.0.0" || scope != env.Global {
+				t.Errorf("resolved %q from the %s scope, want 1.0.0 from the global one", version, scope)
+			}
+		})
+	}
 }
 
 // A detected name that is an alias of the SDK is skipped: linking under it would hide
