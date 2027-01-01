@@ -1850,6 +1850,9 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 // the version is gone, and what can still fail is removing the global links into
 // it (ErrLinksLeft) and deleting its files (ErrFilesLeft). The next Uninstall of
 // the same version does what is left, whether it was installed again or not.
+//
+// What an interrupted installation of version left is removed the same way, but
+// without PreUninstall. A version that is being installed right now is refused.
 func (b *impl) Uninstall(version Version, fallbacks ...Version) error {
 	return b.UninstallWithOptions(version, UninstallOptions{}, fallbacks...)
 }
@@ -1884,10 +1887,30 @@ func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fall
 		return fmt.Errorf("could not read the global version, so nothing was removed: %w", err)
 	}
 
+	// The lock of an interrupted installation is claimed before anything is read
+	// from it, so that no installation of it starts meanwhile.
+	versionLock, err := b.claimInterrupted(version)
+	if err != nil {
+		return err
+	}
+	if versionLock != nil {
+		defer func() {
+			if closeErr := versionLock.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("close installation lock: %w", closeErr))
+			}
+		}()
+	}
+	interrupted := versionLock != nil
+	// kept says what a version that could not be removed still is.
+	kept := "is still installed"
+	if interrupted {
+		kept = "is still an interrupted installation"
+	}
+
 	installed := b.CheckRuntimeExist(version)
 	// A link whose target has gone away no longer counts as installed, but it
 	// is still there to be removed.
-	if !installed && !b.brokenLink(version) {
+	if !installed && !interrupted && !b.brokenLink(version) {
 		linksLeft, err := b.linksLeft(version, globalEntry)
 		if err != nil {
 			return fmt.Errorf("could not read the global links: %w", err)
@@ -1952,18 +1975,21 @@ func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fall
 	// PreUninstall so Uninstall cannot remove a version while another process is
 	// installing or reinstalling it (for example, --reinstall --locked during
 	// download before the .installing marker is written).
-	versionLock, lockErr := b.tryLockVersionForUninstall(version)
-	if lockErr != nil {
-		return fmt.Errorf("cannot uninstall %s: %w", label, lockErr)
-	}
-	if versionLock != nil {
-		defer func() {
-			if closeErr := versionLock.Close(); closeErr != nil {
-				err = errors.Join(err, fmt.Errorf("close installation lock: %w", closeErr))
+	if !interrupted {
+		lock, lockErr := b.tryLockVersionForUninstall(version)
+		if lockErr != nil {
+			return fmt.Errorf("cannot uninstall %s: %w", label, lockErr)
+		}
+		if lock != nil {
+			versionLock = lock
+			defer func() {
+				if closeErr := lock.Close(); closeErr != nil {
+					err = errors.Join(err, fmt.Errorf("close installation lock: %w", closeErr))
+				}
+			}()
+			if installed && b.hasPendingInstall(version) {
+				return fmt.Errorf("%s is not installed", pterm.Red(label))
 			}
-		}()
-		if installed && b.hasPendingInstall(version) {
-			return fmt.Errorf("%s is not installed", pterm.Red(label))
 		}
 	}
 
@@ -2000,7 +2026,7 @@ func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fall
 			if current := b.globalVersion(); current != "" {
 				now = "the global version is " + b.Label(current) + " now"
 			}
-			return errors.Join(cause, fmt.Errorf("%s is still installed, but %s: it could not be set back, `vfox use -g %s` does it: %w", label, now, label, undoErr))
+			return errors.Join(cause, fmt.Errorf("%s %s, but %s: it could not be set back, `vfox use -g %s` does it: %w", label, kept, now, label, undoErr))
 		}
 		return cause
 	}
@@ -2047,8 +2073,10 @@ func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fall
 	// Dependents, or antivirus scanners) can briefly hold a handle inside the
 	// version directory and cause os.Rename to return a transient access-denied
 	// or sharing-violation error. RenameDir retries briefly for that case.
-	if err = util.RenameDir(path, removing); err != nil {
-		return undo(fmt.Errorf("could not remove %s, it is still installed%s: %w", label, hookRan, err))
+	err = util.RenameDir(path, removing)
+	// An installation can be interrupted before it creates the directory.
+	if err != nil && (!interrupted || !os.IsNotExist(err)) {
+		return undo(fmt.Errorf("could not remove %s, it %s%s: %w", label, kept, hookRan, err))
 	}
 	if installed && !linked && !b.loaded() {
 		pterm.Warning.Printf("The plugin of %s does not load, so its PreUninstall hook was skipped.\n", b.Name)
@@ -2063,6 +2091,13 @@ func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fall
 	// install under the name.
 	if err := os.Remove(b.copyMarkerPath(version)); err != nil && !os.IsNotExist(err) {
 		linkErr = errors.Join(linkErr, fmt.Errorf("remove copy marker: %w", err))
+	}
+	// The installation marker goes after the directory, so that a partial
+	// installation never looks like a finished one.
+	if interrupted {
+		if err := os.Remove(b.installMarkerPath(version)); err != nil && !os.IsNotExist(err) {
+			linkErr = errors.Join(linkErr, fmt.Errorf("remove installation marker: %w", err))
+		}
 	}
 
 	// Files that an earlier uninstall of the version left go as well.
@@ -2125,6 +2160,38 @@ func (b *impl) checkSkipInstallerCleanup(version Version) error {
 		return errors.New("it is a linked version, which has no cleanup")
 	}
 	return nil
+}
+
+// hasInstallMarker reports whether version has the marker of an installation that
+// has not finished. Unlike hasPendingInstall, a marker that cannot be looked up, as
+// for a name that no file can have, does not count.
+func (b *impl) hasInstallMarker(version Version) bool {
+	_, err := os.Lstat(b.installMarkerPath(version))
+	return err == nil
+}
+
+// claimInterrupted takes the lock of version if an interrupted installation left
+// its marker, so that no installation of it starts until the lock is closed. It
+// returns nil when there is no such marker, and an error while another vfox is
+// installing the version.
+func (b *impl) claimInterrupted(version Version) (*os.File, error) {
+	if !b.hasInstallMarker(version) {
+		return nil, nil
+	}
+	label := b.Label(version)
+	lock, err := b.tryLockVersionForUninstall(version)
+	if err != nil {
+		return nil, fmt.Errorf("cannot uninstall %s: %w", label, err)
+	}
+	// Without the lock nothing says that no installation is running.
+	if lock == nil {
+		return nil, fmt.Errorf("cannot uninstall %s: its installation lock cannot be opened, so nothing was removed", label)
+	}
+	// The installation may have finished before the lock was taken.
+	if !b.hasInstallMarker(version) {
+		return nil, lock.Close()
+	}
+	return lock, nil
 }
 
 // globalState is what the global scope holds for the SDK: its config entry, the
@@ -2248,7 +2315,7 @@ func (b *impl) unsetGlobal(version Version) error {
 		options := b.entryOptions(vfoxToml)
 		// Best effort: a broken version has no environment to look up, and its
 		// registry entries are only stale.
-		if registryEnvs, err = b.EnvKeysForScope(version, env.Global, options); err != nil {
+		if registryEnvs, err = b.removalEnvKeys(version, env.Global, options); err != nil {
 			logger.Debugf("Failed to get the registry environment of %s: %v\n", b.Label(version), err)
 		}
 		// The uninstall removes every global link into the version, the ones an
@@ -3051,7 +3118,7 @@ func (b *impl) applyLocked(change versionChange, unlink bool) (inRegistry bool, 
 	if registryEnabled && scope == env.Global {
 		// Remove old version's registry entries before adding new ones
 		if hasPrevious && previous != string(version) {
-			oldEnvs, err := b.EnvKeysForScope(Version(previous), scope, options)
+			oldEnvs, err := b.removalEnvKeys(Version(previous), scope, options)
 			if err == nil && oldEnvs != nil {
 				logger.Debugf("Removing old version %s registry entries\n", previous)
 				_ = env.RemoveEnvsFromRegistry(oldEnvs)
@@ -3417,6 +3484,34 @@ func (b *impl) EnvKeysForScope(version Version, scope env.UseScope, options map[
 	return b.EnvKeys(symlinkPackage, options)
 }
 
+// removalEnvKeys is EnvKeysForScope for entries that are about to be removed from
+// the registry. An interrupted installation has no environment to export, but the
+// entries that were set for the version still have to go.
+func (b *impl) removalEnvKeys(version Version, scope env.UseScope, options map[string]string) (*env.Envs, error) {
+	runtimePackage, err := b.removalPackage(version)
+	if err != nil {
+		return nil, err
+	}
+	linkDir := b.envContext.GetLinkDirPathByScope(scope)
+	return b.EnvKeys(b.linkedPackage(runtimePackage, linkDir), options)
+}
+
+// removalPackage is GetRuntimePackage that also answers for an interrupted
+// installation, from what is on disk or, if it did not get as far as its main
+// runtime, from where that would have been.
+func (b *impl) removalPackage(version Version) (*RuntimePackage, error) {
+	if !b.hasInstallMarker(version) {
+		return b.GetRuntimePackage(version)
+	}
+	if runtimePackage, err := b.readRuntimePackage(version); err == nil {
+		return runtimePackage, nil
+	}
+	return &RuntimePackage{
+		Runtime:     &Runtime{Name: b.plugin.Name, Version: version, Path: b.mainRuntimePath(version)},
+		PackagePath: b.packagePath(version),
+	}, nil
+}
+
 // AdditionLinkNames returns the names of the links createSymlinksForScope makes
 // in a link directory for the additions of version (see additionLinkName),
 // sorted.
@@ -3576,7 +3671,7 @@ func (b *impl) legacyEnvKeys(version Version, scope env.UseScope, options map[st
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	runtimePackage, err := b.GetRuntimePackage(version)
+	runtimePackage, err := b.removalPackage(version)
 	if err != nil {
 		return nil, err
 	}
@@ -3729,6 +3824,20 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 	if b.hasPendingInstall(version) {
 		return nil, ErrRuntimeNotFound
 	}
+	runtimePackage, err := b.readRuntimePackage(version)
+	if err != nil {
+		return nil, err
+	}
+	// An installation can have started while the directory was read.
+	if b.hasPendingInstall(version) {
+		return nil, ErrRuntimeNotFound
+	}
+	return runtimePackage, nil
+}
+
+// readRuntimePackage reads the runtimes in the directory of version, whether or
+// not its installation has finished.
+func (b *impl) readRuntimePackage(version Version) (*RuntimePackage, error) {
 	versionPath := b.packagePath(version)
 	items := make(map[string]*Runtime)
 	dir, err := os.ReadDir(versionPath)
@@ -3792,9 +3901,6 @@ func (b *impl) GetRuntimePackage(version Version) (*RuntimePackage, error) {
 		Runtime:     main,
 		Additions:   additions,
 		PackagePath: versionPath,
-	}
-	if b.hasPendingInstall(version) {
-		return nil, ErrRuntimeNotFound
 	}
 	return p2, nil
 }

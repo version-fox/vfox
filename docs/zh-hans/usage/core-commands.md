@@ -268,6 +268,8 @@ vfox uninstall --skip-installer-cleanup <sdk-name>@<version>
 
 如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
 
+如果某次安装被中断（例如按下了 Ctrl-C），可以用 `vfox install <sdk-name>@<version>` 完成安装，或用 `vfox uninstall <sdk-name>@<version>` 清除它留下的内容。如果另一个 `vfox` 正在安装该版本，则不会删除任何内容，命令会失败并说明原因。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 如果 `install --reinstall` 失败且该版本已不存在，`vfox uninstall` 会删除 `vfox` 为重试而保留的回执。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
@@ -619,7 +621,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
 | `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `config.unreadable` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | error | 全局、会话或项目作用域中的版本文件（`.vfox.toml`、`vfox.toml` 或 `.tool-versions`）无法读取或解析。每个无法读取的文件都会列出其作用域、绝对路径和原因。在 `diagnostics.ignore` 或 `--ignore` 中只能使用不带 SDK 后缀的 ID 忽略。 |
-| `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
+| `sdk.install-interrupted` | warn  | 有一次安装被中断了。用 `vfox install <sdk>@<version>` 完成安装，或用 `vfox uninstall <sdk>@<version>` 清除它留下的内容 |
 | `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`；如果工具在 `.vfox.toml` 中有[属性](../guides/quick-start.md#tool-attributes)，则用 `vfox install --all`，因为直接输入的版本不会得到这些属性。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
 | `sdk.dependency-unselected` | warn | 正在使用的 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)另一个 SDK，但没有任何地方选择后者的版本，或没有添加后者的插件。处理：先 `vfox install <sdk>@<version>`，再 `vfox use <sdk>@<version>` |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
