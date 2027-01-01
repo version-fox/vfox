@@ -49,12 +49,12 @@ var Uninstall = &cli.Command{
 	Category:      CategorySDK,
 }
 
-// completeUninstall offers one version and no alias with --skip-installer-cleanup,
-// as the command refuses anything else.
+// completeUninstall offers one version with --skip-installer-cleanup, and neither a
+// linked version nor an alias, as the command refuses anything else.
 func completeUninstall(ctx context.Context, cmd *cli.Command) {
 	arg := sdkArg{versions: true, list: true, severalVersions: true}
 	if cmd.Bool(skipInstallerCleanupFlag) {
-		arg = sdkArg{versions: true, noAliases: true}
+		arg = sdkArg{versions: true, installedByVfox: true}
 	}
 	completeSdkArg(arg)(ctx, cmd)
 }

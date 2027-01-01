@@ -109,7 +109,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 
 	added := []string{"alpha", "beta", "capital", "delta", "plain"}
 	versions := []string{"alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "beta@2.0.0"}
-	exact := []string{"alpha@1.1.0", "alpha@sys", "alpha@spare", "beta@2.0.0"} // no alias
+	exact := []string{"alpha@1.1.0", "alpha@spare", "beta@2.0.0"} // no linked version, no alias
 	use := []string{
 		"alpha", "alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "alpha@system",
 		"beta", "beta@2.0.0", "beta@system",
