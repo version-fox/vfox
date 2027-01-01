@@ -17,8 +17,9 @@ name: VersionFox CI
 on: [push, pull_request, workflow_dispatch]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Preserve coverage reports for distinct commits, but supersede old runs of a PR.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -57,7 +58,8 @@ jobs:
           # so they only run where that may happen: a runner that is thrown away.
           VFOX_TEST_WINDOWS_REGISTRY: '1'
         run: |
-          go test ./... -coverprofile=coverage.out -covermode=atomic
+          # Quoting each flag keeps PowerShell from splitting the profile filename.
+          go test ./... "-coverprofile=coverage.out" "-covermode=atomic"
       - name: Check the plugin runtime on Alpine
         if: matrix.os == 'ubuntu-latest'
         run: |
@@ -71,6 +73,9 @@ jobs:
         run: bash scripts/install-test.sh
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7.2.0
+        with:
+          files: coverage.out
+          disable_search: true
 
   windows-regressions:
     if: github.repository == 'version-fox/vfox'
