@@ -17,7 +17,10 @@
 package fs
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -583,6 +586,142 @@ func TestQueryUncleanedPath(t *testing.T) {
 		local st, message = fs.stat("loop")
 		assert(st == nil and type(message) == "string")
 	`)
+}
+
+// Outside Windows a ".." after a link leads out of the directory the link points
+// to. What fs.exists finds there is also what the other operations work on.
+func TestChangesFollowLinksBeforeDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes the .. from the path as text")
+	}
+	for _, test := range []struct {
+		name, cwd, call string
+		want            map[string]string // the changed files, "" for a removed one
+	}{
+		{"copy from", "work", `copy("hop/../file", "new")`, map[string]string{"work/new": "other"}},
+		{"copy to", "work", `copy("file", "hop/../new")`, map[string]string{"other/new": "work"}},
+		{"copy directory", "work", `copy("hop/../dir", "hop/../new")`, map[string]string{"other/new/data": "other"}},
+		{"copy parent", "work", `copy("hop/..", "new")`, map[string]string{
+			"work/new/file": "other", "work/new/dir/data": "other", "work/new/link": "-> dir",
+		}},
+		{"move from", "work", `move("hop/../file", "new")`, map[string]string{"other/file": "", "work/new": "other"}},
+		{"move to", "work", `move("file", "hop/../new")`, map[string]string{"work/file": "", "other/new": "work"}},
+		{"move to parent", "work", `move("file", "hop/..")`, map[string]string{"work/file": "", "other/file": "work"}},
+		{"remove", "work", `remove("hop/../file")`, map[string]string{"other/file": ""}},
+		{"remove directory", "work", `remove("hop/../dir")`, map[string]string{"other/dir/data": ""}},
+		{"remove link", "work", `remove("hop/../link/")`, map[string]string{"other/link": ""}},
+		{"symlink from", "work", `symlink("hop/../file", "new")`, map[string]string{"work/new": "other"}},
+		{"symlink to", "work", `symlink("file", "hop/../new")`, map[string]string{"other/new": "work"}},
+		{"symlink from a linked directory", "work/hop", `symlink("../file", "new")`, map[string]string{"other/sub/new": "other"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, dir := range []string{"work", "other/sub"} {
+				if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := map[string]string{
+				"work/file": "work", "work/dir/data": "work", "work/hop": "-> ../other/sub",
+				"other/file": "other", "other/dir/data": "other", "other/link": "-> dir",
+			}
+			for name, content := range want {
+				if target, ok := strings.CutPrefix(content, "-> "); !ok {
+					writeFile(t, filepath.Join(root, name), content, 0600)
+				} else if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, content := range test.want {
+				want[name] = content
+				if content == "" {
+					delete(want, name)
+				}
+			}
+			t.Chdir(filepath.Join(root, test.cwd))
+
+			runLua(t, "", `assert(require("fs").`+test.call+`)`)
+
+			if got := readTree(t, root); !maps.Equal(got, want) {
+				t.Errorf("fs.%s left %v, want %v", test.call, got, want)
+			}
+		})
+	}
+
+	t.Run("missing directory before the dots", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "file"), "keep", 0600)
+		runLua(t, root, `
+			local fs = require("fs")
+			assert(not fs.exists("missing/../file"))
+			assert(not pcall(fs.remove, "missing/../file"))
+		`)
+		assertFileContent(t, filepath.Join(root, "file"), "keep")
+	})
+}
+
+// Like rm and mv, remove and move refuse a path that ends in "..". It names a
+// directory above, often the one the command runs in.
+func TestRemoveAndMoveRefuseParentDirectory(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	writeFile(t, filepath.Join(work, "file"), "keep", 0600)
+	writeFile(t, filepath.Join(work, "sub", "data"), "keep", 0600)
+	want := readTree(t, root)
+	t.Chdir(work)
+
+	sep := string(filepath.Separator)
+	for _, path := range []string{
+		"..", "sub/..", "sub/../", "sub/../.", "sub/.././/", "sub/../..",
+		"sub" + sep + "..", "sub" + sep + ".." + sep,
+		work + sep + "sub" + sep + "..",
+		filepath.VolumeName(work) + "..", // relative to the directory of a Windows drive
+	} {
+		for _, call := range []string{"remove(%q)", "move(%q, \"../moved\")"} {
+			call = fmt.Sprintf(call, path)
+			runLua(t, "", fmt.Sprintf(`
+				local ok, err = pcall(function() require("fs").%s end)
+				assert(not ok and err:find("..", 1, true), err)
+			`, call))
+			if got := readTree(t, root); !maps.Equal(got, want) {
+				t.Fatalf("fs.%s left %v, want %v", call, got, want)
+			}
+		}
+	}
+
+	// A ".." before the end, and one at the end of the destination, are fine.
+	runLua(t, "", `
+		local fs = require("fs")
+		assert(fs.move("sub/../file", "sub/.."))
+		assert(fs.move("file", "sub/../.."))
+		assert(fs.remove("sub/../sub/."))
+	`)
+	if got := readTree(t, root); !maps.Equal(got, map[string]string{"file": "keep"}) {
+		t.Errorf("left %v, want only file", got)
+	}
+}
+
+// readTree returns the content of every file below root. A link to a directory
+// has "-> " and its target instead.
+func readTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	tree := make(map[string]string)
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if target, linkErr := os.Readlink(path); err != nil && linkErr == nil {
+			content, err = []byte("-> "+target), nil
+		}
+		name, relErr := filepath.Rel(root, path)
+		tree[filepath.ToSlash(name)] = string(content)
+		return errors.Join(err, relErr)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tree
 }
 
 func TestMkdirAndChmod(t *testing.T) {
