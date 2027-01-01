@@ -19,6 +19,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -320,9 +321,10 @@ func TestBashZshCompletionShellFormat(t *testing.T) {
 		t.Skip("POSIX completion adapters are tested with native Bash and Zsh on Unix")
 	}
 	type completionCase struct {
-		args   []string
-		want   string
-		absent []string
+		current int
+		args    []string
+		want    string
+		absent  []string
 	}
 	for _, shell := range []struct {
 		name       string
@@ -350,8 +352,12 @@ _files() { printf '__vfox_files__\n'; }
 source "$1"
 shift
 words=(vfox "$@")
+CURRENT=${TEST_CURRENT:-$#words}
 _vfox`,
 			extraCases: []completionCase{
+				{args: []string{"exec", "", "--", "echo", "hi"}, current: 3, want: "alpha"},
+				{args: []string{"use", "--g", "alpha@1.1.0", "beta@2.0.0"}, current: 3, want: "--global:Used with the global environment"},
+				{args: []string{"use", "--g", "--", "x"}, current: 3, want: "--global:Used with the global environment"},
 				{args: []string{"link", "demo@x", ""}, want: "__vfox_files__"},
 				{args: []string{"add", "--source", ""}, want: "__vfox_files__"},
 				{args: []string{"doctor", "--ignore", ""}, want: "__vfox_files__"},
@@ -389,6 +395,9 @@ _vfox`,
 				args := append([]string{"-f", "-c", shell.program, "completion-test", script}, tt.args...)
 				command := exec.CommandContext(ctx, binary, args...)
 				command.Dir = dir
+				if tt.current != 0 {
+					command.Env = append(os.Environ(), fmt.Sprintf("TEST_CURRENT=%d", tt.current))
+				}
 				output, err := command.CombinedOutput()
 				if err != nil {
 					t.Fatalf("%s completion: %v\n%s", shell.name, err, output)
