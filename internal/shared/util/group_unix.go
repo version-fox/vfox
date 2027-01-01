@@ -45,8 +45,21 @@ type GroupOwnership struct {
 }
 
 var (
-	restoreLchown = os.Lchown
-	restoreChmod  = os.Chmod
+	restoreLchown   = os.Lchown
+	restoreChmod    = os.Chmod
+	currentGroupIDs = func() (map[int]struct{}, error) {
+		groups := map[int]struct{}{
+			os.Getegid(): {},
+		}
+		supplementary, err := os.Getgroups()
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range supplementary {
+			groups[g] = struct{}{}
+		}
+		return groups, nil
+	}
 )
 
 // InheritGroup copies the group ownership of parent to path and every
@@ -74,25 +87,38 @@ func inheritGroup(path, parent string, setgidDirs bool) error {
 		return nil
 	}
 	gid := int(stat.Gid)
-	if err := inheritEntryGroup(path, gid, setgidDirs); err != nil {
+	memberGroups, err := currentGroupIDs()
+	if err != nil {
+		return err
+	}
+	if err := inheritEntryGroup(path, gid, setgidDirs, memberGroups); err != nil {
 		return err
 	}
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == path {
 			return nil
 		}
-		_ = inheritEntryGroup(p, gid, setgidDirs)
+		_ = inheritEntryGroup(p, gid, setgidDirs, memberGroups)
 		return nil
 	})
+
 }
 
-func inheritEntryGroup(path string, gid int, setgidDirs bool) error {
+func inheritEntryGroup(path string, gid int, setgidDirs bool, memberGroups map[int]struct{}) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if err := os.Lchown(path, -1, gid); err != nil {
-		return err
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if ok {
+		if _, member := memberGroups[int(stat.Gid)]; !member && int(stat.Gid) != gid {
+			return nil
+		}
+	}
+	if !ok || int(stat.Gid) != gid {
+		if err := os.Lchown(path, -1, gid); err != nil {
+			return err
+		}
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		return nil
@@ -265,7 +291,7 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 			return nil
 		}
 		if stat, ok := info.Sys().(*syscall.Stat_t); ok && int(stat.Gid) != ancestor.gid {
-			if err := restoreLchown(path, -1, ancestor.gid); err != nil {
+			if err := restoreLchown(path, -1, ancestor.gid); err != nil && !errors.Is(err, fs.ErrPermission) {
 				errs = append(errs, err)
 			}
 		}

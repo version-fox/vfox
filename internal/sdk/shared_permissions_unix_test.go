@@ -254,10 +254,11 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	if err := os.Chown(s.InstallPath, -1, group); err != nil {
 		t.Skipf("cannot set SDK install directory group: %v", err)
 	}
-	_, err = os.Stat(installs)
+	installRoot, err := os.Stat(installs)
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantGID := installRoot.Sys().(*syscall.Stat_t).Gid
 
 	old := syscall.Umask(002)
 	defer syscall.Umask(old)
@@ -290,8 +291,8 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		payloadInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool"))
 		if err == nil {
-			if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != uint32(os.Getgid()) {
-				err = fmt.Errorf("main payload gid before addition download = %d, want %d", got, os.Getgid())
+			if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+				err = fmt.Errorf("main payload gid before addition download = %d, want %d", got, wantGID)
 			}
 		}
 		additionChecked <- err
@@ -317,15 +318,15 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		if runtime.GOOS == "darwin" && rootInfo.Mode().Perm()&0020 == 0 {
 			t.Errorf("installation root mode = %v, want group-writable before PostInstall", rootInfo.Mode())
 		}
-		if got := rootInfo.Sys().(*syscall.Stat_t).Gid; got != uint32(group) {
-			t.Errorf("installation root gid during PostInstall = %d, want %d", got, group)
+		if got := rootInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+			t.Errorf("installation root gid during PostInstall = %d, want %d", got, wantGID)
 		}
 		payloadInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin", "tool"))
 		if err != nil {
 			return err
 		}
-		if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != uint32(os.Getgid()) {
-			t.Errorf("moved payload gid during PostInstall = %d, want %d", got, os.Getgid())
+		if got := payloadInfo.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+			t.Errorf("moved payload gid during PostInstall = %d, want %d", got, wantGID)
 		}
 		postInstallFile := filepath.Join(ctx.RootPath, "post-install-file")
 		if err := os.WriteFile(postInstallFile, []byte("post install"), 0644); err != nil {
@@ -343,11 +344,11 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(os.Getgid()) {
-				t.Errorf("%s gid during PostInstall = %d, want original gid %d", path, got, os.Getgid())
+			if got := info.Sys().(*syscall.Stat_t).Gid; got != wantGID {
+				t.Errorf("%s gid during PostInstall = %d, want inherited shared gid %d", path, got, wantGID)
 			}
-			if runtime.GOOS == "linux" && info.Mode()&os.ModeSetgid != 0 {
-				t.Errorf("%s mode during PostInstall = %v, want no setgid yet", path, info.Mode())
+			if runtime.GOOS == "linux" && info.Mode()&os.ModeSetgid == 0 {
+				t.Errorf("%s mode during PostInstall = %v, want inherited setgid", path, info.Mode())
 			}
 		}
 		return nil
@@ -424,16 +425,16 @@ func TestFailedInstallRestoresMovedLocalPayloadGroup(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(os.Getgid()) {
-			t.Errorf("moved payload gid during failed PostInstall = %d, want original gid %d", got, os.Getgid())
+		if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(group) {
+			t.Errorf("moved payload gid during failed PostInstall = %d, want shared gid %d", got, group)
 		}
 		if runtime.GOOS == "linux" {
 			binInfo, err := os.Stat(filepath.Join(s.mainRuntimePath("1.0"), "bin"))
 			if err != nil {
 				return err
 			}
-			if binInfo.Mode()&os.ModeSetgid != 0 {
-				t.Errorf("moved payload bin mode during failed PostInstall = %v, want no setgid yet", binInfo.Mode())
+			if binInfo.Mode()&os.ModeSetgid == 0 {
+				t.Errorf("moved payload bin mode during failed PostInstall = %v, want setgid", binInfo.Mode())
 			}
 		}
 		return fmt.Errorf("intentional PostInstall failure")

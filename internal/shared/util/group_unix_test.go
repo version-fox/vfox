@@ -888,29 +888,45 @@ func TestRestoreGroupOwnershipRecreatedCopy(t *testing.T) {
 	}
 	// Simulate a cross-device copy: new inodes, group-writable modes.
 	// The file copy preserves size and mtime; the directory copy does not preserve mtime.
-	if err := os.Remove(file); err != nil {
+	newFile := file + ".new"
+	if err := os.WriteFile(newFile, []byte("hello"), 0o620); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(file, []byte("hello"), 0o620); err != nil {
+	if err := os.Chmod(newFile, 0o620); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(file, 0o620); err != nil {
+	if err := os.Chtimes(newFile, fileInfo.ModTime(), fileInfo.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(file, fileInfo.ModTime(), fileInfo.ModTime()); err != nil {
+	if err := os.Rename(newFile, file); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(dir); err != nil {
+	recreatedInfo, err := os.Lstat(file)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(dir, 0o770); err != nil {
+	if os.SameFile(fileInfo, recreatedInfo) {
+		t.Fatal("recreated file shares the original inode")
+	}
+	newDir := dir + ".new"
+	if err := os.Mkdir(newDir, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o770); err != nil {
+	if err := os.Chmod(newDir, 0o770); err != nil {
 		t.Fatal(err)
 	}
 	later := dirInfo.ModTime().Add(time.Hour)
-	if err := os.Chtimes(dir, later, later); err != nil {
+	if err := os.Chtimes(newDir, later, later); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := dir + ".old"
+	if err := os.Rename(dir, oldDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(newDir, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(oldDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := RestoreGroupOwnership(snapshot); err != nil {
@@ -929,5 +945,73 @@ func TestRestoreGroupOwnershipRecreatedCopy(t *testing.T) {
 	}
 	if gotDir.Mode().Perm() != 0o750 {
 		t.Fatalf("dir perm = %o, want 750", gotDir.Mode().Perm())
+	}
+}
+
+func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "shared")
+	if err := os.Mkdir(parent, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	nonMemberDir := filepath.Join(parent, "nonmember-dir")
+	if err := os.Mkdir(nonMemberDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	nonMemberFile := filepath.Join(nonMemberDir, "nonmember.txt")
+	if err := os.WriteFile(nonMemberFile, []byte("keep"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	memberDir := filepath.Join(parent, "member-dir")
+	if err := os.Mkdir(memberDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	memberFile := filepath.Join(memberDir, "member.txt")
+	if err := os.WriteFile(memberFile, []byte("inherit"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	origNonMemberStat := mustLstatStat(t, nonMemberFile)
+	origNonMemberInfo, err := os.Lstat(nonMemberFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origCurrentGroupIDs := currentGroupIDs
+	defer func() { currentGroupIDs = origCurrentGroupIDs }()
+	currentGroupIDs = func() (map[int]struct{}, error) {
+		return map[int]struct{}{}, nil
+	}
+	if err := InheritGroup(nonMemberFile, parent); err != nil {
+		t.Fatalf("InheritGroup(nonMemberFile, parent) returned error: %v", err)
+	}
+	gotNonMemberInfo, err := os.Lstat(nonMemberFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotNonMemberInfo.Mode() != origNonMemberInfo.Mode() {
+		t.Fatalf("non-member file mode = %v, want unchanged %v", gotNonMemberInfo.Mode(), origNonMemberInfo.Mode())
+	}
+	if got := mustLstatStat(t, nonMemberFile).Gid; got != origNonMemberStat.Gid {
+		t.Fatalf("non-member file gid = %d, want unchanged %d", got, origNonMemberStat.Gid)
+	}
+	currentGroupIDs = origCurrentGroupIDs
+	if err := InheritGroupSetgid(memberDir, parent); err != nil {
+		t.Fatalf("InheritGroupSetgid(memberDir, parent) returned error: %v", err)
+	}
+	gotMemberDirInfo, err := os.Lstat(memberDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMemberDirInfo.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("member dir mode = %v, want setgid applied", gotMemberDirInfo.Mode())
+	}
+	gotMemberFileInfo, err := os.Lstat(memberFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMemberFileInfo.Mode().Perm() != 0o640 {
+		t.Fatalf("member file mode = %v, want perm 0640", gotMemberFileInfo.Mode())
 	}
 }

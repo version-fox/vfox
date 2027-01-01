@@ -1087,6 +1087,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
+	b.inheritSharedGroup(path)
 	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
@@ -1107,6 +1108,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err != nil {
 				return "", err
 			}
+			b.inheritSharedGroup(path)
 			additionItems = append(additionItems, &plugin.InstalledPackageItem{
 				Name:    additionRuntimePrefix + oSdk.Name,
 				Version: oSdk.Version,
@@ -1116,6 +1118,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}
 	installedPackage := hookSdkInfo(mainItem, additionItems)
+	b.inheritSharedGroup(newDirPath)
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
