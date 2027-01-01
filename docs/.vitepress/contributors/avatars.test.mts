@@ -165,6 +165,20 @@ describe('collectAvatars', () => {
     expect(warnings).toEqual(['No. 7: no avatar, the card shows the initial (HTTP 404)'])
   })
 
+  it('allows two missing avatars out of forty but stops at three', async () => {
+    const collect = (failures: number) => collectAvatars(people(40), {
+      load: async (account) => {
+        if (Number(account) <= failures) throw new Error('HTTP 503')
+        return PNG
+      },
+      write: () => {},
+      warn: () => {},
+    })
+
+    expect(await collect(2)).toBe(2)
+    await expect(collect(3)).rejects.toThrow('More than 2 of 40 avatars failed')
+  })
+
   it('stops the build early when more than one in twenty fails', async () => {
     const load = vi.fn(async () => {
       throw new Error('HTTP 503')
