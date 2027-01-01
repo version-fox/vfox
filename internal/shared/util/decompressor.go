@@ -157,9 +157,9 @@ func linkAll(dest string, links []hardlink) error {
 	return nil
 }
 
-// removeExistingFile removes an existing non-directory entry at path before an
-// archive entry of the same name is written, matching tar -x behavior when an
-// earlier entry left a read-only file.
+// removeExistingFile removes an existing non-directory entry at path if it
+// cannot be opened for writing, before an archive entry of the same name is
+// written. Writable entries are overwritten in place.
 func removeExistingFile(path string) error {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -171,14 +171,10 @@ func removeExistingFile(path string) error {
 	if fi.IsDir() {
 		return nil
 	}
-	if err := os.Remove(path); err != nil {
-		if fi.Mode().IsRegular() {
-			_ = os.Chmod(path, fi.Mode().Perm()|0200)
-			return os.Remove(path)
-		}
-		return err
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		return f.Close()
 	}
-	return nil
+	return os.Remove(path)
 }
 
 // setAside keeps the content that earlier hard links point to when a later
