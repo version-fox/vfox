@@ -268,18 +268,43 @@ func TestRestoreGroupOwnershipRestoresNewSameFilesystemFileToAncestor(t *testing
 }
 
 func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
+	shared, sharedGID := sharedRoot(t)
 	src := filepath.Join(t.TempDir(), "payload")
 	dst := filepath.Join(t.TempDir(), "destination")
 	if err := os.Mkdir(src, 0o750|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(src, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(src); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on source directories")
+	}
 	if err := os.Mkdir(dst, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(src, "bin"), 0o750|os.ModeSetgid); err != nil {
+	bin := filepath.Join(src, "bin")
+	if err := os.Mkdir(bin, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(src, "bin", "tool")
+	if err := os.Chmod(bin, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	setgidDir := filepath.Join(src, "setgid")
+	if err := os.Mkdir(setgidDir, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(setgidDir, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(setgidDir); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on source directories")
+	}
+	file := filepath.Join(bin, "tool")
 	if err := os.WriteFile(file, []byte("tool"), 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -290,15 +315,6 @@ func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
 	if err := os.Link(file, heldOriginal); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "linux" {
-		if err := os.Chmod(src, 0o750|os.ModeSetgid); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(filepath.Join(src, "bin"), 0o750|os.ModeSetgid); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	snapshot, err := SnapshotGroupOwnership(src)
 	if err != nil {
 		t.Fatalf("SnapshotGroupOwnership: %v", err)
@@ -308,6 +324,38 @@ func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
 	if _, err := MoveFilesRecorded(src, dst); err != nil {
 		t.Fatalf("MoveFilesRecorded to destination: %v", err)
 	}
+	if err := InheritGroupSetgid(dst, shared); err != nil {
+		t.Fatalf("InheritGroupSetgid destination: %v", err)
+	}
+	movedBin := filepath.Join(dst, "bin")
+	movedSetgidDir := filepath.Join(dst, "setgid")
+	movedFile := filepath.Join(movedBin, "tool")
+	if err := os.Chmod(movedBin, 0o700|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(movedBin, time.Unix(100, 0), time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(movedFile, 0o640|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(movedFile); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on files")
+	}
+	if err := os.Chtimes(movedFile, time.Unix(100, 0), time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{movedBin, movedSetgidDir, movedFile} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stat := info.Sys().(*syscall.Stat_t); int(stat.Gid) != sharedGID {
+			t.Fatalf("%s gid = %d, want shared %d before rollback", path, stat.Gid, sharedGID)
+		}
+	}
 	if _, err := MoveFilesRecorded(dst, src); err != nil {
 		t.Fatalf("MoveFilesRecorded back to source: %v", err)
 	}
@@ -315,7 +363,7 @@ func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
 		t.Fatalf("RestoreGroupOwnership: %v", err)
 	}
 
-	for _, path := range []string{src, filepath.Join(src, "bin"), file} {
+	for _, path := range []string{src, bin, setgidDir, file} {
 		info, err := os.Lstat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -341,12 +389,29 @@ func TestRestoreGroupOwnershipCrossDeviceCopyAndNoOp(t *testing.T) {
 	if srcInfo.Mode().Perm() != 0o750 {
 		t.Errorf("source mode = %04o, want 0750", srcInfo.Mode().Perm())
 	}
+	if srcInfo.Mode()&os.ModeSetgid == 0 {
+		t.Error("source setgid = false, want preserved")
+	}
+	binInfo, err := os.Lstat(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binInfo.Mode().Perm() != 0o750 || binInfo.Mode()&os.ModeSetgid != 0 {
+		t.Errorf("bin mode = %v, want 0750 without setgid", binInfo.Mode())
+	}
+	setgidInfo, err := os.Lstat(setgidDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if setgidInfo.Mode().Perm() != 0o750 || setgidInfo.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("setgid directory mode = %v, want 0750 with setgid", setgidInfo.Mode())
+	}
 	fileInfo, err := os.Lstat(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fileInfo.Mode().Perm() != 0o640 {
-		t.Errorf("file mode = %04o, want 0640", fileInfo.Mode().Perm())
+	if fileInfo.Mode().Perm() != 0o640 || fileInfo.Mode()&os.ModeSetgid != 0 {
+		t.Errorf("file mode = %v, want 0640 without setgid", fileInfo.Mode())
 	}
 	for _, entry := range snapshot.entries {
 		if filepath.Join(snapshot.root, entry.relative) == file {
@@ -548,16 +613,24 @@ func sharedRoot(t *testing.T) (string, int) {
 
 func TestRestoreGroupOwnershipKeepsPrivateDirectoryMode(t *testing.T) {
 	root, gid := sharedRoot(t)
+	if err := os.Chmod(root, 0o775); err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := SnapshotGroupOwnership(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	private := filepath.Join(root, "private")
-	if err := os.Mkdir(private, 0o700); err != nil {
+	if err := os.Mkdir(private, 0o700|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(private, 0o700); err != nil {
+	if err := os.Chmod(private, 0o700|os.ModeSetgid); err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(private); err != nil {
+		t.Fatal(err)
+	} else if info.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on directories")
 	}
 	if err := RestoreGroupOwnership(snapshot); err != nil {
 		t.Fatal(err)
@@ -571,6 +644,60 @@ func TestRestoreGroupOwnershipKeepsPrivateDirectoryMode(t *testing.T) {
 	}
 	if stat := info.Sys().(*syscall.Stat_t); int(stat.Gid) != gid {
 		t.Fatalf("private gid = %d, want shared %d", stat.Gid, gid)
+	}
+}
+
+func TestRestoreGroupOwnershipPreservesStickyAndInheritedSetgid(t *testing.T) {
+	root, _ := sharedRoot(t)
+	snapshot, err := SnapshotGroupOwnership(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sticky := filepath.Join(root, "drop")
+	if err := os.Mkdir(sticky, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sticky, 0o777|os.ModeSticky); err != nil {
+		t.Fatal(err)
+	}
+	inherited := filepath.Join(root, "inherited")
+	if err := os.Mkdir(inherited, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(inherited, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	stickyInfo, err := os.Stat(sticky)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stickyInfo.Mode()&os.ModeSticky == 0 {
+		t.Skip("filesystem does not preserve the sticky bit on directories")
+	}
+	inheritedInfo, err := os.Stat(inherited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inheritedInfo.Mode()&os.ModeSetgid == 0 {
+		t.Skip("filesystem does not preserve setgid on directories")
+	}
+
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	stickyInfo, err = os.Stat(sticky)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stickyInfo.Mode().Perm() != 0o777 || stickyInfo.Mode()&os.ModeSticky == 0 {
+		t.Errorf("sticky directory mode = %v, want 01777", stickyInfo.Mode())
+	}
+	inheritedInfo, err = os.Stat(inherited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inheritedInfo.Mode()&os.ModeSetgid == 0 {
+		t.Errorf("inherited directory mode = %v, want setgid preserved", inheritedInfo.Mode())
 	}
 }
 
@@ -656,4 +783,77 @@ func TestMoveFilesRecordedKeepsLinkedFileTarget(t *testing.T) {
 	if target != external {
 		t.Fatalf("moved link target = %q, want %q", target, external)
 	}
+}
+
+func TestSnapshotGroupOwnershipKeepsSymlinkToFileRoot(t *testing.T) {
+	shared, sharedGID := sharedRoot(t)
+	target := filepath.Join(t.TempDir(), "external.conf")
+	if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	link := filepath.Join(source, "config")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := SnapshotGroupOwnership(link)
+	if err != nil {
+		t.Fatalf("SnapshotGroupOwnership: %v", err)
+	}
+	absoluteLink, err := filepath.Abs(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.root != absoluteLink {
+		t.Fatalf("snapshot root = %q, want symlink path %q", snapshot.root, absoluteLink)
+	}
+
+	destination := t.TempDir()
+	if _, err := MoveFilesRecorded(link, destination); err != nil {
+		t.Fatalf("MoveFilesRecorded symlink: %v", err)
+	}
+	movedLink := filepath.Join(destination, filepath.Base(link))
+	if err := InheritGroupSetgid(movedLink, shared); err != nil {
+		t.Fatalf("InheritGroupSetgid moved symlink: %v", err)
+	}
+	if stat := mustLstatStat(t, movedLink); int(stat.Gid) != sharedGID {
+		t.Fatalf("moved symlink gid = %d, want shared %d", stat.Gid, sharedGID)
+	}
+	if _, err := MoveFilesRecorded(movedLink, source); err != nil {
+		t.Fatalf("MoveFilesRecorded symlink back: %v", err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership: %v", err)
+	}
+	for _, entry := range snapshot.entries {
+		if filepath.Join(snapshot.root, entry.relative) == link {
+			if stat := mustLstatStat(t, link); int(stat.Gid) != entry.gid {
+				t.Errorf("restored symlink gid = %d, want %d", stat.Gid, entry.gid)
+			}
+			break
+		}
+	}
+	if got, err := os.Readlink(link); err != nil || got != target {
+		t.Fatalf("restored link target = %q, %v; want %q", got, err, target)
+	}
+	targetInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stat := targetInfo.Sys().(*syscall.Stat_t); int(stat.Gid) == sharedGID {
+		t.Fatalf("external target unexpectedly acquired shared gid %d", sharedGID)
+	}
+}
+
+func mustLstatStat(t *testing.T, path string) *syscall.Stat_t {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("%s has no Unix stat data", path)
+	}
+	return stat
 }

@@ -112,8 +112,10 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 	if err != nil {
 		return GroupOwnership{}, err
 	}
-	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
-		root = resolved
+	if info, statErr := os.Stat(root); statErr == nil && info.IsDir() {
+		if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
+			root = resolved
+		}
 	}
 	snapshot := GroupOwnership{root: root}
 	err = filepath.WalkDir(root, func(entryPath string, entry fs.DirEntry, walkErr error) error {
@@ -245,7 +247,7 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 				}
 			}
 			if info.Mode()&fs.ModeSymlink == 0 && info.Mode()&fs.ModeSetgid != 0 && trackedEntry.mode&fs.ModeSetgid == 0 {
-				if err := restoreChmod(path, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrPermission) {
+				if err := restoreChmod(path, info.Mode()&^fs.ModeSetgid); err != nil && !errors.Is(err, fs.ErrPermission) {
 					errs = append(errs, err)
 				}
 			}
@@ -271,8 +273,14 @@ func restoreUntrackedGroupOwnership(root string, entries map[string]groupOwnersh
 			return nil
 		}
 		if info.IsDir() {
-			if err := restoreChmod(path, info.Mode().Perm()); err != nil && !errors.Is(err, fs.ErrPermission) {
-				errs = append(errs, err)
+			mode := info.Mode()
+			if ancestor.mode&fs.ModeSetgid == 0 {
+				mode &^= fs.ModeSetgid
+			}
+			if mode != info.Mode() {
+				if err := restoreChmod(path, mode); err != nil && !errors.Is(err, fs.ErrPermission) {
+					errs = append(errs, err)
+				}
 			}
 		}
 		return nil
