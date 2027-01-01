@@ -391,6 +391,98 @@ func TestExecWithoutSDKNamesUsesTheScopePrecedence(t *testing.T) {
 	f.runHere(t, "exec", "--", "alphaone").mustFail(t, "exec of the global version the project overrides")
 }
 
+// sharedProbePlugin provides commonprobe and sets QK_SHARED, so the order
+// between two such SDKs decides both the command that runs and the variable's
+// value.
+func sharedProbePlugin(name string) string {
+	return `PLUGIN = {name="` + name + `", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx)
+  return {{key="PATH", value=ctx.path .. "/bin"}, {key="QK_SHARED", value="` + name + `"}}
+end
+`
+}
+
+// writeSharedProbe installs commonprobe so that it prints the SDK that owns it
+// and the value QK_SHARED arrived with.
+func writeSharedProbe(t *testing.T, f *cliFixture, sdk string) {
+	t.Helper()
+	main := f.installOnDisk(t, sdk, "1.0.0")
+	path := filepath.Join(main, "bin", commandFile("commonprobe"))
+	content := "#!/bin/sh\nprintf '" + sdk + ":%s\\n' \"$QK_SHARED\"\n"
+	if runtime.GOOS == "windows" {
+		content = "@echo off\r\necho " + sdk + ":%QK_SHARED%\r\n"
+	}
+	must(t, os.WriteFile(path, []byte(content), 0755))
+}
+
+func writeToolsFile(t *testing.T, path string, tools ...string) {
+	t.Helper()
+	if len(tools) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("[tools]\n")
+	for _, tool := range tools {
+		b.WriteString(tool + " = \"1.0.0\"\n")
+	}
+	must(t, os.WriteFile(path, []byte(b.String()), 0644))
+}
+
+// Two SDKs that provide the same command and set the same variable merge the
+// way `vfox env` merges them, so the unnamed form and an activated shell pick
+// the same tool and the same value (#1254). The expected values are what
+// `vfox env -s bash` gives for each configuration.
+func TestExecWithoutSDKNamesMatchesTheEnvPrecedence(t *testing.T) {
+	cases := []struct {
+		name    string
+		global  []string
+		project []string
+		want    string
+	}{
+		{"the project's tool comes first", []string{"alpha"}, []string{"plain"}, "plain:plain"},
+		{"two project tools", nil, []string{"alpha", "plain"}, "alpha:plain"},
+		{"two global tools", []string{"alpha", "plain"}, nil, "alpha:plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+			f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+			writeSharedProbe(t, f, "alpha")
+			writeSharedProbe(t, f, "plain")
+			writeToolsFile(t, filepath.Join(f.userHome, ".vfox.toml"), tc.global...)
+			writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), tc.project...)
+
+			res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec of two configured tools")
+			if got := strings.TrimSpace(res.stdout); got != tc.want {
+				t.Errorf("exec stdout = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Naming the SDKs keeps its leftmost-first precedence: the named order decides
+// the command and the variable, not the order the two unnamed forms merge in.
+func TestExecNamedSDKsKeepTheirOrder(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+	f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+	writeSharedProbe(t, f, "alpha")
+	writeSharedProbe(t, f, "plain")
+	writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), "alpha", "plain")
+
+	res := f.runProcess(t, "exec", "plain", "alpha", "--", "commonprobe").mustSucceed(t, "exec plain alpha")
+	if got := strings.TrimSpace(res.stdout); got != "plain:plain" {
+		t.Errorf("exec plain alpha stdout = %q, want %q", got, "plain:plain")
+	}
+	res = f.runProcess(t, "exec", "alpha", "plain", "--", "commonprobe").mustSucceed(t, "exec alpha plain")
+	if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+		t.Errorf("exec alpha plain stdout = %q, want %q", got, "alpha:alpha")
+	}
+}
+
 func TestExecWithoutSDKNamesNeedsAConfiguredTool(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
