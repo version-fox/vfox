@@ -125,16 +125,39 @@ func createHardLinks(dest string, links []hardlink, asides []string) error {
 // to name a symlink itself, while keeping symlink-plus-".." segments out of
 // os.Root (which panics on Windows in Go 1.26/1.27 when a trailing symlink
 // collapses back to its parent directory).
+//
+// It uses resolveEntryPath instead of splitFromDest (which calls
+// filepath.EvalSymlinks) so that destinations below a Windows junction still
+// have their parent symlinks resolved, and so that a parent symlink pointing to
+// a directory that does not exist yet still resolves inside dest when deeper
+// subdirectories are created via os.Root.MkdirAll.
 func resolveHardLinkPath(dest, path string) (string, error) {
-	destReal, parts, ok := splitFromDest(dest, path)
-	if !ok {
-		return filepath.Rel(dest, path)
-	}
-	parent, err := resolveWithin(destReal, parts[:len(parts)-1])
+	destAbs, err := filepath.Abs(dest)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Rel(destReal, filepath.Join(parent, parts[len(parts)-1]))
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	destReal, err := resolveEntryPath(destAbs)
+	if err != nil {
+		return "", err
+	}
+	parentAbs := filepath.Dir(pathAbs)
+	parent, err := resolveEntryPath(parentAbs)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureLexicalWithin(destReal, parent); err != nil {
+		return "", fmt.Errorf("archive entry %q is outside destination", path)
+	}
+	if fi, err := os.Lstat(parentAbs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(parent); os.IsNotExist(err) {
+			return "", fmt.Errorf("archive entry %q parent symlink target %q does not exist", path, parent)
+		}
+	}
+	return filepath.Rel(destReal, filepath.Join(parent, filepath.Base(pathAbs)))
 }
 
 func linkAll(dest string, links []hardlink) error {
