@@ -213,6 +213,8 @@ router.onBeforeRouteChange = async (to) => {
 router.onAfterRouteChange = async (to) => {
   await onAfterRouteChange?.(to)
   readAddress()
+  await nextTick()
+  showTitle()
 }
 
 onBeforeUnmount(() => {
