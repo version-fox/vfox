@@ -149,6 +149,36 @@ beta = { version = "1.0.0", flavor = "zts" }
 	}
 }
 
+// A blank version asks for nothing: `install --all` installs the version of the scope
+// below it, with the attributes of that entry, and leaves the tool out if no scope
+// sets a version, also when its plugin is not added.
+func TestInstallAllSkipsABlankVersionForTheOneBelow(t *testing.T) {
+	for name, blank := range map[string]string{
+		"empty":                     `""`,
+		"whitespace":                `" "`,
+		"attributes and no version": `{ vendor = "project" }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			f.writePlugin(t, "alpha", optionsPlugin)
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+blank+"\nnotadded = "+blank+"\n"), 0644))
+
+			out := f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all without a version").output()
+			mustContain(t, "install --all without a version", out, "already installed")
+
+			must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = { version = \"1.0.0\", vendor = \"global\" }\n"), 0644))
+			f.run(t, "install", "--all", "--yes").mustSucceed(t, "install --all")
+			if _, err := os.Stat(filepath.Join(f.shared, "cache", "alpha", "v-1.0.0")); err != nil {
+				t.Errorf("install --all did not install the version of the global entry: %v", err)
+			}
+			want := "PreInstall: vendor=global\nPostInstall: vendor=global\n"
+			if got := readFile(t, filepath.Join(f.work, "hooks")); got != want {
+				t.Errorf("options the hooks received:\n%swant:\n%s", got, want)
+			}
+		})
+	}
+}
+
 // A reinstall makes the variant that is installed again, whatever .vfox.toml says by
 // then, and records the same options, so that the next one does too.
 func TestReinstallRepeatsTheRecordedOptions(t *testing.T) {
@@ -358,15 +388,20 @@ func TestUninstallLeavesTheReceiptOfAFailedReinstall(t *testing.T) {
 // that exec and doctor name are those that pass them.
 func TestInstallHintsPassTheToolOptions(t *testing.T) {
 	const typed, all = "vfox install alpha@1.0.0", "vfox install --all"
-	for _, tc := range []struct{ name, entry, want string }{
-		{"options", `{ version = "1.0.0", vendor = "acme" }`, all},
-		{"no options", `{ version = "1.0.0", unlink = true }`, typed},
-		{"a plain version", `"1.0.0"`, typed},
+	for _, tc := range []struct{ name, entry, global, want string }{
+		{"options", `{ version = "1.0.0", vendor = "acme" }`, "", all},
+		{"no options", `{ version = "1.0.0", unlink = true }`, "", typed},
+		{"a plain version", `"1.0.0"`, "", typed},
+		{"options below a blank version", `""`, `{ version = "1.0.0", vendor = "acme" }`, all},
+		{"no options below a blank version", `{ vendor = "acme" }`, `"1.0.0"`, typed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCLIFixtureWithoutRegistryGuard(t, false)
 			f.writePlugin(t, "alpha", optionsPlugin)
 			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = "+tc.entry+"\n"), 0644))
+			if tc.global != "" {
+				must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = "+tc.global+"\n"), 0644))
+			}
 
 			res := f.run(t, "exec", "alpha", "--", "alpha")
 			mustContain(t, "exec stderr", res.stderr, "Install it with '"+tc.want+"'")

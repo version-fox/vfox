@@ -24,6 +24,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/version-fox/vfox/internal/sdk"
 )
 
 // runCd runs `vfox cd <args>` from /bin/sh, since cd opens the shell it is
@@ -167,6 +169,27 @@ func TestCdFallbackLoadsOnlyTheRequestedPlugin(t *testing.T) {
 	mustOpenIn(t, "cd with a legacy version that is not installed", runCd(t, f, "legacy"), global)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("unrelated plugin should not have loaded: stat error = %v", err)
+	}
+}
+
+// installedBlank is an SDK with an installed version whose name is blank, selected
+// in .vfox.toml. Windows drops the trailing space of such a directory.
+type installedBlank struct{ sdk.Sdk }
+
+func (installedBlank) CheckRuntimeExist(version sdk.Version) bool { return version == " " }
+
+func (installedBlank) Current() sdk.Version { return " " }
+
+// The fallback is not a blank version, which configures nothing, also when a
+// version with that name is installed.
+func TestCdDoesNotFallBackToABlankVersion(t *testing.T) {
+	f := newLegacyCurrentFixture(t, " ")
+	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("3.0.0\n"), 0644))
+	manager := f.manager(t)
+	legacy, err := manager.LookupSdk("legacy")
+	must(t, err)
+	if got := cdVersion(manager, "legacy", installedBlank{legacy}); got != "" {
+		t.Errorf("cdVersion() = %q, want none", got)
 	}
 }
 

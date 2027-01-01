@@ -163,11 +163,11 @@ func (m *Manager) VersionWithOptions(sdkName string) sdk.Version {
 	if err != nil {
 		return ""
 	}
-	config, _, ok := chain.GetToolConfig(sdkName)
-	if !ok || len(sdk.ToolOptions(config.Attr)) == 0 {
+	requested, ok := chain.GetRequestedTool(sdkName)
+	if !ok || len(sdk.ToolOptions(requested.Config.Attr)) == 0 {
 		return ""
 	}
-	return sdk.Version(config.Version)
+	return sdk.Version(requested.Config.Version)
 }
 
 func (m *Manager) LookupSdkWithInstall(name string, autoConfirm bool) (sdk.Sdk, error) {

@@ -101,7 +101,7 @@ func versionFromLegacyFile(manager *internal.Manager, name, version string) bool
 		return false
 	}
 	if projectToml, ok := projectChain.GetTomlByScope(env.Project); ok && projectToml != nil {
-		if projectVersion, ok := projectToml.GetToolVersion(name); ok && projectVersion != "" {
+		if _, ok := projectToml.GetToolVersion(name); ok {
 			return false
 		}
 	}
@@ -180,7 +180,7 @@ func cdVersion(manager *internal.Manager, name string, s sdk.Sdk) sdk.Version {
 	if current.Active != nil {
 		fallback = sdk.Version(*current.Active)
 	}
-	if fallback == "" || current.Required == nil ||
+	if strings.TrimSpace(string(fallback)) == "" || current.Required == nil ||
 		!versionFromLegacyFile(manager, s.Metadata().Name, *current.Required) {
 		return ""
 	}
@@ -263,9 +263,13 @@ func resolveInstalledToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName
 
 // effectiveToolConfig returns the configuration that decides what the shell runs
 // for an SDK: the first one, highest priority first, that selects system or an
-// installed version.
+// installed version. A blank version configures nothing, even if a version with
+// that name is installed.
 func effectiveToolConfig(chain env.VfoxTomlChain, sdkObj sdk.Sdk, sdkName string) (env.ScopedToolConfig, bool) {
 	for _, toolConfig := range chain.GetToolConfigsByPriority(sdkName) {
+		if strings.TrimSpace(toolConfig.Config.Version) == "" {
+			continue
+		}
 		version := sdk.Version(toolConfig.Config.Version)
 		if version == sdk.SystemVersion || sdkObj.CheckRuntimeExist(version) {
 			return toolConfig, true

@@ -642,11 +642,11 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 		return "", nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
-	toolConfig, _, ok := chain.GetToolConfig(sdkSpec.Name)
-	if !ok || toolConfig.Version == "" {
+	requested, ok := chain.GetRequestedTool(sdkSpec.Name)
+	if !ok {
 		return "", nil, fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
-	version, options := toolConfig.Version, sdk.ToolOptions(toolConfig.Attr)
+	version, options := requested.Config.Version, sdk.ToolOptions(requested.Config.Attr)
 	resolved := sdk.Version(version)
 	// Whichever file names it, legacy ones included, as `vfox env` does.
 	if resolved == sdk.SystemVersion {
