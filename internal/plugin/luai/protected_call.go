@@ -187,16 +187,32 @@ func (c *protectedCalls) status(L *lua.LState) int {
 	return 1
 }
 
-const resumeRunning = "can not resume a running thread"
+// refusal says why L cannot resume thread: it is the running coroutine, or one
+// that waits for it. It returns "" for any other, which gopher-lua checks itself.
+func (c *protectedCalls) refusal(L, thread *lua.LState) string {
+	running := c.owner(L)
+	if thread == running {
+		return "can not resume a running thread"
+	}
+	for parent := running.Parent; parent != nil; {
+		waiting := c.owner(parent)
+		if thread == waiting {
+			return "can not resume a normal thread"
+		}
+		parent = waiting.Parent
+	}
+	return ""
+}
 
 func (c *protectedCalls) resume(original lua.LGFunction) lua.LGFunction {
 	return func(L *lua.LState) int {
-		if L.CheckThread(1) == c.owner(L) {
+		thread := L.CheckThread(1)
+		if refusal := c.refusal(L, thread); refusal != "" {
 			L.Push(lua.LFalse)
-			L.Push(lua.LString(resumeRunning))
+			L.Push(lua.LString(refusal))
 			return 2
 		}
-		return original(L)
+		return resumeOrKill(L, thread, original)
 	}
 }
 
@@ -204,16 +220,32 @@ func (c *protectedCalls) wrap(original lua.LGFunction) lua.LGFunction {
 	return func(L *lua.LState) int {
 		original(L)
 		wrapped := L.CheckFunction(L.GetTop())
-		thread := wrapped.Upvalues[0].Value()
+		thread := wrapped.Upvalues[0].Value().(*lua.LState)
 		resume := wrapped.GFunction
 		L.Push(L.NewClosure(func(L *lua.LState) int {
-			if thread == lua.LValue(c.owner(L)) {
-				L.RaiseError(resumeRunning)
+			if refusal := c.refusal(L, thread); refusal != "" {
+				L.RaiseError("%s", refusal)
 			}
-			return resume(L)
+			return resumeOrKill(L, thread, resume)
 		}, thread))
 		return 1
 	}
+}
+
+// resumeOrKill runs resume, which resumes thread, and marks the thread as dead when
+// that raises an error. gopher-lua does not do so for a coroutine of
+// coroutine.wrap. It only leaves it as the current thread, which protectedCalls.call
+// resets, and the coroutine could then go on after the statement that failed.
+func resumeOrKill(L, thread *lua.LState, resume lua.LGFunction) int {
+	failed := true
+	defer func() {
+		if failed {
+			thread.Dead = true
+		}
+	}()
+	results := resume(L)
+	failed = false
+	return results
 }
 
 // callerScript is the function at the bottom of a new stack, see callerFrame.

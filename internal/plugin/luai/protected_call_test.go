@@ -183,6 +183,51 @@ wrapped = coroutine.wrap(function()
 end)
 local ok, err = wrapped()
 assert(not ok and err:find("can not resume a running thread", 1, true), err)`},
+		{"wrapped coroutine that failed is dead", `
+local function refused(fn, protect)
+  local co
+  local wrapped = coroutine.wrap(function() co = coroutine.running() return fn() end)
+  local ok, err = protect(wrapped)
+  while ok do ok, err = protect(wrapped) end
+  assert(coroutine.status(co) == "dead", coroutine.status(co))
+  for _ = 1, 2 do
+    ok, err = pcall(wrapped)
+    assert(not ok and err:find("can not resume a dead thread", 1, true), err)
+  end
+  ok, err = pcall(coroutine.resume, co)
+  assert(not ok and err:find("can not resume a dead thread", 1, true), err)
+end
+local function handled(fn) return xpcall(fn, function(m) return m end) end
+for _, protect in ipairs({pcall, handled}) do
+  refused(function() local t = nil local x = t.field return "ran past error " .. tostring(x) end, protect)
+  refused(function() error("boom") return "ran past error" end, protect)
+  refused(function() coroutine.yield(1) coroutine.yield(2) error({}) end, protect)
+  refused(function() gopanic() end, protect)
+end
+local co
+coroutine.wrap(function() co = coroutine.running() coroutine.yield() error("boom") end)()
+assert(not pcall(coroutine.resume, co))
+assert(coroutine.status(co) == "dead")
+local ok, err = pcall(coroutine.resume, co)
+assert(not ok and err:find("can not resume a dead thread", 1, true), err)`},
+		{"coroutine that waits for another cannot be resumed", `
+local outer, wrapped
+outer = coroutine.create(function()
+  wrapped = coroutine.wrap(function()
+    assert(coroutine.resume(coroutine.create(function()
+      local ok, err = coroutine.resume(outer)
+      assert(not ok and err == "can not resume a normal thread", err)
+      ok, err = pcall(wrapped)
+      assert(not ok and err:find("can not resume a normal thread", 1, true), err)
+    end)))
+    coroutine.yield("first")
+    return "second"
+  end)
+  assert(pcall(function() assert(wrapped() == "first") end))
+  return wrapped()
+end)
+local ok, result = coroutine.resume(outer)
+assert(ok and result == "second", result)`},
 		{"status of the coroutine that resumed this one", `
 local a, b
 local inside, outside
