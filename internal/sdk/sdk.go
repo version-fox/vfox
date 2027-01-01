@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -67,6 +68,16 @@ type InstallOptions struct {
 	Locked *LockedInstall
 }
 
+// UninstallOptions changes how UninstallWithOptions removes a version.
+type UninstallOptions struct {
+	// SkipInstallerCleanup asks the plugin to leave out the cleanup of the SDK's
+	// Windows installer. See checkSkipInstallerCleanup for what it is allowed for.
+	SkipInstallerCleanup bool
+	// Warnings receives the warning about what that can leave behind.
+	// Defaults to os.Stderr when nil.
+	Warnings io.Writer
+}
+
 // Sdk interface defines the methods for managing software development kits (SDKs).
 type Sdk interface {
 	Install(version Version) error                                                    // Install a specific runtime of the SDK
@@ -92,6 +103,8 @@ type Sdk interface {
 	UseWithConfig(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error
 	// UseWithoutShell is the same without the new shell where there is no hook.
 	UseWithoutShell(version Version, scope env.UseScope, unlink bool, installedAs ...Version) error
+	// UninstallWithOptions is Uninstall with explicit behavior options.
+	UninstallWithOptions(version Version, opts UninstallOptions, fallbacks ...Version) error
 
 	// HasVersion reports whether anything is on disk under the version's name, whole or not: an
 	// installation, a link whose target is gone, an interrupted installation. CheckRuntimeExist is
@@ -154,6 +167,7 @@ type Sdk interface {
 // a plugin that does not load too.
 type Removable interface {
 	Uninstall(version Version, fallbacks ...Version) error
+	UninstallWithOptions(version Version, opts UninstallOptions, fallbacks ...Version) error
 	Unuse(scopes ...env.UseScope) error
 	PrepareUnuse(scopes ...env.UseScope) (*PreparedUnuse, error)
 	CheckRuntimeExist(version Version) bool
@@ -1831,13 +1845,25 @@ func (b *impl) preInstallSdk(info *plugin.PreInstallPackageItem, sdkDestPath str
 // the version is gone, and what can still fail is removing the global links into
 // it (ErrLinksLeft) and deleting its files (ErrFilesLeft). The next Uninstall of
 // the same version does what is left, whether it was installed again or not.
-func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
+func (b *impl) Uninstall(version Version, fallbacks ...Version) error {
+	return b.UninstallWithOptions(version, UninstallOptions{}, fallbacks...)
+}
+
+// UninstallWithOptions is Uninstall with explicit behavior options. Options that
+// version does not allow are refused before anything changes.
+func (b *impl) UninstallWithOptions(version Version, opts UninstallOptions, fallbacks ...Version) (err error) {
 	label := b.Label(version)
 	logger.Debugf("Uninstalling SDK: %s\n", label)
 	// The version names the directory that is removed, so it must not reach outside
 	// of the SDK.
 	if err := CheckPathElement("version", string(version)); err != nil {
 		return err
+	}
+
+	if opts.SkipInstallerCleanup {
+		if err := b.checkSkipInstallerCleanup(version); err != nil {
+			return fmt.Errorf("installer cleanup of %s cannot be skipped, so nothing was removed: %w", label, err)
+		}
 	}
 
 	// A reinstall that was interrupted left the previous installation beside the
@@ -1981,8 +2007,16 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		logger.Debugf("Calling PreUninstall hook for %s\n", label)
 		// Give the plugin a chance before actually uninstalling targeted version.
 		preUninstallCtx := &plugin.PreUninstallHookCtx{
-			Main:    convertRuntime2InstalledPackageItem(sdkPackage.Runtime),
-			SdkInfo: sdkInfoOf(sdkPackage),
+			Main:                 convertRuntime2InstalledPackageItem(sdkPackage.Runtime),
+			SdkInfo:              sdkInfoOf(sdkPackage),
+			SkipInstallerCleanup: opts.SkipInstallerCleanup,
+		}
+		if opts.SkipInstallerCleanup {
+			warnings := opts.Warnings
+			if warnings == nil {
+				warnings = os.Stderr
+			}
+			pterm.Warning.WithWriter(warnings).Printf("Skipping the Windows installer cleanup of %s in %s. Registry entries, shortcuts and file associations of its installer may be left behind.\n", label, path)
 		}
 		err = b.plugin.PreUninstall(preUninstallCtx)
 		if err != nil {
@@ -2059,6 +2093,33 @@ func (b *impl) Uninstall(version Version, fallbacks ...Version) (err error) {
 		b.printUnset()
 	}
 	return leftErr
+}
+
+// installerCleanupEnabled reports whether there are Windows installers to clean up
+// after. It is a variable so that tests cover the option on every platform.
+var installerCleanupEnabled = runtime.GOOS == "windows"
+
+// checkSkipInstallerCleanup returns why the installer cleanup of version cannot be
+// skipped, or nil. It only reads.
+func (b *impl) checkSkipInstallerCleanup(version Version) error {
+	if !installerCleanupEnabled {
+		return errors.New("there is none outside of Windows")
+	}
+	if !b.loaded() {
+		return errors.New("the plugin does not load")
+	}
+	if !b.plugin.CanSkipInstallerCleanup || !b.plugin.HasFunction("PreUninstall") {
+		return errors.New("the plugin does not support it")
+	}
+	// The list has the names as they are on disk. A lookup by path would also find
+	// a version by another spelling, as Windows ignores case and trailing dots.
+	if !slices.Contains(b.InstalledList(), version) || !b.CheckRuntimeExist(version) {
+		return fmt.Errorf("it needs the exact name of an installed version, as `vfox list %s` shows it", strings.ToLower(b.Name))
+	}
+	if _, linked := b.linkedTarget(version); linked {
+		return errors.New("it is a linked version, which has no cleanup")
+	}
+	return nil
 }
 
 // globalState is what the global scope holds for the SDK: its config entry, the
