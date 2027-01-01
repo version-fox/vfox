@@ -1027,7 +1027,10 @@ func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
 }
 
 func TestRestoreGroupOwnershipIgnoresUntrackedPermissionError(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	tracked := filepath.Join(root, "tracked.txt")
 	if err := os.WriteFile(tracked, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1044,11 +1047,14 @@ func TestRestoreGroupOwnershipIgnoresUntrackedPermissionError(t *testing.T) {
 	if err := os.Lchown(untracked, -1, gid); err != nil {
 		t.Fatal(err)
 	}
+	if mustLstatStat(t, untracked).Gid == mustLstatStat(t, root).Gid {
+		t.Skip("untracked entry group matches ancestor group on this platform")
+	}
 	orig := restoreLchown
 	defer func() { restoreLchown = orig }()
 	called := false
 	restoreLchown = func(name string, uid, gid int) error {
-		if name == untracked {
+		if filepath.Base(name) == filepath.Base(untracked) {
 			called = true
 			return &os.PathError{Op: "lchown", Path: name, Err: syscall.EPERM}
 		}
