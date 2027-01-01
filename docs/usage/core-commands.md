@@ -260,6 +260,7 @@ Uninstall the specified version of the SDK.
 ```shell
 vfox uninstall <sdk-name>@<version>
 vfox un <sdk-name>@<version>
+vfox uninstall --skip-installer-cleanup <sdk-name>@<version>
 ```
 
 `sdk-name`: SDK name
@@ -271,6 +272,12 @@ If the version is the global version, the newest other installed version becomes
 If `install --reinstall` failed and the version is gone, `vfox uninstall` removes the receipt `vfox` kept to repeat it. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 If the global config (`.vfox.toml` in the user root, which is `~/.version-fox` if that directory contains any of `plugin`, `temp`, `tmp`, `sdks`, `config.yaml`, `projects`, `.vfox.toml`, `vfox.toml`, or `.tool-versions`, otherwise `~/.vfox`) cannot be read, for example because of a syntax error, no version of any SDK is uninstalled, as the file may name that version or one linked into it. Correct the file, or delete it, and try again.
+
+**Options**
+
+- `--skip-installer-cleanup`: Windows only. Some SDKs are installed by running their official installer, and their plugin cleans up after it before the version is removed. If that cleanup fails, for example because a policy blocks PowerShell scripts or the uninstaller is broken, nothing is removed. This option removes the version without that cleanup. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+`--skip-installer-cleanup` takes one version, by its exact name in `vfox list`, which can be that of a copy made with `install --as`. An alias, a prefix, a linked version, and an SDK whose plugin does not [support the option](../plugins/create/howto.md#skip-the-installer-cleanup) are refused, and nothing changes then. `vfox` never uses it by itself, and no configuration or environment variable turns it on. A warning names the version and its directory: registry entries, shortcuts and file associations of the installer may be left behind.
 
 ::: tip Linked versions
 Uninstalling a version registered with [`vfox link`](#link) removes the link only. The SDK it points to is left untouched.
