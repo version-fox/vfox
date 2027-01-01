@@ -2613,9 +2613,20 @@ func noSwitchError(errs []error) error {
 
 // EnvKeys Only return the really installed path of this SDK
 func (b *impl) EnvKeys(runtimePackage *RuntimePackage, options map[string]string) (*env.Envs, error) {
+	// Path may be the scope link, so also give the directories the version is
+	// really installed in.
+	pkgPath := b.packagePath(runtimePackage.Version)
+	main := convertRuntime2InstalledPackageItem(runtimePackage.Runtime)
+	main.InstallPath = b.mainRuntimePath(runtimePackage.Version)
+	additions := make([]*plugin.InstalledPackageItem, 0, len(runtimePackage.Additions))
+	for _, addition := range runtimePackage.Additions {
+		item := convertRuntime2InstalledPackageItem(addition)
+		item.InstallPath = filepath.Join(pkgPath, addition.Name)
+		additions = append(additions, item)
+	}
 	envKeysCtx := &plugin.EnvKeysHookCtx{
-		Main:    convertRuntime2InstalledPackageItem(runtimePackage.Runtime),
-		SdkInfo: sdkInfoOf(runtimePackage),
+		Main:    main,
+		SdkInfo: hookSdkInfo(main, additions),
 		Path:    runtimePackage.Path,
 		Options: options,
 	}

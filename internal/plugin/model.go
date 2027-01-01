@@ -153,6 +153,9 @@ type InstalledPackageItem struct {
 	Version string `json:"version"`
 	Name    string `json:"name"`
 	Note    string `json:"note"` // optional, additional note from PreInstall
+	// InstallPath is the directory the version is really installed in, never the
+	// scope link. It is only set for EnvKeys.
+	InstallPath string `json:"installPath,omitempty"`
 }
 
 type EnvKeysHookCtx struct {
