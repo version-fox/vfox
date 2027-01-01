@@ -259,6 +259,7 @@ vfox unuse [options] <sdk-name>
 ```shell
 vfox uninstall <sdk-name>@<version>
 vfox un <sdk-name>@<version>
+vfox uninstall --skip-installer-cleanup <sdk-name>@<version>
 ```
 
 `sdk-name`: SDK 名
@@ -270,6 +271,12 @@ vfox un <sdk-name>@<version>
 如果 `install --reinstall` 失败且该版本已不存在，`vfox uninstall` 会删除 `vfox` 为重试而保留的回执。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 如果无法读取全局配置（用户目录下的 `.vfox.toml`；如果 `~/.version-fox` 目录包含 `plugin`、`temp`、`tmp`、`sdks`、`config.yaml`、`projects`、`.vfox.toml`、`vfox.toml` 或 `.tool-versions` 中的任意一项，用户目录就是它，否则是 `~/.vfox`），例如存在语法错误，则不会卸载任何 SDK 的任何版本，因为该文件可能指定了这个版本或链接到它目录中的版本。请修正或删除该文件后重试。
+
+**选项**
+
+- `--skip-installer-cleanup`: 仅用于 Windows。有些 SDK 通过运行官方安装程序来安装，它们的插件会在删除版本之前清理安装程序留下的内容。如果清理失败，例如策略禁止运行 PowerShell 脚本，或者官方卸载程序已损坏，则不会删除任何内容。使用该选项可以跳过清理，直接删除该版本。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+`--skip-installer-cleanup` 只接受一个版本，并且必须使用 `vfox list` 中显示的准确名称，也可以是用 `install --as` 创建的副本的名称。别名、版本前缀、链接的版本，以及插件[不支持该选项](../plugins/create/howto.md#skip-the-installer-cleanup)的 SDK 都会被拒绝，此时不会更改任何内容。`vfox` 不会自动使用该选项，也不能通过配置或环境变量启用它。执行时会显示警告，指明该版本及其目录：安装程序的注册表项、快捷方式和文件关联可能会残留。
 
 ::: tip 通过 link 登记的版本
 卸载用 [`vfox link`](#link) 登记的版本，只会删除链接，它指向的 SDK 不会被动。
