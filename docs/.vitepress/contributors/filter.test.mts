@@ -22,7 +22,7 @@ it.each([
   ['GitHub lists it as a bot', account('dependabot', true), true],
   ['its name ends in [bot]', account('github-actions[bot]'), true],
   ['it is on the list', account('Copilot'), true],
-  ['it is on the list as an agent', account('copilot-swe-agent'), true],
+  ['it is on the list as an agent', account('ampagent'), true], ['it is on the list as an agent', account('copilot-swe-agent'), true],
   ['it is on the list, without an account', { key: '~Claude', name: 'Claude', bot: false, linked: false }, true],
   ['a person whose login contains "bot"', account('Talbot3'), false],
   ['a person whose login starts like an agent', account('claude-dev'), false],
