@@ -857,3 +857,77 @@ func mustLstatStat(t *testing.T, path string) *syscall.Stat_t {
 	}
 	return stat
 }
+
+func TestRestoreGroupOwnershipRecreatedCopy(t *testing.T) {
+	src := t.TempDir()
+	file := filepath.Join(src, "file.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o600|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(src, "setgid")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	fileInfo, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := SnapshotGroupOwnership(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a cross-device copy: new inodes, group-writable modes.
+	// The file copy preserves size and mtime; the directory copy does not preserve mtime.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("hello"), 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o620); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(file, fileInfo.ModTime(), fileInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	later := dirInfo.ModTime().Add(time.Hour)
+	if err := os.Chtimes(dir, later, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	gotFile, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotFile.Mode().Perm() != 0o600 {
+		t.Fatalf("file perm = %o, want 600", gotFile.Mode().Perm())
+	}
+	gotDir, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDir.Mode().Perm() != 0o750 {
+		t.Fatalf("dir perm = %o, want 750", gotDir.Mode().Perm())
+	}
+}
