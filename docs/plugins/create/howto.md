@@ -371,7 +371,7 @@ When the user uses `vfox use`, the plugin's `PreUse` function is called. It can 
 another installed one. `ctx.installedSdks` lists the installations of versions only: a copy made with `vfox install --as` is left out, since it is selected only by its own name. It is a table keyed by version and has no order, so sort its keys if the order matters.
 
 - If `PreUse` returns a table with a non-empty `version`, `vfox` uses exactly that version, which must be installed. It does not match prefixes afterwards, so with `return { version = ctx.version }`, `vfox use sdk@21` fails with `sdk@21 is not installed`.
-- If it returns `nil` or `{}`, `vfox` resolves what the user typed: the installed version of that exact name, otherwise the newest installed version whose name starts with the typed text and a dot. `21` finds `21.0.12+8-tem`, but `21.0.12` does not.
+- If it returns `nil`, or a table whose `version` is missing or empty (`{}`, for example), `vfox` resolves what the user typed: the installed version of that exact name, otherwise the newest installed version whose name starts with the typed text and a dot. `21` finds `21.0.12+8-tem`, but `21.0.12` does not.
 - Any other result, such as `return "1.2.3"`, is an error.
 
 ```lua
@@ -428,7 +428,7 @@ When implementing this hook function, you can access the user-configured parsing
 `getInstalledVersions()` lists the installations of versions only: a copy made with `vfox install --as` is left out, since it is selected only by its own name.
 :::
 
-`ctx.getInstalledVersions()` returns the versions newest first, in the order of `vfox list`: numbers compare as numbers (`10.0.0` comes before `9.0.0`), a pre-release comes after its release (`2.0.0` before `2.0.0-rc1`), and names that do not start with a number, such as `dev`, come last.
+`ctx.getInstalledVersions()` returns the versions newest first, in the order of `vfox list`: numbers compare as numbers (`10.0.0` comes before `9.0.0`), a leading `v` is ignored (`v3.0.0` sorts as `3.0.0`), a pre-release comes after its release (`2.0.0` before `2.0.0-rc1`), and names that do not start with a number, such as `dev`, come last.
 
 **location**: `metadata.lua`
 
@@ -684,7 +684,7 @@ error("1.2.3 is not available for " .. RUNTIME.osType)
 
 `vfox` prints `plugin [PreInstall] method error: <file>:<line>: <message>` and a Lua stack traceback, exits with status 1 and leaves no installed version behind. A table raised as an error is only printed as `table: 0x...`.
 
-Do not call `os.exit` in a hook. It ends `vfox` itself with that status and without a message, and in `PostInstall` it leaves an unfinished installation behind. Under `vfox plugin run` and `vfox plugin test` it becomes a Lua error.
+`os.exit` in a hook is a Lua error too, with the message `os.exit(3) called`, and does not end `vfox` with that status.
 
 ## Test Plugin
 

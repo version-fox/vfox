@@ -356,7 +356,7 @@ end
 `ctx.installedSdks` 只包含各版本的安装。用 `vfox install --as` 做出的副本不在其中，因为它只能通过自己的名字选中。它是以版本为键的表，没有顺序，需要顺序时请自行对键排序。
 
 - 如果 `PreUse` 返回带非空 `version` 的表，`vfox` 会原样使用该版本，它必须已经安装。之后不再做前缀匹配，所以写成 `return { version = ctx.version }` 时，`vfox use sdk@21` 会报 `sdk@21 is not installed`。
-- 如果返回 `nil` 或 `{}`，则由 `vfox` 解析用户的输入：先找名称完全相同的已安装版本，否则取名称以输入内容加 `.` 开头的最新已安装版本。`21` 能匹配 `21.0.12+8-tem`，`21.0.12` 则不能。
+- 如果返回 `nil`，或 `version` 缺失或为空的表（例如 `{}`），则由 `vfox` 解析用户的输入：先找名称完全相同的已安装版本，否则取名称以输入内容加 `.` 开头的最新已安装版本。`21` 能匹配 `21.0.12+8-tem`，`21.0.12` 则不能。
 - 其他返回值，例如 `return "1.2.3"`，会报错。
 
 **位置**: `hooks/pre_use.lua`
@@ -413,7 +413,7 @@ end
 `getInstalledVersions()` 只包含各版本的安装。用 `vfox install --as` 做出的副本不在其中，因为它只能通过自己的名字选中。
 :::
 
-`ctx.getInstalledVersions()` 按从新到旧返回版本，顺序与 `vfox list` 相同：数字按数值比较（`10.0.0` 在 `9.0.0` 之前），预发布版本排在对应的正式版之后（`2.0.0` 在 `2.0.0-rc1` 之前），不以数字开头的名称（如 `dev`）排在最后。
+`ctx.getInstalledVersions()` 按从新到旧返回版本，顺序与 `vfox list` 相同：数字按数值比较（`10.0.0` 在 `9.0.0` 之前），开头的 `v` 会被忽略（`v3.0.0` 按 `3.0.0` 排序），预发布版本排在对应的正式版之后（`2.0.0` 在 `2.0.0-rc1` 之前），不以数字开头的名称（如 `dev`）排在最后。
 
 **位置**: `metadata.lua`
 
@@ -657,7 +657,7 @@ error("1.2.3 is not available for " .. RUNTIME.osType)
 
 `vfox` 会打印 `plugin [PreInstall] method error: <文件>:<行号>: <消息>` 和 Lua 调用栈，以状态码 1 退出，并且不会留下已安装的版本。如果抛出的是表，则只会显示为 `table: 0x...`。
 
-不要在钩子中调用 `os.exit`。它会让 `vfox` 自身以该状态码直接退出，不显示任何消息；在 `PostInstall` 中还会留下未完成的安装。在 `vfox plugin run` 和 `vfox plugin test` 下，它会变成 Lua 错误。
+钩子中的 `os.exit` 同样会变成 Lua 错误，消息为 `os.exit(3) called`，`vfox` 不会以该状态码退出。
 
 ## 测试插件
 
