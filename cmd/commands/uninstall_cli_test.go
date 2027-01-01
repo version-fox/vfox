@@ -855,7 +855,7 @@ func TestUninstallRefusesARunningInstallation(t *testing.T) {
 	defer func() { _ = installLock.Close() }()
 
 	out := f.run(t, "uninstall", "alpha@2.0.0").mustFail(t, "uninstall alpha@2.0.0").output()
-	mustContain(t, "uninstall", out, "alpha@2.0.0: it is being installed right now")
+	mustContain(t, "uninstall", out, "alpha@2.0.0: installation is in progress")
 	for _, path := range []string{main, marker} {
 		if !exists(path) {
 			t.Errorf("%s was removed", path)
