@@ -28,3 +28,7 @@ func SnapshotGroupOwnership(path string) (GroupOwnership, error) {
 }
 
 func RestoreGroupOwnership(snapshot GroupOwnership) error { return nil }
+
+func InheritGroupSetgidAll(path, parent string) error {
+	return nil
+}

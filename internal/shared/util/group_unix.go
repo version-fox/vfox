@@ -68,16 +68,22 @@ var (
 // plugin/ directory would otherwise keep its creator's group and other
 // group members could not update or remove it.
 func InheritGroup(path, parent string) error {
-	return inheritGroup(path, parent, false)
+	return inheritGroup(path, parent, false, true)
 }
 
 // InheritGroupSetgid also sets setgid on inherited directories, so directories
 // created beneath a moved payload inherit its shared group.
 func InheritGroupSetgid(path, parent string) error {
-	return inheritGroup(path, parent, true)
+	return inheritGroup(path, parent, true, true)
 }
 
-func inheritGroup(path, parent string, setgidDirs bool) error {
+// InheritGroupSetgidAll inherits the parent group on every entry, including
+// entries owned by groups the caller is not a member of.
+func InheritGroupSetgidAll(path, parent string) error {
+	return inheritGroup(path, parent, true, false)
+}
+
+func inheritGroup(path, parent string, setgidDirs, skipNonMember bool) error {
 	info, err := os.Stat(parent)
 	if err != nil {
 		return err
@@ -87,31 +93,35 @@ func inheritGroup(path, parent string, setgidDirs bool) error {
 		return nil
 	}
 	gid := int(stat.Gid)
-	memberGroups, err := currentGroupIDs()
-	if err != nil {
-		return err
+	var memberGroups map[int]struct{}
+	if skipNonMember {
+		var err error
+		memberGroups, err = currentGroupIDs()
+		if err != nil {
+			return err
+		}
 	}
-	if err := inheritEntryGroup(path, gid, setgidDirs, memberGroups); err != nil {
+	if err := inheritEntryGroup(path, gid, setgidDirs, memberGroups, skipNonMember); err != nil {
 		return err
 	}
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == path {
 			return nil
 		}
-		_ = inheritEntryGroup(p, gid, setgidDirs, memberGroups)
+		_ = inheritEntryGroup(p, gid, setgidDirs, memberGroups, skipNonMember)
 		return nil
 	})
 
 }
 
-func inheritEntryGroup(path string, gid int, setgidDirs bool, memberGroups map[int]struct{}) error {
+func inheritEntryGroup(path string, gid int, setgidDirs bool, memberGroups map[int]struct{}, skipNonMember bool) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if ok {
-		if _, member := memberGroups[int(stat.Gid)]; !member && int(stat.Gid) != gid {
+		if _, member := memberGroups[int(stat.Gid)]; skipNonMember && !member && int(stat.Gid) != gid {
 			return nil
 		}
 	}

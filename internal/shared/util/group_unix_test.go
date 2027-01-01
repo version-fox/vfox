@@ -973,6 +973,16 @@ func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
 	if err := os.WriteFile(memberFile, []byte("inherit"), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	gid := supplementaryGID(t)
+	if err := os.Lchown(parent, -1, gid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(memberDir, -1, gid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(memberFile, -1, gid); err != nil {
+		t.Fatal(err)
+	}
 	origNonMemberStat := mustLstatStat(t, nonMemberFile)
 	origNonMemberInfo, err := os.Lstat(nonMemberFile)
 	if err != nil {
@@ -1013,5 +1023,41 @@ func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
 	}
 	if gotMemberFileInfo.Mode().Perm() != 0o640 {
 		t.Fatalf("member file mode = %v, want perm 0640", gotMemberFileInfo.Mode())
+	}
+}
+
+func TestRestoreGroupOwnershipIgnoresUntrackedPermissionError(t *testing.T) {
+	root := t.TempDir()
+	tracked := filepath.Join(root, "tracked.txt")
+	if err := os.WriteFile(tracked, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := SnapshotGroupOwnership(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	untracked := filepath.Join(root, "untracked.txt")
+	if err := os.WriteFile(untracked, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gid := supplementaryGID(t)
+	if err := os.Lchown(untracked, -1, gid); err != nil {
+		t.Fatal(err)
+	}
+	orig := restoreLchown
+	defer func() { restoreLchown = orig }()
+	called := false
+	restoreLchown = func(name string, uid, gid int) error {
+		if name == untracked {
+			called = true
+			return &os.PathError{Op: "lchown", Path: name, Err: syscall.EPERM}
+		}
+		return orig(name, uid, gid)
+	}
+	if err := RestoreGroupOwnership(snapshot); err != nil {
+		t.Fatalf("RestoreGroupOwnership() error = %v, want nil", err)
+	}
+	if !called {
+		t.Fatal("restoreLchown seam was not invoked for untracked entry")
 	}
 }

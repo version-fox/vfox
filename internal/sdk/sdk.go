@@ -1087,7 +1087,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
-	b.inheritSharedGroup(path)
+	b.inheritSharedGroup(path, true)
 	mainItem := &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
@@ -1108,7 +1108,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			if err != nil {
 				return "", err
 			}
-			b.inheritSharedGroup(path)
+			b.inheritSharedGroup(path, true)
 			additionItems = append(additionItems, &plugin.InstalledPackageItem{
 				Name:    additionRuntimePrefix + oSdk.Name,
 				Version: oSdk.Version,
@@ -1118,7 +1118,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}
 	installedPackage := hookSdkInfo(mainItem, additionItems)
-	b.inheritSharedGroup(newDirPath)
+	b.inheritSharedGroup(newDirPath, true)
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
@@ -1133,7 +1133,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}
-	b.inheritSharedGroup(newDirPath)
+	b.inheritSharedGroup(newDirPath, false)
 	// The receipt goes in before the marker comes off, so a finished
 	// installation always has one.
 	b.recordInstall(version, key, installInfo, installedPackage, opts.ToolOptions, newDirPath, locked)
@@ -1600,15 +1600,19 @@ func (b *impl) keepLocalFiles(version Version) (string, error) {
 	if err := os.Rename(path, kept); err != nil {
 		return "", errors.Join(err, os.Remove(dir))
 	}
-	b.inheritSharedGroup(dir)
+	b.inheritSharedGroup(dir, true)
 	return kept, nil
 }
 
-func (b *impl) inheritSharedGroup(path string) {
+func (b *impl) inheritSharedGroup(path string, skipNonMember bool) {
 	if !b.envContext.PathMeta.Shared.Separate {
 		return
 	}
-	if err := util.InheritGroupSetgid(path, b.InstallPath); err != nil {
+	inherit := util.InheritGroupSetgidAll
+	if skipNonMember {
+		inherit = util.InheritGroupSetgid
+	}
+	if err := inherit(path, b.InstallPath); err != nil {
 		logger.Debugf("Failed to inherit the group of %s on %s: %v\n", b.InstallPath, path, err)
 	}
 }
