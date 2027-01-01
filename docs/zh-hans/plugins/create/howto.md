@@ -24,7 +24,7 @@
 
 - `hooks` 目录用于存放插件的钩子函数。**一个钩子函数对应一个`.lua`文件。**
 - `lib` 目录用于存放插件依赖的 Lua 模块。`vfox` 不会自行执行这些文件：钩子通过 `require("name")` 加载，`require("a.b")` 加载 `a/b.lua`。先搜索 `hooks`，后搜索 `lib`，所以 `hooks/name.lua` 会盖住 `lib/name.lua`。**放在其他目录下的文件无法用 `require` 加载，除非插件自己把该目录加入 `package.path`。** 使用 `main.lua`（而非 `metadata.lua` 加 `hooks`）的插件，搜索路径只有插件目录本身，因此 `lib/name.lua` 要写成 `require("lib.name")`。
-- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。它设置 `PLUGIN` 表的字段。`vfox` 会读取 `name`（必填）、`version`、`description`、`homepage`、`license`、`notes`、`minRuntimeVersion`（需要更新版本 `vfox` 的插件会被拒绝）、`updateUrl` 和 `manifestUrl`（`vfox update` 据此查找更新）、`legacyFilenames`、[`shadowHints`](#shadowhints) 以及 [`depends`](#depends)。其他字段（例如拼错的字段名）会被忽略，且没有任何警告。
+- `metadata.lua` 插件的元数据信息。用于描述插件的基本信息，如插件名称、版本等。它设置 `PLUGIN` 表的字段。`vfox` 会读取 `name`（必填）、`version`、`description`、`homepage`、`license`、`notes`、`minRuntimeVersion`（需要更新版本 `vfox` 的插件会被拒绝）、`updateUrl` 和 `manifestUrl`（`vfox update` 据此查找更新）、`legacyFilenames`、[`shadowHints`](#shadowhints)、[`depends`](#depends) 以及 [`canSkipInstallerCleanup`](#skip-the-installer-cleanup)。其他字段（例如拼错的字段名）会被忽略，且没有任何警告。
 - `README.md` 插件的说明文档。
 - `LICENSE` 插件的许可证。
 
@@ -421,6 +421,29 @@ function PLUGIN:PreUninstall(ctx)
     local name = sdkInfo.name
 end
 ```
+
+#### 跳过安装程序的清理 {#skip-the-installer-cleanup}
+
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> 在 Windows 上，如果插件通过官方安装程序安装 SDK，可能需要在这个钩子里运行卸载程序或删除注册表项。如果这一步失败，该版本会保留。要让用户仍能通过 [`vfox uninstall --skip-installer-cleanup`](../../usage/core-commands.md#uninstall) 删除它，请声明支持该选项：
+
+**位置**: `metadata.lua`
+
+```lua
+PLUGIN.canSkipInstallerCleanup = true
+```
+
+使用该选项时，钩子仍会运行，并且 `ctx.skipInstallerCleanup` 为 `true`。只应跳过外部脚本和卸载程序，其他检查都要保留：
+
+```lua
+function PLUGIN:PreUninstall(ctx)
+    check_installation(ctx.main.path)
+    if not ctx.skipInstallerCleanup then
+        run_official_uninstaller(ctx.main.path)
+    end
+end
+```
+
+在其他卸载操作中，`ctx.skipInstallerCleanup` 始终为 `false`。如果插件没有声明支持，`vfox` 会拒绝对它使用该选项。`vfox` 1.1.1 及更早的版本会忽略这个字段，也不会传入这个值：`ctx.skipInstallerCleanup` 缺失（`nil`）等同于 `false`，上面的判断就是这样处理的。
 
 ### Fingerprint
 
