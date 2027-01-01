@@ -248,9 +248,8 @@ func (d *developmentVM) loadForTest(L *lua.LState) int {
 	return 1
 }
 
-// Raise an ordinary Lua error without closing the test caller's upvalues.
-// L.RaiseError would close them even when Lua pcall catches the bridge error:
-// https://github.com/yuin/gopher-lua/issues/448.
+// raiseDevelopmentError raises err as an ordinary Lua error at the line of the
+// test that made the call.
 func raiseDevelopmentError(L *lua.LState, err error) {
 	panic(&lua.ApiError{Type: lua.ApiErrorRun, Object: lua.LString(L.Where(1) + err.Error())})
 }

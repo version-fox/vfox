@@ -102,6 +102,7 @@ func (vm *LuaVM) Prepare(options *module.PreloadOptions) error {
 	installWindowsExecOverrides(vm.Instance)
 	replaceOsExit(vm.Instance)
 	installSleep(vm.Instance)
+	isolateProtectedCalls(vm.Instance)
 
 	return nil
 }

@@ -36,3 +36,25 @@ func TestOptionalHooksMatchesHookFuncMap(t *testing.T) {
 		t.Errorf("OptionalHooks = %v, HookFuncMap has the optional hooks %v", listed, optional)
 	}
 }
+
+// gopher-lua closes the upvalues of the whole stack when an error is raised.
+func TestHookKeepsClosuresAfterCaughtError(t *testing.T) {
+	p := newTestPlugin(t, `
+function PLUGIN:Available(ctx)
+  local flag = false
+  local function check() return flag end
+  pcall(function() error("boom") end)
+  flag = true
+  return {{version = "closure-" .. tostring(check())}}
+end`)
+	versions, err := p.Available(&AvailableHookCtx{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 1 {
+		t.Fatalf("Available returned %d versions, want 1", len(versions))
+	}
+	if got := versions[0].Version; got != "closure-true" {
+		t.Errorf("version = %q, want closure-true", got)
+	}
+}

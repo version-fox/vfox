@@ -67,12 +67,12 @@
 local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
 ```
 
-::: warning 捕获错误之后的闭包
-当 `pcall` 捕获到错误时，所有仍在运行的函数都会与它们之前创建的闭包断开：闭包和函数不再共享局部变量，
-此后任何一方的赋值，另一方都看不到。错误在辅助函数或通过 `require` 加载的模块中被捕获时也是如此。
-在 Lua 5.1 中二者会保持共享；这是 `vfox` 所用 Lua 库的一个[尚未修复的 bug](https://github.com/yuin/gopher-lua/issues/448)。
+::: warning vfox 1.1.1 及更早版本中捕获错误之后的闭包
+在 vfox 1.1.1 及更早版本中，当 `pcall` 捕获到错误时，所有仍在运行的函数都会与它们之前创建的闭包断开：
+闭包和函数不再共享局部变量，此后任何一方的赋值，另一方都看不到。错误在辅助函数或通过 `require` 加载的模块中被捕获时也是如此。
+原因是 `vfox` 所用 Lua 库的一个 [bug](https://github.com/yuin/gopher-lua/issues/448)。之后的 `vfox` 版本与 Lua 5.1 一致，二者会保持共享。
 
-请把共享的值放在表的字段中，或者作为参数传给闭包：
+如果插件需要支持这些版本，请把共享的值放在表的字段中，或者作为参数传给闭包：
 
 ```lua
 local found = false
@@ -84,7 +84,7 @@ pcall(error, "caught")
 
 found = true
 state.found = true
-print(wrong(), right()) --- false true
+print(wrong(), right()) --- vfox 1.1.1 输出 false true，之后的版本输出 true true
 ```
 
 :::

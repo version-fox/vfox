@@ -69,13 +69,15 @@ earlier do not set them, so keep a default:
 local api = RUNTIME.githubApiBaseUrl or "https://api.github.com"
 ```
 
-::: warning Closures after a caught error
-When `pcall` catches an error, every function that is still running loses the link to the closures it created earlier:
-a closure and its function no longer share their local variables, and neither sees what the other assigns afterwards.
-This also happens when a helper or a required module catches the error. In Lua 5.1 they stay connected; this is an
-[open bug](https://github.com/yuin/gopher-lua/issues/448) of the Lua library `vfox` uses.
+::: warning Closures after a caught error in vfox 1.1.1 and earlier
+In vfox 1.1.1 and earlier, when `pcall` catches an error, every function that is still running loses the link to the
+closures it created earlier: a closure and its function no longer share their local variables, and neither sees what the
+other assigns afterwards. This also happens when a helper or a required module catches the error. The cause is a
+[bug](https://github.com/yuin/gopher-lua/issues/448) of the Lua library `vfox` uses. Later versions of `vfox` keep them
+connected, as Lua 5.1 does.
 
-Keep the shared value in a table field, or pass it to the closure as an argument:
+If your plugin supports these versions, keep the shared value in a table field, or pass it to the closure as an
+argument:
 
 ```lua
 local found = false
@@ -87,7 +89,7 @@ pcall(error, "caught")
 
 found = true
 state.found = true
-print(wrong(), right()) --- false true
+print(wrong(), right()) --- false true in vfox 1.1.1, true true in later versions
 ```
 
 :::
