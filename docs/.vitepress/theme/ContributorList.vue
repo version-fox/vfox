@@ -34,14 +34,14 @@
               {{ texts[sort] }}
             </m3e-button-segment>
           </m3e-segmented-button>
-          <div ref="titles" class="titles">
+          <div ref="titles" class="titles" @scroll="noteScroll">
             <m3e-filter-chip-set
               hide-selection-indicator
               :aria-label="texts.titles"
               @beforeinput="$event.target.selected && $event.preventDefault()"
               @change="view.title = $event.currentTarget.value"
             >
-              <m3e-filter-chip v-for="title in ['', ...TITLES] as const" :key="title" :value="title" :selected="view.title === title">
+              <m3e-filter-chip v-for="title in ['', ...TITLES] as const" :key="title" :value="title" :selected="view.title === title" @click="away = false">
                 <span slot="icon" :class="['icon', `icon-${title || 'everyone'}`]"></span>{{ texts[title || 'everyone'] }}
               </m3e-filter-chip>
             </m3e-filter-chip-set>
@@ -186,6 +186,19 @@ onMounted(async () => {
   const file = lang.value.startsWith('zh') ? import('./contributors-fonts-zh.css?inline') : import('./contributors-fonts.css?inline')
   fonts.value = (await file).default
 })
+watch([controls, fonts], async () => {
+  await nextTick()
+  titles.value?.getBoundingClientRect()
+  await document.fonts.ready
+  keepTitle()
+}, { flush: 'post' })
+// WebKit can call the fonts ready before they are in, and a phone can be turned.
+watch(titles, (row) => {
+  if (!row) return
+  const observer = new ResizeObserver(keepTitle)
+  observer.observe(row)
+  observer.observe(row.firstElementChild!)
+})
 
 /** The cards whose avatar does not load. They show the initial. */
 const broken = reactive(new Set<number>())
@@ -227,8 +240,37 @@ watch([ordered, shown], () => {
 
 /** On a phone the titles are one row that scrolls, and a link can choose one that is out of sight. */
 function showTitle() {
+  away = false
   const chip = titles.value?.querySelector('[selected]')
   if (chip) titles.value!.scrollLeft += chip.getBoundingClientRect().left - titles.value!.getBoundingClientRect().left - 16
+}
+
+/** How far the row has to scroll until the chosen title is in view. */
+const missing = () => {
+  const row = titles.value?.getBoundingClientRect()
+  const chip = titles.value?.querySelector('[selected]')?.getBoundingClientRect()
+  if (!row || !chip) return 0
+  const left = chip.left - row.left - 16
+  const right = chip.right - row.right + 16
+  return left < -16 ? left : right > 16 ? Math.min(left, right) : 0
+}
+
+/** Whether the visitor has scrolled the chosen title out of view. */
+let away = false
+
+/** The widths of the row and of what is in it. */
+const widths = () => `${titles.value?.clientWidth} ${titles.value?.scrollWidth}`
+let seenWidths = ''
+
+/** Brings the title back when new widths have cut it off, and no further than that. */
+function keepTitle() {
+  seenWidths = widths()
+  if (!away && titles.value) titles.value.scrollLeft += missing()
+}
+
+function noteScroll() {
+  // With new widths it can be the browser that has scrolled the row. Positions are rounded.
+  if (widths() === seenWidths) away = Math.abs(missing()) > 1
 }
 
 function reset() {
