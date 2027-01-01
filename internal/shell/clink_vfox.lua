@@ -119,7 +119,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
     local vfox_help = clink.argmatcher():nofiles():addflags("--help", "-h")
     local vfox_shell =
         clink.argmatcher():nofiles():addarg("bash", "zsh", "pwsh", "fish", "clink", "nushell"):addflags("--help", "-h")
-    local vfox_uninstall = clink.argmatcher():nofiles():addarg(vfox_ls_func):addflags("--help", "-h")
+    local vfox_uninstall =
+        clink.argmatcher():nofiles():addarg(vfox_ls_func):addflags("--skip-installer-cleanup", "--help", "-h")
     local vfox_install = clink
         .argmatcher()
         :nofiles()
