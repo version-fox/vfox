@@ -952,7 +952,7 @@ func (m *Manager) matchPluginsDirMode(path string) {
 		// the setgid parent group); inherit the plugin/ group best-effort so
 		// other group members can update or remove it. Runs whether or not
 		// the chmod above succeeded.
-		_ = util.InheritGroup(path, pluginsDir)
+		_ = util.InheritGroupAll(path, pluginsDir)
 	}
 }
 

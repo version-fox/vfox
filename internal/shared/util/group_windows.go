@@ -32,3 +32,7 @@ func RestoreGroupOwnership(snapshot GroupOwnership) error { return nil }
 func InheritGroupSetgidAll(path, parent string) error {
 	return nil
 }
+
+func InheritGroupAll(path, parent string) error {
+	return nil
+}

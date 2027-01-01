@@ -79,6 +79,8 @@ func InheritGroupSetgid(path, parent string) error {
 
 // InheritGroupSetgidAll inherits the parent group on every entry, including
 // entries owned by groups the caller is not a member of.
+func InheritGroupAll(path, parent string) error { return inheritGroup(path, parent, false, false) }
+
 func InheritGroupSetgidAll(path, parent string) error {
 	return inheritGroup(path, parent, true, false)
 }
