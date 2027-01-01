@@ -18,7 +18,7 @@ import type { Person } from './identify.mts'
 const BOT_SUFFIX = '[bot]'
 
 /** Automation accounts that GitHub lists as regular users. Whole names, in lower case. */
-const AUTOMATION = new Set(['claude', 'copilot', 'copilot-swe-agent'])
+const AUTOMATION = new Set(['ampagent', 'claude', 'copilot', 'copilot-swe-agent'])
 
 /** Bots and agents get no card. Whole names only, never substrings: Talbot3 is a person. */
 export function isAutomation(person: Person): boolean {

@@ -102,6 +102,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
     end
 
     local vfox_sdk = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--help", "-h")
+    local vfox_list = clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--json", "--help", "-h")
     local vfox_use = clink
         .argmatcher()
         :nofiles()
@@ -112,6 +113,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         :nofiles()
         :addarg(vfox_sdk_func)
         :addflags("--global", "-g", "--session", "-s", "--project", "-p", "--help", "-h")
+    local vfox_update =
+        clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--all", "-a", "--check", "--help", "-h")
     local vfox_exec = clink.argmatcher():nofiles():addarg(vfox_sdk_version_func):addflags("--help", "-h")
     local vfox_help = clink.argmatcher():nofiles():addflags("--help", "-h")
     local vfox_shell =
@@ -126,7 +129,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
             end,
             vfox_sdk_func,
         })
-        :addflags("--all", "-a", "--yes", "-y", "--help", "-h")
+        :addflags("--all", "-a", "--yes", "-y", "--reinstall", "--use", "-u", "--as", "--locked", "--help", "-h")
 
     -- The value of a flag, for which there is nothing to offer.
     local vfox_value = clink.argmatcher():addarg({})
@@ -147,7 +150,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         :addarg(vfox_sdk_func)
         :addarg(function(word, word_index, line_state)
             -- With --detect the command takes no directory.
-            if line_state:getline():find("%s%-%-detect%s") then
+            local line = line_state:getline()
+            if line:find("%s%-%-detect%s") or line:find("%s%-%-detect=[1tT]") then
                 return {}
             end
             return clink.dirmatches(word)
@@ -156,13 +160,13 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
     local vfox_alias = clink
         .argmatcher()
         :nofiles()
-        :addarg("set" .. vfox_sdk, "list" .. vfox_sdk, "ls" .. vfox_sdk, "unset" .. vfox_sdk)
+        :addarg("set" .. vfox_sdk, "list" .. vfox_list, "ls" .. vfox_list, "unset" .. vfox_sdk)
         :addflags("--help", "-h")
     local vfox_doctor = clink
         .argmatcher()
         :nofiles()
         :addarg(vfox_sdk_version_func)
-        :addflags("--json", "--ignore" .. vfox_value, "--adopt", "--help", "-h")
+        :addflags("--json", "--report", "--ignore" .. vfox_value, "--adopt", "--help", "-h")
     local vfox_directory = clink.argmatcher():nofiles():addarg(vfox_sdk_version_func):addflags("--help", "-h")
     local vfox_plugin_test = clink
         .argmatcher()
@@ -174,6 +178,7 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         "--input-file" .. vfox_file,
         "--offline",
         "--os" .. vfox_value,
+        "--env-type" .. vfox_value,
         "--arch" .. vfox_value,
         "--json",
         "--timeout" .. vfox_value,
@@ -206,24 +211,34 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
                         return res
                     end,
                 })
-                :addflags("--source", "-s", "--alias", "--help", "-h"),
+                :addflags(
+                    "--source",
+                    "-s",
+                    "--alias",
+                    "--replace",
+                    "--link" .. clink.argmatcher():addarg(clink.dirmatches),
+                    "--help",
+                    "-h"
+                ),
         "use" .. vfox_use,
         "u" .. vfox_use,
         "unuse" .. vfox_unuse,
         "info" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--format", "-f", "--help", "-h"),
         "remove" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--yes", "-y", "--help", "-h"),
-        "search" .. vfox_sdk,
-        "update" .. clink.argmatcher():nofiles():addarg(vfox_sdk_func):addflags("--all", "-a", "--help", "-h"),
+        "search" .. vfox_list,
+        "update" .. vfox_update,
         "available" .. vfox_help,
         "upgrade" .. vfox_help,
         "current" .. vfox_sdk,
         "c" .. vfox_sdk,
-        "list" .. vfox_sdk,
-        "ls" .. vfox_sdk,
+        "list" .. vfox_list,
+        "ls" .. vfox_list,
         "uninstall" .. vfox_uninstall,
         "un" .. vfox_uninstall,
         "install" .. vfox_install,
         "i" .. vfox_install,
+        "latest" .. vfox_sdk,
+        "lock" .. clink.argmatcher():nofiles():addflags("--check", "--json", "--help", "-h"),
         "prune" .. vfox_prune,
         "link" .. vfox_link,
         "ln" .. vfox_link,

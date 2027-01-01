@@ -49,7 +49,7 @@ func TestExecResolvesAPartialVersionToTheInstalledOne(t *testing.T) {
 		{"4.7", "4.7", "nothing installed extends it, so it is left to be installed"},
 		{"4.5.0-rc1", "4.5.0-rc1", "a longer name is not a prefix of the installed one"},
 	} {
-		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "alpha", Version: tt.typed})
+		got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "alpha", Version: tt.typed})
 		if err != nil || got != tt.want {
 			t.Errorf("exec alpha@%s resolved to (%q, %v), want %q: %s", tt.typed, got, err, tt.want, tt.why)
 		}
@@ -132,8 +132,12 @@ func TestExecAutoInstallSeparatesStdoutAndStderr(t *testing.T) {
 		f.writePlugin(t, "alpha", execOutputPlugin)
 		writeExecTestTool(t, f.system, "alphatool")
 
-		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec auto-install")
-		assertExecStreamsSeparated(t, res)
+		// A command that is not there keeps the run in the test process: a
+		// command that starts replaces the test binary on Unix, so nothing
+		// after the call would run.
+		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec of a command that is not there")
+		mustContain(t, "exec stderr", res.stderr, "SDK alpha@1.0.0 not found, installing...", "Preinstalling alpha@1.0.0...")
+		mustNotContain(t, "exec stdout", res.stdout, "Preinstalling", "lua-preinstall", "success!")
 
 		inst := f.runHere(t, "install", "alpha@2.0.0").mustSucceed(t, "subsequent install")
 		mustContain(t, "install stdout after exec", inst.stdout, "Preinstalling alpha@2.0.0...", "success!")
@@ -178,8 +182,8 @@ func TestExecAutoInstallNeverWritesClipboard(t *testing.T) {
 		marker := filepath.Join(f.root, "clipboard.called")
 		writeStubClipboardTool(t, f.system, marker)
 
-		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec auto-install under forced TTY")
-		assertExecStreamsSeparated(t, res)
+		res := f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec auto-install under forced TTY")
+		mustContain(t, "exec stderr", res.stderr, "SDK alpha@1.0.0 not found, installing...", "Preinstalling alpha@1.0.0...")
 		mustNotContain(t, "exec clipboard message", res.output(), "Copied to clipboard")
 		if exists(marker) {
 			t.Fatalf("exec auto-install invoked clipboard utility unexpectedly (marker %q created)", marker)
@@ -335,6 +339,57 @@ func TestExecFindsABareCommandNameInTheInstalledSDK(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 
-	f.runHere(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
+	f.runProcess(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec with a bare command name")
 	f.runHere(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec with a command that is not there")
+}
+
+func TestExecSkipsANonExecutableSDKCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable permissions")
+	}
+	f := newCLIFixture(t, false)
+	sdkPath := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.Chmod(filepath.Join(sdkPath, "bin", "alphatool"), 0644))
+	writeExecTestTool(t, f.system, "alphatool")
+
+	res := f.runProcess(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "exec skips non-executable SDK file")
+	mustContain(t, "system command stdout", res.stdout, "cmd-stdout")
+}
+
+// A script that runs a command through exec sees what it would see without
+// vfox: the command's own output and the exit status a shell would give.
+func TestExecEndsLikeTheCommand(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	type ending struct {
+		script string
+		code   int
+	}
+	shell, option := "/bin/sh", "-c"
+	endings := []ending{{"exit 0", 0}, {"exit 1", 1}, {"exit 42", 42}}
+	if runtime.GOOS == "windows" {
+		shell, option = os.Getenv("ComSpec"), "/c"
+	} else {
+		endings = append(endings, ending{"kill -TERM $$", 143}, ending{"kill -KILL $$", 137})
+	}
+	for _, e := range endings {
+		r := f.run(t, "exec", "alpha@1.0.0", "--", shell, option, e.script)
+		if r.code != e.code || r.output() != "" {
+			t.Errorf("exec of %q exited with %d and printed %q, want %d and nothing", e.script, r.code, r.output(), e.code)
+		}
+	}
+
+	r := f.run(t, "exec", "alpha@1.0.0", "--", "nosuchtool").mustFail(t, "exec of a command that is not there")
+	mustContain(t, "exec of a command that is not there", r.stderr, "nosuchtool")
+
+	// A file that is found but is not a program never runs, so there is no exit
+	// status to pass on: this is an error of vfox.
+	bad := filepath.Join(f.root, "bad")
+	if runtime.GOOS == "windows" {
+		bad += ".exe"
+	}
+	must(t, os.WriteFile(bad, []byte("garbage"), 0755))
+	r = f.run(t, "exec", "alpha@1.0.0", "--", bad).mustFail(t, "exec of a file that is not a program")
+	mustContain(t, "exec of a file that is not a program", r.stderr, "exec "+bad)
 }

@@ -358,7 +358,7 @@ func TestClinkInstalledOutput(t *testing.T) {
 	}
 }
 
-var clinkPluginRunFlags = []string{"--input", "--input-file", "--offline", "--os", "--arch", "--json", "--timeout", "--help", "-h"}
+var clinkPluginRunFlags = []string{"--input", "--input-file", "--offline", "--os", "--env-type", "--arch", "--json", "--timeout", "--help", "-h"}
 
 func TestClinkCompletions(t *testing.T) {
 	tests := []struct {
@@ -367,7 +367,7 @@ func TestClinkCompletions(t *testing.T) {
 	}{
 		{"vfox ", []string{
 			"add", "use", "u", "unuse", "info", "remove", "search", "update", "available", "upgrade",
-			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "prune", "link", "ln", "alias",
+			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "prune", "latest", "lock", "link", "ln", "alias",
 			"doctor", "include-path", "lib-path", "plugin", "env", "activate", "config",
 			"migrate", "cd", "exec", "x", "help", "h",
 		}},
@@ -413,16 +413,17 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox activate -", []string{"--help", "-h"}},
 
 		{"vfox install ", clinkSdks},
-		{"vfox install -", []string{"--all", "-a", "--yes", "-y", "--help", "-h"}},
+		{"vfox install -", []string{"--all", "-a", "--yes", "-y", "--reinstall", "--use", "-u", "--as", "--locked", "--help", "-h"}},
 		{"vfox uninstall ", clinkSdkVersions},
 		{"vfox uninstall nodejs@2", []string{"nodejs@20.10.0", "nodejs@21.5.1"}},
 		{"vfox uninstall -", []string{"--help", "-h"}},
 		{"vfox update ", clinkSdks},
-		{"vfox update -", []string{"--all", "-a", "--help", "-h"}},
+		{"vfox update -", []string{"--all", "-a", "--check", "--help", "-h"}},
 		{"vfox search ", clinkSdks},
-		{"vfox search -", []string{"--help", "-h"}},
+		{"vfox search -", []string{"--json", "--help", "-h"}},
 		{"vfox current ", clinkSdks},
 		{"vfox list ", clinkSdks},
+		{"vfox list -", []string{"--json", "--help", "-h"}},
 		{"vfox cd ", clinkSdks},
 		{"vfox cd -", []string{"--plugin", "-p", "--help", "-h"}},
 		{"vfox available -", []string{"--help", "-h"}},
@@ -431,8 +432,14 @@ func TestClinkCompletions(t *testing.T) {
 
 		{"vfox add ", clinkPlugins},
 		{"vfox add d", []string{"dotnet-core"}},
-		{"vfox add -", []string{"--source", "-s", "--alias", "--help", "-h"}},
+		{"vfox add -", []string{"--source", "-s", "--alias", "--replace", "--link", "--help", "-h"}},
+		{"vfox add --link ", clinkDirectories},
+		{"vfox add --link vfox-a", []string{"vfox-alpha\\"}},
 
+		{"vfox latest ", clinkSdks},
+		{"vfox latest -", []string{"--help", "-h"}},
+		{"vfox lock ", nil},
+		{"vfox lock -", []string{"--check", "--json", "--help", "-h"}},
 		{"vfox prune ", clinkSdks},
 		{"vfox prune nodejs ", clinkSdks},
 		{"vfox prune -", []string{"--dry-run", "--yes", "-y", "--help", "-h"}},
@@ -443,9 +450,11 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox alias set ", clinkSdks},
 		{"vfox alias list ", clinkSdks},
 		{"vfox alias ls ", clinkSdks},
+		{"vfox alias list -", []string{"--json", "--help", "-h"}},
+		{"vfox alias ls -", []string{"--json", "--help", "-h"}},
 		{"vfox alias unset ", clinkSdks},
 		{"vfox doctor ", clinkUsable},
-		{"vfox doctor -", []string{"--json", "--ignore", "--adopt", "--help", "-h"}},
+		{"vfox doctor -", []string{"--json", "--report", "--ignore", "--adopt", "--help", "-h"}},
 		{"vfox doctor --ignore ", nil},
 		{"vfox doctor --ignore sdk.shadow ", clinkUsable},
 		{"vfox doctor --ignore sdk.shadow --j", []string{"--json"}},
@@ -483,6 +492,8 @@ func TestClinkCompletesFiles(t *testing.T) {
 		"vfox link nodejs@21.5.1 --for":     false,
 		"vfox link --detect nodejs ":        false,
 		"vfox link nodejs --detect ":        false,
+		"vfox link --detect=true nodejs ":   false,
+		"vfox link --detect=false nodejs ":  true,
 		"vfox plugin test ":                 true,
 		"vfox plugin test --timeout ":       false,
 		"vfox plugin test --timeout 5s ":    true,
@@ -495,10 +506,12 @@ func TestClinkCompletesFiles(t *testing.T) {
 		"vfox plugin run dir ":              false,
 		"vfox plugin run --input ":          false,
 		"vfox plugin run --os ":             false,
+		"vfox plugin run --env-type ":       false,
 		"vfox plugin run --arch ":           false,
 		"vfox plugin run --timeout ":        false,
 		"vfox plugin run --input x ":        true,
 		"vfox plugin run --os x ":           true,
+		"vfox plugin run --env-type x ":     true,
 		"vfox plugin run --arch x ":         true,
 		"vfox plugin run --timeout x ":      true,
 		"vfox plugin ":                      false,

@@ -19,6 +19,7 @@
 package plugin
 
 import (
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/shared"
 )
 
@@ -44,6 +45,14 @@ func (p *PreInstallPackageItem) Checksum() *shared.Checksum {
 	return p.CheckSumItem.Checksum()
 }
 
+// Checksums returns every checksum given for this package.
+func (p *PreInstallPackageItem) Checksums() []*shared.Checksum {
+	if p.CheckSumItem == nil {
+		return nil
+	}
+	return p.CheckSumItem.Checksums()
+}
+
 type CheckSumItem struct {
 	Sha256 string `json:"sha256"`
 	Sha512 string `json:"sha512"`
@@ -51,26 +60,30 @@ type CheckSumItem struct {
 	Md5    string `json:"md5"`
 }
 
+// Checksum returns the first checksum that is given, in the order of Checksums, or
+// NoneChecksum if there is none.
 func (c *CheckSumItem) Checksum() *shared.Checksum {
-	checksum := &shared.Checksum{}
-
-	if c.Sha256 != "" {
-		checksum.Value = c.Sha256
-		checksum.Type = "sha256"
-	} else if c.Md5 != "" {
-		checksum.Value = c.Md5
-		checksum.Type = "md5"
-	} else if c.Sha1 != "" {
-		checksum.Value = c.Sha1
-		checksum.Type = "sha1"
-	} else if c.Sha512 != "" {
-		checksum.Value = c.Sha512
-		checksum.Type = "sha512"
-	} else {
-		return shared.NoneChecksum
+	if checksums := c.Checksums(); len(checksums) > 0 {
+		return checksums[0]
 	}
+	return shared.NoneChecksum
+}
 
-	return checksum
+// Checksums returns every checksum that is given. The receipt records the first
+// one, so the order is part of what it stores.
+func (c *CheckSumItem) Checksums() []*shared.Checksum {
+	var checksums []*shared.Checksum
+	for _, checksum := range []shared.Checksum{
+		{Type: "sha256", Value: c.Sha256},
+		{Type: "md5", Value: c.Md5},
+		{Type: "sha1", Value: c.Sha1},
+		{Type: "sha512", Value: c.Sha512},
+	} {
+		if checksum.Value != "" {
+			checksums = append(checksums, &checksum)
+		}
+	}
+	return checksums
 }
 
 type AvailableHookCtx struct {
@@ -78,8 +91,9 @@ type AvailableHookCtx struct {
 }
 
 type AvailableHookResultItem struct {
-	Version string `json:"version"`
-	Note    string `json:"note"`
+	Version    string `json:"version"`
+	Note       string `json:"note"`
+	PreRelease bool   `json:"prerelease"`
 
 	Addition []*PreInstallPackageItem `json:"addition"`
 }
@@ -88,9 +102,16 @@ type PreInstallHookCtx struct {
 	Version string `json:"version"`
 	// InstalledSdks holds the installed versions, keyed by version as in PreUse,
 	// so that a plugin can return one of them for a version it knows by another
-	// name. Copies made with `vfox install --as` are left out, and for a reinstall
-	// or --as it is empty, so that the version is resolved as it was typed.
+	// name. Copies made with `vfox install --as` are left out, and for a reinstall,
+	// --as or Sdk.ResolveRequest it is empty, so that the version is resolved as it
+	// was typed.
 	InstalledSdks map[string]*InstalledPackageItem `json:"installedSdks"`
+	// Options holds the attributes of the .vfox.toml entry that the version comes
+	// from, and for a reinstall those in the receipt. It is empty for a version that
+	// was typed and for Sdk.ResolveRequest.
+	Options map[string]string `json:"options"`
+	// InstallPathFor predicts the main runtime path for a resolved version.
+	InstallPathFor func(version string) (string, error) `json:"-"`
 }
 
 type PreInstallHookResult struct {
@@ -104,6 +125,9 @@ type PreUseHookCtx struct {
 	Version         string                           `json:"version"`
 	PreviousVersion string                           `json:"previousVersion"`
 	InstalledSdks   map[string]*InstalledPackageItem `json:"installedSdks"`
+	// Options holds the attributes of the entry that `use` writes the version to,
+	// which keeps them. It is empty when nothing is written.
+	Options map[string]string `json:"options"`
 }
 
 type PreUseHookResult struct {
@@ -113,6 +137,7 @@ type PreUseHookResult struct {
 type PostInstallHookCtx struct {
 	RootPath string                           `json:"rootPath"`
 	SdkInfo  map[string]*InstalledPackageItem `json:"sdkInfo"`
+	Options  map[string]string                `json:"options"` // as in PreInstallHookCtx
 }
 
 // InstalledPackageItem represents the installed SDK base information to export to the plugins.
@@ -127,6 +152,7 @@ type EnvKeysHookCtx struct {
 	Main    *InstalledPackageItem            `json:"main"`
 	Path    string                           `json:"path"` // TODO Will be deprecated in future versions
 	SdkInfo map[string]*InstalledPackageItem `json:"sdkInfo"`
+	Options map[string]string                `json:"options"` // the attributes of the entry that selects the version
 }
 
 type EnvKeysHookResultItem struct {
@@ -208,4 +234,17 @@ type RuntimeInfo struct {
 	ArchType      string `json:"archType"`
 	Version       string `json:"version"`
 	PluginDirPath string `json:"pluginDirPath"`
+	// GitHubBaseURL and GitHubAPIBaseURL follow github.baseUrl, so a plugin
+	// that builds its own GitHub requests can use the user's mirror.
+	GitHubBaseURL    string `json:"githubBaseUrl"`
+	GitHubAPIBaseURL string `json:"githubApiBaseUrl"`
+}
+
+// newRuntimeInfo returns the RUNTIME of a plugin. A nil github gives the
+// defaults, https://github.com and https://api.github.com.
+func newRuntimeInfo(osType, archType, version, pluginDirPath string, github *config.GitHub) RuntimeInfo {
+	return RuntimeInfo{
+		OsType: osType, ArchType: archType, Version: version, PluginDirPath: pluginDirPath,
+		GitHubBaseURL: github.WebBase(), GitHubAPIBaseURL: github.APIBase(),
+	}
 }

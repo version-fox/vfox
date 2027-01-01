@@ -19,15 +19,20 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
 
+	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
 	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/sdk"
+	"github.com/version-fox/vfox/internal/shared/logger"
 )
 
 var Unuse = &cli.Command{
-	Name:  "unuse",
-	Usage: "Unset a version of the target SDK",
+	Name:      "unuse",
+	Usage:     "Unset the versions of one or more SDKs",
+	ArgsUsage: "<sdk>...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "global",
@@ -45,21 +50,30 @@ var Unuse = &cli.Command{
 			Usage:   "Unset from the current shell session",
 		},
 	},
-	Action:   unuseCmd,
-	Category: CategorySDK,
+	ShellComplete: completeSdkArg(sdkArg{name: true, list: true}),
+	Action:        unuseCmd,
+	Category:      CategorySDK,
 }
 
 func unuseCmd(ctx context.Context, cmd *cli.Command) error {
-	sdkName := cmd.Args().First()
-	if len(sdkName) == 0 {
+	args := cmd.Args()
+	if args.Len() <= 1 && args.First() == "" {
 		return fmt.Errorf("invalid parameter. format: <sdk-name>")
 	}
 
 	scope := env.Session
-	if cmd.IsSet("global") {
+	if cmd.Bool("global") {
 		scope = env.Global
-	} else if cmd.IsSet("project") {
+	} else if cmd.Bool("project") {
 		scope = env.Project
+	}
+
+	// The session scope needs the hook, as with use.
+	if scope == env.Session && !env.IsHookEnv() {
+		var err error
+		if scope, err = sdk.ScopeWithoutHook(scope); err != nil {
+			return err
+		}
 	}
 
 	manager, err := internal.NewSdkManager()
@@ -68,10 +82,35 @@ func unuseCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer manager.Close()
 
-	source, err := manager.LookupRemovable(sdkName)
-	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", sdkName, err)
-	}
+	return forEachArg(cmd, func(sdkName string) error {
+		source, err := manager.LookupRemovable(sdkName)
+		if err != nil {
+			return fmt.Errorf("%s not supported, error: %w", sdkName, err)
+		}
+		if err := source.Unuse(scope); err != nil {
+			return err
+		}
+		if scope == env.Project {
+			printLegacyVersion(manager, sdkName)
+		}
+		return nil
+	})
+}
 
-	return source.Unuse(scope)
+// printLegacyVersion says so when a legacy version file (.nvmrc and the like)
+// selects a version of the SDK in the project. unuse does not change that file.
+// The .vfox.toml no longer names the SDK here, so a version comes from there.
+func printLegacyVersion(manager *internal.Manager, name string) {
+	chain, err := loadToolChainForSDK(manager, name, env.Project)
+	if err != nil {
+		logger.Debugf("Cannot read the version files: %v\n", err)
+		return
+	}
+	project, ok := chain.GetTomlByScope(env.Project)
+	if !ok || project == nil {
+		return
+	}
+	if version, ok := project.GetToolVersion(name); ok && strings.TrimSpace(version) != "" {
+		pterm.Printf("A legacy version file still selects %s@%s in the project scope.\n", strings.ToLower(name), version)
+	}
 }

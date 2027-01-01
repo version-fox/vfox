@@ -60,12 +60,18 @@ vfox activate nu $nu.default-config-dir | save --append $nu.config-path
 
 > 请记住重启你的 Shell 以应用更改。
 
-Fish 补全支持命令和选项。Homebrew、DEB 和 RPM 软件包会自动安装补全脚本。
+Fish 补全支持命令、选项以及 SDK 及其已安装的版本。Homebrew、DEB 和 RPM 软件包会自动安装补全脚本。
 如果通过压缩包或源码安装，请在解压后的目录或仓库目录中运行：
 
 ```fish
 mkdir -p ~/.config/fish/completions
 cp completions/vfox.fish ~/.config/fish/completions/vfox.fish
+```
+
+PowerShell 补全会在输入时读取 vfox 的命令、选项和 SDK。发布压缩包中包含 `completions/powershell_autocomplete.ps1`（Homebrew、DEB 和 RPM 软件包不会安装它）。如果通过压缩包或源码安装，请在 PowerShell 配置文件（`$PROFILE`）中添加一行，以点号（`.`）加载解压后的压缩包或源码目录中的脚本：
+
+```powershell
+. "C:\path\to\vfox\completions\powershell_autocomplete.ps1"
 ```
 
 ### 3.添加插件

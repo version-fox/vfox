@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,6 +30,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
@@ -38,6 +40,7 @@ import (
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 	"github.com/version-fox/vfox/internal/shared/logger"
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 type execSDKSpec struct {
@@ -109,15 +112,7 @@ func completeExec(ctx context.Context, cmd *cli.Command) {
 	if hasExecSDKSpecBeforeCompletion(execRawArgs(cmd)) {
 		return
 	}
-	root := cmd.Root()
-	if root == nil {
-		return
-	}
-	completion := &cli.Command{
-		Flags:  cmd.Flags,
-		Writer: root.Writer,
-	}
-	cli.DefaultCompleteWithFlags(ctx, completion)
+	completeSdkArg(sdkArg{name: true, versions: true, installedOnly: true})(ctx, cmd)
 }
 
 func execCmd(ctx context.Context, cmd *cli.Command) error {
@@ -138,7 +133,8 @@ func execCmd(ctx context.Context, cmd *cli.Command) error {
 	if opts.ShowHelp {
 		return showExecHelp(cmd)
 	}
-	return executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	err = executeInVfoxEnvWithSeparator(sdkSpecs, command, cmdArgs, hasSeparator)
+	return err
 }
 
 func hasTrailingCompletionFlag(cmd *cli.Command) bool {
@@ -324,8 +320,8 @@ func execUsageError() error {
 
 // redirectStdoutToStderr routes setup, auto-install, plugin and debug output to
 // stderr until the returned function restores the caller's stdout. exec restores
-// it before running the target command; include-path and lib-path write their
-// path to the stdout they kept.
+// it before running the target command; include-path, lib-path, latest, env, activate
+// and the commands with --json write their result to the stdout they kept.
 func redirectStdoutToStderr() func() {
 	origStdout := os.Stdout
 	os.Stdout = os.Stderr
@@ -376,11 +372,12 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 		selected[name] = selection
 	}
 
-	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
 	// An outer exec's selection stays for the SDKs this one does not name, and
 	// so do their directories on PATH, which splitting the system PATH takes out
 	// along with the rest of vfox's.
 	outer := env.ExecSelections()
+	sdkEnvs = append(sdkEnvs, selectExecDependencies(manager, sdkSpecs, selected, outer)...)
+	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
 	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
 		_, named := selected[name]
 		return named
@@ -400,19 +397,80 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	return envMap, nil
 }
 
+// selectExecDependencies returns the environments of the SDKs that the plugins of
+// the named ones declare in PLUGIN.depends, then of those that theirs do, and adds
+// them to selected. One that is named, or that an outer exec selected, stays as it
+// is. One without a version in effect gets a line on stderr, and the command runs.
+func selectExecDependencies(manager *internal.Manager, sdkSpecs []execSDKSpec, selected, outer map[string]env.ExecSelection) []*env.Envs {
+	var dependencyEnvs []*env.Envs
+	seen := make(map[string]bool)
+	queue := make([]string, 0, len(sdkSpecs))
+	for _, sdkSpec := range sdkSpecs {
+		seen[strings.ToLower(sdkSpec.Name)] = true
+		queue = append(queue, sdkSpec.Name)
+	}
+	for name := range outer {
+		seen[name] = true
+	}
+	for len(queue) > 0 {
+		name := queue[0]
+		queue = queue[1:]
+		source, err := manager.LookupSdk(name)
+		if err != nil {
+			continue // only an SDK that was found is in the queue
+		}
+		for _, dependency := range source.Metadata().PluginMetadata.Depends {
+			if seen[dependency] {
+				continue
+			}
+			seen[dependency] = true
+			version, options := dependencyInEffect(manager, dependency)
+			if version == sdk.SystemVersion {
+				continue
+			}
+			if version == "" {
+				fmt.Fprintf(os.Stderr, "SDK %s needs %s at run time, but no installed version of %s is in effect here (vfox use %s@<version>)\n",
+					name, dependency, dependency, dependency)
+				continue
+			}
+			specEnvs, err := dependencyEnv(manager, dependency, version, options)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "SDK %s needs %s at run time, which is left out: %v\n", name, dependency, err)
+				continue
+			}
+			dependencyEnvs = append(dependencyEnvs, specEnvs)
+			selected[dependency] = env.ExecSelection{
+				Version: string(version),
+				Paths:   filepath.SplitList(buildExecPath(specEnvs.Paths)),
+			}
+			queue = append(queue, dependency)
+		}
+	}
+	return dependencyEnvs
+}
+
 func executeInVfoxEnvWithSeparator(sdkSpecs []execSDKSpec, command string, cmdArgs []string, hasSeparator bool) error {
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return fmt.Errorf("failed to create sdk manager: %w", err)
 	}
-	defer manager.Close()
+	closed := false
+	closeManager := func() {
+		if !closed {
+			closed = true
+			manager.Close()
+		}
+	}
+	defer closeManager()
 
 	envMap, err := resolveExecCommandEnv(manager, sdkSpecs, hasSeparator)
 	if err != nil {
 		return err
 	}
 
-	err = executeCommand(command, cmdArgs, envMap)
+	// On Unix the command replaces this process, so the manager is closed
+	// before it starts rather than by the deferred Close, which would not run.
+	err = executeCommand(command, cmdArgs, envMap, closeManager)
 	var notFoundErr *execCommandNotFoundError
 	if err != nil && len(sdkSpecs) > 0 && errors.As(err, &notFoundErr) {
 		if hasSeparator && len(sdkSpecs) > 1 && sdkSpecs[len(sdkSpecs)-1].Version == "" && strings.HasPrefix(command, "-") {
@@ -439,6 +497,24 @@ func buildExecPath(paths *env.Paths) string {
 	return strings.Join(paths.Slice(), string(os.PathListSeparator))
 }
 
+// dependencyEnv returns the environment of version, which is the one in effect of
+// the SDK called name (see dependencyInEffect).
+func dependencyEnv(manager *internal.Manager, name string, version sdk.Version, options map[string]string) (*env.Envs, error) {
+	source, err := manager.LookupSdk(name)
+	if err != nil {
+		return nil, fmt.Errorf("%s not supported, error: %w", name, err)
+	}
+	runtimePackage, err := source.GetRuntimePackage(version)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get runtime package for %s@%s: %w", name, version, err)
+	}
+	envKeys, err := source.EnvKeys(runtimePackage, options)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get env keys for %s@%s: %w", name, version, err)
+	}
+	return envKeys, nil
+}
+
 // resolveExecSDKEnv returns the environment of the version a spec selects, and
 // that version.
 func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Envs, sdk.Version, error) {
@@ -450,49 +526,110 @@ func resolveExecSDKEnv(manager *internal.Manager, sdkSpec execSDKSpec) (*env.Env
 		return nil, "", fmt.Errorf("%s not supported, error: %w", sdkSpec.Name, err)
 	}
 
-	resolvedVersion, err := resolveExecSDKVersion(manager, sdkSpec)
+	resolvedVersion, options, err := resolveExecSDKVersion(manager, sdkSpec)
 	if err != nil {
 		return nil, "", err
+	}
+	if resolvedVersion == sdk.SystemVersion {
+		return env.NewEnvs(), resolvedVersion, nil
 	}
 	if sdkSpec.Version != "" && !sdkSource.CheckRuntimeExist(resolvedVersion) {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s not found, installing...\n", sdkSpec.Name, resolvedVersion)
 		installedVersion, err := sdkSource.InstallResolvedWithOptions(resolvedVersion, sdk.InstallOptions{NoClipboard: true})
 		if err != nil {
-			return nil, "", fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			err = fmt.Errorf("failed to install %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
+			// exec follows a channel, so the plugin is asked first. When it cannot say,
+			// for example without a network, a version installed as that name runs. An
+			// installation that fails later on is an error: the release is known then.
+			var unresolved *sdk.UnresolvedRequestError
+			if !errors.As(err, &unresolved) {
+				return nil, "", err
+			}
+			versions, unknown := sdkSource.InstalledAs(namesInstalledAs(manager, sdkSpec.Name, sdkSource, sdkSpec.Version)...)
+			if unknown != nil {
+				err = fmt.Errorf("%w; %w", err, unknown)
+			}
+			if len(versions) == 0 {
+				return nil, "", err
+			}
+			installedVersion = versions[0]
+			fmt.Fprintf(os.Stderr, "%v\nUsing the installed %s@%s, which was installed as %s\n", err, sdkSpec.Name, installedVersion, sdkSpec.Version)
 		}
 		resolvedVersion = installedVersion
 	}
 
 	runtimePackage, err := sdkSource.GetRuntimePackage(resolvedVersion)
 	if err != nil {
+		// A version that a version file names is not installed for exec, as a typed
+		// one is: the project asked for it. Name the version and the way out instead
+		// of the directory that is missing. Only the message differs, and only for
+		// a version that is not there: any other failure, such as a directory that
+		// cannot be read, keeps its own error. GetRuntimePackage returns that error,
+		// not ErrRuntimeNotFound, where it was refused a look.
+		if sdkSpec.Version == "" && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, sdk.ErrRuntimeNotFound)) {
+			command := installCommandFor(sdkSpec.Name, string(resolvedVersion))
+			if resolvedVersion == manager.VersionWithOptions(sdkSpec.Name) {
+				command = "vfox install --all"
+			}
+			return nil, "", notInstalledError(sdkSpec.Name, string(resolvedVersion), command, installedVersionNames(sdkSource))
+		}
 		return nil, "", fmt.Errorf("failed to get runtime package for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 
-	envKeys, err := sdkSource.EnvKeys(runtimePackage)
+	envKeys, err := sdkSource.EnvKeys(runtimePackage, options)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get env keys for %s@%s: %w", sdkSpec.Name, resolvedVersion, err)
 	}
 	return envKeys, resolvedVersion, nil
 }
 
-func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, error) {
+// notInstalledError is what exec says about a version from .vfox.toml that is not
+// installed. command installs it, and is named only for text an install can act on,
+// as for a legacy version file (installCommandLeadsOut). An install does not always
+// settle the file: `1` can land as 1.0.0, and a version from .vfox.toml is used as
+// written. So the message carries the other way out too, as the legacy one does.
+// It says "the file" and no name: the version can come from vfox.toml, and a new
+// .vfox.toml beside that one would hide it.
+func notInstalledError(sdkName, version, command string, installed []string) error {
+	if installCommandLeadsOut(version) {
+		if len(installed) > 0 {
+			return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+				sdkName, version, command, strings.Join(installed, ", "))
+		}
+		return fmt.Errorf("%s@%s is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+			sdkName, version, command)
+	}
+	if len(installed) > 0 {
+		return fmt.Errorf("%s@%s is not installed. Install a version and write it in the file instead; installed: %s",
+			sdkName, version, strings.Join(installed, ", "))
+	}
+	return fmt.Errorf("%s@%s is not installed. Install a version and write it in the file instead", sdkName, version)
+}
+
+// resolveExecSDKVersion returns the version a spec selects, and the options of the
+// entry that selects it. A version that was typed has none.
+func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.Version, map[string]string, error) {
 	if sdkSpec.Version != "" {
 		source, _ := manager.LookupSdk(sdkSpec.Name)
 		version := manager.ResolveVersionName(sdkSpec.Name, source, sdkSpec.Version)
+		// Compared after a leading "v" is dropped, so "vsystem" is refused too.
+		if version == sdk.SystemVersion {
+			return "", nil, systemVersionError("exec", sdkSpec.Name)
+		}
 		if source == nil || source.CheckRuntimeExist(version) {
-			return version, nil
+			return version, nil, nil
 		}
 		// A partial version stands for the installed version it extends (4.5 for an
 		// installed 4.5.0), as it does for `vfox use`, rather than for a version to
 		// install. Only a version nothing installed matches is left to be installed.
 		installed, err := source.ResolveInstalledVersion(version)
 		if err != nil {
-			return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, version, err)
+			return "", nil, fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, version, err)
 		}
 		if source.CheckRuntimeExist(installed) {
-			return installed, nil
+			return installed, nil, nil
 		}
-		return version, nil
+		return version, nil, nil
 	}
 
 	// Read the chain the way the other commands do, so the project's legacy
@@ -502,20 +639,25 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// hide the difference.
 	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
 	if err != nil {
-		return "", fmt.Errorf("failed to load config: %w", err)
+		return "", nil, fmt.Errorf("failed to load config: %w", err)
 	}
 
-	version, _, ok := chain.GetToolVersion(sdkSpec.Name)
-	if !ok || version == "" {
-		return "", fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
+	toolConfig, _, ok := chain.GetToolConfig(sdkSpec.Name)
+	if !ok || toolConfig.Version == "" {
+		return "", nil, fmt.Errorf("no version configured for %s. Please use 'vfox use' to set a version first", sdkSpec.Name)
 	}
+	version, options := toolConfig.Version, sdk.ToolOptions(toolConfig.Attr)
 	resolved := sdk.Version(version)
+	// Whichever file names it, legacy ones included, as `vfox env` does.
+	if resolved == sdk.SystemVersion {
+		return resolved, options, nil
+	}
 	source, _ := manager.LookupSdk(sdkSpec.Name)
 	if source == nil {
-		return resolved, nil
+		return resolved, options, nil
 	}
 	if source.CheckRuntimeExist(resolved) {
-		return resolved, nil
+		return resolved, options, nil
 	}
 	// A version that only a legacy file names need not be installed under that
 	// exact name: `20` while 20.19.0 is installed, or an `lts/*` range. `vfox
@@ -525,12 +667,12 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	// before legacy files were read here. A version from .vfox.toml keeps
 	// failing: the project asked for that version.
 	if !versionFromLegacyFile(manager, sdkSpec.Name, version) {
-		return resolved, nil
+		return resolved, options, nil
 	}
-	if _, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
+	if fallback, _, installed, found := resolveInstalledToolConfig(chain, source, sdkSpec.Name); found {
 		fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 			sdkSpec.Name, version, installed)
-		return installed, nil
+		return installed, sdk.ToolOptions(fallback.Attr), nil
 	}
 	// No lower-priority scope asks for an installed version. The version the file
 	// names can still stand for one that is installed, the way a typed version
@@ -544,7 +686,7 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if err != nil {
 		// A PreUse hook that fails has a reason of its own. Surface it, the way the
 		// typed path does, instead of reporting the version as not installed.
-		return "", fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
+		return "", nil, fmt.Errorf("failed to resolve %s@%s: %w", sdkSpec.Name, resolved, err)
 	}
 	if found {
 		// The notice is for a version that differs from the one the file names, not
@@ -553,7 +695,7 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 			fmt.Fprintf(os.Stderr, "SDK %s@%s from a legacy version file is not installed, using %s instead\n",
 				sdkSpec.Name, version, installed)
 		}
-		return installed, nil
+		return installed, options, nil
 	}
 	// Nothing installed matches. The command is named for text that looks like a
 	// version, because an install of one usually settles the file. Whether it does
@@ -565,17 +707,17 @@ func resolveExecSDKVersion(manager *internal.Manager, sdkSpec execSDKSpec) (sdk.
 	if installCommandLeadsOut(version) {
 		command := installCommandFor(sdkSpec.Name, version)
 		if len(installedVersions) > 0 {
-			return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
+			return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, write an installed version in the file instead: %s",
 				sdkSpec.Name, version, command, strings.Join(installedVersions, ", "))
 		}
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
+		return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install it with '%s'; if that fails or exec still does not run it, install a version and write it in the file",
 			sdkSpec.Name, version, command)
 	}
 	if len(installedVersions) > 0 {
-		return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
+		return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead; installed: %s",
 			sdkSpec.Name, version, strings.Join(installedVersions, ", "))
 	}
-	return "", fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
+	return "", nil, fmt.Errorf("%s@%s comes from a legacy version file and is not installed. Install a version and write it in the file instead",
 		sdkSpec.Name, version)
 }
 
@@ -689,7 +831,7 @@ func applyExecSystemPaths(runtimeEnvContext *env.RuntimeEnvContext, sdkEnvs *env
 }
 
 // executeCommand executes a command in the specified environment
-func executeCommand(command string, args []string, envMap map[string]string) error {
+func executeCommand(command string, args []string, envMap map[string]string, beforeExec ...func()) error {
 	// Build environment variable array
 	envVars := os.Environ()
 
@@ -731,7 +873,7 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	if err != nil {
 		return &execCommandNotFoundError{command: command, err: err}
 	}
-	execCmd, err := prepareExecCommand(execPath, args)
+	execCmd, err := util.ProgramCommand(execPath, args)
 	if err != nil {
 		return err
 	}
@@ -740,117 +882,47 @@ func executeCommand(command string, args []string, envMap map[string]string) err
 	execCmd.Stdout = os.Stdout
 	execCmd.Stderr = os.Stderr
 
+	for _, fn := range beforeExec {
+		fn()
+	}
 	// Start process and wait
-	return execCmd.Run()
+	return commandExit(startAndWaitExec(execCmd))
 }
 
+// commandExit makes vfox end the way the command did. How the command failed is
+// not an error of vfox, so nothing is printed for it. A command that a signal
+// killed has no exit code: it becomes 128+N, as a shell reports it.
+func commandExit(err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	code := exitErr.ExitCode()
+	if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+		code = 128 + int(status.Signal())
+	}
+	return cli.Exit("", code)
+}
+
+// lookPathInEnvWithExt is util.LookPathInEnv with a fallback: a command that is
+// not on pathEnv is looked for on the PATH of vfox itself.
 func lookPathInEnvWithExt(command, pathEnv, pathExtEnv string) (string, error) {
 	if pathEnv == "" {
 		return exec.LookPath(command)
 	}
-
-	if runtime.GOOS != "windows" {
-		// Keep main's exact Unix lookup (including '.' entries formatted as './<command>').
-		if strings.Contains(command, "/") || strings.Contains(command, "\\") {
-			return exec.LookPath(command)
-		}
-		for _, dir := range strings.Split(pathEnv, string(os.PathListSeparator)) {
-			if dir == "" {
-				continue
-			}
-			fullPath := dir + string(os.PathSeparator) + command
-			if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-				return fullPath, nil
-			}
-		}
-		return exec.LookPath(command)
+	found, err := util.LookPathInEnv(command, pathEnv, pathExtEnv)
+	if err == nil || strings.ContainsAny(command, `/\`) {
+		return found, err
 	}
-
-	// If command contains path separator, check directly.
-	if strings.Contains(command, "/") || strings.Contains(command, "\\") {
-		return exec.LookPath(filepath.FromSlash(command))
+	if runtime.GOOS == "windows" {
+		// The same rules, so that an entry exec.LookPath would accept but
+		// CreateProcess cannot start (a .ps1 or .js that comes first on PATH)
+		// does not win over a later .cmd or .exe.
+		return util.LookPathInEnv(command, os.Getenv("PATH"), os.Getenv("PATHEXT"))
 	}
-
-	// Search in PATH with PATHEXT on Windows.
-	if found, ok := findInWindowsPath(command, pathEnv, pathExtEnv); ok {
-		return found, nil
+	fallback, fallbackErr := exec.LookPath(command)
+	if fallbackErr != nil && errors.Is(err, os.ErrPermission) {
+		return "", err
 	}
-
-	// If not found in the custom PATH, fall back to the process's own PATH
-	// with the same rules, so that an entry exec.LookPath would accept but
-	// CreateProcess cannot start (a .ps1 or .js that comes first on PATH)
-	// does not win over a later .cmd or .exe.
-	if found, ok := findInWindowsPath(command, os.Getenv("PATH"), os.Getenv("PATHEXT")); ok {
-		return found, nil
-	}
-	return "", &exec.Error{Name: command, Err: exec.ErrNotFound}
-}
-
-// findInWindowsPath walks pathEnv in order and returns the first file that
-// command stands for under windowsPathExts(pathExtEnv).
-func findInWindowsPath(command, pathEnv, pathExtEnv string) (string, bool) {
-	exts := windowsPathExts(pathExtEnv)
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			continue
-		}
-		if found, ok := findWindowsExecutable(dir, command, exts); ok {
-			return found, true
-		}
-	}
-	return "", false
-}
-
-// processExts are the PATHEXT entries CreateProcess can start directly. The
-// others (.PS1, .VBS, .JS, .WSF, .MSC and so on) need a host program, so a
-// bare command name never stands for one of them.
-var processExts = []string{".COM", ".EXE", ".BAT", ".CMD"}
-
-// windowsPathExts returns the extensions a bare command name may stand for:
-// the PATHEXT entries, in PATHEXT order, spelled as given, kept only when
-// CreateProcess can start them. Without a usable PATHEXT it is processExts.
-func windowsPathExts(pathExtEnv string) []string {
-	var exts []string
-	for _, ext := range strings.Split(pathExtEnv, ";") {
-		if ext == "" {
-			continue
-		}
-		if ext[0] != '.' {
-			ext = "." + ext
-		}
-		for _, allowed := range processExts {
-			if strings.EqualFold(ext, allowed) {
-				exts = append(exts, ext)
-				break
-			}
-		}
-	}
-	if len(exts) == 0 {
-		return append([]string(nil), processExts...)
-	}
-	return exts
-}
-
-func joinRelativeExecutable(dir, name string) string {
-	fullPath := filepath.Join(dir, name)
-	if !filepath.IsAbs(fullPath) && !strings.ContainsAny(fullPath, `/\`) {
-		return "." + string(filepath.Separator) + fullPath
-	}
-	return fullPath
-}
-
-func findWindowsExecutable(dir, command string, exts []string) (string, bool) {
-	if filepath.Ext(command) != "" {
-		fullPath := joinRelativeExecutable(dir, command)
-		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-			return fullPath, true
-		}
-	}
-	for _, ext := range exts {
-		fullPath := joinRelativeExecutable(dir, command+ext)
-		if info, err := os.Stat(fullPath); err == nil && !info.IsDir() {
-			return fullPath, true
-		}
-	}
-	return "", false
+	return fallback, fallbackErr
 }

@@ -82,7 +82,7 @@ func TestExecTakesTheNameAsTypedBeforeDroppingAV(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := resolveExecSDKVersion(manager, spec)
+		got, _, err := resolveExecSDKVersion(manager, spec)
 		if err != nil || got != tt.want {
 			t.Errorf("exec %s resolved to (%q, %v), want %q", tt.arg, got, err, tt.want)
 		}

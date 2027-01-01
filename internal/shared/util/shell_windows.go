@@ -17,8 +17,10 @@
 package util
 
 import (
+	"errors"
 	"os"
 	"os/exec"
+	"strings"
 	"syscall"
 )
 
@@ -43,6 +45,26 @@ func resolveWindowsCmd() string {
 func windowsShellCommand(command string) *exec.Cmd {
 	comSpec := resolveWindowsCmd()
 	cmd := exec.Command(comSpec, "/d", "/c", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: windowsCmdLine(comSpec, command)}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: windowsCmdLine(comSpec, command, isWindowsProgram)}
 	return cmd
+}
+
+// isWindowsProgram reports whether name is an existing program for cmd.exe: a
+// file, with or without its extension, that is looked up in the current directory
+// and on PATH when name has no folder. The command inherits both from vfox.
+func isWindowsProgram(name string) bool {
+	// Windows ignores a space at the end of a name, and resolves `x\..` without
+	// looking for x, so `tool a\..\b.exe` would pass for b.exe.
+	if strings.HasSuffix(name, " ") {
+		return false
+	}
+	for i := range name {
+		if os.IsPathSeparator(name[i]) && strings.HasPrefix(name[i+1:], "..") {
+			if folder, err := os.Stat(name[:i]); err != nil || !folder.IsDir() {
+				return false
+			}
+		}
+	}
+	_, err := exec.LookPath(name)
+	return err == nil || errors.Is(err, exec.ErrDot)
 }

@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
@@ -132,6 +133,10 @@ type fakeSdk struct {
 
 func (f fakeSdk) CheckRuntimeExist(v sdk.Version) bool { _, ok := f.installed[v]; return ok }
 
+func (f fakeSdk) HasVersion(v sdk.Version) bool { _, ok := f.installed[v]; return ok }
+
+func (f fakeSdk) CheckLinkTarget(_ sdk.Version, _ string) error { return nil }
+
 func (f fakeSdk) InstalledList() []sdk.Version {
 	var versions []sdk.Version
 	for v := range f.installed {
@@ -148,13 +153,20 @@ func (f fakeSdk) Installation(v sdk.Version) (*sdk.Installation, error) {
 	return &sdk.Installation{Target: target}, nil
 }
 
+func resolvedDirectory(t *testing.T, dir string) string {
+	t.Helper()
+	path, err := env.EvalDirLinks(dir)
+	must(t, err)
+	return path
+}
+
 // A detected name that is an alias of the SDK is skipped: linking under it would hide
 // the alias.
 func TestDetectCandidatesSkipsAnAlias(t *testing.T) {
 	s := fakeSdk{installed: map[sdk.Version]string{}}
 	found := []sdk.DetectedRuntime{
 		{Version: "cuda", Path: "/usr/lib/cuda"},
-		{Version: "11", Path: "/usr/lib/jvm/java-11"},
+		{Version: "11", Path: resolvedDirectory(t, t.TempDir())},
 	}
 	candidates, skipped := detectCandidates(s, found, map[string]string{"cuda": "3.12.7"}, nil)
 
@@ -167,15 +179,16 @@ func TestDetectCandidatesSkipsAnAlias(t *testing.T) {
 }
 
 func TestDetectCandidates(t *testing.T) {
+	linked := resolvedDirectory(t, t.TempDir())
 	s := fakeSdk{installed: map[sdk.Version]string{
-		"17":     "",                        // installed by vfox
-		"21-tem": "/usr/lib/jvm/temurin-21", // linked
+		"17":     "",     // installed by vfox
+		"21-tem": linked, // linked
 	}}
 	found := []sdk.DetectedRuntime{
-		{Version: "17", Path: "/usr/lib/jvm/java-17"},            // name taken
-		{Version: "21-other", Path: "/usr/lib/jvm/temurin-21/"},  // directory already linked (trailing slash)
-		{Version: "11", Path: "/usr/lib/jvm/java-11", Note: "n"}, // new
-		{Version: "8", Path: "/usr/lib/jvm/java-8"},              // new
+		{Version: "17", Path: "/usr/lib/jvm/java-17"},                       // name taken
+		{Version: "21-other", Path: linked + "/"},                           // directory already linked (trailing slash)
+		{Version: "11", Path: resolvedDirectory(t, t.TempDir()), Note: "n"}, // new
+		{Version: "8", Path: resolvedDirectory(t, t.TempDir())},             // new
 	}
 	candidates, skipped := detectCandidates(s, found, nil, nil)
 
@@ -184,7 +197,7 @@ func TestDetectCandidates(t *testing.T) {
 	}
 	if len(skipped) != 2 ||
 		!strings.Contains(skipped[0], "17: a version of that name is already installed") ||
-		!strings.Contains(skipped[1], "21-other: /usr/lib/jvm/temurin-21/ is already linked as 21-tem") {
+		!strings.Contains(skipped[1], "21-other: "+linked+"/ is already linked as 21-tem") {
 		t.Errorf("skipped = %q", skipped)
 	}
 }

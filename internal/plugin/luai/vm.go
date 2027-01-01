@@ -48,9 +48,36 @@ type LuaVM struct {
 
 func NewLuaVM() *LuaVM {
 	instance := lua.NewState()
+	openMissingStdFiles(instance)
 
 	return &LuaVM{
 		Instance: instance,
+	}
+}
+
+// openMissingStdFiles opens the null device for each standard stream that the
+// process was started without. On Windows, gopher-lua leaves a nil userdata in
+// io.stdin, io.stdout or io.stderr then, which panics when it is used.
+func openMissingStdFiles(L *lua.LState) {
+	ioModule := L.GetGlobal("io").(*lua.LTable)
+	for _, std := range []struct{ name, mode, setDefault string }{
+		{"stdin", "r", "input"},
+		{"stdout", "w", "output"},
+		{"stderr", "w", ""},
+	} {
+		if file, ok := ioModule.RawGetString(std.name).(*lua.LUserData); ok && file != nil {
+			continue
+		}
+		open := lua.P{Fn: ioModule.RawGetString("open"), NRet: 1, Protect: true}
+		if err := L.CallByParam(open, lua.LString(os.DevNull), lua.LString(std.mode)); err != nil {
+			continue
+		}
+		file := L.Get(-1)
+		L.Pop(1)
+		ioModule.RawSetString(std.name, file)
+		if std.setDefault != "" {
+			_ = L.CallByParam(lua.P{Fn: ioModule.RawGetString(std.setDefault), Protect: true}, file)
+		}
 	}
 }
 
@@ -73,8 +100,19 @@ func (vm *LuaVM) Prepare(options *module.PreloadOptions) error {
 	// is preserved while paths with spaces, quotes, or backslashes survive.
 	// See exec.go for details.
 	installWindowsExecOverrides(vm.Instance)
+	replaceOsExit(vm.Instance)
+	installSleep(vm.Instance)
 
 	return nil
+}
+
+// replaceOsExit makes os.exit raise a Lua error. Lua's own ends the whole vfox
+// process, without an error message or the cleanup of a failed hook.
+func replaceOsExit(L *lua.LState) {
+	L.GetGlobal("os").(*lua.LTable).RawSetString("exit", L.NewFunction(func(L *lua.LState) int {
+		L.RaiseError("os.exit(%d) called", L.OptInt(1, 0))
+		return 0
+	}))
 }
 
 // LimitPackagePath limits where `require` looks for Lua modules to dirs,
@@ -180,7 +218,7 @@ func (vm *LuaVM) CallFunction(pluginObj *lua.LTable, funcName string, _args ...l
 		NRet:    1,
 		Protect: true,
 	}, args...); err != nil {
-		return nil, err
+		return nil, asRefusal(err)
 	}
 
 	value := vm.Instance.Get(-1)

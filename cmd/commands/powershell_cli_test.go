@@ -124,6 +124,46 @@ func TestPowerShellSessionKeepsNonASCIIPath(t *testing.T) {
 	}
 }
 
+// TestPowerShellHookInConstrainedLanguageModeChangesProjectEnvironment checks
+// that in a ConstrainedLanguage session the prompt hook installs and that a cd
+// into a project that pins a version changes the environment on the next prompt.
+func TestPowerShellHookInConstrainedLanguageModeChangesProjectEnvironment(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	f.writePlugin(t, "alpha", strings.Replace(alphaPlugin,
+		`function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}} end`,
+		`function PLUGIN:EnvKeys(ctx) return {{key="PATH", value=ctx.path .. "/bin"}, {key="ALPHA_VERSION", value=ctx.main.version}} end`, 1))
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
+	project := filepath.Join(f.root, "project-alpha")
+	must(t, os.MkdirAll(project, 0755))
+	must(t, os.WriteFile(filepath.Join(project, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+	f.env["VFOX_TEST_PROJECT"] = project
+
+	const probe = `
+$Error.Clear()
+$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'
+function prompt { 'CLM' }
+Invoke-Expression "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+$null = prompt
+$before = "$env:ALPHA_VERSION"
+Set-Location $env:VFOX_TEST_PROJECT
+$null = prompt
+$errors = @($Error).Count
+Write-Output ('before=' + $before + ' after=' + $env:ALPHA_VERSION + ' errors=' + $errors)
+`
+	want := "before= after=2.0.0 errors=0"
+	for _, shell := range powerShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if got := strings.TrimSpace(r.stdout); got != want {
+				t.Errorf("the constrained session reported %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
+
 // TestPowerShellHookInNestedSession activates vfox in a PowerShell that was
 // started from an activated one, so that it inherits that session's variables,
 // and checks that it gets its own prompt hook. Activating a second time in the
@@ -132,9 +172,9 @@ func TestPowerShellHookInNestedSession(t *testing.T) {
 	const probe = `
 $activation = "$(& $env:VFOX_TEST_VFOX activate pwsh)"
 Invoke-Expression $activation
+$first = $function:prompt
 Invoke-Expression $activation
-$hook = 'env -s pwsh'
-Write-Output ('hooked=' + ($function:prompt -match $hook) + ' twice=' + ($originalPrompt -match $hook))
+Write-Output ('hooked=' + ($function:prompt -match 'env -s pwsh') + ' twice=' + ($function:prompt -ne $first))
 `
 	f := newCLIFixtureWithoutRegistryGuard(t, false)
 	f.env["VFOX_TEST_VFOX"] = buildVfox(t)
@@ -149,6 +189,37 @@ Write-Output ('hooked=' + ($function:prompt -match $hook) + ' twice=' + ($origin
 			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
 			if got, want := strings.TrimSpace(r.stdout), "hooked=True twice=False"; got != want {
 				t.Errorf("the nested session reports %q, want %q\nstderr: %s", got, want, r.stderr)
+			}
+		})
+	}
+}
+
+func TestPowerShellRunsCleanupOnExit(t *testing.T) {
+	shells := powerShells(t)
+	vfox := buildVfox(t)
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			f := newEmptyCLIFixture(t, false)
+			f.env["VFOX_TEST_VFOX"] = vfox
+			f.env["VFOX_TEST_TMP"] = filepath.Join(f.userHome, "tmp")
+			const probe = `
+$ErrorActionPreference = 'Stop'
+Invoke-Expression "$(& $env:VFOX_TEST_VFOX activate pwsh)"
+# Make a sweep due only after activation, so startup cleanup cannot pass the test.
+$stale = Join-Path $env:VFOX_TEST_TMP 'vfox-dl-stale'
+New-Item -ItemType Directory -Path $stale | Out-Null
+[IO.Directory]::SetLastWriteTimeUtc($stale, [DateTime]::UtcNow.AddDays(-2))
+[IO.File]::WriteAllText((Join-Path $env:VFOX_TEST_TMP '.cleanup'), '0')
+exit 0
+`
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			r := runCommand(t, f.command(ctx, shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", util.PowerShellEncodedCommand(probe)))
+			if r.code != 0 {
+				t.Fatalf("PowerShell exited with %d:\n%s", r.code, r.output())
+			}
+			if _, err := os.Stat(filepath.Join(f.userHome, "tmp", "vfox-dl-stale")); !os.IsNotExist(err) {
+				t.Fatalf("PowerShell exit did not remove the stale directory: stat error = %v\n%s", err, r.output())
 			}
 		})
 	}

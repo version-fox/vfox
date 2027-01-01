@@ -19,12 +19,16 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	lua "github.com/yuin/gopher-lua"
 
+	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin/luai"
 	"github.com/version-fox/vfox/internal/plugin/luai/codec"
@@ -196,9 +200,29 @@ func (l *LuaPlugin) endCallTrace() {
 
 func (l *LuaPlugin) PreInstall(ctx *PreInstallHookCtx) (*PreInstallHookResult, error) {
 	L := l.vm.Instance
-	ctxTable, err := codec.Marshal(L, ctx)
+	installed, err := codec.Marshal(L, ctx.InstalledSdks)
 	if err != nil {
 		return nil, err
+	}
+	options, err := codec.Marshal(L, ctx.Options)
+	if err != nil {
+		return nil, err
+	}
+	ctxTable := L.NewTable()
+	ctxTable.RawSetString("version", lua.LString(ctx.Version))
+	ctxTable.RawSetString("installedSdks", installed)
+	ctxTable.RawSetString("options", options)
+	if pathFor := ctx.InstallPathFor; pathFor != nil {
+		ctxTable.RawSetString("installPathFor", L.NewFunction(func(L *lua.LState) int {
+			path, err := pathFor(L.CheckString(1))
+			if err != nil {
+				L.Push(lua.LNil)
+				L.Push(lua.LString(err.Error()))
+				return 2
+			}
+			L.Push(lua.LString(path))
+			return 1
+		}))
 	}
 	table, err := l.CallFunction("PreInstall", ctxTable)
 	if err != nil {
@@ -382,6 +406,11 @@ func (l *LuaPlugin) CallFunction(funcName string, args ...lua.LValue) (lua.LValu
 
 	table, err := l.vm.CallFunction(l.pluginObj, funcName, args...)
 
+	var refusal *RefusalError
+	if errors.As(err, &refusal) {
+		logger.Debugf("%s hook refused: %s\n%s\n", funcName, refusal.Message, refusal.Traceback)
+	}
+
 	return table, err
 }
 
@@ -396,10 +425,12 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 	if writer := currentExecStdioWriter(); writer != nil {
 		redirectLuaIO(vm.Instance, writer, false)
 	}
-	p, metadata, err := loadLuaPlugin(vm, pluginDirPath, RuntimeInfo{
-		OsType: string(util.GetOSType()), ArchType: string(util.GetArchType()),
-		Version: envCtx.RuntimeVersion, PluginDirPath: pluginDirPath,
-	})
+	var github *config.GitHub
+	if envCtx.UserConfig != nil {
+		github = envCtx.UserConfig.GitHub
+	}
+	p, metadata, err := loadLuaPlugin(vm, pluginDirPath, newRuntimeInfo(
+		string(util.GetOSType()), string(util.GetArchType()), envCtx.RuntimeVersion, pluginDirPath, github), hostEnvType)
 	if err != nil {
 		vm.Close()
 	}
@@ -407,7 +438,7 @@ func CreateLuaPlugin(pluginDirPath string, envCtx *env.RuntimeEnvContext) (*LuaP
 }
 
 // loadLuaPlugin loads into a prepared VM. Its caller owns the VM on failure.
-func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*LuaPlugin, *Metadata, error) {
+func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo, envType func() string) (*LuaPlugin, *Metadata, error) {
 	source := &LuaPlugin{vm: vm, deferred: map[string]string{}, broken: map[string]error{}}
 	// The wrapper has to be in place before the chunk runs, or a local copy
 	// of os.getenv and a read at file scope never reach the cache key.
@@ -462,6 +493,9 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 		return nil, nil, err
 	}
 
+	if runtime.OsType == "linux" && envType != nil {
+		installEnvType(vm.Instance, r.(*lua.LTable), envType)
+	}
 	vm.Instance.SetGlobal(luai.Runtime, r)
 	pluginObj := vm.Instance.GetGlobal(luai.PluginObjKey)
 	if pluginObj.Type() == lua.LTNil {
@@ -481,6 +515,7 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	if err = codec.Unmarshal(PLUGIN, pluginInfo); err != nil {
 		return nil, nil, err
 	}
+	pluginInfo.Depends = dependsOf(PLUGIN, pluginInfo.Name)
 
 	navigator, err := codec.Marshal(vm.Instance, codec.Navigator{
 		UserAgent: luai.ComputeUserAgent(runtime.Version, pluginInfo.Name, pluginInfo.Version),
@@ -493,4 +528,24 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo) (*
 	source.pluginObj = PLUGIN
 
 	return source, pluginInfo, nil
+}
+
+// dependsOf returns the plugin names in PLUGIN.depends of the plugin called name,
+// in lower case. Whatever is not the name of another plugin is left out.
+func dependsOf(pluginObj *lua.LTable, name string) []string {
+	list, ok := pluginObj.RawGetString("depends").(*lua.LTable)
+	if !ok {
+		return nil
+	}
+	var depends []string
+	for i := 1; i <= list.Len(); i++ {
+		entry, ok := list.RawGetInt(i).(lua.LString)
+		if !ok || !IsValidName(string(entry)) || strings.EqualFold(string(entry), name) {
+			continue
+		}
+		if dependency := strings.ToLower(string(entry)); !slices.Contains(depends, dependency) {
+			depends = append(depends, dependency)
+		}
+	}
+	return depends
 }

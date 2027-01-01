@@ -33,18 +33,6 @@ import (
 // CreateDirSymlink creates a directory junction on Windows systems
 // Junctions don't require administrator privileges
 func CreateDirSymlink(target, link string) error {
-	// Ensure target is an absolute path
-	targetAbs, err := filepath.Abs(target)
-	if err != nil {
-		return fmt.Errorf("failed to resolve target path: %w", err)
-	}
-
-	// Ensure link parent directory exists
-	linkParent := filepath.Dir(link)
-	if err := os.MkdirAll(linkParent, 0755); err != nil {
-		return fmt.Errorf("failed to create parent directory: %w", err)
-	}
-
 	// If link already exists, remove it first
 	// Use Lstat instead of Stat to check the link itself, not its target
 	if fileInfo, err := os.Lstat(link); err == nil {
@@ -58,6 +46,24 @@ func CreateDirSymlink(target, link string) error {
 				return fmt.Errorf("failed to remove existing file: %w", err)
 			}
 		}
+	}
+
+	return NewDirSymlink(target, link)
+}
+
+// NewDirSymlink is CreateDirSymlink that never replaces what is at link: it
+// returns an error that matches fs.ErrExist then.
+func NewDirSymlink(target, link string) error {
+	// Ensure target is an absolute path
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return fmt.Errorf("failed to resolve target path: %w", err)
+	}
+
+	// Ensure link parent directory exists
+	linkParent := filepath.Dir(link)
+	if err := os.MkdirAll(linkParent, 0755); err != nil {
+		return fmt.Errorf("failed to create parent directory: %w", err)
 	}
 
 	// Create the directory for the junction

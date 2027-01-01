@@ -92,10 +92,41 @@ func AbsDirPathText(path string) (string, error) {
 	}
 }
 
+// AbsPhysical is filepath.Abs for a path that the system will open. Outside
+// Windows the system follows a symlink before it takes a "..", and the working
+// directory can be reached through one. filepath.Abs takes the ".." from the
+// text instead, as Windows does. What comes after the last ".." stays as given:
+// a link there may follow upgrades. The path up to that ".." must name an
+// existing directory.
+func AbsPhysical(path string) (string, error) {
+	i := strings.LastIndex("/"+path+"/", "/../")
+	if i < 0 || runtime.GOOS == "windows" {
+		return filepath.Abs(path)
+	}
+	dir, err := AbsDirPathText(path[:i+len("..")])
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, path[i+len(".."):]), nil
+}
+
 // splitDirBaseUncleaned splits path into parent and final element without
 // Cleaning: filepath.Dir would collapse "hop/.." before EvalDirLinks can
 // follow the symlink.
 func splitDirBaseUncleaned(path string) (dir, base string) {
+	if runtime.GOOS == "windows" {
+		// A verbatim UNC share root is its own parent. Splitting off the
+		// share would pass just the server to EvalDirLinks, which cannot
+		// open it as a directory. Preserve the verbatim namespace.
+		const prefix = `\\?\UNC\`
+		root := filepath.FromSlash(strings.TrimRight(path, `/\`))
+		if len(root) > len(prefix) && strings.EqualFold(root[:len(prefix)], prefix) {
+			server, share, ok := strings.Cut(root[len(prefix):], `\`)
+			if ok && server != "" && share != "" && !strings.Contains(share, `\`) {
+				return root, ""
+			}
+		}
+	}
 	vol := filepath.VolumeName(path)
 	s := path[len(vol):]
 	sep := string(filepath.Separator)

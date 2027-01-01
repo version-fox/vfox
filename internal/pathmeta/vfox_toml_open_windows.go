@@ -16,8 +16,14 @@
 
 package pathmeta
 
-import "os"
+import (
+	"os"
 
+	"github.com/version-fox/vfox/internal/shared/util"
+)
+
+// openVfoxToml opens path so that a command that saves the file meanwhile is not
+// refused, and waits for the moment in which such a save replaces the file.
 func openVfoxToml(path string) (*os.File, error) {
-	return os.Open(path)
+	return util.OpenReplacedFile(path)
 }

@@ -417,3 +417,52 @@ func TestAbsDirPathTextHopSymlinkBeforeDotDot(t *testing.T) {
 		t.Fatalf("Clean-then-AbsDirPathText already matched; need a hop/.. mismatch for RED proof")
 	}
 }
+
+// AbsPhysical follows the symlinks up to the last "..", keeps what comes after
+// it as given, and refuses a path that the system cannot open.
+func TestAbsPhysical(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes the .. from the path as text")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// x/real is beside the symlink x/hop, y/real beside what it points to.
+	for _, dir := range []string{"x/real", "y/sub", "y/real", "z/sub", "z/real"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, target := range map[string]string{
+		"x/hop":     filepath.Join(root, "y", "sub"),
+		"y/far":     filepath.Join(root, "z", "sub"),
+		"y/current": "real",
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Skipf("symlinks are not available: %v", err)
+		}
+	}
+	t.Chdir(filepath.Join(root, "x", "hop"))
+
+	for _, c := range []struct{ path, want string }{
+		{"../real", "y/real"},
+		{root + "/x/hop/../real/", "y/real"},
+		{"..", "y"},
+		{"../far/../real", "z/real"},
+		{"../current", "y/current"},
+		{"../none/deeper", "y/none/deeper"},
+		{root + "/x/real/.", "x/real"},
+	} {
+		got, err := AbsPhysical(c.path)
+		if want := filepath.Join(root, c.want); err != nil || got != want {
+			t.Errorf("AbsPhysical(%q) = %q, %v, want %q", c.path, got, err, want)
+		}
+	}
+	// Without "missing/.." and "none/.." these name x/real and y/real.
+	for _, path := range []string{root + "/x/missing/../real", "../none/../real"} {
+		if got, err := AbsPhysical(path); err == nil {
+			t.Errorf("AbsPhysical(%q) = %q, want an error: the system cannot open it", path, got)
+		}
+	}
+}

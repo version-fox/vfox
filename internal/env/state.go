@@ -18,13 +18,14 @@ package env
 
 import (
 	"encoding/json"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 // ConfigState tracks the state of configuration files for diff checking
@@ -92,7 +93,7 @@ func (s *ConfigState) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	data, err := readStateFile(s.stateFilePath)
+	data, err := util.ReadReplacedFile(s.stateFilePath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// State file doesn't exist yet, that's ok
@@ -155,28 +156,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return renameReplace(tmpPath, path)
-}
-
-// renameRetryTimeout bounds how long renameReplace keeps trying on Windows.
-const renameRetryTimeout = 5 * time.Second
-
-// renameReplace renames oldPath over newPath. On Windows the rename fails
-// while another process or goroutine has newPath open, because Go opens files
-// without FILE_SHARE_DELETE; on Unix the same rename succeeds. Readers of
-// env-state.json hold it open only for a moment, so when renameMayBeBusy
-// (state_windows.go) recognizes the error the rename is retried with a short,
-// jittered pause until renameRetryTimeout has passed. Any other error is
-// returned at once.
-func renameReplace(oldPath, newPath string) error {
-	deadline := time.Now().Add(renameRetryTimeout)
-	for {
-		err := os.Rename(oldPath, newPath)
-		if err == nil || !renameMayBeBusy(err, newPath) || !time.Now().Before(deadline) {
-			return err
-		}
-		time.Sleep(10*time.Millisecond + time.Duration(rand.Int63n(int64(40*time.Millisecond))))
-	}
+	return util.RenameReplace(tmpPath, path)
 }
 
 // HasChanged checks if any config file has changed based on modification time

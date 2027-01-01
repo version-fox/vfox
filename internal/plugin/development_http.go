@@ -71,7 +71,7 @@ func (t *developmentTransport) RoundTrip(req *http.Request) (*http.Response, err
 		L.RaiseError("HTTP handler: %s", err)
 	}
 	if failure := L.Get(-1); failure != lua.LNil {
-		return nil, fmt.Errorf("HTTP handler: %s", failure.String())
+		return nil, handlerError(failure.String())
 	}
 	response, ok := L.Get(-2).(*lua.LTable)
 	if !ok {
@@ -105,6 +105,14 @@ func (t *developmentTransport) RoundTrip(req *http.Request) (*http.Response, err
 		Request:       req,
 	}, nil
 }
+
+// handlerError is the failure a handler returned. It is a net.Error, as a
+// connection error is, so a call with retries repeats it.
+type handlerError string
+
+func (e handlerError) Error() string   { return "HTTP handler: " + string(e) }
+func (e handlerError) Timeout() bool   { return false }
+func (e handlerError) Temporary() bool { return true }
 
 func (t *developmentTransport) close() {
 	if closer, ok := t.fallback.(interface{ CloseIdleConnections() }); ok {

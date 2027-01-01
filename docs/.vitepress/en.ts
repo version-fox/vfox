@@ -87,6 +87,9 @@ function sidebar(): DefaultTheme.Sidebar {
                         {text: 'archiver', link: '/plugins/library/archiver'},
                         {text: 'cache', link: '/plugins/library/cache'},
                         {text: 'fs', link: '/plugins/library/fs'},
+                        {text: 'managers', link: '/plugins/library/managers'},
+                        {text: 'process', link: '/plugins/library/process'},
+                        {text: 'version', link: '/plugins/library/version'},
                     ]
                 },
 

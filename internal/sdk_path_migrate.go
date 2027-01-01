@@ -219,10 +219,13 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err != nil {
 		return err
 	}
-	dest, err = absolutePath(dest)
+	// Not absolutePath: the user typed dest and expects the directory that the
+	// system opens, also when a ".." comes after a symlink.
+	target, err := env.AbsPhysical(dest)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot migrate to %s: %w", dest, err)
 	}
+	dest = target
 	if external, err := usesExternalVfoxHomeRoot(meta); err != nil {
 		return err
 	} else if external {
@@ -600,14 +603,7 @@ func (m *Manager) MigrateSdkPath(dest string) error {
 	if err := ctx.Err(); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, fmt.Errorf("migration interrupted: %w", err))
 	}
-	file, err := config.LoadFile(meta.User.Config)
-	if err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
-	}
-	if err := file.Set("storage.sdkPath", dest); err != nil {
-		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
-	}
-	if err := saveConfigFile(file); err != nil {
+	if err := commitSdkPath(meta.User.Config, dest); err != nil {
 		return undoMigration(changes, payloadChanges, moved, prevRenamed, destCreatedByMigration, resolvedSource, source, dest, resolvedDest, createdDirs, err)
 	}
 
@@ -1280,7 +1276,7 @@ func isVfoxSdkMetaFile(name string) bool {
 	if !strings.HasPrefix(name, ".v-") {
 		return false
 	}
-	for _, suffix := range []string{".lock", ".installing", ".copy"} {
+	for _, suffix := range []string{".lock", ".installing", ".copy", ".receipt", ".previous"} {
 		if strings.HasSuffix(name, suffix) && len(name) > len(".v-")+len(suffix) {
 			return true
 		}
@@ -2541,4 +2537,21 @@ func formatMigrateValidateError(dest, probeDir string, err error) error {
 		return fmt.Errorf("%s: %w", dest, reason)
 	}
 	return err
+}
+
+// commitSdkPath sets storage.sdkPath to dest in the user config at path.
+func commitSdkPath(path, dest string) error {
+	lock, err := config.LockFile(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	file, err := config.LoadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := file.Set("storage.sdkPath", dest); err != nil {
+		return err
+	}
+	return saveConfigFile(file)
 }

@@ -1291,3 +1291,29 @@ func TestVfoxToml_SaveKeepsTheWrittenAttributes(t *testing.T) {
 		})
 	}
 }
+
+// SaveToPath refuses to write TOML into a .tool-versions file, whether or not
+// the config is empty (#992).
+func TestSaveToPathRefusesToolVersions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".tool-versions")
+	content := "nodejs 20.0.0\npython 3.12.0 3.11.0\n# keep this line\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config := NewVfoxToml()
+	config.SetTool("nodejs", "21.5.0")
+	if err := config.SaveToPath(path); err == nil || !strings.Contains(err.Error(), ".tool-versions") {
+		t.Errorf("SaveToPath(.tool-versions) = %v, want an error naming the file", err)
+	}
+	if err := NewVfoxToml().SaveToPath(path); err == nil || !strings.Contains(err.Error(), ".tool-versions") {
+		t.Errorf("empty SaveToPath(.tool-versions) = %v, want an error naming the file", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != content {
+		t.Errorf(".tool-versions = %q (%v), want %q", got, err, content)
+	}
+	if config.Path != "" {
+		t.Errorf("Path = %q after a refused save, want it unchanged", config.Path)
+	}
+}

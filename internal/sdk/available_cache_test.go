@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -469,6 +470,48 @@ function PLUGIN:EnvKeys(ctx) return {{key = "PATH", value = ctx.path}} end
 	}
 }
 
+// Two channels can list the same versions but disagree on which are releases.
+// Switching back must reuse the first channel's marks, not just its names.
+func TestLatestAvailableKeepsCachedPreReleaseMarksByChannel(t *testing.T) {
+	pluginDir := filepath.Join(t.TempDir(), "p")
+	writePlugin(t, pluginDir, `
+PLUGIN = {name = "p", version = "0.0.1"}
+local seen = {}
+function PLUGIN:Available(ctx)
+  local channel = os.getenv("VFOX_TEST_CHANNEL")
+  assert(not seen[channel], "unexpected cache miss for " .. channel)
+  seen[channel] = true
+  if channel == "empty" then return {} end
+  return {
+    {version = "21.0.9", prerelease = true},
+    {version = "21.0.8+9-tem", prerelease = channel == "preview"}
+  }
+end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version} end
+function PLUGIN:EnvKeys(ctx) return {} end
+`)
+	sdk := openAvailableSDK(t, pluginDir, cache.Duration(time.Hour))
+	for _, tc := range []struct {
+		channel string
+		want    Version
+		ok      bool
+	}{
+		{"empty", "", false},
+		{"stable", "21.0.8+9-tem", true},
+		{"preview", "21.0.9", true},
+		{"stable", "21.0.8+9-tem", true},
+	} {
+		t.Setenv("VFOX_TEST_CHANNEL", tc.channel)
+		versions, err := sdk.Available(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := LatestAvailable(versions); got != tc.want || ok != tc.ok {
+			t.Fatalf("%s: latest = %q, %t; want %q, %t", tc.channel, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 func TestAvailableCacheDoesNotStoreEmptyList(t *testing.T) {
 	pluginDir := filepath.Join(t.TempDir(), "p")
 	writePlugin(t, pluginDir, `
@@ -752,4 +795,58 @@ func restoreEnv(t *testing.T, key string) {
 			os.Unsetenv(key)
 		}
 	})
+}
+
+func TestCachedAvailableVersionsLeavesOutAnExpiredResult(t *testing.T) {
+	meta := &pathmeta.PathMeta{}
+	meta.Shared.Plugins = t.TempDir()
+	runtimeEnvContext := &env.RuntimeEnvContext{UserConfig: &config.Config{Cache: &config.Cache{AvailableHookDuration: cache.Duration(time.Hour)}}, PathMeta: meta}
+	pluginDir := filepath.Join(meta.Shared.Plugins, "p")
+	if err := os.Mkdir(pluginDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	value, err := cache.NewValue([]*AvailableRuntimePackage{{AvailableRuntime: &AvailableRuntime{Version: "1.0.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		expire cache.ExpireTime
+		want   []Version
+	}{
+		{expire: cache.ExpireTime(time.Hour), want: []Version{"1.0.0"}},
+		{expire: cache.NeverExpired, want: []Version{"1.0.0"}},
+		{expire: cache.ExpireTime(-time.Hour)},
+	} {
+		fc := cache.EmptyFileCache(availableCachePath(pluginDir))
+		fc.Set(availableArgsKey(nil), value, tt.expire)
+		if err := fc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got := CachedAvailableVersions(runtimeEnvContext, "p"); !slices.Equal(got, tt.want) {
+			t.Errorf("expiring in %v: got %q, want %q", time.Duration(tt.expire), got, tt.want)
+		}
+	}
+}
+
+// Available does not read a cache file that is left in the checkout of a linked plugin.
+func TestCachedAvailableVersionsOfALinkedPlugin(t *testing.T) {
+	meta := &pathmeta.PathMeta{}
+	meta.Shared.Plugins = t.TempDir()
+	runtimeEnvContext := &env.RuntimeEnvContext{UserConfig: &config.Config{Cache: &config.Cache{AvailableHookDuration: cache.Duration(time.Hour)}}, PathMeta: meta}
+	checkout := t.TempDir()
+	value, err := cache.NewValue([]*AvailableRuntimePackage{{AvailableRuntime: &AvailableRuntime{Version: "1.0.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc := cache.EmptyFileCache(availableCachePath(checkout))
+	fc.Set(availableArgsKey(nil), value, cache.NeverExpired)
+	if err := fc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.CreateDirSymlink(checkout, filepath.Join(meta.Shared.Plugins, "p")); err != nil {
+		t.Fatal(err)
+	}
+	if got := CachedAvailableVersions(runtimeEnvContext, "p"); len(got) != 0 {
+		t.Errorf("got %q from the checkout of a linked plugin, want nothing", got)
+	}
 }

@@ -1,5 +1,3 @@
-//go:build !windows
-
 /*
  *    Copyright 2026 Han Li and contributors
  *
@@ -14,12 +12,27 @@
  *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
+ *
  */
 
-package commands
+package plugin
 
-import "os/exec"
+import (
+	"slices"
+	"testing"
+)
 
-func prepareExecCommand(execPath string, args []string) (*exec.Cmd, error) {
-	return exec.Command(execPath, args...), nil
+func TestOptionalHooksMatchesHookFuncMap(t *testing.T) {
+	var optional []string
+	for name, hook := range HookFuncMap {
+		if !hook.Required {
+			optional = append(optional, name)
+		}
+	}
+	listed := slices.Clone(OptionalHooks)
+	slices.Sort(optional)
+	slices.Sort(listed)
+	if !slices.Equal(listed, optional) {
+		t.Errorf("OptionalHooks = %v, HookFuncMap has the optional hooks %v", listed, optional)
+	}
 }

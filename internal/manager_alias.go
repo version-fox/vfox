@@ -45,7 +45,7 @@ func (m *Manager) AliasesFor(sdkName string) map[string]string {
 // ResolveAlias turns an alias into the version it names. A version that is
 // installed under that very name always wins, and anything that is not an alias
 // is returned unchanged, so it is safe to call on any input.
-func (m *Manager) ResolveAlias(sdkName string, s sdk.Sdk, version sdk.Version) sdk.Version {
+func (m *Manager) ResolveAlias(sdkName string, s sdk.Removable, version sdk.Version) sdk.Version {
 	if version == "" {
 		return version
 	}
@@ -65,7 +65,7 @@ func (m *Manager) ResolveAlias(sdkName string, s sdk.Sdk, version sdk.Version) s
 // spell a version (v20.1.0), and the name without it gets the same two checks.
 // What matches neither way is returned without the "v" and left to the caller,
 // which prefix-matches or reports that it is not installed.
-func (m *Manager) ResolveVersionName(sdkName string, s sdk.Sdk, typed sdk.Version) sdk.Version {
+func (m *Manager) ResolveVersionName(sdkName string, s sdk.Removable, typed sdk.Version) sdk.Version {
 	if resolved := m.ResolveAlias(sdkName, s, typed); resolved != typed {
 		return resolved
 	}
@@ -157,6 +157,11 @@ func (m *Manager) RemoveAliasesFor(sdkName string, version sdk.Version) ([]strin
 // shared config stay out of it, and so does every default, which would turn a
 // section the user never set into one the user declared.
 func (m *Manager) updateAliases(change func(aliases map[string]map[string]string) error) error {
+	lock, err := config.LockFile(m.RuntimeEnvContext.PathMeta.User.Config)
+	if err != nil {
+		return fmt.Errorf("save user config: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
 	file, err := config.LoadAliasFile(m.RuntimeEnvContext.PathMeta.User.Config)
 	if err != nil {
 		return fmt.Errorf("load user config: %w", err)

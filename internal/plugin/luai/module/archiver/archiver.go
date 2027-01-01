@@ -48,7 +48,7 @@ func decompress(L *lua.LState) int {
 	archiverPath := L.CheckString(1)
 	targetPath := L.CheckString(2)
 
-	d := util.NewDecompressor(archiverPath)
+	d := util.NewDecompressor(archiverPath, util.KeepModTimes)
 	if d == nil {
 		L.Push(lua.LString(fmt.Sprintf("unsupported archive type: %s", filepath.Ext(archiverPath))))
 		return 1

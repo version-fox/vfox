@@ -248,3 +248,20 @@ func findingByID(findings []Finding, id string) *Finding {
 	}
 	return nil
 }
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustRemove(t *testing.T, path string) {
+	t.Helper()
+	if !exists(path) {
+		t.Fatalf("%s does not exist", path)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -22,8 +22,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/pterm/pterm"
 
 	"github.com/version-fox/vfox/internal/env"
 	"github.com/version-fox/vfox/internal/plugin"
@@ -83,21 +86,33 @@ func mustMakeGlobal(t *testing.T, s *impl, version Version) {
 }
 
 // use -g in a Windows shell without the hook still hands off to a new shell, so
-// that the user gets the new version right away.
+// that the user gets the new version right away. It warns of a switch to the
+// global scope only when another scope was asked for.
 func TestUseWithoutTheHookOpensAShellOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("only Windows falls back to the global scope without the hook")
 	}
-	s := installedSDK(t)
-	opened := stubShellAndRegistry(t)
-	t.Setenv(env.HookFlag, "")
-	capturePterm(t)
+	for _, scope := range []env.UseScope{env.Global, env.Session} {
+		t.Run(scope.String(), func(t *testing.T) {
+			s := installedSDK(t)
+			opened := stubShellAndRegistry(t)
+			t.Setenv(env.HookFlag, "")
+			out := capturePterm(t)
 
-	if err := s.UseWithConfig("1.0.0", env.Global, false); err != nil {
-		t.Fatalf("UseWithConfig(1.0.0, global): %v", err)
-	}
-	if *opened != 1 {
-		t.Errorf("opened %d shells, want 1", *opened)
+			if err := s.UseWithConfig("1.0.0", scope, false); err != nil {
+				t.Fatalf("UseWithConfig(1.0.0, %s): %v", scope, err)
+			}
+			if *opened != 1 {
+				t.Errorf("opened %d shells, want 1", *opened)
+			}
+			if got := s.globalVersion(); got != "1.0.0" {
+				t.Errorf("global version = %q, want 1.0.0", got)
+			}
+			warned := strings.Contains(out.String(), "Switching to global scope")
+			if want := scope != env.Global; warned != want {
+				t.Errorf("warned of a switch to the global scope = %v, want %v\n%s", warned, want, out.String())
+			}
+		})
 	}
 }
 
@@ -192,7 +207,7 @@ func TestPreUseErrorLeavesTheGlobalVersionAlone(t *testing.T) {
 	}
 
 	// apply does not call PreUse.
-	if _, err := s.apply("2.0.0", env.Global, false); err != nil {
+	if _, err := s.apply("2.0.0", env.Global, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	err = s.Uninstall("2.0.0", "1.0.0")
@@ -873,7 +888,7 @@ func TestUninstallLeavesTheLinksOfAVersionItDidNotRemove(t *testing.T) {
 			mustMakeGlobal(t, s, "2.0.0")
 			tc.damage(t, s)
 
-			if s.HasLeftovers("2.0.0") {
+			if left, _ := s.HasLeftovers("2.0.0"); left {
 				t.Error("HasLeftovers(2.0.0) = true, want false")
 			}
 			err := s.Uninstall("2.0.0")
@@ -976,5 +991,576 @@ func TestUninstallRefusesAPathVersionBehindABrokenLink(t *testing.T) {
 	}
 	if _, statErr := os.Stat(notes); statErr != nil {
 		t.Errorf("a folder outside the SDK is gone: %v", statErr)
+	}
+}
+
+// Uninstalling the sole global version of an unloaded SDK warns that registry
+// entries could not be removed, because only the plugin's EnvKeys knows them.
+// A non-global version prints no registry warning, and uninstalling a global
+// version while another version is installed refuses without changing anything.
+func TestUninstallOfAnUnloadedSdkWarnsAboutTheRegistry(t *testing.T) {
+	t.Run("sole global version warns about registry and PreUninstall", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustMakeGlobal(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := s.globalVersion(); got != "" {
+			t.Errorf("global version = %q, want empty", got)
+		}
+		if got := out.String(); !strings.Contains(got, "were left there") || !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want registry and PreUninstall warnings", got)
+		}
+	})
+
+	t.Run("sole global version without registry does not warn about registry", func(t *testing.T) {
+		s := installedSDK(t)
+		stubShellAndRegistry(t)
+		oldEnabled := registryEnabled
+		registryEnabled = false
+		t.Cleanup(func() { registryEnabled = oldEnabled })
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustMakeGlobal(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := s.globalVersion(); got != "" {
+			t.Errorf("global version = %q, want empty", got)
+		}
+		if got := out.String(); strings.Contains(got, "were left there") || strings.Contains(got, "registry") {
+			t.Errorf("output = %q, want no registry warning when registryEnabled is false", got)
+		}
+		if got := out.String(); !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want PreUninstall skipped warning", got)
+		}
+	})
+
+	t.Run("non-global version does not warn about registry", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		out := capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		if err := unloaded.Uninstall("1.0.0"); err != nil {
+			t.Fatalf("Uninstall(1.0.0) = %v", err)
+		}
+		if got := out.String(); strings.Contains(got, "were left there") {
+			t.Errorf("non-global uninstall warned about registry: %q", got)
+		}
+		if got := out.String(); !strings.Contains(got, "PreUninstall hook was skipped") {
+			t.Errorf("output = %q, want PreUninstall skipped warning", got)
+		}
+	})
+
+	t.Run("global version with fallback refuses without changes", func(t *testing.T) {
+		s := installedSDK(t)
+		removedFromRegistry(t)
+		capturePterm(t)
+		mustInstall(t, s, "1.0.0")
+		mustInstall(t, s, "2.0.0")
+		mustMakeGlobal(t, s, "2.0.0")
+
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), s.Name))
+		err := unloaded.Uninstall("2.0.0", "1.0.0")
+		if err == nil || !strings.Contains(err.Error(), "vfox unuse -g "+strings.ToLower(s.Name)) {
+			t.Fatalf("Uninstall(2.0.0, 1.0.0) = %v, want refusal naming vfox unuse -g", err)
+		}
+		if got := s.globalVersion(); got != "2.0.0" {
+			t.Errorf("global version = %q, want 2.0.0 unchanged", got)
+		}
+		if !s.CheckRuntimeExist("2.0.0") {
+			t.Error("2.0.0 was removed despite refusal")
+		}
+	})
+}
+
+// An unloaded SDK only knows its lower-case directory name, while the runtime
+// directory on disk keeps the spelling of PLUGIN.name (which may have capital
+// letters or differ from an alias). mainRuntimeName must return the on-disk
+// spelling so GetRuntimePackage and Uninstall succeed on case-insensitive file
+// systems as well as case-sensitive ones.
+func TestUninstallOfAnUnloadedSdkFindsRuntimeDirectory(t *testing.T) {
+	newNamedSDK := func(t *testing.T, sdkName, pluginName string) *impl {
+		t.Helper()
+		p := &testPlugin{
+			postInstall: func(ctx *plugin.PostInstallHookCtx) error {
+				return writeTestCommandAt(filepath.Join(ctx.SdkInfo[pluginName].Path, "bin"), "tool")
+			},
+		}
+		s := newTestSDK(t, p)
+		s.Name = sdkName
+		s.InstallPath = filepath.Join(s.envContext.PathMeta.Shared.Installs, sdkName)
+		s.plugin.Name = pluginName
+		stubShellAndRegistry(t)
+		capturePterm(t)
+		return s
+	}
+
+	for _, withReceipt := range []bool{true, false} {
+		label := "capitalised PLUGIN.name with receipt"
+		if !withReceipt {
+			label = "capitalised PLUGIN.name without receipt"
+		}
+		t.Run(label, func(t *testing.T) {
+			s := newNamedSDK(t, "mytool", "MyTool")
+			mustInstall(t, s, "1.0.0")
+			mustMakeGlobal(t, s, "1.0.0")
+			pkgDir := s.packagePath("1.0.0")
+			if !withReceipt {
+				if err := os.Remove(receiptPath(pkgDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Plant an addition and an earlier-sorting directory so the lookup
+			// must prefer the case-folded SDK name rather than the first entry.
+			for _, extra := range []string{"add-extra-1.0.0", "Aaa-1.0.0"} {
+				if err := os.MkdirAll(filepath.Join(pkgDir, extra), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "mytool"))
+			inst, err := unloaded.Installation("1.0.0")
+			if err != nil {
+				t.Fatalf("Installation(1.0.0) = %v", err)
+			}
+			if inst.Name != "MyTool" {
+				t.Errorf("Installation(1.0.0).Name = %q, want MyTool", inst.Name)
+			}
+			if err := unloaded.Uninstall("1.0.0"); err != nil {
+				t.Fatalf("Uninstall(1.0.0) = %v", err)
+			}
+			if got := s.globalVersion(); got != "" {
+				t.Errorf("global version = %q, want empty", got)
+			}
+			if s.CheckRuntimeExist("1.0.0") {
+				t.Error("1.0.0 is still installed")
+			}
+			if env.IsDirSymlink(filepath.Join(s.envContext.PathMeta.Working.GlobalSdkDir, "MyTool")) {
+				t.Error("global link MyTool is still present")
+			}
+		})
+	}
+
+	for _, withReceipt := range []bool{true, false} {
+		label := "aliased plugin with receipt"
+		if !withReceipt {
+			label = "aliased plugin without receipt"
+		}
+		t.Run(label, func(t *testing.T) {
+			s := newNamedSDK(t, "myalias", "Demo")
+			mustInstall(t, s, "1.0.0")
+			pkgDir := s.packagePath("1.0.0")
+			if withReceipt {
+				// Earlier-sorting directory verifies the receipt name is preferred.
+				if err := os.MkdirAll(filepath.Join(pkgDir, "Aaa-1.0.0"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Remove(receiptPath(pkgDir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "myalias"))
+			inst, err := unloaded.Installation("1.0.0")
+			if err != nil {
+				t.Fatalf("Installation(1.0.0) = %v", err)
+			}
+			if inst.Name != "Demo" {
+				t.Errorf("Installation(1.0.0).Name = %q, want Demo", inst.Name)
+			}
+			if err := unloaded.Uninstall("1.0.0"); err != nil {
+				t.Fatalf("Uninstall(1.0.0) = %v", err)
+			}
+			if s.CheckRuntimeExist("1.0.0") {
+				t.Error("1.0.0 is still installed")
+			}
+		})
+	}
+
+	t.Run("missing or empty version directory falls back to SDK name", func(t *testing.T) {
+		s := newNamedSDK(t, "mytool", "MyTool")
+		unloaded := NewUnloadedSdk(s.envContext, filepath.Join(t.TempDir(), "mytool")).(*impl)
+		if got := unloaded.mainRuntimeName("9.9.9"); got != "mytool" {
+			t.Errorf("mainRuntimeName(missing) = %q, want mytool", got)
+		}
+		emptyDir := unloaded.packagePath("8.8.8")
+		if err := os.MkdirAll(filepath.Join(emptyDir, "add-extra-8.8.8"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if got := unloaded.mainRuntimeName("8.8.8"); got != "mytool" {
+			t.Errorf("mainRuntimeName(no candidates) = %q, want mytool", got)
+		}
+	})
+}
+
+// Without the hook, use opens a new shell on Windows and waits for it. A caller
+// that uses several SDKs opens it itself, after the last one.
+func TestUseWithoutShellLeavesTheShellToTheCaller(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("use needs the hook on this system")
+	}
+	s := installedSDK(t)
+	opened := stubShellAndRegistry(t)
+	capturePterm(t)
+	t.Setenv(env.HookFlag, "")
+
+	for _, version := range []Version{"1.0.0", SystemVersion} {
+		*opened = 0
+		if err := s.UseWithoutShell(version, env.Global, false); err != nil {
+			t.Fatalf("UseWithoutShell(%s, global): %v", version, err)
+		}
+		if *opened != 0 {
+			t.Errorf("UseWithoutShell(%s) opened %d shells, want none", version, *opened)
+		}
+		if err := s.UseWithConfig(version, env.Global, false); err != nil {
+			t.Fatalf("UseWithConfig(%s, global): %v", version, err)
+		}
+		if *opened != 1 {
+			t.Errorf("UseWithConfig(%s) opened %d shells, want one", version, *opened)
+		}
+	}
+}
+
+// leaveLinks makes version the global one and leaves only its global links, as an
+// uninstall does that could not remove them.
+func leaveLinks(t *testing.T, s *impl, version Version) {
+	t.Helper()
+	mustMakeGlobal(t, s, version)
+	vfoxToml, err := s.envContext.LoadVfoxTomlByScope(env.Global)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vfoxToml.RemoveTool(s.Name)
+	if err := vfoxToml.Save(); err != nil {
+		t.Fatal(err)
+	}
+	mustRemove(t, s.packagePath(version))
+}
+
+func TestUnfinishedUninstalls(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	mustInstall(t, s, "5.0.0")
+	if got, err := s.UnfinishedUninstalls(); len(got) != 0 || err != nil {
+		t.Errorf("UnfinishedUninstalls = %q, %v, want none", got, err)
+	}
+
+	leaveLinks(t, s, "5.0.0")
+	if err := env.CreateDirSymlink(newExternalSDK(t), filepath.Join(s.envContext.GetLinkDirPathByScope(env.Global), "another")); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{
+		s.leftoverPath("4.0.0", 0),
+		s.leftoverPath("3.0.0", 12),
+		s.leftoverPath("1.0.0", 0),            // installed again since
+		s.leftoverPath("2.0.0", 0) + "-later", // not one that uninstall makes
+		s.leftoverPath("", 0),
+	} {
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := s.UnfinishedUninstalls(); !slices.Equal(got, []Version{"3.0.0", "4.0.0", "5.0.0"}) || err != nil {
+		t.Errorf("UnfinishedUninstalls = %q, %v, want 3.0.0, 4.0.0 and 5.0.0", got, err)
+	}
+
+	mustInstall(t, s, "5.0.0") // the links work again
+	if got, err := s.UnfinishedUninstalls(); !slices.Equal(got, []Version{"3.0.0", "4.0.0"}) || err != nil {
+		t.Errorf("UnfinishedUninstalls = %q, %v, want 3.0.0 and 4.0.0", got, err)
+	}
+}
+
+// The global links are left even when the directory of the SDK is gone.
+func TestUnfinishedUninstallsWithoutTheSDKDirectory(t *testing.T) {
+	s := installedSDK(t)
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	leaveLinks(t, s, "1.0.0")
+	mustRemove(t, s.InstallPath)
+	if got, err := s.UnfinishedUninstalls(); !slices.Equal(got, []Version{"1.0.0"}) || err != nil {
+		t.Errorf("UnfinishedUninstalls = %q, %v, want 1.0.0", got, err)
+	}
+}
+
+// What cannot be read may hide what an uninstall left, so it is not taken for nothing.
+func TestLeftoversThatCannotBeRead(t *testing.T) {
+	for _, tt := range []struct {
+		name, want string
+		damage     func(t *testing.T, s *impl)
+	}{
+		{"the global version", "could not read the global version, so nothing was removed: ", func(t *testing.T, s *impl) {
+			mustWrite(t, filepath.Join(s.envContext.PathMeta.User.Home, ".vfox.toml"), "[tools")
+		}},
+		{"the global links", "could not read the global links: ", func(t *testing.T, s *impl) {
+			links := s.envContext.GetLinkDirPathByScope(env.Global)
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows says that a directory which is a file does not exist")
+			}
+			mustRemove(t, links)
+			mustWrite(t, links, "not a directory")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := installedSDK(t)
+			stubShellAndRegistry(t)
+			capturePterm(t)
+			mustInstall(t, s, "2.0.0")
+			leaveLinks(t, s, "2.0.0")
+			if left, err := s.HasLeftovers("2.0.0"); !left || err != nil {
+				t.Fatalf("HasLeftovers(2.0.0) = %v, %v, want true", left, err)
+			}
+			tt.damage(t, s)
+
+			if left, err := s.HasLeftovers("2.0.0"); left || err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("HasLeftovers(2.0.0) = %v, %v, want the error %q", left, err, tt.want)
+			}
+			if got, err := s.UnfinishedUninstalls(); got != nil || err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("UnfinishedUninstalls = %q, %v, want the error %q", got, err, tt.want)
+			}
+		})
+	}
+
+	t.Run("the SDK directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows says that a directory which is a file does not exist")
+		}
+		s := installedSDK(t)
+		mustRemove(t, s.InstallPath)
+		mustWrite(t, s.InstallPath, "not a directory")
+		if got, err := s.UnfinishedUninstalls(); got != nil || err == nil {
+			t.Errorf("UnfinishedUninstalls = %q, %v, want an error", got, err)
+		}
+	})
+}
+
+// When nothing is installed under the version, use takes the newest one that was
+// installed as one of the names it is given, and says what it could not find out.
+func TestUseTakesAVersionInstalledAsTheName(t *testing.T) {
+	damaged := func(version Version) func(t *testing.T, s channelSDK) {
+		return func(t *testing.T, s channelSDK) {
+			mustWrite(t, receiptPath(s.packagePath(version)), "{")
+		}
+	}
+	for _, tt := range []struct {
+		name        string
+		version     Version
+		installedAs []Version
+		setup       func(t *testing.T, s channelSDK)
+		want        string // the global version after it
+		printed     string
+		err         string
+	}{
+		{name: "the newest", version: "stable", installedAs: []Version{"stable"}, want: "3.3.0"},
+		{name: "a name other than the version", version: "vstable", installedAs: []Version{"vstable", "stable"}, want: "3.3.0"},
+		{name: "an installed version", version: "3.2.0", installedAs: []Version{"stable"}, want: "3.2.0"},
+		{name: "no names", version: "stable", want: "1.0.0", err: "test-sdk@stable is not installed"},
+		{name: "a name nothing was installed as", version: "beta", installedAs: []Version{"beta"}, want: "1.0.0", err: "test-sdk@beta is not installed"},
+		{name: "a damaged receipt beside a match", version: "stable", installedAs: []Version{"stable"}, setup: damaged("3.3.0"), want: "3.2.0",
+			printed: "Using test-sdk@3.2.0, although vfox cannot tell what every version of test-sdk was installed as: cannot read the receipt of test-sdk@3.3.0: "},
+		{name: "a damaged receipt and no match", version: "beta", installedAs: []Version{"beta"}, setup: damaged("3.3.0"), want: "1.0.0",
+			err: "test-sdk@beta is not installed; vfox cannot tell what every version of test-sdk was installed as: cannot read the receipt of test-sdk@3.3.0: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newChannelSDK(t)
+			s.installAs(t, "stable", "3.3.0")
+			mustInstall(t, s.impl, "1.0.0")
+			stubShellAndRegistry(t)
+			out := capturePterm(t)
+			mustMakeGlobal(t, s.impl, "1.0.0")
+			if tt.setup != nil {
+				tt.setup(t, s)
+			}
+
+			err := s.UseWithConfig(tt.version, env.Global, false, tt.installedAs...)
+			if tt.err == "" {
+				if err != nil {
+					t.Errorf("UseWithConfig(%s): %v", tt.version, err)
+				}
+			} else if notExists := (*VersionNotExistsError)(nil); !errors.As(err, &notExists) || !strings.HasPrefix(err.Error(), tt.err) {
+				t.Errorf("UseWithConfig(%s): %v, want a VersionNotExistsError that says %q", tt.version, err, tt.err)
+			}
+			if got := s.globalVersion(); string(got) != tt.want {
+				t.Errorf("global version = %q, want %q", got, tt.want)
+			}
+			printed := pterm.RemoveColorFromString(out.String())
+			if !strings.Contains(printed, tt.printed) || tt.printed == "" && strings.Contains(printed, "although") {
+				t.Errorf("use printed %q, want %q", printed, tt.printed)
+			}
+		})
+	}
+
+	t.Run("PreUse fails", func(t *testing.T) {
+		s := newChannelSDK(t)
+		stubShellAndRegistry(t)
+		t.Setenv(env.HookFlag, "bash")
+		refused := errors.New("the channel list is damaged")
+		s.plugin.Plugin.(*testPlugin).preUse = func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error) { return nil, refused }
+		if err := s.UseWithConfig("stable", env.Global, false, "stable"); !errors.Is(err, refused) {
+			t.Errorf("UseWithConfig(stable): %v, want the error of PreUse", err)
+		}
+		if got := s.globalVersion(); got != "" {
+			t.Errorf("global version = %q, want none", got)
+		}
+	})
+}
+
+// failReinstall makes a reinstall of version fail over an interrupted installation. There
+// is nothing to go back to then, so it leaves only the receipt it kept.
+func failReinstall(t *testing.T, s channelSDK, version Version) {
+	t.Helper()
+	mustWrite(t, s.installMarkerPath(version), "")
+	p := s.plugin.Plugin.(*testPlugin)
+	postInstall := p.postInstall
+	p.postInstall = func(*plugin.PostInstallHookCtx) error { return errors.New("no space left") }
+	defer func() { p.postInstall = postInstall }()
+	if _, err := s.InstallResolvedWithOptions(version, InstallOptions{Reinstall: true}); err == nil {
+		t.Fatalf("the reinstallation of %s did not fail", version)
+	}
+	if s.HasVersion(version) || !exists(s.keptReceiptPath(version)) {
+		t.Fatalf("the failed reinstallation of %s did not leave its receipt alone", version)
+	}
+}
+
+// The receipt kept of 3.3.0 makes it one that may have been installed as stable, until
+// uninstall deletes it. The receipts and the local files kept of others stay.
+func TestUninstallDeletesTheReceiptOfAFailedReinstall(t *testing.T) {
+	s := newChannelSDK(t)
+	s.installAs(t, "stable", "3.3.0")
+	s.installAs(t, "stable", "3.4.0")
+	stubShellAndRegistry(t)
+	failReinstall(t, s, "3.3.0")
+	failReinstall(t, s, "3.4.0")
+	local := filepath.Join(s.InstallPath, keptPrefix+"3.3.0-1", "v-3.3.0")
+	if err := os.MkdirAll(local, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	if left, err := s.HasLeftovers("3.3.0"); !left || err != nil {
+		t.Errorf("HasLeftovers(3.3.0) = %v, %v, want true", left, err)
+	}
+	if got, err := s.UnfinishedUninstalls(); len(got) != 0 || err != nil {
+		t.Errorf("UnfinishedUninstalls = %q, %v, want none: nothing was uninstalled", got, err)
+	}
+	out := capturePterm(t)
+	if err := s.Uninstall("3.3.0"); err != nil {
+		t.Fatalf("Uninstall(3.3.0): %v", err)
+	}
+	if want := "Removed what was left of test-sdk@3.3.0."; !strings.Contains(out.String(), want) {
+		t.Errorf("Uninstall(3.3.0) printed %q, want %q", out, want)
+	}
+	if exists(s.keptReceiptPath("3.3.0")) || !exists(s.keptReceiptPath("3.4.0")) || !exists(local) {
+		t.Error("Uninstall(3.3.0) must delete the receipt kept of 3.3.0 and nothing else")
+	}
+	if err := s.Uninstall("3.3.0"); err == nil || !strings.Contains(err.Error(), "is not installed") {
+		t.Errorf("a second Uninstall(3.3.0): %v, want it to be not installed", err)
+	}
+
+	if err := s.Uninstall("3.4.0"); err != nil {
+		t.Fatalf("Uninstall(3.4.0): %v", err)
+	}
+	if got, err := s.InstalledAs("stable"); !slices.Equal(got, []Version{"3.2.0"}) || err != nil {
+		t.Errorf("InstalledAs(stable) = %q, %v, want 3.2.0", got, err)
+	}
+}
+
+// A reinstallation needs the receipt it kept, so one that runs keeps it.
+func TestUninstallLeavesTheReceiptToARunningReinstall(t *testing.T) {
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	hold := func(t *testing.T, s channelSDK) {
+		t.Helper()
+		lock, err := acquireInstallLock(s.versionLockPath("3.2.0"), exclusiveLock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = lock.Close() })
+	}
+	check := func(t *testing.T, s channelSDK) {
+		t.Helper()
+		if !exists(s.keptReceiptPath("3.2.0")) {
+			t.Error("Uninstall deleted the receipt that the reinstallation kept")
+		}
+	}
+
+	t.Run("before its marker is written", func(t *testing.T) {
+		s := newChannelSDK(t)
+		failReinstall(t, s, "3.2.0")
+		hold(t, s)
+		if err := s.Uninstall("3.2.0"); !IsInstallLockHeld(err) {
+			t.Errorf("Uninstall(3.2.0): %v, want a refusal because of the lock", err)
+		}
+		check(t, s)
+	})
+	t.Run("while the old version is still there", func(t *testing.T) {
+		s := newChannelSDK(t)
+		mustWrite(t, s.keptReceiptPath("3.2.0"), "{}")
+		hold(t, s)
+		if err := s.Uninstall("3.2.0"); !IsInstallLockHeld(err) {
+			t.Errorf("Uninstall(3.2.0): %v, want a refusal because of the lock", err)
+		}
+		check(t, s)
+	})
+	t.Run("in PostInstall", func(t *testing.T) {
+		s := newChannelSDK(t)
+		failReinstall(t, s, "3.2.0")
+		p := s.plugin.Plugin.(*testPlugin)
+		postInstall := p.postInstall
+		p.postInstall = func(ctx *plugin.PostInstallHookCtx) error {
+			if left, err := s.HasLeftovers("3.2.0"); left || err != nil {
+				t.Errorf("HasLeftovers(3.2.0) = %v, %v, want false", left, err)
+			}
+			if err := s.Uninstall("3.2.0"); err == nil {
+				t.Error("Uninstall(3.2.0) succeeded during its reinstallation")
+			}
+			check(t, s)
+			return postInstall(ctx)
+		}
+		if _, err := s.InstallResolvedWithOptions("3.2.0", InstallOptions{Reinstall: true}); err != nil {
+			t.Fatalf("the reinstallation failed: %v", err)
+		}
+		if exists(s.keptReceiptPath("3.2.0")) {
+			t.Error("the reinstallation left the receipt it kept")
+		}
+	})
+}
+
+// A reinstallation that ended before it touched the installed version can leave the
+// receipt too, and it goes with the version.
+func TestUninstallDeletesAReceiptKeptOfAnInstalledVersion(t *testing.T) {
+	stubShellAndRegistry(t)
+	capturePterm(t)
+	s := newChannelSDK(t)
+	mustWrite(t, s.keptReceiptPath("3.2.0"), "{}")
+	if left, err := s.HasLeftovers("3.2.0"); left || err != nil {
+		t.Errorf("HasLeftovers(3.2.0) = %v, %v, want false for an installed version", left, err)
+	}
+	if err := s.Uninstall("3.2.0"); err != nil {
+		t.Errorf("Uninstall(3.2.0): %v", err)
+	}
+	if exists(s.keptReceiptPath("3.2.0")) {
+		t.Error("Uninstall left the receipt kept of the version")
+	}
+
+	// One that cannot be deleted is reported, as other files are.
+	s.installAs(t, "stable", "3.2.0")
+	if err := os.MkdirAll(filepath.Join(s.keptReceiptPath("3.2.0"), "file"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Uninstall("3.2.0"); !errors.Is(err, ErrFilesLeft) || !strings.Contains(err.Error(), s.keptReceiptPath("3.2.0")) {
+			t.Errorf("Uninstall(3.2.0): %v, want the receipt that is left", err)
+		}
 	}
 }

@@ -26,12 +26,14 @@ import (
 // Based on https://github.com/direnv/direnv/blob/master/internal/cmd/shell_bash.go
 const bashHook = `
 {{.EnvContent}}
-
+` + msysSessionDir + `
 export __VFOX_PID=$$;
 export __VFOX_SHELL='bash';
 
 _vfox_hook() {
   local previous_exit_status=$?;
+  local _vfox_int_trap;
+  _vfox_int_trap="$(trap -p SIGINT)";
   trap -- '' SIGINT;
   {{if .EnablePidCheck}}
   # Check if PID changed (e.g., in tmux new pane)
@@ -40,7 +42,8 @@ _vfox_hook() {
   fi
   {{end}}
   eval "$({{.SelfPath}} env -s bash)";
-  trap - SIGINT;
+  # trap -p prints a command to restore the trap, or nothing for the default.
+  eval "${_vfox_int_trap:-trap - SIGINT}";
   return $previous_exit_status;
 };
 if ! [[ "${PROMPT_COMMAND[*]:-}" =~ _vfox_hook ]]; then
@@ -62,12 +65,34 @@ if [[ "$_vfox_exit_trap" != *_vfox_cleanup* ]]; then
     # In a subshell, trap -p prints the trap of the parent, which only the parent runs.
     trap -- '_vfox_cleanup' EXIT;
   else
-    # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT
+    # trap -p prints the command to set the trap again: trap -- '<handler>' EXIT.
+    # With no trap, bash --posix prints "trap -- - EXIT". "-" is not a command.
     eval "_vfox_exit_trap=($_vfox_exit_trap)";
+    if [[ "${_vfox_exit_trap[2]:-}" == "-" ]]; then
+      _vfox_exit_trap[2]="";
+    fi
     trap -- "${_vfox_exit_trap[2]:-}"$'\n''_vfox_cleanup' EXIT;
   fi
 fi
 unset _vfox_exit_trap
+`
+
+// msysSessionDir names the session directory after the Windows PID of the shell
+// in Git Bash and other MSYS2 or Cygwin shells, the only ones with a winpid file.
+// There $(vfox activate bash) runs vfox under a process of its own, which ends
+// with the substitution. vfox names the directory after that process, so the
+// cleanup of another shell would delete it the next day under a running session.
+// A shell started from one with a Windows PID, such as PowerShell, keeps the
+// directory of that shell, and what "vfox use -s" selected there, while it runs.
+// Reading /proc/self with a builtin starts no process, and is right in a subshell.
+const msysSessionDir = `
+{{if not .SharesParentSession}}
+if [[ -r /proc/self/winpid ]]; then
+  read -r _vfox_winpid < /proc/self/winpid;
+  export __VFOX_CURTMPPATH="${__VFOX_CURTMPPATH%-*}-$_vfox_winpid";
+  unset _vfox_winpid;
+fi
+{{end}}
 `
 
 type bash struct{}

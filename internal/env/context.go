@@ -24,9 +24,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/version-fox/vfox/internal/config"
 	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/filelock"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
@@ -41,20 +43,110 @@ type RuntimeEnvContext struct {
 // LoadVfoxTomlByScope loads the config for the specified scope
 // pathmeta is not aware of scope, but we don't need to track it in VfoxToml
 func (m *RuntimeEnvContext) LoadVfoxTomlByScope(scope UseScope) (*pathmeta.VfoxToml, error) {
-	var dir string
+	dir, err := m.configDir(scope)
+	if err != nil {
+		return nil, err
+	}
+	return pathmeta.LoadConfig(dir)
+}
 
+func (m *RuntimeEnvContext) configDir(scope UseScope) (string, error) {
 	switch scope {
 	case Global:
-		dir = m.PathMeta.User.Home
+		return m.PathMeta.User.Home, nil
 	case Project:
-		dir = m.PathMeta.Working.Directory
+		return m.PathMeta.Working.Directory, nil
 	case Session:
-		dir = m.PathMeta.Working.SessionSdkDir
+		return m.PathMeta.Working.SessionSdkDir, nil
 	default:
-		return nil, fmt.Errorf("unknown scope: %v", scope)
+		return "", fmt.Errorf("unknown scope: %v", scope)
 	}
+}
 
-	return pathmeta.LoadConfig(dir)
+// vfoxTomlLockName is the lock file that a change of a scope's config takes. It
+// stays in place after the change.
+const vfoxTomlLockName = ".vfox.toml.lock"
+
+// LockVfoxToml keeps other processes from changing the configs of scopes until
+// unlock is called. Take it before loading a config that is going to be saved:
+// without it, two processes load the same file, and the one that saves last
+// drops the change of the other. It is not reentrant.
+//
+// A config is not locked where this user may not create the lock file, as in a
+// read-only project. A command that has nothing to change there still works, and
+// one that has fails when it saves.
+func (m *RuntimeEnvContext) LockVfoxToml(scopes ...UseScope) (unlock func(), err error) {
+	var paths []string
+	for _, scope := range scopes {
+		path, err := m.vfoxTomlLockPath(scope)
+		if err != nil {
+			return nil, err
+		}
+		// In the home directory the project and the global scope share a lock.
+		if !slices.ContainsFunc(paths, func(p string) bool { return sameDir(filepath.Dir(p), filepath.Dir(path)) }) {
+			paths = append(paths, path)
+		}
+	}
+	// Every process takes several locks in the same order, so that no two of them
+	// wait for each other.
+	slices.Sort(paths)
+
+	var held []*os.File
+	unlock = func() {
+		for _, file := range held {
+			_ = file.Close() // Nothing was written to it; this only releases the lock.
+		}
+	}
+	for _, path := range paths {
+		err := m.makeLockDir(filepath.Dir(path))
+		var file *os.File
+		if err == nil {
+			file, err = filelock.Acquire(path)
+		}
+		if filelock.IsReadOnlyOpenError(err) {
+			continue
+		}
+		if err != nil {
+			unlock()
+			return nil, fmt.Errorf("cannot lock the version config: %w", err)
+		}
+		held = append(held, file)
+	}
+	return unlock, nil
+}
+
+// makeLockDir creates the directory of a lock file if it does not exist. A command
+// that puts links in the .vfox directory of a project also adds the directory to
+// the project's .gitignore. One that only needs the lock, such as unuse, leaves
+// that file alone, so the .vfox directory it creates ignores itself.
+func (m *RuntimeEnvContext) makeLockDir(dir string) error {
+	if dir == filepath.Dir(m.PathMeta.Working.ProjectSdkDir) && os.Mkdir(dir, pathmeta.ReadWriteAuth) == nil {
+		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0644); err != nil {
+			return err
+		}
+	}
+	return os.MkdirAll(dir, pathmeta.ReadWriteAuth)
+}
+
+// vfoxTomlLockPath returns the lock file for the config of scope. It is next to
+// the config, except for a project: there it is in the .vfox directory, which
+// is not committed, unlike the .vfox.toml next to it.
+func (m *RuntimeEnvContext) vfoxTomlLockPath(scope UseScope) (string, error) {
+	home := m.PathMeta.User.Home
+	switch scope {
+	case Global:
+		return filepath.Join(home, vfoxTomlLockName), nil
+	case Project:
+		if sameDir(m.PathMeta.Working.Directory, home) {
+			// Run inside the vfox home, the project config is the global one.
+			return filepath.Join(home, vfoxTomlLockName), nil
+		}
+		return filepath.Join(filepath.Dir(m.PathMeta.Working.ProjectSdkDir), vfoxTomlLockName), nil
+	case Session:
+		return filepath.Join(m.PathMeta.Working.SessionSdkDir, vfoxTomlLockName), nil
+	default:
+		return "", fmt.Errorf("unknown scope: %v", scope)
+	}
 }
 
 // LoadVfoxTomlChainByScopes loads configs for multiple scopes and returns a chain
@@ -74,22 +166,46 @@ func (m *RuntimeEnvContext) LoadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxT
 	return chain, nil
 }
 
+// ReadVfoxTomlChainByScopes is LoadVfoxTomlChainByScopes for a command that only
+// reads: it writes nothing (see pathmeta.ReadConfig).
+func (m *RuntimeEnvContext) ReadVfoxTomlChainByScopes(scopes ...UseScope) (VfoxTomlChain, error) {
+	chain := NewVfoxTomlChain()
+	for _, scope := range scopes {
+		dir, err := m.configDir(scope)
+		if err != nil {
+			return chain, err
+		}
+		c, err := pathmeta.ReadConfig(dir)
+		if err != nil {
+			return chain, err
+		}
+		chain.Add(c, scope)
+	}
+	return chain, nil
+}
+
 // HttpClient creates an HTTP client based on the proxy settings in the user configuration.
 // Its requests carry the vfox User-Agent unless they set one themselves.
 // It returns an error when the proxy is enabled and its URL does not parse.
 func (m *RuntimeEnvContext) HttpClient() (*http.Client, error) {
-	transport := http.DefaultTransport
+	base := http.DefaultTransport
 	if m.UserConfig.Proxy.Enable {
 		uri, err := url.Parse(m.UserConfig.Proxy.Url)
 		if err != nil {
 			return nil, fmt.Errorf("invalid proxy url: %w", util.RedactError(err))
 		}
-		transport = &http.Transport{
+		base = &http.Transport{
 			Proxy: http.ProxyURL(uri),
 		}
 	}
+	// The default transport can use a proxy too, from the environment.
+	if transport, ok := base.(*http.Transport); ok {
+		transport = transport.Clone()
+		util.KeepProxyStatus(transport)
+		base = transport
+	}
 	return &http.Client{
-		Transport: util.WithDefaultUserAgent(transport, util.UserAgent(m.RuntimeVersion, "", "")),
+		Transport: util.WithDefaultUserAgent(base, util.UserAgent(m.RuntimeVersion, "", "")),
 	}, nil
 }
 

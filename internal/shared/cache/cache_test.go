@@ -49,6 +49,8 @@ func TestDurationString(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		time.Minute + 2500*time.Millisecond: "1m2.5s",
 		90 * time.Minute:                    "1h30m",
+		500 * time.Millisecond:              "500ms",
+		-5 * time.Second:                    "-5s",
 	} {
 		if got := Duration(d).String(); got != want {
 			t.Errorf("Duration(%v).String() = %q, want %q", d, got, want)
@@ -72,7 +74,10 @@ func TestDurationUnmarshalYAML(t *testing.T) {
 		}
 	}
 	// "vfox config" refuses these, so the file does too.
-	for _, text := range []string{"-5m", "-1s", "500ms"} {
+	for _, text := range []string{
+		"-5m", "-1s", "500ms",
+		"3600", "24", "-5", "99999999999999999999", "1.5", "0.0", "true", "2026-12-22", "[12h]", "{hours: 12}",
+	} {
 		var d Duration
 		if err := yaml.Unmarshal([]byte(text), &d); err == nil {
 			t.Errorf("yaml.Unmarshal(%s) = %v, want an error", text, time.Duration(d))

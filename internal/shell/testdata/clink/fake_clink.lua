@@ -101,16 +101,20 @@ function clink.argmatcher(name)
     return matcher
 end
 
--- These complete files and directories in Clink. Here they only record that they
--- were called, for fakeclink.completes_files().
+-- Completing files or directories sets this, for fakeclink.completes_files().
 local files_requested = false
 
-function clink.filematches()
+function clink.filematches(_)
     files_requested = true
     return {}
 end
 
-clink.dirmatches = clink.filematches
+-- The directories in the current directory. Clink matches word itself, here
+-- fakeclink.complete filters by it.
+function clink.dirmatches(_)
+    files_requested = true
+    return { "project\\", "vfox-alpha\\" }
+end
 
 function clink.promptfilter(priority)
     local filter = { priority = priority }
@@ -223,8 +227,8 @@ end
 
 -- Returns what pressing <Tab> would offer after `line` (a command line whose
 -- last word is the one being completed; end it with a space to complete a new
--- word). Matches are filtered by the typed prefix, as Clink does. Files are not
--- among them, see fakeclink.completes_files().
+-- word). Matches are filtered by the typed prefix, as Clink does. For files,
+-- see fakeclink.completes_files().
 function fakeclink.complete(line)
     local _, slot, words, state, user_data = parse(line)
     local word = words[#words]

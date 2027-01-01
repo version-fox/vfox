@@ -18,6 +18,7 @@ package printer
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -25,15 +26,19 @@ import (
 	"github.com/pterm/pterm"
 )
 
+// ErrNoAnswer is the error of a confirmation that ended without an answer: Ctrl-C
+// or Ctrl-D, or an input that ended. The result is then no.
+var ErrNoAnswer = errors.New("no answer was given")
+
 // Confirm asks a yes-or-no question with p, on the terminal of the process: see
-// StdinPrompt.
+// StdinPrompt. Its error is ErrNoAnswer when the question was left unanswered.
 func Confirm(p *pterm.InteractiveConfirmPrinter, text string) (bool, error) {
 	return StdinPrompt().Confirm(p, text)
 }
 
 // lineConfirm asks text and reads an answer line. The confirm or reject text, or
 // its first letter, settles it; an empty line gives the default; an input that
-// ends gives no.
+// ends without an answer gives no and ErrNoAnswer.
 func lineConfirm(in io.Reader, out io.Writer, p pterm.InteractiveConfirmPrinter, text string) (bool, error) {
 	if text == "" {
 		text = p.DefaultText
@@ -58,7 +63,7 @@ func lineConfirm(in io.Reader, out io.Writer, p pterm.InteractiveConfirmPrinter,
 		case "":
 			if readErr == io.EOF {
 				_, _ = fmt.Fprintln(out)
-				return false, nil
+				return false, ErrNoAnswer
 			}
 			return p.DefaultValue, nil
 		case yes, strings.ToLower(p.ConfirmText):
@@ -67,7 +72,7 @@ func lineConfirm(in io.Reader, out io.Writer, p pterm.InteractiveConfirmPrinter,
 			return false, nil
 		}
 		if readErr == io.EOF {
-			return false, nil
+			return false, ErrNoAnswer
 		}
 	}
 }

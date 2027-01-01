@@ -18,17 +18,22 @@ package commands
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
+
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/shared/printer"
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
 var Remove = &cli.Command{
-	Name:  "remove",
-	Usage: "Remove a plugin",
+	Name:      "remove",
+	Usage:     "Remove one or more plugins",
+	ArgsUsage: "<plugin>...",
 	Flags: []cli.Flag{
 		&cli.BoolFlag{
 			Name:    "yes",
@@ -36,14 +41,14 @@ var Remove = &cli.Command{
 			Usage:   "Skip confirmation prompt",
 		},
 	},
-	Action:   removeCmd,
-	Category: CategoryPlugin,
+	ShellComplete: completeSdkArg(sdkArg{name: true, list: true}),
+	Action:        removeCmd,
+	Category:      CategoryPlugin,
 }
 
 func removeCmd(ctx context.Context, cmd *cli.Command) error {
 	args := cmd.Args()
-	l := args.Len()
-	if l < 1 {
+	if args.Len() == 0 {
 		return cli.Exit("invalid arguments", 1)
 	}
 	yes := cmd.Bool("yes")
@@ -53,7 +58,16 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer manager.Close()
-	pterm.Println("Removing this plugin will remove the installed sdk along with the plugin.")
+
+	if args.Len() == 1 {
+		pluginName := args.First()
+		normalizedName := strings.ToLower(pluginName)
+		if plugin.IsValidName(normalizedName) && !plugin.IsAdded(plugin.DirPath(manager.RuntimeEnvContext.PathMeta.Shared.Plugins, normalizedName)) {
+			return internal.NotFoundError{Msg: fmt.Sprintf("%s not installed", pluginName)}
+		}
+	}
+
+	pterm.Printf("Removing the following plugins will also remove their installed SDKs: %s\n", strings.Join(args.Slice(), ", "))
 
 	if !yes {
 		if util.IsNonInteractiveTerminal() {
@@ -69,5 +83,5 @@ func removeCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 
-	return manager.Remove(args.First())
+	return forEachArg(cmd, manager.Remove)
 }

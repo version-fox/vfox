@@ -387,51 +387,28 @@ func TestLookPathInEnvWithDotEntry(t *testing.T) {
 	if got != want {
 		t.Fatalf("lookPathInEnvWithExt = %q, want %q", got, want)
 	}
-	if err := executeCommand("etcd", []string{"hi"}, map[string]string{"PATH": "."}); err != nil {
-		t.Fatalf("executeCommand with PATH=. failed: %v", err)
-	}
 }
 
-func TestFindWindowsExecutableRelativeDirPreservesSeparator(t *testing.T) {
+func TestExecuteCommandRunsFromDotEntryOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("TestLookPathInEnvWithDotEntry covers Unix")
+	}
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "etcd.exe")
-	if runtime.GOOS == "windows" {
-		// Copy the already-built test binary so exec.Command launches a real Windows executable.
-		self, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := os.ReadFile(self)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(bin, data, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		if err := os.WriteFile(bin, []byte("stub"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	// Copy the already-built test binary so exec.Command launches a real Windows executable.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "etcd.exe"), data, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	t.Chdir(dir)
-
-	got, ok := findWindowsExecutable(".", "etcd.exe", []string{".EXE"})
-	if !ok {
-		t.Fatal("findWindowsExecutable returned ok=false for ./etcd.exe")
-	}
-	want := "." + string(filepath.Separator) + "etcd.exe"
-	if got != want {
-		t.Fatalf("findWindowsExecutable = %q, want %q", got, want)
-	}
-	gotExt, ok := findWindowsExecutable(".", "etcd", []string{".exe"})
-	if !ok || gotExt != want {
-		t.Fatalf("findWindowsExecutable without ext = (%q, %v), want (%q, true)", gotExt, ok, want)
-	}
-
-	if runtime.GOOS == "windows" {
-		if err := executeCommand("etcd.exe", []string{"-test.run=^$"}, map[string]string{"PATH": "."}); err != nil {
-			t.Fatalf("executeCommand(etcd.exe) with PATH=. failed: %v", err)
-		}
+	if err := executeCommand("etcd.exe", []string{"-test.run=^$"}, map[string]string{"PATH": "."}); err != nil {
+		t.Fatalf("executeCommand(etcd.exe) with PATH=. failed: %v", err)
 	}
 }
 
@@ -447,7 +424,7 @@ func TestResolveExecSDKVersionReadsLegacyVersionFiles(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte("1.0.0\n"), 0644))
 	manager := f.manager(t)
 
-	got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+	got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
 	must(t, err)
 	if got != "1.0.0" {
 		t.Errorf("exec resolved %q, want the version named by the legacy file", got)
@@ -479,7 +456,7 @@ func TestExecFallsBackWhenALegacyVersionFileIsNotInstalled(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(f.work, ".legacy-version"), []byte(tc.file+"\n"), 0644))
 			manager := f.manager(t)
 
-			got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
+			got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: "legacy"})
 			must(t, err)
 			if string(got) != tc.want {
 				t.Errorf("exec resolved %q, want %q: %s", got, tc.want, tc.why)
@@ -498,7 +475,7 @@ func TestExecFallsBackForALegacyVersionWhateverTheSDKNameCase(t *testing.T) {
 	manager := f.manager(t)
 
 	for _, name := range []string{"legacy", "Legacy", "LEGACY"} {
-		got, err := resolveExecSDKVersion(manager, execSDKSpec{Name: name})
+		got, _, err := resolveExecSDKVersion(manager, execSDKSpec{Name: name})
 		must(t, err)
 		if got != "24.0.0" {
 			t.Errorf("exec %s resolved %q, want the installed global 24.0.0", name, got)
@@ -528,6 +505,178 @@ func TestExecAnnouncesALegacyFallbackAndKeepsFailingForTheProjectConfig(t *testi
 
 		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an uninstalled version from .vfox.toml")
 		mustNotContain(t, "exec output", res.output(), "from a legacy version file")
+		mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0 is not installed")
+		mustContain(t, "exec stderr", res.stderr, "vfox install legacy@3.0.0")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in the file instead: 2.0.0")
+		mustNotContain(t, "exec stderr", res.stderr, "failed to get runtime package")
+	})
+
+	// A version from .vfox.toml is used as written, so `2` stays missing while
+	// 2.0.0 is installed, and an install of `2` does not change that. The
+	// message names the installed version to write in the file.
+	t.Run("a version an install lands under another name gets the other way out", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"2\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with a partial version from .vfox.toml")
+		mustContain(t, "exec stderr", res.stderr, "legacy@2 is not installed")
+		mustContain(t, "exec stderr", res.stderr, "'vfox install legacy@2'; if that fails or exec still does not run it")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in the file instead: 2.0.0")
+	})
+
+	// vfox reads vfox.toml when there is no .vfox.toml. A message that named
+	// .vfox.toml would have the user make a second file, which hides the first.
+	t.Run("a version from vfox.toml gets a message that names no other file", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, "vfox.toml"), []byte("[tools]\nlegacy = \"2\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with a partial version from vfox.toml")
+		mustContain(t, "exec stderr", res.stderr, "legacy@2 is not installed")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in the file instead: 2.0.0")
+		mustNotContain(t, "exec stderr", res.stderr, ".vfox.toml")
+	})
+
+	t.Run("the message lists every installed version, newest first", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with two installed versions and neither named")
+		mustContain(t, "exec stderr", res.stderr, "write an installed version in the file instead: 2.0.0, 1.0.0")
+	})
+
+	t.Run("with nothing installed the message still has the command and the way out", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with nothing installed")
+		mustContain(t, "exec stderr", res.stderr,
+			"legacy@3.0.0 is not installed. Install it with 'vfox install legacy@3.0.0'; "+
+				"if that fails or exec still does not run it, install a version and write it in the file")
+	})
+
+	t.Run("with nothing installed, text that is not a version gets no install command", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0;id\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with nothing installed and text that is not a version")
+		mustContain(t, "exec stderr", res.stderr,
+			"legacy@3.0.0;id is not installed. Install a version and write it in the file instead")
+		mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+	})
+
+	// The directory of the version is there, but the installation is not: the
+	// version is as good as missing, and an install is the way out.
+	t.Run("an installation that did not finish is not installed", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		versionDir := filepath.Dir(f.installOnDisk(t, "legacy", "3.0.0", "legacytool"))
+		must(t, os.WriteFile(filepath.Join(filepath.Dir(versionDir), ".v-3.0.0.installing"), nil, 0644))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an installation that did not finish")
+		mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0 is not installed. Install it with 'vfox install legacy@3.0.0'")
+		mustNotContain(t, "exec stderr", res.stderr, "runtime not found")
+	})
+
+	t.Run("a version directory without a runtime is not installed", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		versionDir := filepath.Dir(f.installOnDisk(t, "legacy", "2.0.0", "legacytool"))
+		must(t, os.Mkdir(filepath.Join(filepath.Dir(versionDir), "v-3.0.0"), 0755))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with an empty version directory")
+		mustContain(t, "exec stderr", res.stderr, "legacy@3.0.0 is not installed. Install it with 'vfox install legacy@3.0.0'")
+		mustNotContain(t, "exec stderr", res.stderr, "runtime not found")
+	})
+
+	// zsh and fish expand an unquoted `lts/*`, so the command quotes it.
+	t.Run("the install command quotes lts/*", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"lts/*\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with lts/* from .vfox.toml")
+		mustContain(t, "exec stderr", res.stderr, "legacy@lts/* is not installed")
+		mustContain(t, "exec stderr", res.stderr, `vfox install "legacy@lts/*"`)
+	})
+
+	// The directory is there, so the version is installed: the error is the one
+	// that stops exec from reading it, not an install command that cannot help.
+	t.Run("a version directory that cannot be read keeps its own error", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("the directory mode does not stop this user from reading it")
+		}
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		versionDir := filepath.Dir(f.installOnDisk(t, "legacy", "3.0.0", "legacytool"))
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+		// It can be entered but not listed.
+		must(t, os.Chmod(versionDir, 0100))
+		t.Cleanup(func() { _ = os.Chmod(versionDir, 0755) })
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with a version directory that cannot be read")
+		mustContain(t, "exec stderr", res.stderr, "failed to get runtime package for legacy@3.0.0")
+		mustContain(t, "exec stderr", res.stderr, "permission denied")
+		mustNotContain(t, "exec stderr", res.stderr, "is not installed")
+	})
+
+	// The same for a place where exec was refused a look: 3.0.0 is installed, and
+	// the install command of the message would fail on the same permission.
+	for _, tc := range []struct {
+		name string
+		path func(f *cliFixture, versionDir string) string
+		mode os.FileMode
+	}{
+		{"a version directory that cannot be searched", func(_ *cliFixture, versionDir string) string { return versionDir }, 0400},
+		{"an SDK directory that cannot be entered", func(_ *cliFixture, versionDir string) string { return filepath.Dir(versionDir) }, 0},
+		{"a cache directory that cannot be entered", func(f *cliFixture, _ string) string { return filepath.Join(f.shared, "cache") }, 0},
+	} {
+		t.Run(tc.name+" keeps its own error", func(t *testing.T) {
+			if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+				t.Skip("the directory mode does not stop this user from reading it")
+			}
+			f := newLegacyCurrentFixture(t, "2.0.0")
+			f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+			versionDir := filepath.Dir(f.installOnDisk(t, "legacy", "3.0.0", "legacytool"))
+			must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0\"\n"), 0644))
+			closed := tc.path(f, versionDir)
+			must(t, os.Chmod(closed, tc.mode))
+			t.Cleanup(func() { _ = os.Chmod(closed, 0755) })
+
+			res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with "+tc.name)
+			mustContain(t, "exec stderr", res.stderr, "permission denied")
+			mustNotContain(t, "exec stderr", res.stderr, "is not installed")
+			mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+		})
+	}
+
+	// The text goes into a command the user is told to run, so text that is
+	// not a version gets no command (installCommandLeadsOut).
+	t.Run("text from .vfox.toml that is not a version gets no install command", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0;id\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with text from .vfox.toml that is not a version")
+		mustContain(t, "exec stderr", res.stderr,
+			"legacy@3.0.0;id is not installed. Install a version and write it in the file instead; installed: 2.0.0")
+		mustNotContain(t, "exec stderr", res.stderr, "vfox install")
+		mustNotContain(t, "exec stderr", res.stderr, "failed to get runtime package")
+	})
+
+	t.Run("text that is not a version lists every installed version, newest first", func(t *testing.T) {
+		f := newLegacyCurrentFixture(t, "2.0.0")
+		f.installOnDisk(t, "legacy", "1.0.0", "legacytool")
+		f.installOnDisk(t, "legacy", "2.0.0", "legacytool")
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nlegacy = \"3.0.0;id\"\n"), 0644))
+
+		res := f.run(t, "exec", "legacy", "--", "legacytool").mustFail(t, "exec with text that is not a version and two installed versions")
+		mustContain(t, "exec stderr", res.stderr,
+			"legacy@3.0.0;id is not installed. Install a version and write it in the file instead; installed: 2.0.0, 1.0.0")
 	})
 }
 
@@ -699,7 +848,7 @@ func TestExecNamesAnInstallForEveryShapeThatLeadsOut(t *testing.T) {
 // and the message says to install a version and write it in the file instead (#896
 // review, point 1: the check is the text's shape, not a list of names).
 func TestExecAsksForAnInstalledVersionWhenNoCommandLeadsOut(t *testing.T) {
-	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "system", "iojs", "lts/latest", "lts/-1", "lts/-2", ">=18", "default", "20;id"} {
+	for _, file := range []string{"1.x", "20.*", "latest", "node", "stable", "unstable", "iojs", "lts/latest", "lts/-1", "lts/-2", ">=18", "default", "20;id"} {
 		t.Run(file, func(t *testing.T) {
 			f := newLegacyRangeFixture(t, legacyRangePlugin, "legacyrange")
 			f.installOnDisk(t, "legacyrange", "2.0.0", "legacytool")

@@ -35,23 +35,32 @@ var Alias = &cli.Command{
 	Category: CategorySDK,
 	Commands: []*cli.Command{
 		{
-			Name:      "set",
-			Usage:     "Name an installed version",
-			ArgsUsage: "<sdk> <alias> <version>",
-			Action:    aliasSetCmd,
+			Name:          "set",
+			Usage:         "Name an installed version",
+			ArgsUsage:     "<sdk> <alias> <version>",
+			ShellComplete: completeSdkArg(sdkArg{name: true}),
+			Action:        aliasSetCmd,
 		},
 		{
-			Name:      "list",
-			Aliases:   []string{"ls"},
-			Usage:     "List aliases",
-			ArgsUsage: "[<sdk>]",
-			Action:    aliasListCmd,
+			Name:          "list",
+			Aliases:       []string{"ls"},
+			Usage:         "List aliases",
+			ArgsUsage:     "[<sdk>]",
+			ShellComplete: completeSdkArg(sdkArg{name: true}),
+			Flags: []cli.Flag{
+				&cli.BoolFlag{
+					Name:  "json",
+					Usage: "Output the aliases as JSON",
+				},
+			},
+			Action: aliasListCmd,
 		},
 		{
-			Name:      "unset",
-			Usage:     "Remove an alias",
-			ArgsUsage: "<sdk> <alias>",
-			Action:    aliasUnsetCmd,
+			Name:          "unset",
+			Usage:         "Remove an alias",
+			ArgsUsage:     "<sdk> <alias>",
+			ShellComplete: completeSdkArg(sdkArg{name: true}),
+			Action:        aliasUnsetCmd,
 		},
 	},
 }
@@ -117,7 +126,7 @@ func aliasListCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 		sort.Strings(names)
 	}
-	printed := false
+	listed := make([]listedAlias, 0)
 	for _, name := range names {
 		aliases := manager.AliasesFor(name)
 		keys := make([]string, 0, len(aliases))
@@ -126,12 +135,27 @@ func aliasListCmd(ctx context.Context, cmd *cli.Command) error {
 		}
 		sort.Strings(keys)
 		for _, alias := range keys {
-			_, _ = fmt.Fprintf(cmd.Writer, "%s@%s -> %s@%s\n", name, alias, name, aliases[alias])
-			printed = true
+			listed = append(listed, listedAlias{SDK: name, Alias: alias, Version: aliases[alias]})
 		}
 	}
-	if !printed {
+	if cmd.Bool("json") {
+		return writeJSON(cmd, struct {
+			Aliases []listedAlias `json:"aliases"`
+		}{Aliases: listed})
+	}
+	for _, a := range listed {
+		_, _ = fmt.Fprintf(cmd.Writer, "%s@%s -> %s@%s\n", a.SDK, a.Alias, a.SDK, a.Version)
+	}
+	if len(listed) == 0 {
 		_, _ = fmt.Fprintln(cmd.Writer, "No aliases defined. Create one with: vfox alias set <sdk> <alias> <version>")
 	}
 	return nil
+}
+
+// listedAlias is an alias in `vfox alias list --json`, in the order of the text
+// output: by SDK, then by alias.
+type listedAlias struct {
+	SDK     string `json:"sdk"`
+	Alias   string `json:"alias"`
+	Version string `json:"version"`
 }

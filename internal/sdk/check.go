@@ -39,6 +39,15 @@ type DiagnoseOptions struct {
 	// sits in front of the other installed versions does not matter. Empty
 	// means every version that is looked at.
 	PathFor Version
+	// WithOptions is the version whose .vfox.toml entry has options, or empty. A
+	// typed install would leave them out.
+	WithOptions Version
+	// Redact, if set, is applied to a value before it is cut to fit a message.
+	Redact func(string) string
+	// Selected is the version that ToolOptions, the options of its .vfox.toml entry,
+	// are for. The plugin gets for any other version those it was installed with.
+	Selected    Version
+	ToolOptions map[string]string
 }
 
 // Diagnose reports what looks wrong with the installed versions. It only
@@ -101,6 +110,11 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		}
 		f := b.newFinding(version, FindingInstallInterrupted, SeverityWarn, label+" was not installed completely: an installation was interrupted.")
 		f.Fix = []string{"vfox install " + label}
+		if _, err := os.Stat(b.keptReceiptPath(version)); err == nil {
+			f.Fix = []string{"vfox install --reinstall " + label}
+		} else if version == opts.WithOptions {
+			f.Fix = []string{"vfox install --all"}
+		}
 		return []Finding{f}
 	}
 
@@ -135,8 +149,15 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		f.Fix = []string{"vfox doctor --adopt " + label}
 		findings = append(findings, f)
 	}
+	if !opts.Fast {
+		findings = append(findings, b.unverifiedFindings(version, inst)...)
+	}
 
-	payload, dirs := b.payloadFindings(version, inst)
+	options := inst.Options()
+	if version == opts.Selected {
+		options = opts.ToolOptions
+	}
+	payload, dirs := b.payloadFindings(version, inst, options)
 	findings = append(findings, payload...)
 	findings = append(findings, b.driftFindings(version, inst, opts)...)
 	if !opts.NoPath && (opts.PathFor == "" || opts.PathFor == version) && len(dirs) > 0 {
@@ -145,11 +166,39 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 	return findings
 }
 
+// unverifiedFindings reports an installed version whose receipt records a
+// source with a URL and no checksum. Versions without a receipt (covered by
+// sdk.no-receipt), linked versions, and sources without a URL are silent.
+func (b *impl) unverifiedFindings(version Version, inst *Installation) []Finding {
+	if inst.Receipt == nil || inst.Origin == OriginLinked || inst.Receipt.Origin == OriginLinked {
+		return nil
+	}
+	var urls []string
+	for _, src := range inst.Receipt.Sources {
+		if src.URL != "" && src.Checksum == "" {
+			urls = append(urls, src.URL)
+		}
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	label := b.Label(version)
+	var message string
+	if len(urls) == 1 {
+		message = fmt.Sprintf("%s was installed without verifying a checksum (%s).", label, urls[0])
+	} else {
+		message = fmt.Sprintf("%s was installed without verifying a checksum for %d sources.", label, len(urls))
+	}
+	f := b.newFinding(version, FindingUnverified, SeverityInfo, message)
+	f.Detail = map[string]string{"sources": strings.Join(urls, ", ")}
+	return []Finding{f}
+}
+
 // payloadFindings checks that the directories the plugin puts on PATH exist and
 // hold commands. It returns those directories for the checks that follow.
-func (b *impl) payloadFindings(version Version, inst *Installation) ([]Finding, []string) {
+func (b *impl) payloadFindings(version Version, inst *Installation, options map[string]string) ([]Finding, []string) {
 	label := b.Label(version)
-	envs, err := b.EnvKeys(inst.RuntimePackage)
+	envs, err := b.EnvKeys(inst.RuntimePackage, options)
 	if err != nil {
 		return []Finding{b.newFinding(version, FindingEnvKeysFailed, SeverityError,
 			fmt.Sprintf("%s: the plugin could not say what to put in the environment: %v.", label, err))}, nil
@@ -158,19 +207,20 @@ func (b *impl) payloadFindings(version Version, inst *Installation) ([]Finding, 
 	if len(dirs) == 0 {
 		return nil, nil // the plugin only sets variables
 	}
-	if len(env.ListExecutables(dirs)) > 0 {
+	own := pathsInside(inst.PackagePath, dirs)
+	if len(env.ListExecutables(own)) > 0 {
 		return nil, dirs
 	}
 	severity := SeverityError
-	for _, dir := range dirs {
+	for _, dir := range own {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
 			severity = SeverityWarn // the directory is there, the commands are not
 			break
 		}
 	}
 	f := b.newFinding(version, FindingPayloadEmpty, severity,
-		fmt.Sprintf("%s has no command in %s.", label, strings.Join(dirs, ", ")))
-	f.Detail = map[string]string{"directories": strings.Join(dirs, ", ")}
+		fmt.Sprintf("%s has no command in %s.", label, strings.Join(own, ", ")))
+	f.Detail = map[string]string{"directories": strings.Join(own, ", ")}
 	if inst.Origin == OriginLinked {
 		f.Hints = []string{"Check that the linked directory is a complete installation: " + inst.Target}
 	} else {
@@ -201,8 +251,9 @@ func compareFacts(recorded, current map[string]string) []factDiff {
 
 func shortFact(value string) string {
 	const max = 12
-	if len(value) > max {
-		return value[:max] + "…"
+	runes := []rune(value)
+	if len(runes) > max {
+		return string(runes[:max]) + "…"
 	}
 	return value
 }
@@ -230,11 +281,11 @@ func (b *impl) driftFindings(version Version, inst *Installation, opts DiagnoseO
 	parts := make([]string, 0, len(diffs))
 	detail := make(map[string]string, len(diffs))
 	for _, diff := range diffs {
-		now := shortFact(diff.Now)
+		now := shortFact(redacted(diff.Now, opts.Redact))
 		if diff.Missing {
 			now = "unreadable"
 		}
-		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(diff.Was), now))
+		parts = append(parts, fmt.Sprintf("%s: %s -> %s", diff.Key, shortFact(redacted(diff.Was, opts.Redact)), now))
 		detail[diff.Key] = diff.Was + " -> " + diff.Now
 	}
 	summary := strings.Join(parts, "; ")

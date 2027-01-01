@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The first run creates the user's config file. It must not pin the settings
@@ -28,7 +29,21 @@ import (
 func TestAFreshUserFollowsTheSharedConfig(t *testing.T) {
 	f := newCLIFixture(t, true)
 	// Settings that differ from the defaults, so that losing them shows.
-	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("path:\n  mode: legacy\ndiagnostics:\n  onUse: false\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte(`path:
+  mode: legacy
+diagnostics:
+  onUse: false
+proxy:
+  url: http://proxy.corp.example:3128
+  enable: true
+gitignore:
+  enable: false
+legacyVersionFile:
+  enable: true
+  strategy: latest_installed
+cache:
+  availableHookDuration: 24h
+`), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
 		t.Fatal("the user has a config file already: this is not a first run")
@@ -43,11 +58,23 @@ func TestAFreshUserFollowsTheSharedConfig(t *testing.T) {
 		if settings.Diagnostics.OnUse {
 			t.Errorf("run %d: diagnostics.onUse is on, but the shared config switched it off", run)
 		}
+		if !settings.Proxy.Enable || settings.Proxy.Url != "http://proxy.corp.example:3128" {
+			t.Errorf("run %d: proxy = %+v, want the shared one", run, *settings.Proxy)
+		}
+		if settings.Gitignore.Enable {
+			t.Errorf("run %d: gitignore.enable is on, but the shared config switched it off", run)
+		}
+		if strategy := settings.LegacyVersionFile.Strategy; strategy != "latest_installed" {
+			t.Errorf("run %d: legacyVersionFile.strategy = %q, want the shared latest_installed", run, strategy)
+		}
+		if duration := time.Duration(settings.Cache.AvailableHookDuration); duration != 24*time.Hour {
+			t.Errorf("run %d: cache.availableHookDuration = %v, want the shared 24h", run, duration)
+		}
 	}
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "proxy:", "cache:", "legacyVersionFile:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:")
+	mustContain(t, "user config", user, "plugin:", "registry:", "storage:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "gitignore:", "legacyVersionFile:", "cache:")
 }
 
 // `vfox config` changes the user's own file, and in it only the key it sets. The
@@ -97,7 +124,24 @@ cache:
 // only the key that was set.
 func TestAFreshUserWhoSetsOneKeyStillFollowsTheSharedConfig(t *testing.T) {
 	f := newCLIFixture(t, true)
-	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("path:\n  mode: baseline\ndiagnostics:\n  onUse: false\naliases:\n  alpha:\n    team: 1.0.0\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte(`path:
+  mode: baseline
+diagnostics:
+  onUse: false
+aliases:
+  alpha:
+    team: 1.0.0
+proxy:
+  url: http://proxy.corp.example:3128
+  enable: true
+gitignore:
+  enable: true
+legacyVersionFile:
+  enable: true
+  strategy: latest_installed
+cache:
+  availableHookDuration: 24h
+`), 0644))
 	userConfig := filepath.Join(f.userHome, "config.yaml")
 	if exists(userConfig) {
 		t.Fatal("the user has a config file already: this is not a first run")
@@ -106,10 +150,30 @@ func TestAFreshUserWhoSetsOneKeyStillFollowsTheSharedConfig(t *testing.T) {
 	f.run(t, "config", "gitignore.enable", "false").mustSucceed(t, "config gitignore.enable false")
 
 	user := readFile(t, userConfig)
-	mustContain(t, "user config", user, "gitignore:", "enable: false", "proxy:", "cache:")
-	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:")
+	mustContain(t, "user config", user, "gitignore:", "enable: false", "registry:")
+	mustNotContain(t, "user config", user, "path:", "diagnostics:", "aliases:", "proxy:", "legacyVersionFile:", "cache:")
 	list := f.run(t, "config", "--list").mustSucceed(t, "config --list").stdout
-	mustContain(t, "config --list", list, "path.mode = baseline", "diagnostics.onUse = false", "aliases = map[alpha:map[team:1.0.0]]", "gitignore.enable = false")
+	// The key the user set wins over the shared gitignore; the rest follows the shared config.
+	mustContain(t, "config --list", list, "path.mode = baseline", "diagnostics.onUse = false", "aliases = map[alpha:map[team:1.0.0]]",
+		"gitignore.enable = false", "proxy.url = http://proxy.corp.example:3128", "proxy.enable = true",
+		"legacyVersionFile.strategy = latest_installed", "cache.availableHookDuration = 24h")
+}
+
+// The default is a value like any other: a user who sets it gets it, and
+// --unset brings the shared one back.
+func TestConfigSetsTheDefaultCacheDurationOverTheSharedOne(t *testing.T) {
+	f := newCLIFixture(t, true)
+	must(t, os.WriteFile(filepath.Join(f.shared, "config.yaml"), []byte("cache:\n  availableHookDuration: 24h\n"), 0644))
+
+	f.run(t, "config", "cache.availableHookDuration", "12h").mustSucceed(t, "config cache.availableHookDuration 12h")
+	if out := f.run(t, "config", "cache.availableHookDuration").mustSucceed(t, "config cache.availableHookDuration").stdout; strings.TrimSpace(out) != "12h" {
+		t.Errorf("cache.availableHookDuration = %q after setting 12h", out)
+	}
+
+	f.run(t, "config", "--unset", "cache.availableHookDuration").mustSucceed(t, "config --unset cache.availableHookDuration")
+	if out := f.run(t, "config", "cache.availableHookDuration").mustSucceed(t, "config cache.availableHookDuration").stdout; strings.TrimSpace(out) != "24h" {
+		t.Errorf("cache.availableHookDuration = %q after unset, want the shared 24h", out)
+	}
 }
 
 // --unset takes the key out of the file. Writing the default instead would pin
@@ -174,6 +238,9 @@ func TestConfigRefusesWhatItCannotSet(t *testing.T) {
 		"a duration that is none":   {[]string{"plugin.http.timeout", "soon"}, "plugin.http.timeout: time: invalid duration"},
 		"a list":                    {[]string{"path.preserve", "/a"}, "path.preserve holds a list or a table"},
 		"the aliases":               {[]string{"aliases", "x"}, "aliases holds a list or a table"},
+		"a value too many":          {[]string{"plugin.http.timeout", "40s", "50s"}, "usage: vfox config"},
+		"a key too many to unset":   {[]string{"--unset", "proxy.enable", "proxy.url"}, "usage: vfox config"},
+		"an argument for the list":  {[]string{"--list", "proxy"}, "usage: vfox config"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := f.run(t, append([]string{"config"}, c.args...)...).mustFail(t, "config "+strings.Join(c.args, " "))
@@ -224,4 +291,33 @@ func TestConfigRefusesUnknownKeysOnRead(t *testing.T) {
 	if got := f.run(t, "config", "proxy.enable").mustSucceed(t, "get proxy.enable").stdout; strings.TrimSpace(got) != "true" {
 		t.Errorf("proxy.enable = %q, want true", got)
 	}
+}
+
+// The refusal of surplus arguments must leave every form of vfox config as it
+// was: no argument, --list, a key to read, a key and a value, and --unset with a key.
+func TestConfigStillTakesItsForms(t *testing.T) {
+	f := newCLIFixture(t, false)
+	userConfig := filepath.Join(f.userHome, "config.yaml")
+	f.writeUserConfig(t, "# keep\nproxy:\n    enable: true\n")
+
+	mustContain(t, "config without arguments", f.run(t, "config").mustSucceed(t, "config").output(), "config")
+
+	list := f.run(t, "config", "--list").mustSucceed(t, "config --list").stdout
+	mustContain(t, "config --list", list, "proxy.enable = true", "plugin.http.timeout = ")
+	if short := f.run(t, "config", "-l").mustSucceed(t, "config -l").stdout; short != list {
+		t.Errorf("config -l printed something else than config --list:\n%s", short)
+	}
+
+	f.run(t, "config", "plugin.http.timeout", "45s").mustSucceed(t, "config plugin.http.timeout 45s")
+	if got := f.run(t, "config", "plugin.http.timeout").mustSucceed(t, "config plugin.http.timeout").stdout; strings.TrimSpace(got) != "45s" {
+		t.Errorf("config plugin.http.timeout printed %q, want 45s", got)
+	}
+	mustContain(t, "user config", readFile(t, userConfig), "# keep", "enable: true", "timeout: 45s")
+
+	f.run(t, "config", "--unset", "plugin.http.timeout").mustSucceed(t, "config --unset plugin.http.timeout")
+	if got := f.run(t, "config", "plugin.http.timeout").mustSucceed(t, "config plugin.http.timeout").stdout; strings.TrimSpace(got) == "45s" {
+		t.Errorf("config --unset plugin.http.timeout left the value %q", got)
+	}
+	mustNotContain(t, "user config", readFile(t, userConfig), "timeout: 45s")
+	mustContain(t, "user config", readFile(t, userConfig), "# keep", "enable: true")
 }

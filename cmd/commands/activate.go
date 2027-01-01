@@ -21,7 +21,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"text/template"
@@ -38,10 +40,11 @@ import (
 )
 
 var Activate = &cli.Command{
-	Name:     "activate",
-	Hidden:   true,
-	Action:   activateCmd,
-	Category: CategorySDK,
+	Name:      "activate",
+	ArgsUsage: "<shell> [<config-dir>]",
+	Hidden:    true,
+	Action:    activateCmd,
+	Category:  CategorySDK,
 }
 
 func activateCmd(ctx context.Context, cmd *cli.Command) error {
@@ -54,6 +57,12 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 		// The baseline belongs to the shell that recorded it, not to its children.
 		_ = os.Unsetenv(env.OrigPathFlag)
 	}
+	// Read before HookFlag names the shell that is being activated.
+	sharesParentSession := env.SharesParentSession()
+	// The shell evaluates everything on stdout, so it gets the script only, which
+	// goes to cmd.Writer: what plugins print as they load and run goes to stderr.
+	restore := redirectStdoutToStderr()
+	defer restore()
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
@@ -127,7 +136,7 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 			}
 
 			// Get environment variables pointing to symlinks
-			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope)
+			sdkEnvs, err := sdkObj.EnvKeysForScope(sdkVersion, actualScope, sdk.ToolOptions(toolConfig.Attr))
 			if err != nil {
 				logger.Debugf("Failed to get env keys for %s@%s: %v", sdkName, sdkVersion, err)
 				return nil // Continue processing other SDKs
@@ -200,9 +209,9 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	logger.Debugf("Export envs: %+v", exportEnvs)
 
 	// Only Windows separates directories with a backslash; elsewhere it is part of a name.
-	vfoxPath := filepath.ToSlash(runtimeEnvContext.PathMeta.Executable)
+	vfoxPath := filepath.ToSlash(activationExecutable(runtimeEnvContext.PathMeta.Executable))
 
-	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment())
+	script, err := renderActivateScript(name, vfoxPath, cmd.Args().Tail(), exportEnvs, env.IsMultiplexerEnvironment(), sharesParentSession)
 	if err != nil {
 		return err
 	}
@@ -210,7 +219,80 @@ func activateCmd(ctx context.Context, cmd *cli.Command) error {
 	return err
 }
 
-func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck bool) (string, error) {
+// activationExecutable keeps a package manager's stable link in shell hooks.
+// On Linux os.Executable resolves that link into a versioned directory that
+// an upgrade can remove. Never switch to another installation on PATH or
+// store a relative path that changes meaning when the shell changes directory.
+func activationExecutable(self string) string {
+	// MSIX paths are Windows text. Check them on every GOOS so a test can cover
+	// the rule without a Windows runner. A non-Windows path never matches.
+	if alias := windowsActivationExecutable(self); alias != self {
+		return alias
+	}
+	if runtime.GOOS != "linux" {
+		return self
+	}
+	current, err := os.Stat(self)
+	if err != nil {
+		return self
+	}
+	sameExecutable := func(path string) bool {
+		if !filepath.IsAbs(path) || path == self {
+			return false
+		}
+		candidate, err := os.Stat(path)
+		return err == nil && os.SameFile(current, candidate)
+	}
+	// A saved vfox.nu calls its original link by absolute path, even if
+	// another vfox now comes first on PATH.
+	if path := os.Args[0]; sameExecutable(path) {
+		return path
+	}
+	if path, err := exec.LookPath("vfox"); err == nil && sameExecutable(path) {
+		return path
+	}
+	return self
+}
+
+// windowsActivationExecutable replaces a versioned MSIX package path with the
+// stable WindowsApps alias. An upgrade removes the package directory, so a hook
+// or a saved vfox.nu that names it stops working. The alias is not the same
+// file, so os.SameFile cannot find it the way it finds a Homebrew link.
+func windowsActivationExecutable(self string) string {
+	if !isVersionedMsixExecutable(self) {
+		return self
+	}
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		return self
+	}
+	alias := filepath.Join(local, "Microsoft", "WindowsApps", "vfox.exe")
+	if _, err := os.Stat(alias); err != nil {
+		return self
+	}
+	return alias
+}
+
+// isVersionedMsixExecutable reports a vfox.exe under Program Files\WindowsApps
+// whose folder name starts with VersionFox.vfox_. That folder name includes the
+// package version, which changes on upgrade. The check uses the path text, not
+// filepath, so a Windows path is recognized on any GOOS.
+func isVersionedMsixExecutable(self string) bool {
+	parts := strings.FieldsFunc(self, func(r rune) bool { return r == '/' || r == '\\' })
+	if len(parts) < 4 {
+		return false
+	}
+	file := parts[len(parts)-1]
+	pkg := parts[len(parts)-2]
+	apps := parts[len(parts)-3]
+	program := parts[len(parts)-4]
+	if !strings.EqualFold(file, "vfox.exe") || !strings.EqualFold(apps, "WindowsApps") || !strings.EqualFold(program, "Program Files") {
+		return false
+	}
+	return strings.HasPrefix(strings.ToLower(pkg), "versionfox.vfox_")
+}
+
+func renderActivateScript(name, selfPath string, args []string, exportEnvs env.Vars, enablePidCheck, sharesParentSession bool) (string, error) {
 	s := shell.NewShell(name)
 	if s == nil {
 		return "", fmt.Errorf("unknown target shell %s", name)
@@ -264,13 +346,15 @@ func renderActivateScript(name, selfPath string, args []string, exportEnvs env.V
 		return "", err
 	}
 	tmpCtx := struct {
-		SelfPath       string
-		EnvContent     string
-		EnablePidCheck bool
+		SelfPath            string
+		EnvContent          string
+		EnablePidCheck      bool
+		SharesParentSession bool
 	}{
-		SelfPath:       selfPath,
-		EnvContent:     exportStr,
-		EnablePidCheck: enablePidCheck,
+		SelfPath:            selfPath,
+		EnvContent:          exportStr,
+		EnablePidCheck:      enablePidCheck,
+		SharesParentSession: sharesParentSession,
 	}
 	var buf bytes.Buffer
 	if err := hookTemplate.Execute(&buf, tmpCtx); err != nil {

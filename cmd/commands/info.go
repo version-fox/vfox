@@ -26,15 +26,18 @@ import (
 	"github.com/pterm/pterm"
 	"github.com/urfave/cli/v3"
 	"github.com/version-fox/vfox/internal"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/sdk"
 )
 
 var Info = &cli.Command{
-	Name:      "info",
-	Usage:     "Show plugin info or SDK path",
-	ArgsUsage: "[<sdk> | <sdk>@<version>]",
-	Action:    infoCmd,
-	Category:  CategoryPlugin,
+	Name:          "info",
+	Usage:         "Show plugin info or SDK path",
+	ArgsUsage:     "<sdk>[@<version>]",
+	ShellComplete: completeSdkArg(sdkArg{name: true, versions: true}),
+	Action:        infoCmd,
+	Category:      CategoryPlugin,
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:    "format",
@@ -67,6 +70,23 @@ type versionData struct {
 	Target string
 }
 
+// pluginData describes an added plugin: the fields of --json and the ones a
+// --format template for <sdk> can use.
+type pluginData struct {
+	Name              string              `json:"name"`
+	Version           string              `json:"version"`
+	Homepage          string              `json:"homepage"`
+	InstallPath       string              `json:"installPath"`
+	Description       string              `json:"description"`
+	License           string              `json:"license"`
+	MinRuntimeVersion string              `json:"minRuntimeVersion"`
+	LegacyFilenames   []string            `json:"legacyFilenames"`
+	Notes             []string            `json:"notes"`
+	ShadowHints       []plugin.ShadowHint `json:"shadowHints"`
+	// Hooks lists the optional hooks the plugin implements.
+	Hooks []string `json:"hooks"`
+}
+
 type runtimeJSON struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
@@ -92,16 +112,22 @@ type envJSON struct {
 }
 
 func infoCmd(ctx context.Context, cmd *cli.Command) error {
+	args := cmd.Args().First()
+	if cmd.Args().Len() != 1 || args == "" {
+		return cli.Exit("usage: vfox info <sdk>[@<version>]", 1)
+	}
+	if cmd.Bool("json") {
+		// The JSON goes to cmd.Writer: what plugins print as they load and run goes
+		// to stderr.
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
 	}
 	defer manager.Close()
-	args := cmd.Args().First()
-	if args == "" {
-		return cli.Exit("invalid arguments", 1)
-	}
-	if cmd.IsSet("json") && cmd.IsSet("format") {
+	if cmd.Bool("json") && cmd.IsSet("format") {
 		return cli.Exit("use either --format or --json", 1)
 	}
 
@@ -120,60 +146,84 @@ func infoCmd(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	// Show plugin info
-	s, err := manager.LookupSdk(args)
+	source, hooks, err := lookupPlugin(manager, args)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", args, err)
+		return err
 	}
-	source := s.Metadata()
+	data := describePlugin(source, hooks)
 
-	// If format flag is set, prepare data for template
 	if cmd.IsSet("format") {
-		data := struct {
-			Name        string
-			Version     string
-			Homepage    string
-			InstallPath string
-			Description string
-		}{
-			Name:        source.PluginMetadata.Name,
-			Version:     source.PluginMetadata.Version,
-			Homepage:    source.PluginMetadata.Homepage,
-			InstallPath: source.SdkInstalledPath,
-			Description: source.PluginMetadata.Description,
-		}
 		return executeTemplate(cmd, data)
 	}
-	if cmd.IsSet("json") {
-		return writeJSON(cmd, struct {
-			Name        string `json:"name"`
-			Version     string `json:"version"`
-			Homepage    string `json:"homepage"`
-			InstallPath string `json:"installPath"`
-			Description string `json:"description"`
-		}{
-			Name:        source.PluginMetadata.Name,
-			Version:     source.PluginMetadata.Version,
-			Homepage:    source.PluginMetadata.Homepage,
-			InstallPath: source.SdkInstalledPath,
-			Description: source.PluginMetadata.Description,
-		})
+	if cmd.Bool("json") {
+		return writeJSON(cmd, data)
 	}
 
 	pterm.Println("Plugin Info:")
-	pterm.Println("Name    ", "->", pterm.LightBlue(source.PluginMetadata.Name))
-	pterm.Println("Version ", "->", pterm.LightBlue(source.PluginMetadata.Version))
-	pterm.Println("Homepage", "->", pterm.LightBlue(source.PluginMetadata.Homepage))
+	pterm.Println("Name    ", "->", pterm.LightBlue(data.Name))
+	pterm.Println("Version ", "->", pterm.LightBlue(data.Version))
+	pterm.Println("Homepage", "->", pterm.LightBlue(data.Homepage))
 	pterm.Println("Desc    ", "->")
-	pterm.Println(pterm.LightBlue(source.PluginMetadata.Description))
+	pterm.Println(pterm.LightBlue(data.Description))
+	for _, line := range []struct{ label, value string }{
+		{"License ", data.License},
+		{"Min vfox", data.MinRuntimeVersion},
+		{"Legacy  ", strings.Join(data.LegacyFilenames, " ")},
+		{"Hooks   ", strings.Join(data.Hooks, " ")},
+	} {
+		if line.value != "" {
+			pterm.Println(line.label, "->", pterm.LightBlue(line.value))
+		}
+	}
 	source.PluginMetadata.ShowNotes()
 	return nil
 }
 
+// lookupPlugin loads a plugin and finds its optional hooks. Both run plugin
+// code, whose output goes to stderr to keep it out of --json and --format. The
+// redirect starts before the plugin is created because plugin.RedirectStdIO,
+// which io.write needs, only covers plugins created while it is in effect.
+func lookupPlugin(manager *internal.Manager, name string) (*sdk.Metadata, []string, error) {
+	restore := redirectStdoutToStderr()
+	defer restore()
+
+	s, err := manager.LookupSdk(name)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s not supported, error: %w", name, err)
+	}
+	return s.Metadata(), s.Hooks(), nil
+}
+
+// describePlugin gathers what info shows about a plugin. Lists the plugin does
+// not declare are empty rather than nil, so that JSON has [] for them.
+func describePlugin(source *sdk.Metadata, hooks []string) pluginData {
+	meta := source.PluginMetadata
+	return pluginData{
+		Name:              meta.Name,
+		Version:           meta.Version,
+		Homepage:          meta.Homepage,
+		InstallPath:       source.SdkInstalledPath,
+		Description:       meta.Description,
+		License:           meta.License,
+		MinRuntimeVersion: meta.MinRuntimeVersion,
+		LegacyFilenames:   append([]string{}, meta.LegacyFilenames...),
+		Notes:             append([]string{}, meta.Notes...),
+		ShadowHints:       append([]plugin.ShadowHint{}, meta.ShadowHints...),
+		Hooks:             hooks,
+	}
+}
+
 // infoVersion shows where an installed version lives and what it is.
 func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, version sdk.Version) error {
+	// As in lookupPlugin, keep plugin output out of the result, including
+	// the plain path and --format. infoCmd already redirects it for --json.
+	if !cmd.Bool("json") {
+		restore := redirectStdoutToStderr()
+		defer restore()
+	}
 	sdkSource, err := manager.LookupSdk(name)
 	if err != nil {
-		if cmd.IsSet("json") {
+		if cmd.Bool("json") {
 			return writeJSON(cmd, versionJSON{Name: name, Version: string(version)})
 		}
 		if cmd.IsSet("format") {
@@ -182,14 +232,27 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 				Name: name, Version: string(version), Path: notFound, Home: notFound,
 			})
 		}
-		fmt.Println(notFound)
-		return nil
+		_, err = fmt.Fprintln(cmd.Writer, notFound)
+		return err
 	}
-	version = manager.ResolveVersionName(name, sdkSource, version)
+	version, err = installedVersionFor(manager, name, sdkSource, version)
+	if err != nil {
+		// info says notfound. The reason goes to stderr, for a script that reads stdout.
+		_, _ = fmt.Fprintln(cmd.ErrWriter, err)
+	}
 	installation, err := sdkSource.Installation(version)
 
-	if cmd.IsSet("json") {
-		return writeJSON(cmd, describeVersion(sdkSource, name, version, installation, err))
+	if cmd.Bool("json") {
+		var options map[string]string
+		if err == nil {
+			options = installation.Options()
+			if chain, err := readToolChainForSDK(manager, name, env.Global, env.Session, env.Project); err == nil {
+				if toolConfig, _, selected, ok := resolveInstalledToolConfig(chain, sdkSource, sdkSource.Metadata().Name); ok && selected == version {
+					options = sdk.ToolOptions(toolConfig.Attr)
+				}
+			}
+		}
+		return writeJSON(cmd, describeVersion(sdkSource, name, version, installation, options, err))
 	}
 
 	data := versionData{Name: name, Version: string(version), Path: notFound, Home: notFound}
@@ -202,11 +265,11 @@ func infoVersion(cmd *cli.Command, manager *internal.Manager, name string, versi
 	if cmd.IsSet("format") {
 		return executeTemplate(cmd, data)
 	}
-	fmt.Println(data.Path)
-	return nil
+	_, err = fmt.Fprintln(cmd.Writer, data.Path)
+	return err
 }
 
-func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *sdk.Installation, err error) versionJSON {
+func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *sdk.Installation, options map[string]string, err error) versionJSON {
 	out := versionJSON{Name: name, Version: string(version)}
 	if err != nil {
 		return out
@@ -220,7 +283,7 @@ func describeVersion(s sdk.Sdk, name string, version sdk.Version, installation *
 	for _, addition := range installation.Additions {
 		out.Additions = append(out.Additions, runtimeJSON{Name: addition.Name, Version: string(addition.Version), Path: addition.Path})
 	}
-	if envs, envErr := s.EnvKeys(installation.RuntimePackage); envErr == nil {
+	if envs, envErr := s.EnvKeys(installation.RuntimePackage, options); envErr == nil {
 		out.Env = &envJSON{Paths: envs.Paths.Slice(), Variables: map[string]string{}}
 		for key, value := range envs.Variables {
 			if value != nil {
