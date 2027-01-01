@@ -33,6 +33,7 @@ import (
 type sdkArg struct {
 	name            bool // <sdk>
 	versions        bool // <sdk>@<version>, installed versions and aliases
+	noAliases       bool // with versions: installed versions only
 	system          bool // <sdk>@system
 	installedOnly   bool // only SDKs with an installed version
 	available       bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
@@ -141,7 +142,7 @@ func sdkCandidates(manager *internal.Manager, arg sdkArg) []string {
 			for _, alias := range slices.Sorted(maps.Keys(manager.AliasesFor(name))) {
 				// The config is edited by hand too. An installed version wins over
 				// an alias of the same name.
-				if sdk.ValidVersionName(alias) && !slices.Contains(versions, sdk.Version(alias)) {
+				if !arg.noAliases && sdk.ValidVersionName(alias) && !slices.Contains(versions, sdk.Version(alias)) {
 					candidates = append(candidates, name+"@"+alias)
 				}
 			}
