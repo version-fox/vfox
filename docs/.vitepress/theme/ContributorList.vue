@@ -234,6 +234,7 @@ function showTitle() {
 function reset() {
   view.query = ''
   view.title = ''
+  if (titles.value) titles.value.scrollLeft = 0
   search.value?.focus()
 }
 </script>
