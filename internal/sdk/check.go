@@ -115,6 +115,7 @@ func (b *impl) diagnoseVersion(version Version, opts DiagnoseOptions) []Finding 
 		} else if version == opts.WithOptions {
 			f.Fix = []string{"vfox install --all"}
 		}
+		f.Fix = append(f.Fix, "vfox uninstall "+label)
 		return []Finding{f}
 	}
 
