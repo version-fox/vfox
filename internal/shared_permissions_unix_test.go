@@ -20,6 +20,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"github.com/version-fox/vfox/internal/env"
+	"github.com/version-fox/vfox/internal/pathmeta"
+	"github.com/version-fox/vfox/internal/shared/util"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -161,5 +164,54 @@ func TestInstallPluginInheritsSharedGroup(t *testing.T) {
 		if got := info.Sys().(*syscall.Stat_t).Gid; got != wantGID {
 			t.Errorf("%s gid = %d, want shared plugin gid %d", path, got, wantGID)
 		}
+	}
+}
+
+func supplementaryGroupID(t *testing.T) int {
+	t.Helper()
+	groups, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gid := range groups {
+		if gid != os.Getgid() {
+			return gid
+		}
+	}
+	t.Skip("no supplementary group available")
+	return 0
+}
+
+func TestMatchPluginsDirModeInheritsEveryEntry(t *testing.T) {
+	suppGID := supplementaryGroupID(t)
+	root := t.TempDir()
+	pluginsDir := filepath.Join(root, "plugins")
+	pluginDir := filepath.Join(pluginsDir, "demo")
+	if err := os.MkdirAll(pluginDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(pluginsDir, -1, suppGID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(pluginsDir, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(pluginDir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := util.CurrentGroupIDs
+	defer func() { util.CurrentGroupIDs = orig }()
+	util.CurrentGroupIDs = func() (map[int]struct{}, error) {
+		return map[int]struct{}{suppGID: {}}, nil
+	}
+	m := &Manager{RuntimeEnvContext: &env.RuntimeEnvContext{PathMeta: &pathmeta.PathMeta{Shared: pathmeta.SharedPaths{Plugins: pluginsDir}}}}
+	m.matchPluginsDirMode(pluginDir)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Sys().(*syscall.Stat_t).Gid; got != uint32(suppGID) {
+		t.Fatalf("plugin file gid = %d, want inherited %d", got, suppGID)
 	}
 }

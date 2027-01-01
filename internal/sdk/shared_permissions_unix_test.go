@@ -19,6 +19,7 @@ package sdk
 import (
 	"archive/zip"
 	"fmt"
+	"github.com/version-fox/vfox/internal/shared/util"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -307,6 +308,8 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 			}},
 		}, nil
 	}
+	origCurrentGroupIDs := util.CurrentGroupIDs
+	defer func() { util.CurrentGroupIDs = origCurrentGroupIDs }()
 	p.postInstall = func(ctx *plugin.PostInstallHookCtx) error {
 		rootInfo, err := os.Stat(ctx.RootPath)
 		if err != nil {
@@ -334,6 +337,12 @@ func TestInstallInheritsSharedGroupForMovedLocalPayload(t *testing.T) {
 		}
 		if err := os.Chown(postInstallFile, -1, os.Getgid()); err != nil {
 			return err
+		}
+		// Exclude the primary gid from membership for the post-PostInstall pass:
+		// it must inherit every entry, including this file, even though the
+		// skipping variants would leave it unchanged.
+		util.CurrentGroupIDs = func() (map[int]struct{}, error) {
+			return map[int]struct{}{int(wantGID): {}}, nil
 		}
 		built := filepath.Join(s.mainRuntimePath("1.0"), "bin", "built")
 		if err := os.MkdirAll(filepath.Join(built, "module"), 0777); err != nil {

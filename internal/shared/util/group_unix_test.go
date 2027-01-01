@@ -988,9 +988,9 @@ func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origCurrentGroupIDs := currentGroupIDs
-	defer func() { currentGroupIDs = origCurrentGroupIDs }()
-	currentGroupIDs = func() (map[int]struct{}, error) {
+	origCurrentGroupIDs := CurrentGroupIDs
+	defer func() { CurrentGroupIDs = origCurrentGroupIDs }()
+	CurrentGroupIDs = func() (map[int]struct{}, error) {
 		return map[int]struct{}{}, nil
 	}
 	if err := InheritGroup(nonMemberFile, parent); err != nil {
@@ -1006,7 +1006,7 @@ func TestInheritGroupSkipsNonMemberEntries(t *testing.T) {
 	if got := mustLstatStat(t, nonMemberFile).Gid; got != origNonMemberStat.Gid {
 		t.Fatalf("non-member file gid = %d, want unchanged %d", got, origNonMemberStat.Gid)
 	}
-	currentGroupIDs = origCurrentGroupIDs
+	CurrentGroupIDs = origCurrentGroupIDs
 	if err := InheritGroupSetgid(memberDir, parent); err != nil {
 		t.Fatalf("InheritGroupSetgid(memberDir, parent) returned error: %v", err)
 	}
@@ -1065,5 +1065,49 @@ func TestRestoreGroupOwnershipIgnoresUntrackedPermissionError(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("restoreLchown seam was not invoked for untracked entry")
+	}
+}
+
+func TestInheritGroupAllIncludesNonMemberEntries(t *testing.T) {
+	suppGID := supplementaryGID(t)
+	root := t.TempDir()
+	parent := filepath.Join(root, "parent")
+	path := filepath.Join(root, "payload")
+	for _, dir := range []string{parent, path} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chown(parent, -1, suppGID); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(path, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := CurrentGroupIDs
+	defer func() { CurrentGroupIDs = orig }()
+	CurrentGroupIDs = func() (map[int]struct{}, error) { return map[int]struct{}{suppGID: {}}, nil }
+	if err := InheritGroupAll(path, parent); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLstatStat(t, file).Gid; got != uint32(suppGID) {
+		t.Fatalf("file gid = %d, want %d", got, suppGID)
+	}
+	if err := os.Chown(file, -1, os.Getgid()); err != nil {
+		t.Fatal(err)
+	}
+	if err := InheritGroupSetgidAll(path, parent); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLstatStat(t, file).Gid; got != uint32(suppGID) {
+		t.Fatalf("file gid after SetgidAll = %d, want %d", got, suppGID)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSetgid == 0 {
+		t.Fatalf("payload mode = %v, want setgid", info.Mode())
 	}
 }

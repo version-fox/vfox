@@ -389,7 +389,7 @@ func (b *impl) claimRootLock() (*os.File, error) {
 // claimRootLock so conflicting versions can still be removed.
 func (b *impl) claimRootLockForWrite() (*os.File, error) {
 	root := b.envContext.PathMeta.Shared.Installs
-	lock, err := ClaimSdkRootLock(root, 0755)
+	lock, err := ClaimSdkRootLock(root, b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return nil, err
 	}

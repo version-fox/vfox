@@ -47,7 +47,7 @@ type GroupOwnership struct {
 var (
 	restoreLchown   = os.Lchown
 	restoreChmod    = os.Chmod
-	currentGroupIDs = func() (map[int]struct{}, error) {
+	CurrentGroupIDs = func() (map[int]struct{}, error) {
 		groups := map[int]struct{}{
 			os.Getegid(): {},
 		}
@@ -77,10 +77,12 @@ func InheritGroupSetgid(path, parent string) error {
 	return inheritGroup(path, parent, true, true)
 }
 
-// InheritGroupSetgidAll inherits the parent group on every entry, including
+// InheritGroupAll inherits the parent group on every entry, including
 // entries owned by groups the caller is not a member of.
 func InheritGroupAll(path, parent string) error { return inheritGroup(path, parent, false, false) }
 
+// InheritGroupSetgidAll is InheritGroupAll and also sets setgid on
+// inherited directories.
 func InheritGroupSetgidAll(path, parent string) error {
 	return inheritGroup(path, parent, true, false)
 }
@@ -98,7 +100,7 @@ func inheritGroup(path, parent string, setgidDirs, skipNonMember bool) error {
 	var memberGroups map[int]struct{}
 	if skipNonMember {
 		var err error
-		memberGroups, err = currentGroupIDs()
+		memberGroups, err = CurrentGroupIDs()
 		if err != nil {
 			return err
 		}

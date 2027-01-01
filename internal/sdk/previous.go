@@ -144,7 +144,7 @@ func (b *impl) RestorePreviousForMigration(version Version, expected os.FileInfo
 		return err
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
-	lock, err := AcquireInstallLock(b.versionLockPath(version))
+	lock, err := AcquireInstallLock(b.versionLockPath(version), b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return err
 	}
