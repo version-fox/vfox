@@ -131,7 +131,9 @@ func refuseCopyIntoItself(src, dest string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := filepath.Abs(dest)
+	// Not filepath.Abs: outside Windows, "../copy" starts at the directory that the
+	// working directory links to, and that is where the copy would be written.
+	dir, err := env.AbsPhysical(dest)
 	if err != nil {
 		return err
 	}
