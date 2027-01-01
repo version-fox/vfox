@@ -61,6 +61,10 @@ type (
 		// lower case. It is read by dependsOf, which skips what is not usable: the
 		// decoder would refuse the whole plugin. Optional.
 		Depends []string `json:"-"`
+		// CanSkipInstallerCleanup says that PreUninstall honors
+		// ctx.skipInstallerCleanup. Only the value true counts, and any other one
+		// must not fail the plugin, so the decoder does not read it. Optional.
+		CanSkipInstallerCleanup bool `json:"-"`
 	}
 
 	// Plugin is the interface that all plugins must implement.

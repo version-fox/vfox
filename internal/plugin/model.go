@@ -179,6 +179,9 @@ type ParseLegacyFileResult struct {
 type PreUninstallHookCtx struct {
 	Main    *InstalledPackageItem            `json:"main"`
 	SdkInfo map[string]*InstalledPackageItem `json:"sdkInfo"`
+	// SkipInstallerCleanup asks the hook to leave out the cleanup of the SDK's
+	// Windows installer. It is set only if Metadata.CanSkipInstallerCleanup is.
+	SkipInstallerCleanup bool `json:"skipInstallerCleanup"`
 }
 
 // FingerprintHookCtx is the context of the optional Fingerprint hook.
