@@ -137,10 +137,13 @@ function clink.runcoroutineuntilcomplete(co)
     end
 end
 
-local function new_line_state(line, words)
+local function new_line_state(line, words, command_offset)
     return {
         getline = function()
             return line
+        end,
+        getcommandoffset = function()
+            return command_offset
         end,
         getwordcount = function()
             return #words
@@ -168,9 +171,12 @@ fakeclink = {}
 --
 -- Each call is one edit line: Clink runs an argmatcher's delay-init function
 -- the first time the matcher is used in every edit line, not just once.
+-- Only the last command of the line is parsed, as in Clink. Quotes are not
+-- considered when the line is split at & and |.
 local function parse(line)
+    local command_offset = line:match("^.*[&|]%s?()") or 1
     local words = {}
-    for word in line:gmatch("%S+") do
+    for word in line:sub(command_offset):gmatch("%S+") do
         table.insert(words, word)
     end
     if #words == 0 or line:find("%s$") then
@@ -186,7 +192,7 @@ local function parse(line)
         root.delayinit(root, command)
     end
 
-    local state = new_line_state(line, words)
+    local state = new_line_state(line, words, command_offset)
     local user_data = {}
     local matcher, arg_index = root, 1
     local parents = {} -- where to go on when a linked matcher has all its arguments
