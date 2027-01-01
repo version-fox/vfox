@@ -205,7 +205,10 @@ type GzipTarDecompressor struct {
 }
 
 func (g *GzipTarDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.
@@ -309,7 +312,10 @@ type XZTarDecompressor struct {
 }
 
 func (g *XZTarDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.
@@ -412,7 +418,10 @@ type Bzip2TarDecompressor struct {
 }
 
 func (b *Bzip2TarDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.
@@ -516,7 +525,10 @@ type ZstdTarDecompressor struct {
 }
 
 func (z *ZstdTarDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.
@@ -725,26 +737,44 @@ func ensureLexicalWithin(dest, target string) error {
 }
 
 // splitFromDest returns the physical path of dest and the components of target
-// below it. The last result is false when dest does not exist yet or target is
-// dest itself, in which case nothing below dest can be a symbolic link.
-func splitFromDest(dest, target string) (string, []string, bool) {
+// below it, of which there are none when target is dest itself.
+func splitFromDest(dest, target string) (string, []string, error) {
+	destReal, err := resolveDest(dest)
+	if err != nil {
+		return "", nil, err
+	}
 	destAbs, err := filepath.Abs(dest)
 	if err != nil {
-		return "", nil, false
+		return "", nil, err
 	}
 	targetAbs, err := filepath.Abs(target)
 	if err != nil {
-		return "", nil, false
+		return "", nil, err
 	}
 	rel, err := filepath.Rel(destAbs, targetAbs)
-	if err != nil || rel == "." {
-		return "", nil, false
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
 	if err != nil {
-		return "", nil, false
+		return "", nil, err
 	}
-	return destReal, strings.Split(rel, string(os.PathSeparator)), true
+	if rel == "." {
+		return destReal, nil, nil
+	}
+	return destReal, strings.Split(rel, string(os.PathSeparator)), nil
+}
+
+// resolveDest returns the physical path of dest, which does not have to exist.
+// Entries are resolved with [resolveEntryPath] as well, so both sides of a
+// comparison spell a Windows junction or short name above dest the same way.
+// [filepath.EvalSymlinks] fails for a missing dest and for one below a junction.
+func resolveDest(dest string) (string, error) {
+	destAbs, err := filepath.Abs(dest)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve destination %q: %w", dest, err)
+	}
+	destReal, err := resolveEntryPath(destAbs)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve destination %q: %w", dest, err)
+	}
+	return destReal, nil
 }
 
 // resolveWithin walks parts below destReal and resolves every component that
@@ -757,7 +787,11 @@ func resolveWithin(destReal string, parts []string) (string, error) {
 	for _, part := range parts {
 		current = filepath.Join(current, part)
 		if fi, err := os.Lstat(current); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			resolved, evalErr := filepath.EvalSymlinks(current)
+			resolved, evalErr := resolveEntryPath(current)
+			if evalErr == nil {
+				// A link to nothing is refused: there is no directory to write into.
+				_, evalErr = os.Stat(current)
+			}
 			if evalErr != nil {
 				return "", fmt.Errorf("archive entry %q is outside destination", current)
 			}
@@ -776,9 +810,9 @@ func resolveWithin(destReal string, parts []string) (string, error) {
 // through that link, which a lexical check alone cannot see. Links may also be
 // chained, so every existing component is resolved rather than the first one.
 func ensureNoSymlinkEscape(dest, target string) error {
-	destReal, parts, ok := splitFromDest(dest, target)
-	if !ok {
-		return nil
+	destReal, parts, err := splitFromDest(dest, target)
+	if err != nil {
+		return err
 	}
 	if _, err := resolveWithin(destReal, parts); err != nil {
 		return fmt.Errorf("archive entry %q is outside destination", target)
@@ -796,16 +830,12 @@ func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
 	if target == "" {
 		return fmt.Errorf("archive entry %q is an empty symbolic link", linkPath)
 	}
-	destReal, parts, ok := splitFromDest(dest, linkPath)
-	if !ok {
-		resolved := target
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(filepath.Dir(linkPath), resolved)
-		}
-		if err := ensureLexicalWithin(dest, resolved); err != nil {
-			return outside
-		}
-		return nil
+	destReal, parts, err := splitFromDest(dest, linkPath)
+	if err != nil {
+		return err
+	}
+	if len(parts) == 0 {
+		return fmt.Errorf("archive entry %q would replace the destination with a symbolic link", linkPath)
 	}
 	parent, err := resolveWithin(destReal, parts[:len(parts)-1])
 	if err != nil {
@@ -816,15 +846,6 @@ func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
 		// Concatenated rather than joined: Join cancels a name against a
 		// following "..", and the name it cancels may be a link.
 		resolved = parent + string(os.PathSeparator) + resolved
-	} else if destAbs, absErr := filepath.Abs(dest); absErr == nil {
-		// A target spelled from the destination is resolved from the
-		// destination as the filesystem spells it, for the same reason as in
-		// verifyLinksWithinDest. A target that is not under dest lexically
-		// keeps the spelling it came with and is refused below.
-		if rel, relErr := filepath.Rel(destAbs, resolved); relErr == nil && rel != ".." &&
-			!strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			resolved = destReal + string(os.PathSeparator) + rel
-		}
 	}
 	targetPath, err := resolveEntryPath(resolved)
 	if err != nil {
@@ -844,7 +865,8 @@ const maxLinkFollows = 255
 // component the way the filesystem does: a component that is a link is replaced
 // by the place the link points at, a ".." steps up from the place it was
 // reached rather than cancelling a name that is a link, and a component that
-// does not exist is appended as it is, because a missing path holds no link.
+// does not exist is appended as it is, because a missing path holds no link. A
+// component that cannot be looked up for another reason is an error.
 // [filepath.EvalSymlinks] cannot answer this for a link whose own target does
 // not exist yet: it fails, and a caller that reads that failure as "nothing to
 // resolve" leaves the link it was asked about. path must be absolute.
@@ -871,19 +893,23 @@ func resolveEntryParts(path string, followed int) (string, error) {
 			continue
 		}
 		next := filepath.Join(resolved, part)
-		if fi, err := os.Lstat(next); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			target, readErr := os.Readlink(next)
-			if readErr == nil {
-				if !isRootedTarget(target) {
-					target = filepath.Dir(next) + string(os.PathSeparator) + target
-				}
-				var err error
-				resolved, err = resolveEntryParts(target, followed+1)
-				if err != nil {
-					return "", err
-				}
-				continue
+		fi, err := os.Lstat(next)
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(next)
+			if err != nil {
+				return "", err
 			}
+			if !isRootedTarget(target) {
+				target = filepath.Dir(next) + string(os.PathSeparator) + target
+			}
+			resolved, err = resolveEntryParts(target, followed+1)
+			if err != nil {
+				return "", err
+			}
+			continue
 		}
 		resolved = next
 	}
@@ -917,15 +943,11 @@ type destLink struct {
 // archive starts is not the archive's to answer for, so this is taken before
 // extraction and compared with the tree afterwards. WalkDir does not follow a
 // destination that is itself a link, so the walk runs on the resolved path.
-func destLinks(dest string) map[string]destLink {
+func destLinks(dest string) (map[string]destLink, error) {
 	links := make(map[string]destLink)
-	destAbs, err := filepath.Abs(dest)
+	destReal, err := resolveDest(dest)
 	if err != nil {
-		return links
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
-	if err != nil {
-		return links
+		return nil, err
 	}
 	_ = filepath.WalkDir(destReal, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.Type()&fs.ModeSymlink == 0 {
@@ -948,7 +970,7 @@ func destLinks(dest string) map[string]destLink {
 		links[rel] = link
 		return nil
 	})
-	return links
+	return links, nil
 }
 
 // removeNewLinks undoes the links an archive added, so a refused archive leaves
@@ -958,11 +980,7 @@ func destLinks(dest string) map[string]destLink {
 // while the link itself is still on disk. A link the destination already held is
 // left alone unless the archive replaced it, and then its own target goes back.
 func removeNewLinks(dest string, pre map[string]destLink) {
-	destAbs, err := filepath.Abs(dest)
-	if err != nil {
-		return
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
+	destReal, err := resolveDest(dest)
 	if err != nil {
 		return
 	}
@@ -1017,13 +1035,9 @@ func removeNewLinks(dest string, pre map[string]destLink) {
 // decides where it leads. A link the archive replaced, or one an entry of the
 // archive made lead out, is checked like any other.
 func verifyLinksWithinDest(dest string, pre map[string]destLink) error {
-	destAbs, err := filepath.Abs(dest)
+	destReal, err := resolveDest(dest)
 	if err != nil {
-		return nil
-	}
-	destReal, err := filepath.EvalSymlinks(destAbs)
-	if err != nil {
-		return nil
+		return err
 	}
 	var refused error
 	_ = filepath.WalkDir(destReal, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -1134,7 +1148,10 @@ type ZipDecompressor struct {
 }
 
 func (z *ZipDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.
@@ -1334,7 +1351,10 @@ func findRootFolderIn7Zip(zipFilePath string) string {
 }
 
 func (s *SevenZipDecompressor) Decompress(dest string) (err error) {
-	pre := destLinks(dest)
+	pre, err := destLinks(dest)
+	if err != nil {
+		return err
+	}
 	// A refused archive leaves nothing behind: every link the archive added is
 	// removed, found by walking the tree rather than by the names it spelled,
 	// because a name can stop reaching the link it wrote.

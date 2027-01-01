@@ -89,3 +89,51 @@ func TestMoveFilesCopiesDanglingJunctionWindows(t *testing.T) {
 		t.Errorf("copied junction target = %q, want %q", got, missingTarget)
 	}
 }
+
+// An install root may be reached through a junction, which Go reports neither
+// as a directory nor as a symbolic link. An archive must unpack below one,
+// whether or not the destination exists yet, and the checks must still run.
+func TestDecompressorsBelowAJunctionWindows(t *testing.T) {
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			mustMkdirDest(t, filepath.Join(base, "real", "existing"))
+			junction := filepath.Join(base, "junction")
+			if err := MkSymlink(filepath.Join(base, "real"), junction); err != nil {
+				t.Fatalf("failed to create the junction: %v", err)
+			}
+			plain := filepath.Join(base, "plain."+format)
+			if format == "zip" {
+				writeZipPlainFile(t, plain, "root/file", "body")
+			} else {
+				writeTarPlainFile(t, plain, "root/file", "body")
+			}
+			for _, name := range []string{"existing", "missing"} {
+				if err := NewDecompressor(plain).Decompress(filepath.Join(junction, name)); err != nil {
+					t.Errorf("%s destination: %v", name, err)
+				}
+				if body, err := os.ReadFile(filepath.Join(base, "real", name, "file")); err != nil || string(body) != "body" {
+					t.Errorf("%s destination: expected the file, got %q, %v", name, body, err)
+				}
+			}
+
+			skipWithoutSymlinks(t)
+			inside := filepath.Join(base, "inside."+format)
+			outside := filepath.Join(base, "outside."+format)
+			for archive, target := range map[string]string{inside: "file", outside: "../../outside"} {
+				entries := []struct{ name, target string }{{"root/link", target}}
+				if format == "zip" {
+					writeZipLinks(t, archive, entries)
+				} else {
+					writeTarLinks(t, archive, entries)
+				}
+			}
+			if err := NewDecompressor(inside).Decompress(filepath.Join(junction, "inside")); err != nil {
+				t.Errorf("link inside the destination: %v", err)
+			}
+			if err := NewDecompressor(outside).Decompress(filepath.Join(junction, "outside")); err == nil {
+				t.Error("expected a link outside the destination to be refused, got nil")
+			}
+		})
+	}
+}

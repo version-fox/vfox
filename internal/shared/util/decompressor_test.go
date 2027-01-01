@@ -2726,3 +2726,122 @@ func writeZipTimes(t *testing.T, path string, headers []zip.FileHeader) {
 		t.Fatal(err)
 	}
 }
+
+// Without the physical path of the destination nothing can be said about where
+// an entry lands, so each check has to refuse instead of passing.
+func TestDestinationChecksRefuseADestinationThatDoesNotResolve(t *testing.T) {
+	check := func(t *testing.T, dest string) {
+		t.Helper()
+		entry := filepath.Join(dest, "entry")
+		if err := ensureWithinDest(dest, entry); err == nil {
+			t.Error("ensureWithinDest: expected an error, got nil")
+		}
+		if err := ensureSymlinkTargetWithinDest(dest, entry, "target"); err == nil {
+			t.Error("ensureSymlinkTargetWithinDest: expected an error, got nil")
+		}
+		if err := verifyLinksWithinDest(dest, nil); err == nil {
+			t.Error("verifyLinksWithinDest: expected an error, got nil")
+		}
+		if _, err := destLinks(dest); err == nil {
+			t.Error("destLinks: expected an error, got nil")
+		}
+		for _, format := range []string{"tar.gz", "zip"} {
+			archive := filepath.Join(t.TempDir(), "sdk."+format)
+			if format == "zip" {
+				writeZipPlainFile(t, archive, "root/file", "body")
+			} else {
+				writeTarPlainFile(t, archive, "root/file", "body")
+			}
+			err := NewDecompressor(archive).Decompress(dest)
+			if err == nil || !strings.Contains(err.Error(), "cannot resolve destination") {
+				t.Errorf("%s: expected the destination to be refused, got %v", format, err)
+			}
+		}
+	}
+	t.Run("link loop", func(t *testing.T) {
+		skipWithoutSymlinks(t)
+		dest := filepath.Join(t.TempDir(), "loop")
+		mustSymlink(t, dest, dest)
+		check(t, dest)
+	})
+	t.Run("below a file", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("Windows reports a path below a file as missing")
+		}
+		file := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(file, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+		check(t, filepath.Join(file, "dest"))
+	})
+}
+
+// A plugin may unpack into a directory that does not exist yet. The physical
+// check runs for it too, so its path has to resolve through the links above it.
+func TestMissingDestinationResolvesThroughTheLinksAboveIt(t *testing.T) {
+	skipWithoutSymlinks(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustMkdirDest(t, filepath.Join(base, "real"))
+	mustSymlink(t, filepath.Join(base, "real"), filepath.Join(base, "linked"))
+	dest := filepath.Join(base, "linked", "new", "dest")
+
+	destReal, parts, err := splitFromDest(dest, filepath.Join(dest, "dir", "file"))
+	if err != nil {
+		t.Fatalf("splitFromDest: %v", err)
+	}
+	if want := filepath.Join(base, "real", "new", "dest"); destReal != want || !slices.Equal(parts, []string{"dir", "file"}) {
+		t.Errorf("expected %q and [dir file], got %q and %v", want, destReal, parts)
+	}
+
+	for _, format := range []string{"tar.gz", "zip"} {
+		archive := filepath.Join(base, "sdk."+format)
+		entries := []struct{ name, target string }{{"root/link", "file"}, {"root/other", "link"}}
+		if format == "zip" {
+			writeZipLinks(t, archive, entries)
+		} else {
+			writeTarLinks(t, archive, entries)
+		}
+		if err := NewDecompressor(archive).Decompress(filepath.Join(dest, format)); err != nil {
+			t.Errorf("%s: %v", format, err)
+		}
+	}
+}
+
+// An entry for the root folder is the destination itself, so a link there would
+// take its place before the finished tree is checked.
+func TestDecompressorsRefuseALinkInPlaceOfTheDestination(t *testing.T) {
+	skipWithoutSymlinks(t)
+	for _, format := range []string{"tar.gz", "zip"} {
+		t.Run(format, func(t *testing.T) {
+			base := t.TempDir()
+			archive := filepath.Join(base, "root-link."+format)
+			entries := []struct{ name, target string }{{"root/.", "dest"}}
+			if format == "zip" {
+				writeZipLinks(t, archive, entries)
+			} else {
+				writeTarLinks(t, archive, entries)
+			}
+			dest := filepath.Join(base, "dest")
+			mustMkdirDest(t, dest)
+			if err := NewDecompressor(archive).Decompress(dest); err == nil {
+				t.Error("expected the archive to be refused, got nil")
+			}
+			if fi, err := os.Lstat(dest); err != nil || !fi.IsDir() {
+				t.Errorf("expected the destination to stay a directory, got %v, %v", fi, err)
+			}
+		})
+	}
+}
+
+// Writing through a link to nothing would create its target.
+func TestEnsureWithinDestRefusesAPathThroughALinkToNothing(t *testing.T) {
+	skipWithoutSymlinks(t)
+	dest := t.TempDir()
+	mustSymlink(t, "missing", filepath.Join(dest, "link"))
+	if err := ensureWithinDest(dest, filepath.Join(dest, "link")); err == nil {
+		t.Error("expected an error, got nil")
+	}
+}
