@@ -17,6 +17,8 @@
 package commands
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -509,4 +511,488 @@ func TestMigrateAllowsCurrentDirectoryWhenNotAProject(t *testing.T) {
 		res := f.run(t, "migrate", dest).mustFail(t, "migrate into directory containing .vfox/sdks")
 		mustContain(t, "project links dir refusal", res.output(), "contains the project links directory")
 	})
+}
+
+// The moved launchers still name the old directory until the plugin repairs
+// them. A successful hook also refreshes the facts of the original receipt.
+func TestMigratePostMigrateRepairsInstalledVersions(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	oldMain := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	oldCopy := f.installOnDisk(t, "alpha", "copy", "alphatool")
+	for _, main := range []string{oldMain, oldCopy} {
+		must(t, os.WriteFile(filepath.Join(main, "VERSION"), []byte(main), 0644))
+	}
+	f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt before migration")
+	f.run(t, "doctor", "--adopt", "alpha@copy").mustSucceed(t, "adopt copy")
+	copyReceiptPath := filepath.Join(filepath.Dir(oldCopy), ".vfox-receipt.json")
+	var receipt map[string]any
+	must(t, json.Unmarshal([]byte(readFile(t, copyReceiptPath)), &receipt))
+	receipt["requested"], receipt["resolved"] = "stable", "1.0.0"
+	data, err := json.Marshal(receipt)
+	must(t, err)
+	must(t, os.WriteFile(copyReceiptPath, data, 0644))
+	pending := f.installOnDisk(t, "alpha", "pending", "alphatool")
+	must(t, os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(pending)), ".v-pending.installing"), nil, 0644))
+
+	linked := f.external(t, "alphatool")
+	link := filepath.Join(f.shared, "cache", "alpha", "v-linked", "alpha-linked")
+	must(t, os.MkdirAll(filepath.Dir(link), 0755))
+	linkDirectory(t, linked, link)
+	must(t, os.WriteFile(filepath.Join(linked, "VERSION"), []byte(link), 0644))
+	// A version directory itself can also be a junction or symlink. It
+	// must not make the hook write outside the installation root.
+	externalVersion := filepath.Join(f.root, "external-version")
+	must(t, os.MkdirAll(filepath.Join(externalVersion, "alpha-outside", "bin"), 0755))
+	linkDirectory(t, externalVersion, filepath.Join(f.shared, "cache", "alpha", "v-outside"))
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local main = ctx.sdkInfo.alpha
+  local oldFile = assert(io.open(main.path .. "/VERSION", "r"))
+  local previous = oldFile:read("*a")
+  oldFile:close()
+  assert(previous:find(ctx.oldRootPath, 1, true))
+  assert(main.path:find(ctx.rootPath, 1, true))
+  local file = assert(io.open(main.path .. "/VERSION", "w"))
+  assert(file:write(main.path))
+  assert(file:close())
+  local call = assert(io.open(main.path .. "/migrated", "a"))
+  assert(call:write("once\n"))
+  assert(call:close())
+end
+`)
+	dest := filepath.Join(f.root, "SDKs after move")
+	migrationOut := f.run(t, "migrate", dest).mustSucceed(t, "post-migration repair").output()
+	mustNotContain(t, "linked SDK must not run the hook", migrationOut, "alpha@linked")
+	for _, version := range []string{"1.0.0", "copy"} {
+		main := filepath.Join(dest, "alpha", "v-"+version, "alpha-"+version)
+		if got := readFile(t, filepath.Join(main, "VERSION")); got != main {
+			t.Errorf("launcher for %s = %q, want %q", version, got, main)
+		}
+		if got := readFile(t, filepath.Join(main, "migrated")); got != "once\n" {
+			t.Errorf("hook calls for %s = %q", version, got)
+		}
+		out := f.run(t, "doctor", "alpha@"+version).mustSucceed(t, "doctor after repair").output()
+		mustNotContain(t, "doctor after repair", out, "sdk.drift")
+	}
+	copyAfter := receiptWithoutTime(t, filepath.Join(dest, "alpha", "v-copy", ".vfox-receipt.json"))
+	if copyAfter["requested"] != "stable" || copyAfter["resolved"] != "1.0.0" {
+		t.Errorf("copy receipt lost provenance: %v", copyAfter)
+	}
+	if exists(filepath.Join(dest, "alpha", "v-pending", "alpha-pending", "migrated")) {
+		t.Fatal("hook ran for an unfinished installation")
+	}
+	if exists(filepath.Join(linked, "migrated")) {
+		t.Fatal("hook modified linked SDK")
+	}
+	if exists(filepath.Join(externalVersion, "alpha-outside", "migrated")) {
+		t.Fatal("hook followed a version directory link")
+	}
+}
+
+func TestMigratePostMigrateFailureDoesNotRollBackOrStopOthers(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatool")
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  if ctx.sdkInfo.alpha.version == "1.0.0" then error("cannot repair") end
+  local file = assert(io.open(ctx.rootPath .. "/repaired", "w"))
+  assert(file:close())
+end
+`)
+	dest := filepath.Join(f.root, "new-root")
+	out := f.run(t, "migrate", dest).mustSucceed(t, "migrate despite hook failure").output()
+	mustContain(t, "warning", out, "alpha@1.0.0", "cannot repair", "vfox install --reinstall alpha@1.0.0")
+	if !exists(filepath.Join(dest, "alpha", "v-2.0.0", "repaired")) {
+		t.Fatal("other version was not repaired")
+	}
+	if !exists(filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")) {
+		t.Fatal("failed hook rolled back the move")
+	}
+	if got := strings.TrimSpace(f.run(t, "config", "storage.sdkPath").mustSucceed(t, "config").stdout); got != dest {
+		t.Fatalf("storage.sdkPath = %q, want %q", got, dest)
+	}
+}
+
+func TestMigratePostMigrateDoesNotRunOnFailedMove(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local file = assert(io.open(ctx.rootPath .. "/called", "w"))
+  assert(file:close())
+end
+`)
+	f.run(t, "migrate", filepath.Join(f.shared, "cache")).mustFail(t, "same root")
+	if exists(filepath.Join(filepath.Dir(main), "called")) {
+		t.Fatal("hook ran before a successful move")
+	}
+}
+
+func TestMigratePostMigrateRunsAfterCommitAndLockRelease(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.env["VFOX_MIGRATE_TEST_BINARY"] = buildVfox(t)
+	f.env["VFOX_MIGRATE_TEST_EXTERNAL"] = f.external(t, "plaintool")
+	dest := filepath.Join(f.root, "new root")
+	f.env["VFOX_MIGRATE_TEST_DEST"] = dest
+	f.writePlugin(t, "alpha", alphaPlugin+`
+local process = require("vfox.process")
+function PLUGIN:PostMigrate(ctx)
+  local binary = os.getenv("VFOX_MIGRATE_TEST_BINARY")
+  local config = assert(process.run({program=binary, args={"config", "storage.sdkPath"}, timeout=10}))
+  assert(config.ok, config.stderr)
+  assert(config.stdout:find(os.getenv("VFOX_MIGRATE_TEST_DEST"), 1, true), config.stdout)
+  local result = assert(process.run({program=binary, args={"link", "plain@nested", os.getenv("VFOX_MIGRATE_TEST_EXTERNAL")}, timeout=10}))
+  assert(result.ok, result.stderr)
+end
+`)
+	out := f.run(t, "migrate", dest).mustSucceed(t, "migrate and run a nested command").output()
+	mustNotContain(t, "nested command", out, "could not be repaired")
+	if !exists(filepath.Join(dest, "plain", "v-nested", "plain-nested")) {
+		t.Fatal("nested command could not write into the committed root")
+	}
+}
+
+func TestMigratePostMigratePreservesPreexistingDrift(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(main, "VERSION"), []byte("original"), 0644))
+	must(t, os.WriteFile(filepath.Join(main, "unrelated"), []byte("original"), 0644))
+	must(t, os.WriteFile(filepath.Join(main, "clean"), []byte("original"), 0644))
+	f.writePlugin(t, "alpha", alphaPlugin+`
+local function read(path)
+  local f = assert(io.open(path, "r"))
+  local value = f:read("*a")
+  f:close()
+  return value
+end
+function PLUGIN:Fingerprint(ctx)
+  return {facts={version=read(ctx.path .. "/VERSION"), unrelated=read(ctx.path .. "/unrelated"), clean=read(ctx.path .. "/clean")}}
+end
+function PLUGIN:PostMigrate(ctx)
+  local f = assert(io.open(ctx.sdkInfo.alpha.path .. "/VERSION", "w"))
+  assert(f:write("repaired"))
+  assert(f:close())
+  local clean = assert(io.open(ctx.sdkInfo.alpha.path .. "/clean", "w"))
+  assert(clean:write("repaired"))
+  assert(clean:close())
+end
+`)
+	f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+	must(t, os.WriteFile(filepath.Join(main, "unrelated"), []byte("changed before repair"), 0644))
+	// Drift a fact the hook actually rewrites as well as an independent fact.
+	must(t, os.WriteFile(filepath.Join(main, "VERSION"), []byte("changed before repair"), 0644))
+	dest := filepath.Join(f.root, "moved")
+	f.run(t, "migrate", dest).mustSucceed(t, "migrate")
+	receipt := receiptWithoutTime(t, filepath.Join(dest, "alpha", "v-1.0.0", ".vfox-receipt.json"))
+	facts := receipt["facts"].(map[string]any)
+	if facts["version"] != "original" || facts["unrelated"] != "original" || facts["clean"] != "repaired" {
+		t.Fatalf("facts = %v; expected preexisting drift preserved and clean repaired fact refreshed", facts)
+	}
+	out := f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor").output()
+	mustContain(t, "preexisting drift remains visible", out, "sdk.drift", "unrelated", "version")
+}
+
+func TestMigratePostMigrateRepairsLegacyLayoutAndIgnoresUnmovedSDK(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	source := filepath.Join(f.shared, "cache")
+	legacy := filepath.Join(source, "cache", "alpha", "v-1.0.0", "alpha-1.0.0")
+	must(t, os.MkdirAll(filepath.Join(legacy, "bin"), 0755))
+	writeCommand(t, filepath.Join(legacy, "bin"), "alphatool")
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local f = assert(io.open(ctx.rootPath .. "/repaired", "w"))
+  assert(f:close())
+end
+`)
+	f.writePlugin(t, "plain", plainPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  error("must not run for an unrelated destination version")
+end
+`)
+	dest := filepath.Join(f.root, "new-root")
+	unmoved := filepath.Join(dest, "plain", "v-1.0.0", "plain-1.0.0")
+	must(t, os.MkdirAll(filepath.Join(unmoved, "bin"), 0755))
+	writeCommand(t, filepath.Join(unmoved, "bin"), "plaintool")
+	out := f.run(t, "migrate", dest).mustSucceed(t, "migrate legacy layout").output()
+	mustNotContain(t, "unmoved SDK", out, "must not run")
+	if !exists(filepath.Join(dest, "cache", "alpha", "v-1.0.0", "repaired")) {
+		t.Fatal("legacy installation was not repaired")
+	}
+}
+
+// A receipt that cannot be refreshed must not turn a successful repair into a
+// reinstall recommendation. Exercise failures before and after the hook.
+func TestMigratePostMigrateReceiptRefreshFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		destinationAlias       string
+		invalidReceipt         bool
+		fingerprintBeforeFails bool
+		constantFact           bool
+		interruptedReinstall   bool
+		fingerprintAfterFails  bool
+		receiptChange          string
+	}{
+		{name: "changed fact needs old path", fingerprintBeforeFails: true},
+		{name: "physical destination lexically equals source", fingerprintBeforeFails: true, destinationAlias: "/cache"},
+		{name: "physical destination lexically inside source", fingerprintBeforeFails: true, destinationAlias: "/cache/nested"},
+		{name: "physical destination lexically contains source", fingerprintBeforeFails: true, destinationAlias: "/"},
+		{name: "unchanged fact needs old path", fingerprintBeforeFails: true, constantFact: true},
+		{name: "interrupted reinstall needs old path", fingerprintBeforeFails: true, interruptedReinstall: true},
+		{name: "invalid receipt", invalidReceipt: true},
+		{name: "after fingerprint fails", fingerprintAfterFails: true},
+		{name: "receipt removed by hook", receiptChange: "remove"},
+		{name: "receipt replaced by hook", receiptChange: "replace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.destinationAlias != "" && runtime.GOOS == "windows" {
+				t.Skip("Windows resolves .. lexically even after a directory link")
+			}
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			stubInstallRootRewrite(t)
+			main := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			pointer := filepath.Join(main, "launcher-path")
+			target := filepath.Join(main, "payload")
+			must(t, os.WriteFile(target, []byte("payload"), 0644))
+			must(t, os.WriteFile(pointer, []byte(target), 0644))
+			launcher := "#!/bin/sh\nset -eu\ntarget=\"\"\nIFS= read -r target < \"${0%/*}/../launcher-path\" || [ -n \"$target\" ]\nvalue=\"\"\nIFS= read -r value < \"$target\" || [ -n \"$value\" ]\nprintf \"%s\\n\" \"$value\"\n"
+			if runtime.GOOS == "windows" {
+				launcher = "@echo off\r\nsetlocal\r\nset /p \"target=\"<\"%~dp0..\\launcher-path\"\r\nset \"target=%target:/=\\%\"\r\ntype \"%target%\"\r\nif errorlevel 1 exit /b 1\r\n"
+			}
+			must(t, os.WriteFile(filepath.Join(main, "bin", commandFile("alphatool")), []byte(launcher), 0755))
+			f.env["VFOX_FAIL_BEFORE_FINGERPRINT"] = strconv.FormatBool(tc.fingerprintBeforeFails)
+			f.env["VFOX_FAIL_AFTER_FINGERPRINT"] = strconv.FormatBool(tc.fingerprintAfterFails)
+			f.env["VFOX_CONSTANT_FACT"] = strconv.FormatBool(tc.constantFact)
+			f.env["VFOX_RECEIPT_CHANGE"] = tc.receiptChange
+			f.writePlugin(t, "alpha", alphaPlugin+`
+local function read(path)
+  local f = assert(io.open(path, "r"))
+  local value = f:read("*a")
+  f:close()
+  return value
+end
+function PLUGIN:Fingerprint(ctx)
+  local launcherPath = read(ctx.path .. "/launcher-path")
+  local repaired = io.open(ctx.path .. "/repaired", "r")
+  if repaired ~= nil then
+    repaired:close()
+    if os.getenv("VFOX_FAIL_AFTER_FINGERPRINT") == "true" then error("after fingerprint failed") end
+  end
+  if os.getenv("VFOX_FAIL_BEFORE_FINGERPRINT") == "true" then read(launcherPath) end
+  if os.getenv("VFOX_CONSTANT_FACT") == "true" then return {facts={version="1.0.0"}} end
+  return {facts={launcher=launcherPath}}
+end
+function PLUGIN:PostMigrate(ctx)
+  local main = ctx.sdkInfo.alpha.path
+  local f = assert(io.open(main .. "/launcher-path", "w"))
+  assert(f:write(main .. "/payload"))
+  assert(f:close())
+  local marker = assert(io.open(main .. "/repaired", "w"))
+  assert(marker:close())
+  local action = os.getenv("VFOX_RECEIPT_CHANGE")
+  if action == "remove" then
+    assert(os.remove(ctx.rootPath .. "/.vfox-receipt.json"))
+  elseif action == "replace" then
+    local receipt = assert(io.open(ctx.rootPath .. "/.vfox-receipt.json", "w"))
+    assert(receipt:write('{"schema":1,"sdk":"alpha","version":"1.0.0","origin":"installed","facts":{"replacement":"kept"}}'))
+    assert(receipt:close())
+  end
+end
+`)
+			f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+			receiptPath := filepath.Join(filepath.Dir(main), ".vfox-receipt.json")
+			if tc.invalidReceipt {
+				must(t, os.WriteFile(receiptPath, []byte("{invalid json"), 0644))
+			}
+			originalReceipt := readFile(t, receiptPath)
+			before := f.run(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "SDK executable before migration").output()
+			mustContain(t, "original launcher output", before, "payload")
+			if tc.interruptedReinstall {
+				versionDir := filepath.Dir(main)
+				sdkDir := filepath.Dir(versionDir)
+				must(t, os.Rename(versionDir, filepath.Join(sdkDir, ".v-1.0.0.previous")))
+				must(t, os.Mkdir(versionDir, 0755))
+				must(t, os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644))
+			}
+			dest := filepath.Join(f.root, "moved")
+			arg := dest
+			if tc.destinationAlias != "" {
+				external := filepath.Join(f.root, "external")
+				must(t, os.MkdirAll(filepath.Join(external, "sub"), 0755))
+				hop := filepath.Join(f.shared, "hop")
+				linkDirectory(t, filepath.Join(external, "sub"), hop)
+				// Preserve the typed path so the system follows hop before processing "..".
+				arg = hop + "/.." + tc.destinationAlias
+				dest = filepath.Join(external, strings.TrimPrefix(tc.destinationAlias, "/"))
+			}
+			out := f.run(t, "migrate", arg).mustSucceed(t, "repair with receipt warning").output()
+			moved := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+			if !exists(filepath.Join(moved, "repaired")) {
+				t.Fatal("repair did not finish")
+			}
+			if got := readFile(t, filepath.Join(moved, "launcher-path")); !sameLinkTarget(got, filepath.Join(moved, "payload")) {
+				t.Fatalf("repaired launcher = %q", got)
+			}
+			movedReceipt := filepath.Join(filepath.Dir(moved), ".vfox-receipt.json")
+			switch tc.receiptChange {
+			case "remove":
+				if exists(movedReceipt) {
+					t.Fatal("refresh recreated a receipt removed by the hook")
+				}
+			case "replace":
+				facts := receiptWithoutTime(t, movedReceipt)["facts"].(map[string]any)
+				if len(facts) != 1 || facts["replacement"] != "kept" {
+					t.Fatalf("replacement receipt was overwritten: %v", facts)
+				}
+			default:
+				if tc.fingerprintBeforeFails && !tc.constantFact {
+					facts := receiptWithoutTime(t, movedReceipt)["facts"].(map[string]any)
+					if got, ok := facts["launcher"].(string); !ok || !sameLinkTarget(got, filepath.Join(moved, "payload")) {
+						t.Errorf("launcher fact was not refreshed: %v", facts)
+					}
+				} else if got := readFile(t, movedReceipt); got != originalReceipt {
+					t.Fatal("receipt changed when no refresh was needed or possible")
+				}
+			}
+			if tc.fingerprintBeforeFails {
+				mustNotContain(t, "successful refresh", out, "receipt could not be refreshed")
+				doctor := f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor after repair").output()
+				mustNotContain(t, "no repair-induced drift", doctor, "sdk.drift")
+				t.Logf("doctor after repair:\n%s", doctor)
+			} else {
+				mustContain(t, "receipt-only warning", out, "alpha@1.0.0", "receipt could not be refreshed")
+			}
+			mustNotContain(t, "successful repair", out, "could not be repaired", "vfox install --reinstall alpha@1.0.0")
+			after := f.run(t, "exec", "alpha@1.0.0", "--", "alphatool").mustSucceed(t, "SDK remains executable").output()
+			mustContain(t, "repaired launcher output", after, "payload")
+			t.Logf("migration output:\n%s", out)
+			t.Logf("launcher output before=%q after=%q", strings.TrimSpace(before), strings.TrimSpace(after))
+		})
+	}
+}
+
+// The previous installation left by a killed reinstall needs the same repair
+// as an ordinary version, even if a partial replacement directory also moved.
+func TestMigratePostMigrateInterruptedReinstall(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			stubInstallRootRewrite(t)
+			old := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			must(t, os.WriteFile(filepath.Join(old, "VERSION"), []byte(old), 0644))
+			f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+			versionDir := filepath.Dir(old)
+			sdkDir := filepath.Dir(versionDir)
+			must(t, os.Rename(versionDir, filepath.Join(sdkDir, ".v-1.0.0.previous")))
+			if partial {
+				must(t, os.MkdirAll(versionDir, 0755))
+				must(t, os.WriteFile(filepath.Join(sdkDir, ".v-1.0.0.installing"), nil, 0644))
+			}
+			f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local main = ctx.sdkInfo.alpha.path
+  local file = assert(io.open(main .. "/VERSION", "w"))
+  assert(file:write(main))
+  assert(file:close())
+end
+`)
+			dest := filepath.Join(f.root, "moved")
+			out := f.run(t, "migrate", dest).mustSucceed(t, "migrate interrupted reinstall").output()
+			newMain := filepath.Join(dest, "alpha", "v-1.0.0", "alpha-1.0.0")
+			if !exists(filepath.Join(newMain, "VERSION")) {
+				t.Fatalf("previous installation was not restored: %s", out)
+			}
+			if got := readFile(t, filepath.Join(newMain, "VERSION")); got != newMain {
+				t.Errorf("restored installation was not repaired: %q, want %q", got, newMain)
+			}
+			doctor := f.run(t, "doctor", "alpha@1.0.0").mustSucceed(t, "doctor restored version").output()
+			mustNotContain(t, "restored version", doctor, "sdk.drift")
+			mustNotContain(t, "repair warning", out, "could not be repaired", "receipt could not be refreshed")
+		})
+	}
+}
+
+// The unlocked fingerprint scan is best effort; only the actual migration
+// should report inaccessible source entries, without claiming they were moved.
+func TestMigrateUnreadableSourceDoesNotReportMovedEntries(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("POSIX permissions do not prevent root or Windows from reading the directory")
+	}
+	for _, unreadable := range []string{"root", "sdk", "unknown", "legacy sdk"} {
+		t.Run(unreadable, func(t *testing.T) {
+			f := newCLIFixtureWithoutRegistryGuard(t, false)
+			stubInstallRootRewrite(t)
+			installed := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+			cfg := "# keep\n"
+			f.writeUserConfig(t, cfg)
+			sdkDir := filepath.Dir(filepath.Dir(installed))
+			dir := sdkDir
+			switch unreadable {
+			case "root":
+				dir = filepath.Dir(sdkDir)
+			case "unknown":
+				dir = filepath.Join(filepath.Dir(sdkDir), "lost+found")
+				must(t, os.Mkdir(dir, 0755))
+			case "legacy sdk":
+				dir = filepath.Join(filepath.Dir(sdkDir), "cache", "legacy")
+				must(t, os.MkdirAll(filepath.Join(dir, "v-1.0.0"), 0755))
+			}
+			must(t, os.Chmod(dir, 0000))
+			t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
+			dest := filepath.Join(f.root, "moved")
+			out := f.run(t, "migrate", dest).mustFail(t, "unreadable source").output()
+			mustContain(t, "migration error", out, "permission denied")
+			mustNotContain(t, "preflight is quiet", out, "Cannot inspect moved", "Cannot restore access time")
+			must(t, os.Chmod(dir, 0755))
+			if !exists(installed) || exists(dest) {
+				t.Fatal("refused migration changed the installation or created the destination")
+			}
+			if got := readFile(t, filepath.Join(f.userHome, "config.yaml")); got != cfg {
+				t.Fatalf("config changed: %q", got)
+			}
+			t.Logf("migration output:\n%s", out)
+		})
+	}
+}
+
+// Pre-move recovery with Fingerprint is independent of whether the migration
+// is subsequently refused. It must not run PostMigrate or change the config.
+func TestMigrateRestoresPreviousEvenWhenMoveRefused(t *testing.T) {
+	f := newCLIFixtureWithoutRegistryGuard(t, false)
+	stubInstallRootRewrite(t)
+	old := f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(old, "VERSION"), []byte("previous"), 0644))
+	f.run(t, "doctor", "--adopt", "alpha@1.0.0").mustSucceed(t, "adopt")
+	versionDir := filepath.Dir(old)
+	sdkDir := filepath.Dir(versionDir)
+	previous := filepath.Join(sdkDir, ".v-1.0.0.previous")
+	must(t, os.Rename(versionDir, previous))
+	f.writePlugin(t, "alpha", alphaPlugin+`
+function PLUGIN:PostMigrate(ctx)
+  local f=assert(io.open(ctx.sdkInfo.alpha.path.."/VERSION","w"))
+  assert(f:write("unexpected repair"))
+  assert(f:close())
+end
+`)
+	root := filepath.Dir(sdkDir)
+	must(t, os.Mkdir(filepath.Join(root, "unmanaged"), 0755))
+	cfg := "# keep\n"
+	f.writeUserConfig(t, cfg)
+	dest := filepath.Join(f.root, "moved")
+	out := f.run(t, "migrate", dest).mustFail(t, "refused migration").output()
+	mustContain(t, "previous installation recovered", out, "Kept the previous installation")
+	if got := readFile(t, filepath.Join(old, "VERSION")); got != "previous" {
+		t.Fatalf("previous version was not restored, or PostMigrate ran: %q", got)
+	}
+	if exists(previous) || exists(dest) || readFile(t, filepath.Join(f.userHome, "config.yaml")) != cfg {
+		t.Fatal("refused migration changed config or destination, or left the previous directory")
+	}
 }

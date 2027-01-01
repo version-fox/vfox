@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -457,6 +458,162 @@ func (b *impl) fingerprint(version Version, sdkInfo map[string]*plugin.Installed
 		return nil, plugin.HookError("plugin [Fingerprint] method error: ", err)
 	}
 	return result.Facts, nil
+}
+
+// MigrationFingerprint captures the installation's facts while its original
+// paths still work. It is an in-memory observation, not a new receipt.
+type MigrationFingerprint struct {
+	info    os.FileInfo
+	receipt *Receipt
+	facts   map[string]string
+}
+
+// CaptureMigrationFingerprint runs outside migration locks. Missing receipts,
+// linked runtimes and unsuccessful fingerprints provide no usable snapshot.
+func (b *impl) CaptureMigrationFingerprint(version Version) *MigrationFingerprint {
+	if !b.plugin.HasFunction("PostMigrate") || !b.plugin.HasFunction("Fingerprint") || !b.CheckRuntimeExist(version) {
+		return nil
+	}
+	inst, err := b.Installation(version)
+	if err != nil || inst.Origin == OriginLinked || inst.Receipt == nil {
+		return nil
+	}
+	info, err := os.Lstat(inst.PackagePath)
+	if err != nil || !info.IsDir() || env.IsDirSymlink(inst.PackagePath) {
+		return nil
+	}
+	facts, err := b.fingerprint(version, sdkInfoOf(inst.RuntimePackage), inst.Path)
+	if err != nil {
+		return nil
+	}
+	snapshot := &MigrationFingerprint{info: info, receipt: inst.Receipt, facts: facts}
+	if !snapshot.Matches(inst.PackagePath) {
+		return nil
+	}
+	return snapshot
+}
+
+// Matches is checked again after the source migration locks are acquired,
+// before any entry is moved. Do not reuse facts for a replaced installation.
+func (f *MigrationFingerprint) Matches(path string) bool {
+	if f == nil {
+		return false
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(f.info, current) || !current.ModTime().Equal(f.info.ModTime()) {
+		return false
+	}
+	receipt, err := readReceipt(path)
+	return err == nil && reflect.DeepEqual(f.receipt, receipt)
+}
+
+// PostMigrate runs only for a complete installation owned by vfox. Linked
+// runtimes belong to their owners and must never be repaired by a move.
+func (b *impl) PostMigrate(version Version, oldRootPath string, snapshot *MigrationFingerprint) (repairErr, refreshErr error) {
+	if !b.plugin.HasFunction("PostMigrate") || !b.CheckRuntimeExist(version) {
+		return nil, nil
+	}
+	inst, err := b.Installation(version)
+	if err != nil {
+		return err, nil
+	}
+	if inst.Origin == OriginLinked {
+		return nil, nil
+	}
+	original, err := os.Stat(inst.PackagePath)
+	if err != nil {
+		return err, nil
+	}
+	if !os.SameFile(original, original) {
+		return fmt.Errorf("cannot identify installation before PostMigrate"), nil
+	}
+	receipt, receiptErr := readReceipt(inst.PackagePath)
+	info := sdkInfoOf(inst.RuntimePackage)
+	var before map[string]string
+	var beforeErr error
+	if receiptErr == nil && receipt != nil && b.plugin.HasFunction("Fingerprint") {
+		if snapshot != nil && reflect.DeepEqual(snapshot.receipt, receipt) {
+			before = snapshot.facts
+		} else {
+			// A resumed migration or an installation changed after the
+			// preflight may have no trustworthy old-root observation.
+			before, beforeErr = b.fingerprint(version, info, inst.Path)
+		}
+	}
+	if err := b.plugin.PostMigrate(&plugin.PostMigrateHookCtx{
+		RootPath: inst.PackagePath, OldRootPath: oldRootPath, SdkInfo: info,
+	}); err != nil {
+		return plugin.HookError("plugin [PostMigrate] method error: ", err), nil
+	}
+
+	// A hook may run another vfox command. Never replace the receipt of an
+	// installation which it removed or replaced, or adopt a legacy version.
+	if receiptErr != nil {
+		return nil, fmt.Errorf("read receipt before repair: %w", receiptErr)
+	}
+	if receipt == nil || !b.plugin.HasFunction("Fingerprint") {
+		return nil, nil
+	}
+	// Acquire locks only for the receipt update, not while PostMigrate runs.
+	rootLock, err := b.claimRootLockForWrite()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rootLock.Close() }()
+	if !b.CheckRuntimeExist(version) {
+		return nil, fmt.Errorf("installation changed during PostMigrate")
+	}
+	versionLock, err := AcquireInstallLock(b.versionLockPath(version))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = versionLock.Close() }()
+	current, err := os.Stat(inst.PackagePath)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(original, current) {
+		return nil, fmt.Errorf("installation changed during PostMigrate")
+	}
+	saved, err := readReceipt(inst.PackagePath)
+	if err != nil {
+		return nil, err
+	}
+	if !reflect.DeepEqual(receipt, saved) {
+		return nil, fmt.Errorf("receipt changed during PostMigrate")
+	}
+	facts, err := b.fingerprint(version, info, inst.Path)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint after repair: %w", err)
+	}
+	if beforeErr != nil {
+		// If the repaired runtime still reports exactly the receipt's facts,
+		// there is nothing to refresh. Never adopt changed facts without a
+		// successful pre-repair observation.
+		if maps.Equal(receipt.Facts, facts) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("fingerprint before repair: %w", beforeErr)
+	}
+	// Refresh only facts known to have changed during the repair. Don't hide
+	// drift which was already present, or erase facts that are now unreadable.
+	refreshed := maps.Clone(receipt.Facts)
+	if refreshed == nil {
+		refreshed = make(map[string]string)
+	}
+	for key, value := range facts {
+		previous, hadPrevious := before[key]
+		recorded, wasRecorded := receipt.Facts[key]
+		if (!wasRecorded || (hadPrevious && recorded == previous)) &&
+			(!hadPrevious || previous != value) {
+			refreshed[key] = value
+		}
+	}
+	if maps.Equal(receipt.Facts, refreshed) {
+		return nil, nil
+	}
+	receipt.Facts = refreshed
+	return nil, writeReceipt(inst.PackagePath, receipt)
 }
 
 // ReportedPath asks the plugin's Paths hook for the directory it reports under

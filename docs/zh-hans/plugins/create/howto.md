@@ -45,6 +45,7 @@
 | [hooks/pre_use.lua](#preuse)                    | ❌       | 在切换版本之前, 提供修改版本的机会      |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌       | 自定义解析遗留文件                      |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌       | 删除之前进行额外操作                    |
+| [hooks/post_migrate.lua](#postmigrate) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | 修复已搬移 SDK 安装中内嵌的路径 |
 | [hooks/fingerprint.lua](#fingerprint)           | ❌       | 报告能标识一次安装的事实，让对它的改动能被发现 |
 | [hooks/detect.lua](#detect)                     | ❌       | 查找本机上 `vfox` 没有安装的 SDK，供 `vfox link --detect` 使用 |
 | [hooks/paths.lua](#paths)                       | ❌       | 报告已安装 SDK 的目录，供 `vfox include-path` 和 `vfox lib-path` 使用 |
@@ -317,6 +318,25 @@ end
 ```
 
 用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 只会到达 `PostInstall`，以及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
+
+### PostMigrate
+
+<Badge type="tip" text=">= 1.1.2" />
+
+可选钩子，位于 `hooks/post_migrate.lua`（或 `main.lua`），用于修复 SDK 文件中保存的安装绝对路径，例如启动脚本或配置文件。[`vfox migrate`](../../usage/core-commands.md#migrate) 在保存 `storage.sdkPath` 并释放迁移锁之后，对每个已搬移且安装完成的版本调用一次此钩子，包括命名副本，但不包括通过 `vfox link` 登记的版本。
+
+```lua
+function PLUGIN:PostMigrate(ctx)
+    local oldRoot = ctx.oldRootPath -- 搬移前的版本目录
+    local newRoot = ctx.rootPath    -- 搬移后的版本目录
+    local main = ctx.sdkInfo[PLUGIN.name] -- 新路径下的主运行时
+    -- 修复已搬移的运行时中仍引用 oldRoot 的文件。
+end
+```
+
+`ctx.sdkInfo` 的结构与 `PostInstall` 相同，路径均为搬移后的路径（不含安装时的备注）。钩子可以运行其他 vfox 命令，应保持幂等。如果无法完成修复，请抛出错误。返回值会被忽略。失败时 vfox 会显示警告和重装命令，但不会回滚迁移或阻止其他版本的修复。如果可能，vfox 会在搬移 SDK 前记录指纹信息，此时原路径仍可使用。钩子成功后，如果插件提供 `Fingerprint`，vfox 会刷新已有回执中因修复而变化的指纹信息，保留原有偏差、无法读取的信息及回执的其他字段。搬移前可恢复中断的重装，以便在原路径记录指纹。若无法获得可信的修复前指纹，不会采纳变化的信息。配置提交前已回滚的迁移不会执行 `PostMigrate` 钩子。如果无法刷新回执，vfox 会单独发出警告，不会建议重装；成功的修复仍视为成功。
+
+手动搬移、复制主目录、旧版 vfox 以及 shell 激活均不会执行此钩子。如果迁移已提交但钩子尚未完成时进程中断，请重新安装受影响的版本。不实现此钩子的插件行为不变。
 
 ### PreUse
 

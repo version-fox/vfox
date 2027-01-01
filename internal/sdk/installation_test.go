@@ -18,6 +18,7 @@ package sdk
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -517,4 +518,292 @@ func TestInstalledAsReportsAVersionThatCannotBeUsed(t *testing.T) {
 			t.Errorf("InstalledAs(stable) = %q, %v, want an error", got, err)
 		}
 	})
+}
+
+// The SDK package must exercise the receipt refresh itself, not just the CLI
+// caller: the default Go CI coverage instruments each package separately.
+func TestPostMigrateReceiptFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name                                                                                                     string
+		snapshot, preDrift, beforeFail, afterFail, hookFail, removeReceipt, replaceReceipt, noReceipt, unchanged bool
+		wantRepair, wantRefresh                                                                                  string
+	}{
+		{name: "old root snapshot refresh", snapshot: true, beforeFail: true},
+		{name: "pre-existing drift preserved", snapshot: true, preDrift: true},
+		{name: "ordinary before and after"},
+		{name: "no receipt", noReceipt: true},
+		{name: "failed hook", hookFail: true, wantRepair: "repair failed"},
+		{name: "after fingerprint fails", afterFail: true, wantRefresh: "fingerprint after repair"},
+		{name: "no before and changed facts", beforeFail: true, wantRefresh: "fingerprint before repair"},
+		{name: "no before but unchanged facts", beforeFail: true, unchanged: true},
+		{name: "receipt removed", removeReceipt: true, wantRefresh: "receipt changed"},
+		{name: "receipt replaced", replaceReceipt: true, wantRefresh: "receipt changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase := "installed"
+			p := (&testPlugin{}).withCommand(t, "tool")
+			p.fingerprint = func(ctx *plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+				if phase == "before" && tc.beforeFail || phase == "after" && tc.afterFail {
+					return nil, errors.New("unavailable")
+				}
+				data, err := os.ReadFile(filepath.Join(ctx.Path, "fact"))
+				if err != nil {
+					return nil, err
+				}
+				return &plugin.FingerprintHookResult{Facts: map[string]string{"launcher": string(data)}}, nil
+			}
+			install := p.postInstall
+			p.postInstall = func(ctx *plugin.PostInstallHookCtx) error {
+				if err := install(ctx); err != nil {
+					return err
+				}
+				return os.WriteFile(filepath.Join(ctx.SdkInfo["test-sdk"].Path, "fact"), []byte("original"), 0644)
+			}
+			p.postMigrate = func(ctx *plugin.PostMigrateHookCtx) error {
+				if tc.hookFail {
+					return errors.New("repair failed")
+				}
+				phase = "after"
+				if !tc.unchanged {
+					if err := os.WriteFile(filepath.Join(ctx.SdkInfo["test-sdk"].Path, "fact"), []byte("repaired"), 0644); err != nil {
+						return err
+					}
+				}
+				if tc.removeReceipt {
+					return os.Remove(receiptPath(ctx.RootPath))
+				}
+				if tc.replaceReceipt {
+					r, err := readReceipt(ctx.RootPath)
+					if err != nil {
+						return err
+					}
+					r.Facts = map[string]string{"replacement": "kept"}
+					return writeReceipt(ctx.RootPath, r)
+				}
+				return nil
+			}
+			sdk := newTestSDK(t, p)
+			version := Version("1.0.0")
+			mustInstall(t, sdk, version)
+			pkg := sdk.packagePath(version)
+			if tc.preDrift {
+				if err := os.WriteFile(filepath.Join(sdk.mainRuntimePath(version), "fact"), []byte("user change"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.noReceipt {
+				if err := os.Remove(receiptPath(pkg)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var snapshot *MigrationFingerprint
+			if tc.snapshot {
+				snapshot = sdk.CaptureMigrationFingerprint(version)
+				if snapshot == nil || !snapshot.Matches(pkg) {
+					t.Fatal("missing source snapshot")
+				}
+			}
+			phase = "before"
+			repairErr, refreshErr := sdk.PostMigrate(version, pkg, snapshot)
+			check := func(err error, want string) {
+				t.Helper()
+				if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+					t.Errorf("error = %v, want %q", err, want)
+				}
+			}
+			check(repairErr, tc.wantRepair)
+			check(refreshErr, tc.wantRefresh)
+			r, err := readReceipt(pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.removeReceipt || tc.noReceipt {
+				if r != nil {
+					t.Fatal("unexpected receipt")
+				}
+				return
+			}
+			if r == nil {
+				t.Fatal("receipt missing")
+			}
+			expected := map[string]string{"launcher": "original"}
+			if tc.replaceReceipt {
+				expected = map[string]string{"replacement": "kept"}
+			} else if tc.wantRepair == "" && tc.wantRefresh == "" && !tc.preDrift && !tc.unchanged {
+				expected["launcher"] = "repaired"
+			}
+			if !maps.Equal(r.Facts, expected) {
+				t.Errorf("facts = %v, want %v", r.Facts, expected)
+			}
+		})
+	}
+}
+
+func TestMigrationFingerprintRejectsChangedReceiptAndDirectory(t *testing.T) {
+	p := (&testPlugin{}).withCommand(t, "tool")
+	p.fingerprint = func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+		return &plugin.FingerprintHookResult{Facts: map[string]string{"version": "1"}}, nil
+	}
+	p.postMigrate = func(*plugin.PostMigrateHookCtx) error { return nil }
+	sdk := newTestSDK(t, p)
+	version := Version("1.0.0")
+	mustInstall(t, sdk, version)
+	pkg := sdk.packagePath(version)
+	f := sdk.CaptureMigrationFingerprint(version)
+	if f == nil || !f.Matches(pkg) {
+		t.Fatal("missing snapshot")
+	}
+	r, err := readReceipt(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Facts["version"] = "2"
+	if err := writeReceipt(pkg, r); err != nil {
+		t.Fatal(err)
+	}
+	if f.Matches(pkg) {
+		t.Fatal("snapshot accepted a changed receipt")
+	}
+	if err := os.Rename(pkg, pkg+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(pkg, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeReceipt(pkg, f.receipt); err != nil {
+		t.Fatal(err)
+	}
+	if f.Matches(pkg) {
+		t.Fatal("snapshot accepted a replacement directory")
+	}
+	if (*MigrationFingerprint)(nil).Matches(pkg) {
+		t.Fatal("nil snapshot matched")
+	}
+}
+
+func TestMigrationFingerprintSkipsUnusableInstallations(t *testing.T) {
+	for _, mode := range []string{"missing", "no hook", "no fingerprint", "no receipt", "bad receipt", "linked", "fingerprint error"} {
+		t.Run(mode, func(t *testing.T) {
+			p := (&testPlugin{}).withCommand(t, "tool")
+			p.fingerprint = func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+				return &plugin.FingerprintHookResult{Facts: map[string]string{"version": "1"}}, nil
+			}
+			p.postMigrate = func(*plugin.PostMigrateHookCtx) error { return nil }
+			sdk := newTestSDK(t, p)
+			version := Version("1.0.0")
+			if mode != "missing" {
+				mustInstall(t, sdk, version)
+			}
+			pkg := sdk.packagePath(version)
+			switch mode {
+			case "no hook":
+				p.postMigrate = nil
+			case "no fingerprint":
+				p.fingerprint = nil
+			case "no receipt":
+				if err := os.Remove(receiptPath(pkg)); err != nil {
+					t.Fatal(err)
+				}
+			case "bad receipt":
+				if err := os.WriteFile(receiptPath(pkg), []byte("{bad"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			case "linked":
+				r, err := readReceipt(pkg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Origin = OriginLinked
+				if err := writeReceipt(pkg, r); err != nil {
+					t.Fatal(err)
+				}
+			case "fingerprint error":
+				p.fingerprint = func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+					return nil, errors.New("unavailable")
+				}
+			}
+			if f := sdk.CaptureMigrationFingerprint(version); f != nil {
+				t.Fatal("unusable snapshot accepted")
+			}
+			if mode == "no hook" || mode == "missing" || mode == "linked" || mode == "bad receipt" {
+				repair, refresh := sdk.PostMigrate(version, pkg, nil)
+				if repair != nil || (mode != "bad receipt" && refresh != nil) || (mode == "bad receipt" && refresh == nil) {
+					t.Fatalf("repair=%v, refresh=%v", repair, refresh)
+				}
+			}
+		})
+	}
+}
+
+// The hook may invoke another command or replace the installation. These
+// tests exercise the real locks, on-disk files and receipts as the guard runs.
+func TestPostMigrateReceiptGuard(t *testing.T) {
+	for _, mode := range []string{"root locked", "version locked", "removed", "replaced", "invalid receipt"} {
+		t.Run(mode, func(t *testing.T) {
+			version := Version("1.0.0")
+			p := (&testPlugin{}).withCommand(t, "tool")
+			fact := "original"
+			p.fingerprint = func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error) {
+				return &plugin.FingerprintHookResult{Facts: map[string]string{"version": fact}}, nil
+			}
+			sdk := newTestSDK(t, p)
+			mustInstall(t, sdk, version)
+			pkg := sdk.packagePath(version)
+			old, err := os.ReadFile(receiptPath(pkg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var locked *os.File
+			defer func() {
+				if locked != nil {
+					_ = locked.Close()
+				}
+			}()
+			p.postMigrate = func(ctx *plugin.PostMigrateHookCtx) error {
+				fact = "modified"
+				switch mode {
+				case "root locked":
+					locked, err = AcquireInstallLock(sdk.rootLockPath())
+					return err
+				case "version locked":
+					locked, err = AcquireInstallLock(sdk.versionLockPath(version))
+					return err
+				case "removed":
+					return os.Rename(pkg, pkg+"-old")
+				case "replaced":
+					if err := os.Rename(pkg, pkg+"-old"); err != nil {
+						return err
+					}
+					if err := os.MkdirAll(sdk.mainRuntimePath(version), 0755); err != nil {
+						return err
+					}
+					return os.WriteFile(receiptPath(pkg), old, 0644)
+				case "invalid receipt":
+					return os.WriteFile(receiptPath(pkg), []byte("{broken"), 0644)
+				}
+				return nil
+			}
+			repair, refresh := sdk.PostMigrate(version, pkg, nil)
+			if repair != nil || refresh == nil {
+				t.Fatalf("expected receipt-only refusal: repair=%v refresh=%v", repair, refresh)
+			}
+			if mode == "removed" {
+				if exists(pkg) {
+					t.Fatal("removed installation was recreated")
+				}
+				return
+			}
+			now, err := os.ReadFile(receiptPath(pkg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := string(old)
+			if mode == "invalid receipt" {
+				want = "{broken"
+			}
+			if string(now) != want {
+				t.Fatal("receipt was overwritten by refresh")
+			}
+		})
+	}
 }

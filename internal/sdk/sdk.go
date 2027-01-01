@@ -131,6 +131,11 @@ type Sdk interface {
 
 	// Installation describes an installed version: who owns it and what vfox recorded about it.
 	Installation(version Version) (*Installation, error)
+	// PostMigrate lets the plugin repair its files after the install root has moved.
+	// A receipt refresh error is separate from a failed repair.
+	PostMigrate(version Version, oldRootPath string, snapshot *MigrationFingerprint) (repairErr, refreshErr error)
+	CaptureMigrationFingerprint(version Version) *MigrationFingerprint
+	RestorePreviousForMigration(version Version, expected os.FileInfo) error
 	// ReportedPath returns the directory the plugin's Paths hook reports under name for an installed
 	// version, such as "include" or "lib", or "" when it reports none.
 	ReportedPath(version Version, name string) (string, error)
@@ -4199,6 +4204,14 @@ func (b *impl) unuse(scopes ...env.UseScope) (hadEntry bool, err error) {
 
 // NewSdk creates a new SDK instance based on the provided plugin path and runtime environment context.
 func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, error) {
+	sdkName := strings.ToLower(filepath.Base(pluginPath))
+	return NewSdkAt(runtimeEnvContext, pluginPath, sdkInstallPath(runtimeEnvContext, sdkName))
+}
+
+// NewSdkAt loads the plugin for a particular SDK directory. A migration can
+// move both the current and legacy cache layouts, so it must use the exact
+// directory moved rather than resolve a name against the preferred layout.
+func NewSdkAt(runtimeEnvContext *env.RuntimeEnvContext, pluginPath, installPath string) (Sdk, error) {
 	// The plugin directory may be spelled with capital letters by an older vfox;
 	// the SDK, its install directory and the keys in .vfox.toml are lower case.
 	sdkName := strings.ToLower(filepath.Base(pluginPath))
@@ -4209,7 +4222,7 @@ func NewSdk(runtimeEnvContext *env.RuntimeEnvContext, pluginPath string) (Sdk, e
 
 	return &impl{
 		Name:        sdkName,
-		InstallPath: sdkInstallPath(runtimeEnvContext, sdkName),
+		InstallPath: installPath,
 		envContext:  runtimeEnvContext,
 		plugin:      plugin,
 	}, nil

@@ -771,6 +771,10 @@ vfox migrate <path>
 
 当 `VFOX_HOME` 指向的目录不是你自己的用户 vfox 主目录（`~/.vfox` 或 `~/.version-fox`），且你自己的 `config.yaml` 没有设置 `storage.sdkPath` 时，`vfox migrate` 会拒绝执行，因为它只更新你的用户 `config.yaml`，不会更新 `$VFOX_HOME/config.yaml`。请手动搬移该安装根目录，并在 `$VFOX_HOME/config.yaml` 中设置 `storage.sdkPath`。
 
+<Badge type="tip" text=">= 1.1.2" />
+
+搬移和配置提交完成后，vfox 会为已搬移的版本调用可选的 [`PostMigrate`](../plugins/create/howto.md#postmigrate) 钩子，修复文件内保存的路径。链接版本会跳过。钩子失败时会显示警告和重装命令，不会回滚搬移，其余版本仍会继续修复。如果配置提交后钩子被中断，请重新安装该版本。若钩子成功但无法刷新回执，vfox 会单独警告，不会建议重装。
+
 ## Upgrade
 
 升级 `vfox` 到最新版本。

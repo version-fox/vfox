@@ -36,6 +36,7 @@ type testPlugin struct {
 	plugin.Plugin
 	preInstall   func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error)
 	postInstall  func(*plugin.PostInstallHookCtx) error
+	postMigrate  func(*plugin.PostMigrateHookCtx) error
 	preUninstall func(*plugin.PreUninstallHookCtx) error
 	preUse       func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error)
 	envKeys      func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
@@ -64,6 +65,8 @@ func (p *testPlugin) HasFunction(name string) bool {
 	switch name {
 	case "PostInstall":
 		return p.postInstall != nil
+	case "PostMigrate":
+		return p.postMigrate != nil
 	case "PreUninstall":
 		return p.preUninstall != nil
 	case "PreUse":
@@ -87,6 +90,8 @@ func (p *testPlugin) PreInstall(ctx *plugin.PreInstallHookCtx) (*plugin.PreInsta
 }
 
 func (p *testPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error { return p.postInstall(ctx) }
+
+func (p *testPlugin) PostMigrate(ctx *plugin.PostMigrateHookCtx) error { return p.postMigrate(ctx) }
 
 func (p *testPlugin) PreUninstall(ctx *plugin.PreUninstallHookCtx) error {
 	p.preUninstallCall++
