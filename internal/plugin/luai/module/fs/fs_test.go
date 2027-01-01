@@ -433,6 +433,40 @@ func TestCopyDirectorySymlinkSourceAndNestedLinks(t *testing.T) {
 	assertFileContent(t, filepath.Join(root, "destination", "nested", "data"), "keep")
 }
 
+func TestCopyDirectoryIntoItselfIsRefused(t *testing.T) {
+	for _, destination := range []string{"source", "source/copy", "source/new/copy", "source-link/copy", "nested-link/copy"} {
+		t.Run(destination, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "source", "nested", "data"), "keep", 0600)
+			for name, target := range map[string]string{"source-link": "source", "nested-link": filepath.Join("source", "nested")} {
+				if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runLua(t, root, `
+				local ok, err = pcall(require("fs").copy, "source", "`+destination+`")
+				assert(not ok and err:find("into itself", 1, true), err)
+			`)
+			for dir, want := range map[string]string{"source": "nested", filepath.Join("source", "nested"): "data"} {
+				entries, err := os.ReadDir(filepath.Join(root, dir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 1 || entries[0].Name() != want {
+					t.Errorf("entries of %s = %v, want only %s", dir, entries, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCopyDirectoryBesideItself(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "source", "data"), "keep", 0600)
+	runLua(t, root, `assert(require("fs").copy("source", "source-copy"))`)
+	assertFileContent(t, filepath.Join(root, "source-copy", "data"), "keep")
+}
+
 func TestCopyDirectoryDoesNotOverwriteFiles(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "source", "data"), "new", 0600)
