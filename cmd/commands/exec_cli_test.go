@@ -404,6 +404,19 @@ end
 `
 }
 
+// sharedProbeLegacyPlugin is sharedProbePlugin with a legacy version file it can
+// read, so the unnamed form meets a tool that only that file names.
+func sharedProbeLegacyPlugin(name, file string) string {
+	return sharedProbePlugin(name) + `PLUGIN.legacyFilenames = {"` + file + `"}
+function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local content = f:read("*a")
+  f:close()
+  return {version=(content:gsub("%s+", ""))}
+end
+`
+}
+
 // writeSharedProbe installs commonprobe so that it prints the SDK that owns it
 // and the value QK_SHARED arrived with.
 func writeSharedProbe(t *testing.T, f *cliFixture, sdk string) {
@@ -481,6 +494,45 @@ func TestExecNamedSDKsKeepTheirOrder(t *testing.T) {
 	if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
 		t.Errorf("exec alpha plain stdout = %q, want %q", got, "alpha:alpha")
 	}
+}
+
+// `vfox env` merges a Project tool marked unlink at the Session scope, and a
+// tool whose project version is not installed in the scope that supplies the
+// installed one. The unnamed form orders its tools the same way, so an
+// activated shell and `vfox exec -- <command>` choose the same tool and the same
+// value (#1254).
+func TestExecWithoutSDKNamesOrdersToolsLikeEnv(t *testing.T) {
+	t.Run("a project tool marked unlink merges at the session scope", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+		f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+		writeSharedProbe(t, f, "alpha")
+		writeSharedProbe(t, f, "plain")
+		project := "[tools]\nalpha = \"1.0.0\"\nplain = { version = \"1.0.0\", unlink = true }\n"
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte(project), 0644))
+
+		res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec with a project tool marked unlink")
+		if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+			t.Errorf("exec stdout = %q, want %q", got, "alpha:alpha")
+		}
+	})
+
+	t.Run("an uninstalled project version merges at the scope that has one", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+		f.writePlugin(t, "plain", sharedProbeLegacyPlugin("plain", ".plain-version"))
+		writeSharedProbe(t, f, "alpha")
+		writeSharedProbe(t, f, "plain")
+		writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), "alpha")
+		writeToolsFile(t, filepath.Join(f.userHome, ".vfox.toml"), "plain")
+		must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("plain true\n"), 0644))
+		must(t, os.WriteFile(filepath.Join(f.work, ".plain-version"), []byte("2.0.0\n"), 0644))
+
+		res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec with a legacy version that is not installed")
+		if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+			t.Errorf("exec stdout = %q, want %q", got, "alpha:alpha")
+		}
+	})
 }
 
 func TestExecWithoutSDKNamesNeedsAConfiguredTool(t *testing.T) {

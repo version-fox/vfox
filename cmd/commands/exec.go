@@ -439,10 +439,7 @@ func configuredExecSDKSpecs(manager *internal.Manager) ([]execSDKSpec, error) {
 	// tools of one scope in name order, which is how ToolNames lists them.
 	byScope := map[env.UseScope][]string{}
 	for _, name := range names {
-		_, scope, ok := chain.GetToolVersion(name)
-		if !ok {
-			scope = env.Global
-		}
+		scope := execMergeScope(manager, chain, name)
 		byScope[scope] = append(byScope[scope], name)
 	}
 	specs := make([]execSDKSpec, 0, len(names))
@@ -452,6 +449,32 @@ func configuredExecSDKSpecs(manager *internal.Manager) ([]execSDKSpec, error) {
 		}
 	}
 	return specs, nil
+}
+
+// execMergeScope is the scope `vfox env` merges the tool in: the scope of the
+// configuration that supplies the version it puts on PATH, which is the highest
+// one that selects an installed version or `system`, and otherwise the highest
+// one that configures the tool. A Project tool marked `unlink` counts as
+// Session, because env links it at that scope instead.
+func execMergeScope(manager *internal.Manager, chain env.VfoxTomlChain, name string) env.UseScope {
+	configs := chain.GetToolConfigsByPriority(name)
+	if len(configs) == 0 {
+		return env.Global
+	}
+	chosen := configs[0]
+	if source, err := manager.LookupSdk(name); err == nil && source != nil {
+		for _, config := range configs {
+			version := sdk.Version(config.Config.Version)
+			if version == sdk.SystemVersion || source.CheckRuntimeExist(version) {
+				chosen = config
+				break
+			}
+		}
+	}
+	if chosen.Scope == env.Project && sdk.IsUseUnLink(chosen.Config.Attr) {
+		return env.Session
+	}
+	return chosen.Scope
 }
 
 // mergeConfiguredExecEnvs merges the configured SDKs the way `vfox env` does, so
