@@ -24,7 +24,7 @@ The directory structure is as follows:
 
 - `hooks` directory is used to store the plugin's hook functions. **One hook function corresponds to one `.lua` file.**
 - `lib` directory is used to store the Lua modules the plugin depends on. `vfox` does not run these files by itself: a hook loads one with `require("name")`, and `require("a.b")` loads `a/b.lua`. `hooks` is searched before `lib`, so `hooks/name.lua` hides `lib/name.lua`. **A file in any other directory is not found by `require` unless the plugin adds that directory to `package.path`.** A plugin that uses `main.lua` instead of `metadata.lua` and `hooks` has only its own directory on the search path, so it loads `lib/name.lua` with `require("lib.name")`.
-- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames`, [`shadowHints`](#shadowhints) and [`depends`](#depends). Any other field, such as a misspelled name, is ignored without a warning.
+- `metadata.lua` Plugin metadata information. Used to describe the basic information of the plugin, such as the plugin name, version, etc. It sets fields of the `PLUGIN` table. `vfox` reads `name` (required), `version`, `description`, `homepage`, `license`, `notes`, `minRuntimeVersion` (a plugin that needs a newer `vfox` is refused), `updateUrl` and `manifestUrl` (where `vfox update` looks), `legacyFilenames`, [`shadowHints`](#shadowhints), [`depends`](#depends) and [`canSkipInstallerCleanup`](#skip-the-installer-cleanup). Any other field, such as a misspelled name, is ignored without a warning.
 - `README.md` Plugin documentation.
 - `LICENSE` Plugin license.
 -
@@ -434,6 +434,29 @@ function PLUGIN:PreUninstall(ctx)
     local name = sdkInfo.name
 end
 ```
+
+#### Skip the installer cleanup {#skip-the-installer-cleanup}
+
+<Badge type="tip" text=">= 1.1.2" vertical="middle" /> On Windows, a plugin that runs the official installer of an SDK may have to run its uninstaller or remove registry entries here. When that fails, the version stays installed. To let users remove it all the same with [`vfox uninstall --skip-installer-cleanup`](../../usage/core-commands.md#uninstall), declare the support:
+
+**Location**: `metadata.lua`
+
+```lua
+PLUGIN.canSkipInstallerCleanup = true
+```
+
+The hook still runs then, with `ctx.skipInstallerCleanup` set to `true`. Leave out only the external scripts and uninstallers, and keep all other checks:
+
+```lua
+function PLUGIN:PreUninstall(ctx)
+    check_installation(ctx.main.path)
+    if not ctx.skipInstallerCleanup then
+        run_official_uninstaller(ctx.main.path)
+    end
+end
+```
+
+`ctx.skipInstallerCleanup` is `false` in every other uninstall. Without the declaration, `vfox` refuses the option for the plugin. `vfox` 1.1.1 and earlier ignore the field and do not pass the value: a missing `ctx.skipInstallerCleanup` (`nil`) means `false`, as in the check above.
 
 ### Fingerprint
 

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -30,14 +31,32 @@ import (
 	"github.com/version-fox/vfox/internal/shared/util"
 )
 
+const skipInstallerCleanupFlag = "skip-installer-cleanup"
+
 var Uninstall = &cli.Command{
-	Name:          "uninstall",
-	Aliases:       []string{"un"},
-	Usage:         "Uninstall one or more SDK versions",
-	ArgsUsage:     "<sdk>@<version>...",
-	ShellComplete: completeSdkArg(sdkArg{versions: true, list: true, severalVersions: true}),
+	Name:      "uninstall",
+	Aliases:   []string{"un"},
+	Usage:     "Uninstall one or more SDK versions",
+	ArgsUsage: "<sdk>@<version>...",
+	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:  skipInstallerCleanupFlag,
+			Usage: "Windows: remove one installed version without the cleanup of its installer",
+		},
+	},
+	ShellComplete: completeUninstall,
 	Action:        uninstallCmd,
 	Category:      CategorySDK,
+}
+
+// completeUninstall offers one version with --skip-installer-cleanup, and neither a
+// linked version nor an alias, as the command refuses anything else.
+func completeUninstall(ctx context.Context, cmd *cli.Command) {
+	arg := sdkArg{versions: true, list: true, severalVersions: true}
+	if cmd.Bool(skipInstallerCleanupFlag) {
+		arg = sdkArg{versions: true, installedByVfox: true}
+	}
+	completeSdkArg(arg)(ctx, cmd)
 }
 
 func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
@@ -45,31 +64,55 @@ func uninstallCmd(ctx context.Context, cmd *cli.Command) error {
 	if args.Len() <= 1 && args.First() == "" {
 		return cli.Exit("sdk name is required", 1)
 	}
+	skipInstallerCleanup := cmd.Bool(skipInstallerCleanupFlag)
+	if skipInstallerCleanup && args.Len() != 1 {
+		return cli.Exit("--"+skipInstallerCleanupFlag+" takes exactly one <sdk>@<version>, nothing was uninstalled", 1)
+	}
 	manager, err := internal.NewSdkManager()
 	if err != nil {
 		return err
 	}
 	defer manager.Close()
 
+	if skipInstallerCleanup {
+		return uninstallSkippingInstallerCleanup(manager, args.First(), cmd.ErrWriter)
+	}
 	return forEachArg(cmd, func(sdkArg string) error {
 		return uninstallVersion(manager, sdkArg)
 	})
 }
 
-func uninstallVersion(manager *internal.Manager, sdkArg string) error {
+// lookupUninstallArg splits <sdk>@<version> and looks the SDK up.
+func lookupUninstallArg(manager *internal.Manager, sdkArg string) (string, sdk.Removable, sdk.Version, error) {
 	argArr := strings.Split(sdkArg, "@")
 	argsLen := len(argArr)
 	// An empty version is refused: it must not stand for the one the project pins.
 	if argsLen != 2 || argArr[1] == "" {
-		return cli.Exit("sdk version is invalid", 1)
+		return "", nil, "", cli.Exit("sdk version is invalid", 1)
 	}
 
 	name := strings.ToLower(argArr[0])
-	typedVersion := sdk.Version(argArr[1])
-
 	source, err := manager.LookupRemovable(name)
 	if err != nil {
-		return fmt.Errorf("%s not supported, error: %w", name, err)
+		return "", nil, "", fmt.Errorf("%s not supported, error: %w", name, err)
+	}
+	return name, source, sdk.Version(argArr[1]), nil
+}
+
+// uninstallSkippingInstallerCleanup takes the version as it is typed: an alias, a
+// prefix or a name it was installed as is refused, as it could stand for another one.
+func uninstallSkippingInstallerCleanup(manager *internal.Manager, sdkArg string, warnings io.Writer) error {
+	name, source, version, err := lookupUninstallArg(manager, sdkArg)
+	if err != nil {
+		return err
+	}
+	return uninstallResolved(manager, name, source, version, sdk.UninstallOptions{SkipInstallerCleanup: true, Warnings: warnings})
+}
+
+func uninstallVersion(manager *internal.Manager, sdkArg string) error {
+	name, source, typedVersion, err := lookupUninstallArg(manager, sdkArg)
+	if err != nil {
+		return err
 	}
 	resolvedVersion := manager.ResolveVersionName(name, source, typedVersion)
 	if !source.HasVersion(resolvedVersion) {
@@ -92,7 +135,7 @@ func uninstallVersion(manager *internal.Manager, sdkArg string) error {
 			}
 		}
 	}
-	return uninstallResolved(manager, name, source, resolvedVersion)
+	return uninstallResolved(manager, name, source, resolvedVersion, sdk.UninstallOptions{})
 }
 
 // onlyVersionInstalledAs returns the version to uninstall for a name that nothing is
@@ -167,12 +210,12 @@ func onlyVersionInstalledAs(manager *internal.Manager, name string, source sdk.R
 
 // uninstallResolved removes an installed version and what must not outlive it:
 // its aliases, and the directory of the SDK once no version is left in it.
-func uninstallResolved(manager *internal.Manager, name string, source sdk.Removable, version sdk.Version) error {
+func uninstallResolved(manager *internal.Manager, name string, source sdk.Removable, version sdk.Version, opts sdk.UninstallOptions) error {
 	// If the global scope asks for this version, Uninstall switches it to the
 	// first of these that can be used. A version only a project or session asks
 	// for is left alone.
 	fallbacks := fallbackVersions(source, otherVersions(source.InstalledList(), version))
-	uninstallErr := source.Uninstall(version, fallbacks...)
+	uninstallErr := source.UninstallWithOptions(version, opts, fallbacks...)
 	if uninstallErr != nil && !errors.Is(uninstallErr, sdk.ErrFilesLeft) && !errors.Is(uninstallErr, sdk.ErrLinksLeft) {
 		return uninstallErr
 	}

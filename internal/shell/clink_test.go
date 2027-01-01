@@ -413,7 +413,7 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox install -", []string{"--all", "-a", "--yes", "-y", "--reinstall", "--use", "-u", "--as", "--locked", "--help", "-h"}},
 		{"vfox uninstall ", clinkSdkVersions},
 		{"vfox uninstall nodejs@2", []string{"nodejs@20.10.0", "nodejs@21.5.1"}},
-		{"vfox uninstall -", []string{"--help", "-h"}},
+		{"vfox uninstall -", []string{"--skip-installer-cleanup", "--help", "-h"}},
 		{"vfox update ", clinkSdks},
 		{"vfox update -", []string{"--all", "-a", "--check", "--help", "-h"}},
 		{"vfox search ", clinkSdks},

@@ -153,7 +153,7 @@ func removeUnselected(name string, version sdk.Version) (bool, error) {
 	if !slices.ContainsFunc(unselected, func(v unselectedVersion) bool { return v.Version == version }) {
 		return false, nil
 	}
-	err = uninstallResolved(manager, name, source, version)
+	err = uninstallResolved(manager, name, source, version, sdk.UninstallOptions{})
 	// Another shell can remove the version while this one is about to, which makes
 	// the removal here fail. The version is gone all the same, unless this removal
 	// took it and left files or links of it behind.

@@ -20,29 +20,33 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/urfave/cli/v3"
+
 	"github.com/version-fox/vfox/cmd/commands"
 	"github.com/version-fox/vfox/internal/shell"
 )
 
 // The Clink script keeps its own list of flags, so a flag that is added to
-// install has to be added there too.
-func TestClinkOffersEveryInstallFlag(t *testing.T) {
-	// The library adds the help flag when the command runs.
-	want := []string{"--help", "-h"}
-	for _, flag := range commands.Install.Flags {
-		for _, name := range flag.Names() {
-			if len(name) == 1 {
-				want = append(want, "-"+name)
-			} else {
-				want = append(want, "--"+name)
+// one of these commands has to be added there too.
+func TestClinkOffersEveryFlag(t *testing.T) {
+	for _, command := range []*cli.Command{commands.Install, commands.Uninstall} {
+		// The library adds the help flag when the command runs.
+		want := []string{"--help", "-h"}
+		for _, flag := range command.Flags {
+			for _, name := range flag.Names() {
+				if len(name) == 1 {
+					want = append(want, "-"+name)
+				} else {
+					want = append(want, "--"+name)
+				}
 			}
 		}
-	}
-	slices.Sort(want)
+		slices.Sort(want)
 
-	for _, name := range append([]string{commands.Install.Name}, commands.Install.Aliases...) {
-		if got := shell.ClinkMatches(t, "vfox "+name+" -"); !slices.Equal(got, want) {
-			t.Errorf("Clink offers %q for vfox %s, want %q: update internal/shell/clink_vfox.lua", got, name, want)
+		for _, name := range append([]string{command.Name}, command.Aliases...) {
+			if got := shell.ClinkMatches(t, "vfox "+name+" -"); !slices.Equal(got, want) {
+				t.Errorf("Clink offers %q for vfox %s, want %q: update internal/shell/clink_vfox.lua", got, name, want)
+			}
 		}
 	}
 }

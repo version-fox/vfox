@@ -33,6 +33,7 @@ import (
 type sdkArg struct {
 	name            bool // <sdk>
 	versions        bool // <sdk>@<version>, installed versions and aliases
+	installedByVfox bool // with versions: neither linked versions nor aliases
 	system          bool // <sdk>@system
 	installedOnly   bool // only SDKs with an installed version
 	available       bool // <sdk>@<version>, versions from the cache of the Available hook, and <sdk>@latest
@@ -136,12 +137,15 @@ func sdkCandidates(manager *internal.Manager, arg sdkArg) []string {
 		}
 		if arg.versions {
 			for _, version := range versions {
+				if arg.installedByVfox && sdk.IsLinkedVersion(manager.RuntimeEnvContext, name, version) {
+					continue
+				}
 				candidates = append(candidates, name+"@"+string(version))
 			}
 			for _, alias := range slices.Sorted(maps.Keys(manager.AliasesFor(name))) {
 				// The config is edited by hand too. An installed version wins over
 				// an alias of the same name.
-				if sdk.ValidVersionName(alias) && !slices.Contains(versions, sdk.Version(alias)) {
+				if !arg.installedByVfox && sdk.ValidVersionName(alias) && !slices.Contains(versions, sdk.Version(alias)) {
 					candidates = append(candidates, name+"@"+alias)
 				}
 			}

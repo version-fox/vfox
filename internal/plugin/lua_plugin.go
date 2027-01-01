@@ -516,6 +516,7 @@ func loadLuaPlugin(vm *luai.LuaVM, pluginDirPath string, runtime RuntimeInfo, en
 		return nil, nil, err
 	}
 	pluginInfo.Depends = dependsOf(PLUGIN, pluginInfo.Name)
+	pluginInfo.CanSkipInstallerCleanup = PLUGIN.RawGetString("canSkipInstallerCleanup") == lua.LTrue
 
 	navigator, err := codec.Marshal(vm.Instance, codec.Navigator{
 		UserAgent: luai.ComputeUserAgent(runtime.Version, pluginInfo.Name, pluginInfo.Version),

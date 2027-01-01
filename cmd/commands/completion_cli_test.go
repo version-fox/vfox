@@ -109,6 +109,7 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 
 	added := []string{"alpha", "beta", "capital", "delta", "plain"}
 	versions := []string{"alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "beta@2.0.0"}
+	exact := []string{"alpha@1.1.0", "alpha@spare", "beta@2.0.0"} // no linked version, no alias
 	use := []string{
 		"alpha", "alpha@1.1.0", "alpha@sys", "alpha@spare", "alpha@work", "alpha@system",
 		"beta", "beta@2.0.0", "beta@system",
@@ -133,6 +134,11 @@ func TestCompletionOffersSdksAndVersions(t *testing.T) {
 		{args: "uninstall alpha@sys", want: []string{"alpha@1.1.0", "alpha@spare", "alpha@work", "beta@2.0.0"}},
 		{args: "uninstall alpha@sys beta@2.0.0", want: []string{"alpha@1.1.0", "alpha@spare", "alpha@work"}},
 		{args: "un", want: versions},
+		{args: "uninstall --skip-installer-cleanup", want: exact},
+		{args: "un --skip-installer-cleanup=true", want: exact},
+		{args: "uninstall --skip-installer-cleanup=false", want: versions},
+		{args: "uninstall --skip-installer-cleanup alpha@1.1.0"},
+		{args: "uninstall alpha@1.1.0 --skip-installer-cleanup"},
 		{args: "exec", want: exec},
 		{args: "x", want: exec},
 		{args: "exec alpha@1.1.0"},
