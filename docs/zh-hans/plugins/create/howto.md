@@ -45,6 +45,7 @@
 | [hooks/pre_use.lua](#preuse)                    | ❌       | 在切换版本之前, 提供修改版本的机会      |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌       | 自定义解析遗留文件                      |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌       | 删除之前进行额外操作                    |
+| [hooks/post_migrate.lua](#postmigrate) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | 修复已搬移 SDK 安装中内嵌的路径 |
 | [hooks/fingerprint.lua](#fingerprint)           | ❌       | 报告能标识一次安装的事实，让对它的改动能被发现 |
 | [hooks/detect.lua](#detect)                     | ❌       | 查找本机上 `vfox` 没有安装的 SDK，供 `vfox link --detect` 使用 |
 | [hooks/paths.lua](#paths)                       | ❌       | 报告已安装 SDK 的目录，供 `vfox include-path` 和 `vfox lib-path` 使用 |

@@ -46,6 +46,7 @@ The full list of hooks callable from vfox.
 | [hooks/pre_use.lua](#preuse)                    | ❌           | An opportunity to change the version before using it                            |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌           | Custom parser for legacy version files                                          |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌           | Perform some operations before uninstalling targeted version                    |
+| [hooks/post_migrate.lua](#postmigrate) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | Repair paths embedded in moved SDK installations |
 | [hooks/fingerprint.lua](#fingerprint)           | ❌           | Report the facts that identify an installation, so changes made to it show up   |
 | [hooks/detect.lua](#detect)                     | ❌           | Find SDKs on this machine that `vfox` did not install, for `vfox link --detect` |
 | [hooks/paths.lua](#paths)                       | ❌           | Report the directories of an installed SDK, for `vfox include-path` and `vfox lib-path` |
