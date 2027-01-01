@@ -3262,6 +3262,14 @@ func InstalledVersions(runtimeEnvContext *env.RuntimeEnvContext, sdkName string)
 	})
 }
 
+// IsLinkedVersion reports whether a version that InstalledVersions returns is a link
+// to somewhere else. The plugin is not loaded here either.
+func IsLinkedVersion(runtimeEnvContext *env.RuntimeEnvContext, sdkName string, version Version) bool {
+	b := &impl{Name: sdkName, InstallPath: sdkInstallPath(runtimeEnvContext, sdkName)}
+	_, linked := b.linkedTarget(version)
+	return linked
+}
+
 // sortNewestFirst sorts versions by version number: 10.0.0 comes before 9.0.0.
 func sortNewestFirst(versions []Version) {
 	sort.Slice(versions, func(i, j int) bool {
