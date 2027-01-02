@@ -434,6 +434,59 @@ func TestCopyDirectorySymlinkSourceAndNestedLinks(t *testing.T) {
 	assertFileContent(t, filepath.Join(root, "destination", "nested", "data"), "keep")
 }
 
+func TestCopyDirectoryPreservesJunctions(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	lib := filepath.Join(root, "source", "lib")
+	writeFile(t, filepath.Join(lib, "a.txt"), "a", 0600)
+	writeFile(t, filepath.Join(root, "source", "zz", "z.txt"), "z", 0600)
+	junction := filepath.Join(root, "source", "lib-link")
+	if err := env.CreateDirSymlink(lib, junction); err != nil {
+		t.Fatal(err)
+	}
+
+	runLua(t, root, `assert(require("fs").copy("source", "copied"))`)
+
+	assertFileContent(t, filepath.Join(root, "copied", "lib", "a.txt"), "a")
+	assertFileContent(t, filepath.Join(root, "copied", "zz", "z.txt"), "z")
+	copied := filepath.Join(root, "copied", "lib-link")
+	got, err := os.Readlink(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Readlink(junction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("junction target = %q, want %q", got, want)
+	}
+	if info, err := os.Lstat(copied); err != nil || info.Mode()&os.ModeIrregular == 0 {
+		t.Fatalf("copy is not a junction: mode %v, %v", info.Mode(), err)
+	}
+}
+
+func TestCopyJunctionSourceCopiesTargetContent(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	writeFile(t, filepath.Join(lib, "a.txt"), "a", 0600)
+	if err := env.CreateDirSymlink(lib, filepath.Join(root, "lib-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	runLua(t, root, `assert(require("fs").copy("lib-link", "copied"))`)
+
+	assertFileContent(t, filepath.Join(root, "copied", "a.txt"), "a")
+	if info, err := os.Lstat(filepath.Join(root, "copied")); err != nil || !info.IsDir() {
+		t.Fatalf("copy of a junction source is not a directory: %v", err)
+	}
+}
+
 func TestCopyDirectoryIntoItselfIsRefused(t *testing.T) {
 	for _, paths := range []string{"absolute", "relative"} {
 		for _, destination := range []string{"source", "source/copy", "source/new/copy", "source-link/copy", "nested-link/copy"} {

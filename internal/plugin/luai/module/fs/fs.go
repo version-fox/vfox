@@ -98,6 +98,15 @@ func copyDirectory(src, dest string) error {
 			}
 			return os.Symlink(link, target)
 		}
+		// Go reports a Windows junction as ModeIrregular. Recreate it with its
+		// stored target and do not walk into it, as a symlink is not walked.
+		if entry.Type()&os.ModeIrregular != 0 {
+			link, err := os.Readlink(path)
+			if err != nil {
+				return err
+			}
+			return util.CopyJunction(link, target)
+		}
 		if !entry.Type().IsRegular() {
 			return &os.PathError{Op: "copy", Path: path, Err: os.ErrInvalid}
 		}
