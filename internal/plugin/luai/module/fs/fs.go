@@ -96,9 +96,8 @@ func copyDirectory(src, dest string) error {
 			if err != nil {
 				return err
 			}
-		
-			return os.Symlink(link, target) 	
-		} 	
+			return os.Symlink(link, target)
+		}
 		if entry.Type()&os.ModeIrregular != 0 && env.IsDirSymlink(path) {
 			// A Windows junction: recreate it like a symlink.
 			link, err := os.Readlink(path)
@@ -109,7 +108,6 @@ func copyDirectory(src, dest string) error {
 		}
 		if !entry.Type().IsRegular() {
 			return &os.PathError{Op: "copy", Path: path, Err: os.ErrInvalid}
-		
 		}
 		info, err := entry.Info()
 		if err != nil {
