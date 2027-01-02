@@ -990,3 +990,99 @@ func TestWindowsListPathPreservesDevicePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestCopyDirectoryJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions are Windows-only")
+	}
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	lib := filepath.Join(tree, "lib")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tree, "zz"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lib, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "zz", "z.txt"), []byte("z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.NewDirSymlink(lib, filepath.Join(tree, "lib-link")); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(root, "copied")
+	if err := copyDirectory(tree, copied); err != nil {
+		t.Fatal(err)
+	}
+	if !env.IsDirSymlink(filepath.Join(copied, "lib-link")) {
+		t.Fatal("copied lib-link is not a junction")
+	}
+	originalTarget, err := os.Readlink(filepath.Join(tree, "lib-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedTarget, err := os.Readlink(filepath.Join(copied, "lib-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedTarget != originalTarget {
+		t.Fatalf("copied lib-link target = %q, want %q", copiedTarget, originalTarget)
+	}
+	if _, err := os.Stat(filepath.Join(copied, "zz", "z.txt")); err != nil {
+		t.Fatal(err)
+	}
+	occupied := filepath.Join(root, "occupied")
+	writeFile(t, filepath.Join(occupied, "lib-link"), "keep", 0o644)
+	if err := copyDirectory(tree, occupied); err == nil {
+		t.Fatal("copyDirectory replaced an existing destination entry")
+	}
+	assertFileContent(t, filepath.Join(occupied, "lib-link"), "keep")
+	copied2 := filepath.Join(root, "copied2")
+	if err := copyDirectory(filepath.Join(tree, "lib-link"), copied2); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(copied2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("copied2 is not a real directory")
+	}
+	if _, err := os.Stat(filepath.Join(copied2, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+
+func TestCopyDirectoryDanglingJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(tree, "dangling-link")
+	if err := env.NewDirSymlink(filepath.Join(root, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(root, "copied")
+	if err := copyDirectory(tree, copied); err != nil {
+		t.Fatal(err)
+	}
+	originalTarget, err := os.Readlink(dangling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedTarget, err := os.Readlink(filepath.Join(copied, "dangling-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedTarget != originalTarget {
+		t.Fatalf("copied dangling-link target = %q, want %q", copiedTarget, originalTarget)
+	}
+}
