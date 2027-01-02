@@ -127,12 +127,12 @@ vfox i <sdk-name>@<version>
 
 - `-a, --all`: 安装 .vfox.toml 中记录的所有 SDK 版本。其中尚未添加的插件会连同其注册表清单中的下载地址一起列出；添加插件会运行该插件的代码，因此只会在你确认后添加，确认提示默认为否。如果回答否，`install --all` 会跳过这些插件及其 SDK 并列出插件名称，已添加插件的 SDK 仍会正常安装。使用 `--yes` 时，`install --all` 不会添加这类插件：它会以状态码 1 退出，指出插件名称，并提示先运行 `vfox add <name>`；已添加插件的 SDK 仍会正常安装。未使用 `--yes` 且处于非交互环境时，无论是否有插件会被添加，`install --all` 都会像以前一样拒绝，并提示使用 `--yes`。工具的[属性](../guides/quick-start.md#tool-attributes)会传给它的插件；由项目配置提供版本的 `vfox install <sdk-name>` 也是如此。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 - `-y, --yes`: 直接安装，跳过确认提示。`install --all` 不会添加仅由 `.vfox.toml` 指定的插件；请先对每个插件运行 `vfox add <name>`。
-- `-u, --use`: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
-- `--reinstall`: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
-- `--as <name>`: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 或 `--locked` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
+- `-u, --use` <Badge type="tip" text=">= 1.1.0" vertical="middle" />: 安装完成后在当前 shell 会话中使用该版本，等同于 `vfox use`，因此同样需要已激活的 shell（`vfox activate`）。不能与 `--all` 同时使用，必须指定版本（不会进入选择器），每个 SDK 只能指定一个版本。
+- `--reinstall` <Badge type="tip" text=">= 1.1.0" vertical="middle" />: 用全新的副本替换已安装的版本，例如 SDK 在原地改动过自己之后（见 [Doctor](#doctor)）。版本号需与已安装的完全一致。通过 [`vfox link`](#link) 登记的版本不能重装。用 `--as` 做出的副本会按它当初请求的版本、以原来的名字重装，而且只有当该请求仍解析到它当初安装的版本时才会重装。插件会收到该版本安装时使用的[属性](../guides/quick-start.md#tool-attributes)。如果重装失败，已安装的版本保持原样；如果重装被中断（例如按下 Ctrl-C），下一次对该版本执行 `vfox install` 或 `vfox uninstall` 时会先把它恢复。重装完成之前，两份副本会同时占用磁盘空间。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
+- `--as <name>` <Badge type="tip" text=">= 1.1.1" vertical="middle" />: 把该版本安装为同一版本的第二份副本，并使用这个名字，这样同一个版本可以安装多次。名字不能只由数字和点组成（例如 `3.12`、`3.12.7`），因为那会被当作版本号；也不能是该 SDK 的[别名](#alias)。不能与 `--all`、`--reinstall` 或 `--locked` 同时使用，且只能指定一个版本。下方的“命名副本”说明了具体用法。
 - `--locked` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 仅安装当前目录 `vfox.lock` 为本平台记录的版本，并在解压及执行 `PostInstall` 之前按锁定校验和校验每次下载。只读取当前目录的 `.vfox.toml`（或 `vfox.toml`）和 `vfox.lock`，从不写入 `vfox.lock`。在任何下载开始之前，如果缺少或无法读取锁文件、缺少工具或平台条目、版本不一致、同时使用 `--as`、手动输入了与锁定版本不同的版本号，或指定的工具仅存在于全局/会话作用域中，都会直接失败。`system` 和链接版本会附带提示跳过。已安装的版本会像 `vfox lock --check` 一样比对回执；如果有差异或缺少回执，会以状态码 1 退出并提示运行 `vfox install --reinstall --locked`。不比较 URL，因此镜像地址可继续使用。没有锁定校验和的来源会输出提示，并且仍受 `security.requireChecksum` 约束。
 
-::: tip 命名副本
+::: tip 命名副本 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 `--as` 用于在已有某个版本的情况下再安装一份，例如一份 Python 3.12 用于 CUDA 开发，另一份用于数据库开发：
 
 ```shell
@@ -141,7 +141,7 @@ vfox install python@3.12 --as 3.12-db
 vfox use python@3.12-db
 ```
 
-`python@3.12` 仍然指原来的安装，`vfox list python` 会把副本显示在它所复制的版本旁边，形如 `3.12-db (3.12.7)`。副本按自己的名字使用、列出、设置别名和卸载，卸载副本不会影响它所复制的版本。名字的规则与 [`vfox link`](#link) 相同，但不能只由数字和点组成，也不能是该 SDK 的[别名](#alias)，并且不能已经被安装或链接。卸载正在使用的版本时，`vfox` 会切换到另一个版本的安装；只有在没有其他安装时才会切换到副本。
+`python@3.12` 仍然指原来的安装，`vfox list python` 会把副本显示在它所复制的版本旁边，形如 `3.12-db (3.12.7)`。 <Badge type="tip" text=">= 1.1.1" vertical="middle" /> 副本按自己的名字使用、列出、设置别名和卸载，卸载副本不会影响它所复制的版本。名字的规则与 [`vfox link`](#link) 相同，但不能只由数字和点组成，也不能是该 SDK 的[别名](#alias)，并且不能已经被安装或链接。卸载正在使用的版本时，`vfox` 会切换到另一个版本的安装；只有在没有其他安装时才会切换到副本。
 
 名字只在创建它的那台机器上存在，因此使用了该名字的 `.vfox.toml`，在每台机器上都需要执行相同的 `vfox install ... --as`。
 :::
@@ -197,7 +197,7 @@ vfox u [options] <sdk-name>[@<version>]...
 它需要已激活的 shell（`vfox activate`）。在未激活的 shell 中，`use` 在 `Unix-like` 系统上无论指定哪个作用域都会拒绝执行，在 `Windows` 上会给出警告并切换到 `Global` 作用域。
 :::
 
-版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。配置的版本是 `system` 时，`vfox exec` 运行命令时同样不会把该 SDK 的任何目录放到 `PATH` 上。`vfox install <sdk>@system` 和 `vfox exec <sdk>@system` 会失败；请改用 `vfox use <sdk>@system` 选择它。
+版本 `system` 让该 SDK 在这个作用域中不由 vfox 管理，与 asdf 和 mise 相同：`vfox env` 不会把该 SDK 的任何目录放到 `PATH` 上，也不会退回到更低的作用域，shell 因此使用 vfox 之外 `PATH` 上的版本。这个名字下没有安装任何东西，所以 `vfox use` 直接把它写入该作用域，不检查是否已安装，不创建链接，并删除该作用域之前所选版本的链接。`.vfox.toml` 中的 `<sdk> = "system"` 和 `.tool-versions` 中的 `<sdk> system` 效果相同。[`vfox unuse`](#unuse) 会删除它，下一级作用域重新生效。配置的版本是 `system` 时，`vfox exec` 运行命令时同样不会把该 SDK 的任何目录放到 `PATH` 上。`vfox install <sdk>@system` 和 `vfox exec <sdk>@system` 会失败；请改用 `vfox use <sdk>@system` 选择它。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```shell
 vfox use -g nodejs@20.0.0
@@ -266,7 +266,7 @@ vfox uninstall --skip-installer-cleanup <sdk-name>@<version>
 
 `version`: 具体版本号。版本号必填：`@` 后面为空的 `vfox uninstall <sdk-name>@` 会被拒绝。也可以使用[安装时使用的名称](#installed-as)，例如 `stable`，前提是它只对应一个已安装的版本。
 
-如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
+如果卸载的是全局版本，其余已安装版本中最新的一个会成为全局版本。只有没有其他版本时，才会使用 `install --as` 创建的副本。 <Badge type="tip" text=">= 1.1.1" vertical="middle" /> 插件无法设置的版本会被跳过并给出警告；如果没有任何版本可以接替，则不会删除任何内容。如果它是唯一已安装的版本，则会取消全局版本设置。链接到被卸载版本目录中的版本也不能接替：它会失效，并会给出指明该版本的警告。如果它就是全局版本，则在切换或取消全局版本之前不会删除任何内容。失效版本的条目会保留，并由 [`vfox doctor`](#doctor) 报告。如果该版本的某些文件或指向它的全局链接无法删除，该版本仍视为已卸载，命令会失败并说明剩余的内容，下次卸载该版本时（无论它是否被重新安装过）会删除剩余的部分。
 
 如果 `install --reinstall` 失败且该版本已不存在，`vfox uninstall` 会删除 `vfox` 为重试而保留的回执。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
@@ -278,11 +278,11 @@ vfox uninstall --skip-installer-cleanup <sdk-name>@<version>
 
 `--skip-installer-cleanup` 只接受一个版本，并且必须使用 `vfox list` 中显示的准确名称，也可以是用 `install --as` 创建的副本的名称。别名、版本前缀、链接的版本，以及插件[不支持该选项](../plugins/create/howto.md#skip-the-installer-cleanup)的 SDK 都会被拒绝，此时不会更改任何内容。`vfox` 不会自动使用该选项，也不能通过配置或环境变量启用它。执行时会显示警告，指明该版本及其目录：安装程序的注册表项、快捷方式和文件关联可能会残留。
 
-::: tip 通过 link 登记的版本
+::: tip 通过 link 登记的版本 <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 卸载用 [`vfox link`](#link) 登记的版本，只会删除链接，它指向的 SDK 不会被动。
 :::
 
-## Prune
+## Prune <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#prune}
 
 删除已安装的、并且在 `vfox` 所知范围内没有被任何地方选用的版本。
 
@@ -329,7 +329,7 @@ Would remove 2 versions (372 MB). Nothing was removed.
 
 如果已知项目的目录或版本文件已经不存在，它就不再保留任何版本。`vfox prune` 会列出这些项目，并在删除版本时把它们从已知项目中移除。如果某个项目位于尚未连接的磁盘上，请先连接该磁盘。
 
-## Lock
+## Lock <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#lock}
 
 把 `.vfox.toml` 中各版本的安装来源记录到 `vfox.lock`：插件、下载 URL 和校验和。
 
@@ -466,9 +466,9 @@ vfox ls [options] [<sdk-name>]
 
 **选项**
 
-- `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
+- `--json` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 以 JSON 输出版本，供编辑器和其他工具使用。
 
-用 [`vfox link`](#link) 登记的版本会标注 `(linked → <路径>)`，有 [别名](#alias) 的版本会显示别名：
+用 [`vfox link`](#link) 登记的版本会标注 `(linked → <路径>)`，有 [别名](#alias) 的版本会显示别名： <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 
 ```shell
 $ vfox list java
@@ -478,7 +478,7 @@ $ vfox list java
 
 `<— current` 标注的是 [`vfox current`](#current) 报告的版本，旧版本文件（例如 `.nvmrc`）同样有效。要求的版本没有安装时，不会标注任何版本。
 
-使用 `--json` 时，会按文本输出的顺序列出每个已添加的 SDK 及其已安装的版本，没有可报告的内容时为 `null`：
+使用 `--json` 时，会按文本输出的顺序列出每个已添加的 SDK 及其已安装的版本，没有可报告的内容时为 `null`： <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ```json
 {
@@ -494,9 +494,9 @@ $ vfox list java
 }
 ```
 
-`origin` 是 `installed` 或 `linked`，`target` 是链接的版本所指向的位置。`resolved` 只对用 [`vfox install --as`](#install) 创建的副本有值，即该副本所复制的版本。没有安装任何版本的 SDK 的 `versions` 为 `[]`，没有添加任何 SDK 时输出为 `{"sdks": []}`，这两种情况的退出状态都是 `0`。SDK 不存在时会报错，退出状态为 `1`，标准输出为空。JSON 中不包含哪个版本是当前版本，这由 [`vfox current --json`](#current) 报告。
+`origin` 是 `installed` 或 `linked`，`target` 是链接的版本所指向的位置。`resolved` 只对用 [`vfox install --as`](#install) <Badge type="tip" text=">= 1.1.1" vertical="middle" /> 创建的副本有值，即该副本所复制的版本。没有安装任何版本的 SDK 的 `versions` 为 `[]`，没有添加任何 SDK 时输出为 `{"sdks": []}`，这两种情况的退出状态都是 `0`。SDK 不存在时会报错，退出状态为 `1`，标准输出为空。JSON 中不包含哪个版本是当前版本，这由 [`vfox current --json`](#current) 报告。
 
-## Link
+## Link <Badge type="tip" text=">= 1.1.0" vertical="middle" /> {#link}
 
 把本机上已经存在的 SDK 当作 `vfox` 的一个版本来用，比如系统包管理器装的 JDK、IDE 下载的 JDK，或者 CI runner 工具缓存里自带的 JDK。
 
@@ -544,7 +544,7 @@ vfox uninstall java@17-system
 `vfox link` 会让插件判断这个目录像不像它的 SDK：插件放进 `PATH` 且位于 SDK 内的目录必须存在且里面有命令；如果没有任何一个目录位于 SDK 内，则 `PATH` 上任一有命令的目录都可以。否则会拒绝链接并说明原因。
 :::
 
-## Alias
+## Alias <Badge type="tip" text=">= 1.1.0" vertical="middle" /> {#alias}
 
 给已安装的版本起一个自己的短名字。
 
@@ -587,7 +587,7 @@ vfox use java@j17
 
 你输入的版本号开头的 `v`（`v20.1.0` 即 `20.1.0`）只有在没有任何已安装版本、也没有任何别名叫这个名字时才会被去掉。所以别名和用 [`vfox link`](#link) 登记的版本都可以以 `v` 开头。
 
-## Doctor
+## Doctor <Badge type="tip" text=">= 1.1.0" vertical="middle" /> {#doctor}
 
 检查 `vfox` 和已安装的 SDK 有没有问题。
 
@@ -601,7 +601,7 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 
 - `--json`: 以 JSON 输出检查结果。
 - `--report`: 在检查结果之前打印报告问题所需的环境信息：`vfox` 的版本和路径、操作系统、shell、正在使用的目录和配置文件、`path.mode`、已添加的插件、当前版本以及 `PATH`。用户主目录显示为 `~`；对于代理、插件仓库和 GitHub 镜像，只显示是否已设置。`PATH` 和目录名可能包含隐私内容，粘贴到 issue 之前请先检查输出。与 `--json` 一起使用时，这些信息位于 `environment` 中；SDK 无法检查时也是如此，此时原因位于 `error` 中。不能与 `--adopt` 同时使用。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
-- `--ignore <finding-id>[:<sdk>[@<version>]]`: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
+- `--ignore <finding-id>[:<sdk>[@<version>]]` <Badge type="tip" text=">= 1.1.1" vertical="middle" />: 仅在本次运行中忽略某个结果，与 [`diagnostics.ignore`](../guides/configuration.md#诊断设置) 同时生效，可重复使用。不在已激活的 shell 中运行 `vfox` 的程序可以使用 `vfox doctor --json --ignore path.not-activated`。
 - `--adopt`: 为 `vfox` 开始保存回执之前安装的版本补写回执，以它们当前的状态作为之后比较的基准。
 
 `vfox` 会在每个它安装或链接的版本目录里写一个很小的回执（`.vfox-receipt.json`），记录这个版本从哪里来，以及安装时使用的[属性](../guides/quick-start.md#tool-attributes) <Badge type="tip" text=">= 1.1.2" vertical="middle" />；如果插件实现了 [`Fingerprint`](../plugins/create/howto.md#fingerprint)，还会记录能标识这个版本的事实。
@@ -610,30 +610,30 @@ vfox doctor [options] [<sdk-name>[@<version>]]
 | :------------------------ | :---- | :---------------------------------------------------------------------------------------------------------------- |
 | `path.shadowed`           | warn（位于 `path.preserve` 中，或属于已激活的 virtualenv 或 conda 目录时为 info） | SDK 的某个命令没有被运行，因为 `PATH` 中更靠前的位置有同名的可执行文件（pnpm 装的 `node`、系统 JDK……）                |
 | `path.not-activated`      | error（Windows 上为 warn） | 当前 shell 没有设置 `vfox activate`                                                                               |
-| `path.unusable`           | error（无法确定 `vfox` 可执行文件的路径时为 warn） | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
-| `scope.shadowed`          | warn  | `vfox use` 刚选中的版本在当前目录中并不生效，因为更近的作用域选择了另一个版本（项目 > 会话 > 全局）。只有 `vfox use` 和 `vfox install --use` 会打印它，`vfox doctor` 不会 |
+| `path.unusable` <Badge type="tip" text=">= 1.1.1" vertical="middle" /> | error（无法确定 `vfox` 可执行文件的路径时为 warn） | `vfox` 需要的目录（`~/.vfox/tmp`、`~/.vfox/sdks` 或当前工作目录）无法使用或创建                                   |
+| `scope.shadowed` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | warn  | `vfox use` 刚选中的版本在当前目录中并不生效，因为更近的作用域选择了另一个版本（项目 > 会话 > 全局）。只有 `vfox use` 和 `vfox install --use` 会打印它，`vfox doctor` 不会 |
 | `sdk.drift`               | warn（链接版本为 info） | SDK 在安装之后被就地改动过（例如 `flutter upgrade`）。处理：`vfox install --reinstall <sdk>@<version>`               |
 | `sdk.fingerprint-failed`  | warn  | 插件的 `Fingerprint` 钩子执行失败，无法把该版本与安装时记录的事实比较（见 `sdk.drift`） |
 | `sdk.link-dangling`       | error | 链接版本指向的目录不见了                                                                                          |
 | `sdk.payload-empty`       | error（目录存在但里面没有命令时为 warn） | 位于 SDK 内、插件放进 `PATH` 的目录不存在或里面没有命令；你自己添加的目录（如 GOPATH 的 `bin`）只在没有目录位于 SDK 内时才算                                                                      |
 | `sdk.envkeys-failed`      | error | 插件说不出该往环境里放什么                                                                                        |
-| `sdk.legacy-parse-failed` | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
+| `sdk.legacy-parse-failed` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | warn  | 插件无法解析项目中的旧版版本文件（例如 `.nvmrc`），或该文件不是普通文件。消息中会给出文件名和报错的第一行；运行 `vfox --debug doctor` 可查看完整的插件报错。 |
 | `config.unreadable` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | error | 全局、会话或项目作用域中的版本文件（`.vfox.toml`、`vfox.toml` 或 `.tool-versions`）无法读取或解析。每个无法读取的文件都会列出其作用域、绝对路径和原因。在 `diagnostics.ignore` 或 `--ignore` 中只能使用不带 SDK 后缀的 ID 忽略。 |
 | `sdk.install-interrupted` | warn  | 有一次安装被中断了                                                                                                |
-| `sdk.not-installed`       | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`；如果工具在 `.vfox.toml` 中有[属性](../guides/quick-start.md#tool-attributes)，则用 `vfox install --all`，因为直接输入的版本不会得到这些属性。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
-| `sdk.dependency-unselected` | warn | 正在使用的 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)另一个 SDK，但没有任何地方选择后者的版本，或没有添加后者的插件。处理：先 `vfox install <sdk>@<version>`，再 `vfox use <sdk>@<version>` |
+| `sdk.not-installed` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | warn  | 项目（`.vfox.toml` 或旧版本文件）、会话或全局设置最先要求的版本没有安装，`vfox env` 因此退回到别的版本或不使用任何版本。处理：`vfox install <sdk>@<version>`；如果工具在 `.vfox.toml` 中有[属性](../guides/quick-start.md#tool-attributes)，则用 `vfox install --all`，因为直接输入的版本不会得到这些属性。`vfox env` 按原样匹配版本，而安装会把 `latest` 和 `22` 这样的不完整版本解析为完整版本，并去掉 `v1.0.0` 的 `v`（`vendor` 这样的名字不受影响），因此这些情况下版本文件需写出安装得到的版本；若该版本已安装，则不再建议安装。安装时被改名的版本（如 `21.0.5-tem` 安装为 `21.0.5+11-tem`）同样如此，doctor 通过回执找到它。`8.10` 这样的版本可能本身就是一个发行版，因此仍建议安装，并把已安装的 `8.10.2` 作为另一种选择。与 `vfox use` 一样，不考虑 `vfox install --as` 生成的副本。磁盘上已损坏的版本（如悬空链接）只由其自身的检查项报告。不是有效版本名的版本（如版本范围，或含有 `;`、`$(`、换行或转义序列的版本）只在消息中加引号显示，不给出处理命令，因为项目文件可能来自任何人。doctor 匹配版本时不运行插件的 `PreUse` 钩子。`system` 不会被报告，因为 vfox 不为它安装任何东西 |
+| `sdk.dependency-unselected` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | warn | 正在使用的 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)另一个 SDK，但没有任何地方选择后者的版本，或没有添加后者的插件。处理：先 `vfox install <sdk>@<version>`，再 `vfox use <sdk>@<version>` |
 | `sdk.no-receipt`          | info  | 安装于回执出现之前，无法发现它被改动过（`vfox doctor --adopt`）                                                   |
-| `sdk.unverified`          | info  | 安装时未对带有 `url` 的来源校验校验和                                                                             |
+| `sdk.unverified` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | info  | 安装时未对带有 `url` 的来源校验校验和                                                                             |
 | `sdk.plugin-missing`      | warn  | 有已安装的版本，但没有添加对应的插件                                                                              |
 | `plugin.incompatible`     | warn  | 插件需要更新版本的 `vfox`                                                                                         |
-| `plugin.load-failed`      | error | 已添加插件，但插件无法加载，`vfox` 因此略过这个 SDK                                                               |
+| `plugin.load-failed` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | error | 已添加插件，但插件无法加载，`vfox` 因此略过这个 SDK                                                               |
 | `alias.dangling`          | warn  | 别名指向一个没有安装的版本                                                                                        |
 
 `path.shadowed` 检查的是你的 shell 正在使用的版本，也就是 `vfox env` 放进 `PATH` 的那个：项目、会话和全局设置所要求的版本里，第一个已安装的。指定版本（例如 `vfox doctor java@17`）则改为检查那个版本。如果那个命令其实就是 SDK 自己提供的同一个文件（例如指向 [`vfox link`](#link) 登记的安装的符号链接），就不算遮蔽。
 
 发现未被忽略的错误，或指定的版本没有安装时，退出码为 `1`。
 
-执行 `vfox use` 之后，`vfox` 会自动对刚选中的版本运行快速检查并打印警告。如何关闭它，或只静音个别结果，见 [诊断设置](../guides/configuration.md#诊断设置)。
+执行 `vfox use` 之后，`vfox` 会自动对刚选中的版本运行快速检查并打印警告。 <Badge type="tip" text=">= 1.1.0" vertical="middle" /> 如何关闭它，或只静音个别结果，见 [诊断设置](../guides/configuration.md#诊断设置)。
 
 ## Current
 
@@ -648,18 +648,18 @@ vfox c
 
 **选项**
 
-- `--json`: 以 JSON 输出版本，供编辑器和其他工具使用。
+- `--json` <Badge type="tip" text=">= 1.1.1" vertical="middle" />: 以 JSON 输出版本，供编辑器和其他工具使用。
 - `--long` <Badge type="tip" text=">= 1.1.2" vertical="middle" />: 显示选择每个版本的作用域和文件。
 
-SDK 的当前版本是项目、会话和全局配置中最先要求的版本（项目优先），前提是该版本已安装。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效，与 `vfox env` 一致。只有名称完全一致的版本才算已安装：只安装了 `1.0.0` 时，`"1"` 不算已安装。空白版本（为空或只有空格）不配置任何版本，由下一级作用域决定。无法读取的版本文件同样不配置任何版本。
+SDK 的当前版本是项目、会话和全局配置中最先要求的版本（项目优先），前提是该版本已安装。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效，与 `vfox env` 一致。 <Badge type="tip" text=">= 1.1.1" vertical="middle" /> 只有名称完全一致的版本才算已安装：只安装了 `1.0.0` 时，`"1"` 不算已安装。空白版本（为空或只有空格）不配置任何版本，由下一级作用域决定。无法读取的版本文件同样不配置任何版本。
 
-早期版本的 `vfox current` 不读取旧版本文件，并且遇到空白版本就会停止，因此以下三种情况有所变化：
+早期版本的 `vfox current` 不读取旧版本文件，并且遇到空白版本就会停止，因此以下三种情况有所变化： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 - 旧版本文件要求的版本已安装时，现在该版本就是当前版本，而以前 `vfox current` 显示的是全局版本。
 - 旧版本文件要求的版本未安装时，现在显示 `N/A` 及该版本，而以前 `vfox current` 显示的是全局版本。
 - 空白版本位于已配置的版本之上时，现在会转而使用该已配置的版本，而以前 `vfox current` 显示的是 `N/A`：该版本已安装时，它就是当前版本；未安装时，`vfox current` 显示 `N/A` 及该版本和它的作用域，例如 `alpha -> N/A (2.0.0 in global scope, not installed)`。
 
-要求的版本没有安装时，`vfox current` 会显示该版本及其作用域：
+要求的版本没有安装时，`vfox current` 会显示该版本及其作用域： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 $ vfox current
@@ -678,7 +678,7 @@ nodejs -> 22.1.0 (project, /home/user/app/.nvmrc)
 ruby -> N/A
 ```
 
-使用 `--json` 时，会列出每个已添加的 SDK，没有可报告的内容时为 `null`：
+使用 `--json` 时，会列出每个已添加的 SDK，没有可报告的内容时为 `null`： <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```json
 {
@@ -690,7 +690,7 @@ ruby -> N/A
 
 `required` 是最先要求的版本，`scope` 是它所在的作用域（`project`、`session` 或 `global`）。`source` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 是设置该版本的文件的绝对路径：`.vfox.toml`、`vfox.toml`、旧版本文件（例如 `.nvmrc`），或尚未迁移到 `.vfox.toml` 的 `.tool-versions`。`installed` 表示 `required` 是否已安装，`active` 是 `vfox env` 放到 `PATH` 中的版本，即所要求的版本中第一个已安装的版本。没有添加任何 SDK 时，输出为 `{"sdks": []}`。
 
-最先要求的版本是 `system` 时，`vfox current` 显示 `system`，使用 `--json` 时报告 `"required": "system"`、`"installed": false` 和 `"active": null`；这算作有当前版本。
+最先要求的版本是 `system` 时，`vfox current` 显示 `system`，使用 `--json` 时报告 `"required": "system"`、`"installed": false` 和 `"active": null`；这算作有当前版本。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 指定的 SDK 没有当前版本时，退出状态为 `1`，无论是否使用 `--json`。列出所有 SDK 时退出状态为 `0`，版本文件无法读取时也是如此。
 
@@ -710,7 +710,7 @@ vfox env --json
 
 对每个 SDK，`vfox env` 使用项目、会话和全局配置所要求的版本中第一个已安装的版本，项目优先。对于 `.vfox.toml` 没有指定的 SDK，项目中的旧版本文件（例如 `.nvmrc`）同样有效。配置了但未安装的版本会被跳过，改用下一个。使用 `--json` 时，每个路径都位于其版本的安装目录内，例如该目录下的 `bin`。
 
-## Include 与 lib 路径
+## Include 与 lib 路径 <Badge type="tip" text=">= 1.1.1" vertical="middle" /> {#include-与-lib-路径}
 
 打印已安装 SDK 版本的 `include` 或 `lib` 目录，内容由插件报告。编译工具可以直接使用输出：标准输出只有这一个路径，插件或 `--debug` 打印的内容写到标准错误。
 
@@ -723,7 +723,7 @@ vfox lib-path <sdk-name>[@<version>]
 
 不带 `@<version>` 时，使用当前目录下 `vfox env` 放进 PATH 的版本，即优先级最高且已安装的那个。当前目录没有已安装的版本、指定的版本未安装、插件没有报告该目录，或目录不存在时，命令会失败。插件如何报告这些目录，见 [Paths](../plugins/create/howto.md#paths)。
 
-在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，而不是配置的版本；该命令再运行的 `exec` 里，没有被它指定的这些 SDK 也一样。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。
+在 [`vfox exec`](#exec) 运行的命令里（例如 `vfox exec python@3.12.3 -- make`），`exec` 指定的 SDK 使用它选定的版本，而不是配置的版本；该命令再运行的 `exec` 里，没有被它指定的这些 SDK 也一样。该命令启动的 shell 再次激活 `vfox` 之后，这一点不再适用。 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 ```shell
 include_dir=$(vfox include-path python) &&
@@ -749,7 +749,7 @@ vfox cd [options] [<sdk-name>]
 
 - `-p, --plugin`: 在插件目录下启动 shell。
 
-## Migrate
+## Migrate <Badge type="tip" text=">= 1.1.1" vertical="middle" /> {#migrate}
 
 把当前安装根目录里的 SDK 搬到一个新目录，并把该目录记为 `storage.sdkPath`。
 
@@ -787,9 +787,9 @@ vfox migrate <path>
 vfox upgrade
 ```
 
-在替换任何文件之前，`vfox upgrade` 会将归档文件的 SHA-256 与该版本的 `checksums.txt` 进行比对。如果 `PATH` 中有 2.4.2 或更高版本的 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)，它还会检查该 `checksums.txt` 是否由 vfox 的发布工作流签名，检查失败则停止升级。更旧的 cosign 无法读取该签名，同样会使升级停止。如果没有 cosign，vfox 会提示签名未经检查。cosign 可能需要访问 Sigstore 的网络，并且不会使用 vfox 配置中的代理。
+在替换任何文件之前，`vfox upgrade` 会将归档文件的 SHA-256 与该版本的 `checksums.txt` 进行比对。 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 如果 `PATH` 中有 2.4.2 或更高版本的 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)，它还会检查该 `checksums.txt` 是否由 vfox 的发布工作流签名，检查失败则停止升级。更旧的 cosign 无法读取该签名，同样会使升级停止。如果没有 cosign，vfox 会提示签名未经检查。cosign 可能需要访问 Sigstore 的网络，并且不会使用 vfox 配置中的代理。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
-从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。`vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请参见[检查下载的文件](../guides/quick-start.md#check-download)。
+从 v1.0.10 起，每个版本都带有签名文件 `checksums.txt.sigstore.json`，缺少该文件时会拒绝升级。 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> `vfox upgrade` 也会拒绝 v1.0.8 及更早的版本，因为它们没有这种签名。如需手动检查下载的文件，请参见[检查下载的文件](../guides/quick-start.md#check-download)。
 
 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 当最新版本比当前运行的版本更旧时（例如配置的镜像同步滞后），`vfox upgrade` 会保持 `vfox` 不变并给出提示，而不会安装更旧的版本。v1.1.1 仍会安装旧版本。
 
@@ -815,9 +815,9 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 
 只指定单个 SDK 且 `<command>` 及其参数中不包含 `--` 时可以省略 `--`，跟在 `<command>` 之后的标志（如 `--version`、`--help`）会直接透传给 `<command>`。`exec` 自身的前置标志（`--help`/`-h`/`-help` 与 `--debug`/`-debug`）必须放在 `<sdk-name>` 之前（`--debug`/`-debug` 也可放在 SDK 与 `<command>` 或 `--` 之间）；`-v`、`-V` 和 `--version` 属于根命令选项，如需查看 `vfox` 版本请运行 `vfox --version`。但无论是带 `--` 还是不带 `--` 的调用，末尾用于 Shell 补全探测的 `--generate-shell-completion` 都会由 `vfox` 拦截并返回空输出，不会运行 `<command>`；使用 `--` 的形式也不再将该探测参数交给目标命令响应。如果目标工具自身需要接收 `--generate-shell-completion` 参数，可通过 Shell 包装调用，例如：`vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`。
 
-第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。
+第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。 <Badge type="tip" text=">= 1.0.7" vertical="middle" /> 多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
-如果某个 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)其他 SDK，`exec` 会把它们加在您指定的 SDK 之后，使用 `vfox env` 在此处会使用的版本。`exec` 不会安装它们：没有已安装的版本生效时，会在 stderr 上说明，然后照常运行命令。设为 `system` 的依赖交给 `PATH`。
+如果某个 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)其他 SDK，`exec` 会把它们加在您指定的 SDK 之后，使用 `vfox env` 在此处会使用的版本。`exec` 不会安装它们：没有已安装的版本生效时，会在 stderr 上说明，然后照常运行命令。设为 `system` 的依赖交给 `PATH`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 `command`: 要执行的命令
 
@@ -833,7 +833,7 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 - **脚本执行**: 在 CI/CD 或构建脚本中使用特定 SDK 版本
 - **临时测试**: 临时使用不同版本的 SDK 测试代码
 
-在 Unix 上，`exec` 在环境准备好后用命令替换 vfox 自身，因此命令拥有 vfox 原来的 PID，直接接收一次 `SIGTERM`、`SIGHUP`、`SIGINT` 和 `SIGQUIT`，退出状态与没有 vfox 时相同。vfox 启动时被继承为忽略的 `SIGHUP` 或 `SIGINT` 对命令仍然忽略（例如在 `nohup` 下或后台任务中）；被继承为忽略的 `SIGQUIT`、`SIGTERM`、`SIGUSR1`、`SIGUSR2` 或 `SIGALRM` 则会丢失，因为 Go 运行时为这五个信号安装了自己的处理函数。如果命令无法启动，`exec` 会报告错误并退出。在 Windows 上，`exec` 会处理 `os.Interrupt`，等待命令结束，并返回其退出状态。
+在 Unix 上，`exec` 在环境准备好后用命令替换 vfox 自身，因此命令拥有 vfox 原来的 PID，直接接收一次 `SIGTERM`、`SIGHUP`、`SIGINT` 和 `SIGQUIT`，退出状态与没有 vfox 时相同。vfox 启动时被继承为忽略的 `SIGHUP` 或 `SIGINT` 对命令仍然忽略（例如在 `nohup` 下或后台任务中）；被继承为忽略的 `SIGQUIT`、`SIGTERM`、`SIGUSR1`、`SIGUSR2` 或 `SIGALRM` 则会丢失，因为 Go 运行时为这五个信号安装了自己的处理函数。如果命令无法启动，`exec` 会报告错误并退出。在 Windows 上，`exec` 会处理 `os.Interrupt`，等待命令结束，并返回其退出状态。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 ::: tip 非交互环境
 
@@ -848,7 +848,7 @@ vfox exec nodejs@24.14.0 -- bash -lc 'node -v && npm -v'
 
 :::
 
-::: warning Windows 批处理脚本（`.cmd` / `.bat`）
+::: warning Windows 批处理脚本（`.cmd` / `.bat`） <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 在 Windows 上，当解析到的目标是批处理脚本（`.cmd` 或 `.bat`，例如 `npm.cmd`）时，`vfox exec` 会按 `cmd.exe` 规则为可执行文件路径及参数加引号，从而安全透传 `&`、`|`、`<`、`>`、`(`、`)`、`^` 和空格。但对于引号也无法阻止 `cmd.exe` 解析的字符（`%`、`!`、`"`、回车 `CR`、换行 `LF`、`NUL`），若出现在批处理路径或参数中会被拒绝执行。如需传递这些字符，可直接调用对应的 `.exe` 主程序（如 `node`）、直接执行入口脚本，或通过 `powershell` / `sh` 包装运行。
 
@@ -898,7 +898,7 @@ vfox x maven@3.9.1 -- mvn clean
 
 :::
 
-::: tip 旧版本文件
+::: tip 旧版本文件 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
 未指定版本时，`exec` 会像 `env`、`activate` 和 `doctor` 一样读取项目的版本文件，包括 `.nvmrc` 这类旧版本文件。如果这类文件给出的版本没有以该名称安装（例如已安装 `20.19.0`，文件写的是 `20`，或者文件写的是 `lts/*` 这类范围），`exec` 会像 `env` 一样运行优先级更低的作用域中已安装的版本，并在 stderr 上说明实际运行的是哪个版本。如果没有更低优先级的作用域指定已安装的版本，`exec` 会像处理直接输入的版本那样，运行该版本对应的已安装版本：文件写 `20` 就运行已安装的 `20.19.5`，写 `v2` 就运行已安装的 `2.0.0` 或链接进来的 `v2.0.0`，写范围就运行插件解析出的版本，并在 stderr 上说明。如果本机没有任何匹配的已安装版本，`exec` 会报错。如果文件里写的是看起来像版本的内容，错误里会给出相应的 `vfox install` 命令，并在同一条消息里说明：如果安装失败，或者安装之后 `exec` 仍然跑不起来，就安装一个版本并把它写入文件；如果本机已经安装了版本，消息中会列出这些版本供写入。对不是版本的内容，错误不给出安装命令，只给出后一种做法：只有当内容由字母、数字、`.`、`+`、`-` 和 `_` 组成、包含数字且没有 `x` 段时才给出命令，`lts/*` 是唯一的例外。因此像 `>=18` 这样的范围、像 `default` 这样的名称，或者像 `20;id` 这样带 shell 元字符的内容，都不会以命令的形式出现在错误信息里。`lts/*` 对应的命令会加双引号（`vfox install "nodejs@lts/*"`），因为其中的星号在 zsh 和 fish 中会被当作通配符。`.vfox.toml` 中设置的版本按原样使用：如果它没有安装，`exec` 会报错，而不会改用其他版本；版本文件中写的别名也不会被解析。
 
@@ -912,7 +912,7 @@ vfox x maven@3.9.1 -- mvn clean
 
 ## Shell 补全 {#completion}
 
-加载 Bash、Zsh、Fish 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK：
+加载 Bash、Zsh、Fish <Badge type="tip" text=">= 1.0.13" vertical="middle" /> 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK： <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 | 命令 | 按 Tab 时提供的内容 |
 |---|---|
