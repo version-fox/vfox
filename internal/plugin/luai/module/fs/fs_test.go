@@ -1055,3 +1055,34 @@ func TestCopyDirectoryJunction(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+
+func TestCopyDirectoryDanglingJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	tree := filepath.Join(root, "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(tree, "dangling-link")
+	if err := env.NewDirSymlink(filepath.Join(root, "missing"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	copied := filepath.Join(root, "copied")
+	if err := copyDirectory(tree, copied); err != nil {
+		t.Fatal(err)
+	}
+	originalTarget, err := os.Readlink(dangling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedTarget, err := os.Readlink(filepath.Join(copied, "dangling-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedTarget != originalTarget {
+		t.Fatalf("copied dangling-link target = %q, want %q", copiedTarget, originalTarget)
+	}
+}
