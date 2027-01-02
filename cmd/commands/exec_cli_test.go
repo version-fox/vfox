@@ -405,14 +405,30 @@ func TestExecWithoutSDKNamesReadsTheSessionFile(t *testing.T) {
 }
 
 // A configured tool whose plugin is not added fails the run instead of being
-// left out of the environment silently.
+// left out of the environment silently. It runs as a separate process: in this
+// one, a run that wrongly went on would replace the test binary with alphatool
+// and exit 0, which reads as a pass.
 func TestExecWithoutSDKNamesFailsOnAMissingPlugin(t *testing.T) {
 	f := newCLIFixture(t, false)
 	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
 	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nghost = \"1.0.0\"\n"), 0644))
 
-	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured tool whose plugin is missing")
+	res := f.runProcess(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured tool whose plugin is missing")
 	mustContain(t, "exec with a configured tool whose plugin is missing", res.stderr, "ghost")
+}
+
+// A tool with a blank version configures nothing, as `vfox env` reads the
+// chain, so the unnamed form leaves it out rather than failing every other
+// tool. A blank entry for a plugin that is not added is left out too.
+func TestExecWithoutSDKNamesLeavesBlankEntriesOut(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"),
+		[]byte("[tools]\nalpha = \"1.0.0\"\nplain = \"\"\nspaced = \"  \"\nvendored = { vendor = \"x\" }\nghost = \"\"\n"), 0644))
+
+	res := f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec with blank tool entries")
+	mustNotContain(t, "exec with blank tool entries", res.stderr, "plain", "spaced", "vendored", "ghost")
 }
 
 // Each tool runs the version its highest-priority scope names, as `vfox exec
