@@ -358,6 +358,8 @@ func TestClinkInstalledOutput(t *testing.T) {
 	}
 }
 
+var clinkPluginRunFlags = []string{"--input", "--input-file", "--offline", "--os", "--env-type", "--arch", "--json", "--timeout", "--help", "-h"}
+
 func TestClinkCompletions(t *testing.T) {
 	tests := []struct {
 		line string
@@ -365,7 +367,8 @@ func TestClinkCompletions(t *testing.T) {
 	}{
 		{"vfox ", []string{
 			"add", "use", "u", "unuse", "info", "remove", "search", "update", "available", "upgrade",
-			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "env", "activate", "config",
+			"current", "c", "list", "ls", "uninstall", "un", "install", "i", "prune", "latest", "lock", "link", "ln", "alias",
+			"doctor", "include-path", "lib-path", "plugin", "env", "activate", "config",
 			"migrate", "cd", "exec", "x", "help", "h",
 		}},
 		{"vfox -", []string{"--debug", "--help", "-h", "--version", "-v", "-V"}},
@@ -433,6 +436,39 @@ func TestClinkCompletions(t *testing.T) {
 		{"vfox add --link ", clinkDirectories},
 		{"vfox add --link vfox-a", []string{"vfox-alpha\\"}},
 
+		{"vfox latest ", clinkSdks},
+		{"vfox latest -", []string{"--help", "-h"}},
+		{"vfox lock ", nil},
+		{"vfox lock -", []string{"--check", "--json", "--help", "-h"}},
+		{"vfox prune ", clinkSdks},
+		{"vfox prune nodejs ", clinkSdks},
+		{"vfox prune -", []string{"--dry-run", "--yes", "-y", "--help", "-h"}},
+		{"vfox link ", clinkSdks},
+		{"vfox link -", []string{"--force", "-f", "--detect", "--yes", "-y", "--help", "-h"}},
+		{"vfox alias ", []string{"set", "list", "ls", "unset"}},
+		{"vfox alias -", []string{"--help", "-h"}},
+		{"vfox alias set ", clinkSdks},
+		{"vfox alias list ", clinkSdks},
+		{"vfox alias ls ", clinkSdks},
+		{"vfox alias list -", []string{"--json", "--help", "-h"}},
+		{"vfox alias ls -", []string{"--json", "--help", "-h"}},
+		{"vfox alias unset ", clinkSdks},
+		{"vfox doctor ", clinkUsable},
+		{"vfox doctor -", []string{"--json", "--report", "--ignore", "--adopt", "--help", "-h"}},
+		{"vfox doctor --ignore ", nil},
+		{"vfox doctor --ignore sdk.shadow ", clinkUsable},
+		{"vfox doctor --ignore sdk.shadow --j", []string{"--json"}},
+		{"vfox include-path ", clinkUsable},
+		{"vfox include-path -", []string{"--help", "-h"}},
+		{"vfox lib-path ", clinkUsable},
+		{"vfox lib-path -", []string{"--help", "-h"}},
+		{"vfox plugin ", []string{"test", "run"}},
+		{"vfox plugin test -", []string{"--file", "--online", "--timeout", "--help", "-h"}},
+		{"vfox plugin -", []string{"--help", "-h"}},
+		{"vfox plugin run -", clinkPluginRunFlags},
+		{"vfox plugin run --o", []string{"--offline", "--os"}},
+		{"vfox plugin run dir Available -", clinkPluginRunFlags},
+
 		{"vfox config ", []string{"proxy.url", "proxy.enable", "storage.sdkPath", "registry.address"}},
 		{"vfox config proxy", []string{"proxy.url", "proxy.enable"}},
 		{"vfox config -", []string{"--list", "-l", "--unset", "-un", "--help", "-h"}},
@@ -444,9 +480,68 @@ func TestClinkCompletions(t *testing.T) {
 	}
 }
 
+// Commands that take a directory complete files, and the others do not.
+func TestClinkCompletesFiles(t *testing.T) {
+	for line, want := range map[string]bool{
+		"vfox link nodejs@21.5.1 ":          true,
+		"vfox link nodejs@21.5.1 dir":       true,
+		"vfox link --yes nodejs@21.5.1 ":    true,
+		"vfox ln nodejs@21.5.1 ":            true,
+		"vfox link ":                        false,
+		"vfox link nodejs@21.5.1 dir ":      false,
+		"vfox link nodejs@21.5.1 --for":     false,
+		"vfox link --detect nodejs ":        false,
+		"vfox link nodejs --detect ":        false,
+		"vfox link --detect=true nodejs ":   false,
+		"vfox link --detect=false nodejs ":  true,
+		"vfox plugin test ":                 true,
+		"vfox plugin test --timeout ":       false,
+		"vfox plugin test --timeout 5s ":    true,
+		"vfox plugin test --file ":          true,
+		"vfox plugin test dir --file ":      true,
+		"vfox plugin test dir ":             false,
+		"vfox plugin run ":                  true,
+		"vfox plugin run --input-file ":     true,
+		"vfox plugin run dir --input-file ": true,
+		"vfox plugin run dir ":              false,
+		"vfox plugin run --input ":          false,
+		"vfox plugin run --os ":             false,
+		"vfox plugin run --env-type ":       false,
+		"vfox plugin run --arch ":           false,
+		"vfox plugin run --timeout ":        false,
+		"vfox plugin run --input x ":        true,
+		"vfox plugin run --os x ":           true,
+		"vfox plugin run --env-type x ":     true,
+		"vfox plugin run --arch x ":         true,
+		"vfox plugin run --timeout x ":      true,
+		"vfox plugin ":                      false,
+		"vfox migrate ":                     true,
+		"vfox doctor ":                      false,
+		"vfox doctor --ignore ":             false,
+		"vfox info nodejs ":                 false,
+		"vfox env ":                         false,
+		"vfox available ":                   false,
+		"vfox lock ":                        false,
+
+		// Only the flags of the command that is completed count.
+		"vfox link --detect nodejs & vfox link java ":     true,
+		"vfox link --detect nodejs && vfox ln java ":      true,
+		"vfox link nodejs dir & vfox link --detect java ": false,
+
+		// They count after the cursor too, up to the next command.
+		"vfox link nodejs <Tab> --detect":                  false,
+		"vfox link nodejs <Tab> --detect & vfox ls":        false,
+		"vfox link nodejs <Tab> & vfox link --detect java": true,
+	} {
+		if got := loadedClink(t).callFake("completes_files", lua.LString(line)); got != lua.LBool(want) {
+			t.Errorf("%q completes files: %v, want %v", line, got, want)
+		}
+	}
+}
+
 func TestClinkCommandAliases(t *testing.T) {
 	for alias, command := range map[string]string{
-		"u": "use", "x": "exec", "c": "current", "ls": "list", "un": "uninstall", "i": "install",
+		"u": "use", "x": "exec", "c": "current", "ls": "list", "un": "uninstall", "i": "install", "ln": "link",
 	} {
 		t.Run(alias, func(t *testing.T) {
 			rt := loadedClink(t)
