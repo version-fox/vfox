@@ -432,13 +432,23 @@ func configuredExecSDKSpecs(manager *internal.Manager) ([]execSDKSpec, error) {
 		return nil, fmt.Errorf("failed to load config: %w", err)
 	}
 	names := chain.ToolNames()
-	if len(names) == 0 {
+	// A blank version configures nothing, and GetRequestedTool is the reader that
+	// skips it, also for a table with attributes and no version: `vfox env`,
+	// `install --all` and `vfox exec <sdk>` leave such an entry out, so one blank
+	// entry does not fail the run of every other tool.
+	configured := make([]string, 0, len(names))
+	for _, name := range names {
+		if _, ok := chain.GetRequestedTool(name); ok {
+			configured = append(configured, name)
+		}
+	}
+	if len(configured) == 0 {
 		return nil, fmt.Errorf("no SDK is configured. Please use 'vfox use' to set a version first")
 	}
 	// Ordered as `vfox env` merges: Project, then Session, then Global, and the
 	// tools of one scope in name order, which is how ToolNames lists them.
 	byScope := map[env.UseScope][]string{}
-	for _, name := range names {
+	for _, name := range configured {
 		scope := execMergeScope(manager, chain, name)
 		byScope[scope] = append(byScope[scope], name)
 	}
