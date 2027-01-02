@@ -88,12 +88,14 @@ func TestEnvKeysGetsTheRealInstallPathNotTheScopeLink(t *testing.T) {
 	}
 
 	pkgPath := s.packagePath("2.0.0")
+	// As in `vfox use`, the additions carry the path of their scope link.
+	linkDir := s.envContext.PathMeta.Working.GlobalSdkDir
 	pkg := &RuntimePackage{
 		Runtime:     &Runtime{Name: "test-sdk", Version: "2.0.0", Path: scopeLink},
 		PackagePath: pkgPath,
 		Additions: []*Runtime{
-			{Name: "add-jre", Version: "8.1", Path: filepath.Join(pkgPath, "add-jre-8.1")},
-			{Name: "add-tool", Path: filepath.Join(pkgPath, "add-tool")},
+			{Name: "add-jre", Version: "8.1", Path: filepath.Join(linkDir, "add-jre")},
+			{Name: "add-tool", Path: filepath.Join(linkDir, "add-tool")},
 		},
 	}
 	if _, err := s.EnvKeys(pkg, nil); err != nil {
@@ -110,8 +112,57 @@ func TestEnvKeysGetsTheRealInstallPathNotTheScopeLink(t *testing.T) {
 			t.Errorf("hook log does not contain %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "nil") || strings.Contains(got, oldDir) {
-		t.Errorf("hook log has a missing or old directory:\n%s", got)
+	if strings.Contains(got, "nil") || strings.Contains(got, oldDir) || strings.Contains(got, linkDir) {
+		t.Errorf("hook log has a missing, old or scope link directory:\n%s", got)
+	}
+}
+
+const preUninstallPlugin = `PLUGIN = {name = "test-sdk", version = "0.0.1"}
+function PLUGIN:Available(ctx) return {{version = "1.0.0"}} end
+function PLUGIN:PreInstall(ctx) return {version = ctx.version} end
+function PLUGIN:PreUninstall(ctx)
+  local f = assert(io.open(os.getenv("VFOX_LOG"), "w"))
+  f:write("main=", tostring(ctx.main.installPath), "\n")
+  for key, info in pairs(ctx.sdkInfo) do
+    f:write("sdk:", key, "=", tostring(info.installPath), "\n")
+  end
+  f:close()
+end
+`
+
+func TestOtherHooksDoNotGetInstallPath(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	dir := filepath.Join(t.TempDir(), "test-sdk")
+	writePlugin(t, dir, preUninstallPlugin)
+	wrapper, err := plugin.NewLuaPlugin(dir, s.envContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(wrapper.Close)
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("VFOX_LOG", log)
+
+	pkgPath := s.packagePath("2.0.0")
+	pkg := &RuntimePackage{
+		Runtime:     &Runtime{Name: "test-sdk", Version: "2.0.0", Path: s.mainRuntimePath("2.0.0")},
+		PackagePath: pkgPath,
+		Additions: []*Runtime{
+			{Name: "add-jre", Version: "8.1", Path: filepath.Join(pkgPath, "add-jre-8.1")},
+		},
+	}
+	err = wrapper.PreUninstall(&plugin.PreUninstallHookCtx{
+		Main:    convertRuntime2InstalledPackageItem(pkg.Runtime),
+		SdkInfo: sdkInfoOf(pkg),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readHookLog(t, log)
+	if !strings.Contains(got, "main=nil\n") || !strings.Contains(got, "sdk:add-jre=nil\n") {
+		t.Errorf("installPath should be nil outside EnvKeys:\n%s", got)
+	}
+	if strings.Count(got, "=nil\n") != strings.Count(got, "\n") {
+		t.Errorf("some entry has an installPath:\n%s", got)
 	}
 }
 
