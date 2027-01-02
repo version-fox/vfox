@@ -378,6 +378,43 @@ func TestExecWithoutSDKNamesReadsLegacyVersionFiles(t *testing.T) {
 	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of a tool named by .tool-versions")
 }
 
+// The plugin's own legacy file is read when it is the only source of the tool,
+// so replacing loadToolChain with the scope-only loader loses the tool.
+func TestExecWithoutSDKNamesReadsAPluginsLegacyFileOnly(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "plain", sharedProbeLegacyPlugin("plain", ".plain-version"))
+	writeSharedProbe(t, f, "plain")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("plain true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".plain-version"), []byte("1.0.0\n"), 0644))
+
+	res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec of a tool named only by a plugin legacy file")
+	if got := strings.TrimSpace(res.stdout); got != "plain:plain" {
+		t.Errorf("exec stdout = %q, want %q", got, "plain:plain")
+	}
+}
+
+// A tool named only by the session file is configured as well.
+func TestExecWithoutSDKNamesReadsTheSessionFile(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	session := filepath.Join(f.userHome, "tmp", "test-session")
+	must(t, os.MkdirAll(session, 0755))
+	must(t, os.WriteFile(filepath.Join(session, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of a tool named by the session file")
+}
+
+// A configured tool whose plugin is not added fails the run instead of being
+// left out of the environment silently.
+func TestExecWithoutSDKNamesFailsOnAMissingPlugin(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nghost = \"1.0.0\"\n"), 0644))
+
+	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured tool whose plugin is missing")
+	mustContain(t, "exec with a configured tool whose plugin is missing", res.stderr, "ghost")
+}
+
 // Each tool runs the version its highest-priority scope names, as `vfox exec
 // <sdk>` picks it: the project's file wins over the global one.
 func TestExecWithoutSDKNamesUsesTheScopePrecedence(t *testing.T) {
