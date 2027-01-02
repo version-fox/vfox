@@ -821,7 +821,7 @@ vfox x -- <command> [args...]
 
 第一个 `--` 始终作为 SDK 列表与 `<command>` 之间的分隔符，其前方的所有参数都会按 SDK 解析。同时指定多个 SDK 时必须使用 `--` 分隔；如果 `<command>` 自身需要接收 `--`，请将 `--` 放在 `<command>` 之前（例如 `vfox exec nodejs@24.14.0 -- npm run build -- --watch`）。 <Badge type="tip" text=">= 1.0.7" vertical="middle" /> 多个 SDK 会按从左到右的顺序合并；如果 PATH 或环境变量发生重叠，左边的 SDK 优先级更高。在 `exec` 运行的命令里再次运行 `exec` 时，第一个 `exec` 指定而第二个没有指定的 SDK 仍然留在 `PATH` 中，排在第二个指定的 SDK 之后。 <Badge type="tip" text=">= 1.1.1" vertical="middle" />
 
-不指定 SDK 时，`vfox exec -- <command>` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 会使用版本文件配置的每个 SDK 运行：全局、会话、项目文件以及项目的旧版版本文件，顺序与优先级和 `vfox env` 读取的一致。每个 SDK 使用其最高优先级作用域指定的版本，与不带版本的 `vfox exec <sdk-name>` 相同；设为 `system` 的 SDK 交给 `PATH`。已配置的版本尚未安装、或 SDK 的插件尚未添加时，命令以退出码 1 失败，既不安装也不添加任何内容；没有配置任何 SDK 时，错误信息会提示使用 `vfox use`。旧版版本文件给出的版本是例外：没有以该名称安装时，`exec` 会运行已安装的版本并在 stderr 上说明，详见下方关于旧版版本文件的提示。
+不指定 SDK 时，`vfox exec -- <command>` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 会使用版本文件配置的每个 SDK 运行：全局、会话、项目文件以及项目的旧版版本文件，顺序与优先级和 `vfox env` 读取的一致。每个 SDK 使用其最高优先级作用域指定的版本，与不带版本的 `vfox exec <sdk-name>` 相同；设为 `system` 的 SDK 交给 `PATH`。已配置的版本尚未安装、或 SDK 的插件尚未添加时，命令以退出码 1 失败，既不安装也不添加任何内容；没有配置任何 SDK 时，错误信息会提示使用 `vfox use`。旧版版本文件给出的版本是例外：没有以该名称安装时，只有当较低优先级作用域指定了已安装的版本、或文件中的版本对应某个已安装的版本（例如 `20` 对应 `20.19.5`）时，`exec` 才会运行已安装的版本并在 stderr 上说明，否则按上面的方式失败，详见下方关于旧版版本文件的提示。版本为空白的工具会被跳过（条目带属性但没有 `version` 时也是如此），与 `vfox env` 一致。
 
 如果某个 SDK 的插件声明了它[依赖](../plugins/create/howto.md#depends)其他 SDK，`exec` 会把它们加在您指定的 SDK 之后，使用 `vfox env` 在此处会使用的版本。`exec` 不会安装它们：没有已安装的版本生效时，会在 stderr 上说明，然后照常运行命令。设为 `system` 的依赖交给 `PATH`。 <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
