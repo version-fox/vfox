@@ -286,6 +286,8 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+In `EnvKeys`, `ctx.main.installPath` and the `installPath` of each `ctx.sdkInfo` entry <Badge type="tip" text=">= 1.1.2" vertical="middle" /> hold the directory the requested version is really installed in, while `ctx.path` may be a scope link that still points at another version. During `vfox link`, `ctx.main.installPath` is the directory being linked. The key is absent in other hooks. Older vfox releases do not set it, so check for `nil` first.
+
 `ctx.sdkInfo` lists the main runtime under the plugin's name and each `addition` under the `name` that `PreInstall`
 returned, in every hook that receives it. In `vfox` 1.1.1 and older, hooks that run after the installation, such as
 `EnvKeys` and `PreUninstall`, list an addition only as `add-<name>`. Every hook now has that key as well, so a plugin
