@@ -579,3 +579,21 @@ func TestVerifyArchiveChecksTheSignature(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeBatchCommandQuotesAllPowerShellSingleQuotes(t *testing.T) {
+	tests := []struct {
+		path string
+		want string
+	}{
+		{`C:\Dev's kit\.upgrade.bat`, `& 'C:\Dev''s kit\.upgrade.bat'`},
+		{"C:\\Dev\u2018s kit\\.upgrade.bat", "& 'C:\\Dev\u2018\u2018s kit\\.upgrade.bat'"},
+		{"C:\\Dev\u2019s kit\\.upgrade.bat", "& 'C:\\Dev\u2019\u2019s kit\\.upgrade.bat'"},
+		{"C:\\Dev\u201as kit\\.upgrade.bat", "& 'C:\\Dev\u201a\u201as kit\\.upgrade.bat'"},
+		{"C:\\Dev\u201bs kit\\.upgrade.bat", "& 'C:\\Dev\u201b\u201bs kit\\.upgrade.bat'"},
+	}
+	for _, tc := range tests {
+		if got := upgradeBatchCommand(tc.path); got != tc.want {
+			t.Errorf("upgradeBatchCommand(%q) = %q, want %q", tc.path, got, tc.want)
+		}
+	}
+}

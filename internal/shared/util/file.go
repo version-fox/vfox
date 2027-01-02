@@ -243,14 +243,8 @@ func copyThenRemove(srcs, dsts []string) error {
 
 func copyJunction(target, dst string) error {
 	if IsWindows() {
-		if FileExists(target) {
-			return MkSymlink(target, dst)
-		}
-		script := fmt.Sprintf("$p = Start-Process -FilePath cmd.exe -ArgumentList ('/c mklink /J \"' + %s + '\" \"' + %s + '\"') -NoNewWindow -Wait -PassThru; exit $p.ExitCode",
-			psSingleQuote(dst), psSingleQuote(target))
-		out, err := RunPowerShellScript(script)
-		if err != nil {
-			return fmt.Errorf("failed to create junction '%s' -> '%s': %w (%s)", dst, target, err, strings.TrimSpace(out))
+		if err := createJunction(target, dst); err != nil {
+			return fmt.Errorf("failed to create junction '%s' -> '%s': %w", dst, target, err)
 		}
 		return nil
 	}
@@ -361,11 +355,10 @@ func IsExecutable(src string) bool {
 	}
 }
 
-// MkSymlink Create a symbolic link. On Windows this uses PowerShell's
-// New-Item -ItemType Junction, invoked via -EncodedCommand, so paths
-// containing spaces, quotes, or backslashes survive the cmd-line layer.
-// (The previous implementation shelled out to `cmd.exe /c mklink /j`,
-// which Go's exec.Command escapes in a way cmd.exe misinterprets.)
+// MkSymlink creates a symbolic link. On Windows this creates an NTFS directory
+// junction directly via a reparse point (CreateJunction), without invoking a
+// shell, so paths with spaces, quotes, brackets, or %VAR% tokens are taken
+// literally.
 func MkSymlink(oldname, newname string) (err error) {
 	if !FileExists(oldname) {
 		return fmt.Errorf("source directory '%s' does not exist", oldname)
@@ -374,11 +367,8 @@ func MkSymlink(oldname, newname string) (err error) {
 		return fmt.Errorf("destination '%s' already exists", newname)
 	}
 	if IsWindows() {
-		script := fmt.Sprintf("New-Item -ItemType Junction -Path %s -Target %s -Force",
-			psSingleQuote(newname), psSingleQuote(oldname))
-		out, err := RunPowerShellScript(script)
-		if err != nil {
-			return fmt.Errorf("failed to create junction '%s' -> '%s': %w (%s)", newname, oldname, err, strings.TrimSpace(out))
+		if err := createJunction(oldname, newname); err != nil {
+			return fmt.Errorf("failed to create junction '%s' -> '%s': %w", newname, oldname, err)
 		}
 		return nil
 	}
