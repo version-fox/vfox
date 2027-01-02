@@ -440,10 +440,15 @@ func TestCopyDirectoryPreservesJunctions(t *testing.T) {
 	}
 	root := t.TempDir()
 	lib := filepath.Join(root, "source", "lib")
+	missing := filepath.Join(root, "missing")
 	writeFile(t, filepath.Join(lib, "a.txt"), "a", 0600)
 	writeFile(t, filepath.Join(root, "source", "zz", "z.txt"), "z", 0600)
 	junction := filepath.Join(root, "source", "lib-link")
 	if err := env.CreateDirSymlink(lib, junction); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(root, "source", "dangling-link")
+	if err := env.CreateDirSymlink(missing, dangling); err != nil {
 		t.Fatal(err)
 	}
 
@@ -451,30 +456,52 @@ func TestCopyDirectoryPreservesJunctions(t *testing.T) {
 
 	assertFileContent(t, filepath.Join(root, "copied", "lib", "a.txt"), "a")
 	assertFileContent(t, filepath.Join(root, "copied", "zz", "z.txt"), "z")
-	copied := filepath.Join(root, "copied", "lib-link")
-	got, err := os.Readlink(copied)
+	for _, tc := range []struct {
+		name   string
+		source string
+	}{
+		{"lib-link", junction},
+		{"dangling-link", dangling},
+	} {
+		copied := filepath.Join(root, "copied", tc.name)
+		got, err := os.Readlink(copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.Readlink(tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%s target = %q, want %q", tc.name, got, want)
+		}
+		if info, err := os.Lstat(copied); err != nil || info.Mode()&os.ModeIrregular == 0 {
+			t.Fatalf("%s copy is not a junction: mode %v, %v", tc.name, info.Mode(), err)
+		}
+	}
+
+	existingTarget := filepath.Join(root, "existing-target")
+	if err := os.MkdirAll(existingTarget, 0755); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(root, "existing", "lib-link")
+	if err := env.CreateDirSymlink(existingTarget, existing); err != nil {
+		t.Fatal(err)
+	}
+	wantExisting, err := os.Readlink(existing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.Readlink(junction)
+	runLua(t, root, `
+		local ok = pcall(require("fs").copy, "source", "existing")
+		assert(not ok, "expected copy over existing junction to fail")
+	`)
+	gotExisting, err := os.Readlink(existing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// New-Item -ItemType Junction expands 8.3 short paths (e.g. RUNNER~1),
-	// so compare the normalized target paths.
-	gotResolved, err := env.EvalDirLinks(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantResolved, err := env.EvalDirLinks(want)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotResolved != wantResolved {
-		t.Fatalf("junction target = %q (resolved %q), want %q (resolved %q)", got, gotResolved, want, wantResolved)
-	}
-	if info, err := os.Lstat(copied); err != nil || info.Mode()&os.ModeIrregular == 0 {
-		t.Fatalf("copy is not a junction: mode %v, %v", info.Mode(), err)
+	if gotExisting != wantExisting {
+		t.Fatalf("existing junction target changed: got %q, want %q", gotExisting, wantExisting)
 	}
 }
 

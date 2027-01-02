@@ -241,13 +241,6 @@ func copyThenRemove(srcs, dsts []string) error {
 	return nil
 }
 
-// CopyJunction recreates a junction at dst with the stored target, without
-// following it. A target that exists uses the same call as MkSymlink; a
-// dangling one is made with mklink, which does not require the target.
-func CopyJunction(target, dst string) error {
-	return copyJunction(target, dst)
-}
-
 func copyJunction(target, dst string) error {
 	if IsWindows() {
 		if FileExists(target) {

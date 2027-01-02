@@ -105,7 +105,7 @@ func copyDirectory(src, dest string) error {
 			if err != nil {
 				return err
 			}
-			return util.CopyJunction(link, target)
+			return env.NewDirSymlink(link, target)
 		}
 		if !entry.Type().IsRegular() {
 			return &os.PathError{Op: "copy", Path: path, Err: os.ErrInvalid}
