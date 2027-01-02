@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -431,6 +432,103 @@ func TestCopyDirectorySymlinkSourceAndNestedLinks(t *testing.T) {
 		}
 	}
 	assertFileContent(t, filepath.Join(root, "destination", "nested", "data"), "keep")
+}
+
+func TestCopyDirectoryIntoItselfIsRefused(t *testing.T) {
+	for _, paths := range []string{"absolute", "relative"} {
+		for _, destination := range []string{"source", "source/copy", "source/new/copy", "source-link/copy", "nested-link/copy"} {
+			t.Run(paths+"/"+destination, func(t *testing.T) {
+				root := t.TempDir()
+				source := filepath.Join(root, "source")
+				writeFile(t, filepath.Join(source, "nested", "data"), "keep", 0600)
+				for name, target := range map[string]string{"source-link": "source", "nested-link": filepath.Join("source", "nested")} {
+					if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				base := root
+				if paths == "relative" {
+					t.Chdir(root)
+					base = ""
+				}
+				assertCopyIntoItselfRefused(t, base, "source", destination)
+				assertEntries(t, source, "nested")
+				assertEntries(t, filepath.Join(source, "nested"), "data")
+			})
+		}
+	}
+}
+
+// The system follows the link of the working directory before it takes a "..",
+// so "../copy" is beside the directory that the link leads to.
+func TestCopyDirectoryFromSymlinkedWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows takes .. from the text")
+	}
+	t.Run("into the source", func(t *testing.T) {
+		root := t.TempDir()
+		source := filepath.Join(root, "source")
+		writeFile(t, filepath.Join(source, "nested", "data"), "keep", 0600)
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(filepath.Join(source, "nested"), link); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(link)
+		for _, src := range []string{source, "../../source"} {
+			assertCopyIntoItselfRefused(t, "", src, "../copy")
+			assertEntries(t, source, "nested")
+		}
+	})
+	t.Run("out of the source", func(t *testing.T) {
+		root := t.TempDir()
+		source, other := filepath.Join(root, "source"), filepath.Join(root, "other")
+		writeFile(t, filepath.Join(source, "data"), "keep", 0600)
+		if err := os.MkdirAll(filepath.Join(other, "nested"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(source, "link")
+		if err := os.Symlink(filepath.Join(other, "nested"), link); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(link)
+		runLua(t, "", fmt.Sprintf(`
+			local fs = require("fs")
+			assert(fs.copy(%q, "../absolute"))
+			assert(fs.copy("../../source", "../relative"))
+		`, source))
+		assertFileContent(t, filepath.Join(other, "absolute", "data"), "keep")
+		assertFileContent(t, filepath.Join(other, "relative", "data"), "keep")
+	})
+}
+
+func assertCopyIntoItselfRefused(t *testing.T, root, source, destination string) {
+	t.Helper()
+	runLua(t, root, fmt.Sprintf(`
+		local ok, err = pcall(require("fs").copy, %q, %q)
+		assert(not ok and err:find("into itself", 1, true), err)
+	`, source, destination))
+}
+
+func assertEntries(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("entries of %s = %v, want %v", dir, names, want)
+	}
+}
+
+func TestCopyDirectoryBesideItself(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "source", "data"), "keep", 0600)
+	runLua(t, root, `assert(require("fs").copy("source", "source-copy"))`)
+	assertFileContent(t, filepath.Join(root, "source-copy", "data"), "keep")
 }
 
 func TestCopyDirectoryDoesNotOverwriteFiles(t *testing.T) {

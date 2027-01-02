@@ -76,6 +76,9 @@ func copyDirectory(src, dest string) error {
 	if err != nil {
 		return err
 	}
+	if err := refuseCopyIntoItself(src, dest); err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -118,6 +121,36 @@ func copyDirectory(src, dest string) error {
 		}
 		return closeErr
 	})
+}
+
+// refuseCopyIntoItself returns an error when dest is the directory src or is
+// below it. The walk would find the copy that it is making and copy that too,
+// until the path is too long. dest need not exist yet.
+func refuseCopyIntoItself(src, dest string) error {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	// Not filepath.Abs: outside Windows, "../copy" starts at the directory that the
+	// working directory links to, and that is where the copy would be written.
+	dir, err := env.AbsPhysical(dest)
+	if err != nil {
+		return err
+	}
+	for {
+		// A link can lead into src: go up from the directory that it reaches.
+		if resolved, err := env.EvalDirLinks(dir); err == nil {
+			dir = resolved
+		}
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, srcInfo) {
+			return fmt.Errorf("cannot copy directory %s into itself: %s", src, dest)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
 }
 
 func (f *Operation) remove(L *lua.LState) int {
