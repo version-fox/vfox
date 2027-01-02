@@ -30,6 +30,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2843,5 +2844,161 @@ func TestEnsureWithinDestRefusesAPathThroughALinkToNothing(t *testing.T) {
 	mustSymlink(t, "missing", filepath.Join(dest, "link"))
 	if err := ensureWithinDest(dest, filepath.Join(dest, "link")); err == nil {
 		t.Error("expected an error, got nil")
+	}
+}
+
+// A link whose target cannot exist dangles like any other, whatever error the
+// lookup of the target gives. The names with ":", "*" and "?" are invalid on
+// Windows only.
+func TestDecompressorsKeepALinkWhoseTargetCannotExist(t *testing.T) {
+	skipWithoutSymlinks(t)
+	targets := map[string]string{
+		"below a file": "file/x",
+		"too long":     strings.Repeat("x", 300),
+		"colons":       "Foo::Bar.3pm",
+		"asterisk":     "*.so",
+		"question":     "a?b",
+	}
+	for name, target := range targets {
+		for _, format := range []string{"tar.gz", "zip"} {
+			t.Run(name+"/"+format, func(t *testing.T) {
+				base := t.TempDir()
+				dest := filepath.Join(base, "dest")
+				mustMkdirDest(t, dest)
+				if err := os.WriteFile(filepath.Join(dest, "file"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				archive := filepath.Join(base, "sdk."+format)
+				entries := []struct{ name, target string }{{"root/l", target}}
+				if format == "zip" {
+					writeZipLinks(t, archive, entries)
+				} else {
+					writeTarLinks(t, archive, entries)
+				}
+				if err := NewDecompressor(archive).Decompress(dest); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.Readlink(filepath.Join(dest, "l")); err != nil || filepath.ToSlash(got) != target {
+					t.Errorf("expected a link to %q, got %q, %v", target, got, err)
+				}
+
+				if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				outside := filepath.Join(base, "outside."+format)
+				outsideEntries := []struct{ name, target string }{{"root/out", "../" + target}}
+				if format == "zip" {
+					writeZipLinks(t, outside, outsideEntries)
+				} else {
+					writeTarLinks(t, outside, outsideEntries)
+				}
+				if err := NewDecompressor(outside).Decompress(dest); err == nil || !strings.Contains(err.Error(), "outside destination") {
+					t.Errorf("expected ../%s to be refused as outside destination, got %v", target, err)
+				}
+				if _, err := os.Lstat(filepath.Join(dest, "out")); !os.IsNotExist(err) {
+					t.Errorf("expected no link out after refusal, got err %v", err)
+				}
+			})
+		}
+	}
+}
+
+// A lookup error that leaves it unknown whether a component is a link, such as
+// permission denied, must fail closed instead of treating the path as missing.
+func TestDecompressorsRefuseALinkThroughAnUnreadableDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("chmod 0000 does not block directory lookup on Windows")
+	}
+	skipWithoutSymlinks(t)
+	base := t.TempDir()
+	dest := filepath.Join(base, "dest")
+	locked := filepath.Join(dest, "locked")
+	mustMkdirDest(t, locked)
+	mustSymlink(t, "..", filepath.Join(locked, "out"))
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := os.Lstat(filepath.Join(locked, "out")); err == nil {
+		t.Skip("process ignores chmod 0000")
+	}
+	for _, target := range []string{"locked/out", "locked/out/.."} {
+		for _, format := range []string{"tar.gz", "zip"} {
+			t.Run(target+"/"+format, func(t *testing.T) {
+				archive := filepath.Join(base, strings.ReplaceAll(target, "/", "_")+"."+format)
+				entries := []struct{ name, target string }{{"root/l", target}}
+				if format == "zip" {
+					writeZipLinks(t, archive, entries)
+				} else {
+					writeTarLinks(t, archive, entries)
+				}
+				if err := NewDecompressor(archive).Decompress(dest); err == nil {
+					t.Fatalf("expected link to %q through unreadable directory to be refused, got nil", target)
+				}
+				if _, err := os.Lstat(filepath.Join(dest, "l")); !os.IsNotExist(err) {
+					t.Errorf("expected no link l after refusal, got err %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestPathCannotExist(t *testing.T) {
+	long := filepath.Join("dir", strings.Repeat("x", 300), "file")
+	deep := strings.Repeat(strings.Repeat("x", 200)+string(os.PathSeparator), 30)
+	type lookup struct {
+		name string
+		path string
+		err  error
+		want bool
+	}
+	cases := []lookup{
+		{"missing", "x", os.ErrNotExist, true},
+		{"below a file", "x", syscall.ENOTDIR, true},
+		{"permission", "x", syscall.EACCES, false},
+		{"input/output", "x", syscall.EIO, false},
+	}
+	if runtime.GOOS == "windows" {
+		cases = append(cases, []lookup{
+			{"invalid name", "a?b", syscall.Errno(123), true},
+			{"access denied", "x", syscall.Errno(5), false},
+			{"path too long", deep, syscall.Errno(206), false},
+		}...)
+	} else {
+		cases = append(cases, []lookup{
+			{"name too long", long, syscall.ENAMETOOLONG, true},
+			{"path too long", deep, syscall.ENAMETOOLONG, false},
+		}...)
+	}
+	for _, c := range cases {
+		err := &os.PathError{Op: "lstat", Path: c.path, Err: c.err}
+		if got := pathCannotExist(c.path, err); got != c.want {
+			t.Errorf("%s: pathCannotExist = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A link can exist at a path that is too long to look up as a whole, so that
+// failure must not pass for a missing path.
+func TestResolveEntryPathRefusesAPathTooLongToLookUp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the working directory cannot be that deep on Windows")
+	}
+	path := t.TempDir()
+	t.Chdir(path)
+	name := strings.Repeat("d", 200)
+	for range 25 {
+		if err := os.Mkdir(name, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(name); err != nil {
+			t.Fatal(err)
+		}
+		path = filepath.Join(path, name)
+	}
+	mustSymlink(t, ".", "link")
+
+	if got, err := resolveEntryPath(filepath.Join(path, "link")); err == nil {
+		t.Errorf("expected an error, got a path of %d bytes", len(got))
 	}
 }

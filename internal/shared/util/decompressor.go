@@ -23,15 +23,19 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bodgit/sevenzip"
 	"github.com/klauspost/compress/zstd"
@@ -762,17 +766,22 @@ func splitFromDest(dest, target string) (string, []string, error) {
 }
 
 // resolveDest returns the physical path of dest, which does not have to exist.
-// Entries are resolved with [resolveEntryPath] as well, so both sides of a
-// comparison spell a Windows junction or short name above dest the same way.
+// Entries are resolved the same way by [resolveEntryPath], so both sides of a
+// comparison resolve a Windows junction above dest the same way and keep the
+// same spelling of dest (neither expands 8.3 short names). Unlike there, a
+// component that cannot be looked up is an error, unless it is only missing.
 // [filepath.EvalSymlinks] fails for a missing dest and for one below a junction.
 func resolveDest(dest string) (string, error) {
 	destAbs, err := filepath.Abs(dest)
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve destination %q: %w", dest, err)
 	}
-	destReal, err := resolveEntryPath(destAbs)
+	destReal, err := resolveEntryParts(destAbs, 0, true)
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve destination %q: %w", dest, err)
+	}
+	if fi, err := os.Lstat(destReal); err == nil && fi.Mode()&os.ModeIrregular != 0 && !fi.IsDir() {
+		return "", fmt.Errorf("cannot resolve destination %q: unsupported reparse point", dest)
 	}
 	return destReal, nil
 }
@@ -846,6 +855,11 @@ func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
 		// Concatenated rather than joined: Join cancels a name against a
 		// following "..", and the name it cancels may be a link.
 		resolved = parent + string(os.PathSeparator) + resolved
+	} else if runtime.GOOS == "windows" && filepath.VolumeName(resolved) == "" {
+		// A drive-less rooted target on Windows resolves against a volume
+		// root rather than inside dest; refuse it instead of letting Lstat
+		// resolve it against the current working directory's drive.
+		return outside
 	}
 	targetPath, err := resolveEntryPath(resolved)
 	if err != nil {
@@ -862,25 +876,28 @@ func ensureSymlinkTargetWithinDest(dest, linkPath, target string) error {
 const maxLinkFollows = 255
 
 // resolveEntryPath returns the path an entry at path reaches, resolving every
-// component the way the filesystem does: a component that is a link is replaced
-// by the place the link points at, a ".." steps up from the place it was
-// reached rather than cancelling a name that is a link, and a component that
-// does not exist is appended as it is, because a missing path holds no link. A
-// component that cannot be looked up for another reason is an error.
+// component the way the filesystem does: a component that is a link or a Windows
+// junction is replaced by the place it points at, a ".." steps up from the place
+// it was reached rather than cancelling a name that is a link, and a component
+// that does not exist is appended as it is, because a missing path holds no
+// link. So is one that cannot exist, such as a name that is too long or a path
+// below a file: a link to it is an ordinary dangling link. Any other failed
+// lookup, such as permission denied, is an error, because it may hide a link.
 // [filepath.EvalSymlinks] cannot answer this for a link whose own target does
 // not exist yet: it fails, and a caller that reads that failure as "nothing to
 // resolve" leaves the link it was asked about. path must be absolute.
 func resolveEntryPath(path string) (string, error) {
-	return resolveEntryParts(path, 0)
+	return resolveEntryParts(path, 0, false)
 }
 
-func resolveEntryParts(path string, followed int) (string, error) {
+func resolveEntryParts(path string, followed int, strict bool) (string, error) {
 	if followed > maxLinkFollows {
 		return "", fmt.Errorf("archive entry %q follows more than %d symbolic links", path, maxLinkFollows)
 	}
+	path = filepath.FromSlash(path)
 	volume := filepath.VolumeName(path)
 	rest := strings.TrimPrefix(path, volume)
-	if !isRootedTarget(rest) {
+	if !isRootedTarget(rest) || (runtime.GOOS == "windows" && volume == "") {
 		return "", fmt.Errorf("archive entry %q is not an absolute path", path)
 	}
 	resolved := volume + string(os.PathSeparator)
@@ -894,18 +911,38 @@ func resolveEntryParts(path string, followed int) (string, error) {
 		}
 		next := filepath.Join(resolved, part)
 		fi, err := os.Lstat(next)
-		if err != nil && !os.IsNotExist(err) {
-			return "", err
+		if err != nil {
+			if strict {
+				if !os.IsNotExist(err) {
+					return "", err
+				}
+			} else if !pathCannotExist(next, err) {
+				return "", err
+			}
+			resolved = next
+			continue
 		}
-		if err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		isSymlink := fi.Mode()&os.ModeSymlink != 0
+		if isSymlink || (fi.Mode()&os.ModeIrregular != 0 && !fi.IsDir()) {
 			target, err := os.Readlink(next)
 			if err != nil {
+				if !isSymlink && errors.Is(err, syscall.ENOENT) {
+					// Irregular, but Go's Readlink only decodes symlinks and
+					// mount points and returns ENOENT for all other reparse
+					// tags (such as cloud files and AppExecLinks).
+					resolved = next
+					continue
+				}
 				return "", err
 			}
 			if !isRootedTarget(target) {
 				target = filepath.Dir(next) + string(os.PathSeparator) + target
+			} else if filepath.VolumeName(target) == "" {
+				// On Windows a rooted target without a drive is on the volume
+				// of the link. Elsewhere there is no volume to add.
+				target = filepath.VolumeName(next) + target
 			}
-			resolved, err = resolveEntryParts(target, followed+1)
+			resolved, err = resolveEntryParts(target, followed+1, strict)
 			if err != nil {
 				return "", err
 			}
@@ -914,6 +951,25 @@ func resolveEntryParts(path string, followed int) (string, error) {
 		resolved = next
 	}
 	return resolved, nil
+}
+
+// pathCannotExist reports whether err, which [os.Lstat] gave for path, proves
+// that there is nothing at path. Any other error leaves open whether path is a
+// link. ENAMETOOLONG is no proof by itself: it is also what a lookup gives when
+// each name is fine but the path as a whole is too long.
+func pathCannotExist(path string, err error) bool {
+	if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+		return true
+	}
+	if runtime.GOOS == "windows" {
+		// ERROR_INVALID_NAME, also for a name that is too long.
+		return errors.Is(err, syscall.Errno(123))
+	}
+	return errors.Is(err, syscall.ENAMETOOLONG) &&
+		slices.ContainsFunc(strings.Split(path, string(os.PathSeparator)), func(name string) bool {
+			// The usual filesystems have no names of more than 255 characters.
+			return utf8.RuneCountInString(name) > 255
+		})
 }
 
 // isRootedTarget reports whether target is resolved from a root rather than
