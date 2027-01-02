@@ -356,6 +356,266 @@ func TestExecSkipsANonExecutableSDKCommand(t *testing.T) {
 	mustContain(t, "system command stdout", res.stdout, "cmd-stdout")
 }
 
+// `vfox exec -- cmd` runs with every tool the version files configure, as an
+// activated shell would (#1254).
+func TestExecWithoutSDKNamesUsesTheConfiguredTools(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nplain = \"1.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of the project's first tool")
+	f.runProcess(t, "exec", "--", "plaintool").mustSucceed(t, "exec of the project's second tool")
+}
+
+// A tool named only by the project's legacy version file is configured too, as
+// `vfox env` reads it.
+func TestExecWithoutSDKNamesReadsLegacyVersionFiles(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".tool-versions"), []byte("alpha 1.0.0\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of a tool named by .tool-versions")
+}
+
+// The plugin's own legacy file is read when it is the only source of the tool,
+// so replacing loadToolChain with the scope-only loader loses the tool.
+func TestExecWithoutSDKNamesReadsAPluginsLegacyFileOnly(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "plain", sharedProbeLegacyPlugin("plain", ".plain-version"))
+	writeSharedProbe(t, f, "plain")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("plain true\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".plain-version"), []byte("1.0.0\n"), 0644))
+
+	res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec of a tool named only by a plugin legacy file")
+	if got := strings.TrimSpace(res.stdout); got != "plain:plain" {
+		t.Errorf("exec stdout = %q, want %q", got, "plain:plain")
+	}
+}
+
+// A tool named only by the session file is configured as well.
+func TestExecWithoutSDKNamesReadsTheSessionFile(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	session := filepath.Join(f.userHome, "tmp", "test-session")
+	must(t, os.MkdirAll(session, 0755))
+	must(t, os.WriteFile(filepath.Join(session, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec of a tool named by the session file")
+}
+
+// A configured tool whose plugin is not added fails the run instead of being
+// left out of the environment silently. It runs as a separate process: in this
+// one, a run that wrongly went on would replace the test binary with alphatool
+// and exit 0, which reads as a pass.
+func TestExecWithoutSDKNamesFailsOnAMissingPlugin(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nghost = \"1.0.0\"\n"), 0644))
+
+	res := f.runProcess(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured tool whose plugin is missing")
+	mustContain(t, "exec with a configured tool whose plugin is missing", res.stderr, "ghost")
+}
+
+// A tool with a blank version configures nothing, as `vfox env` reads the
+// chain, so the unnamed form leaves it out rather than failing every other
+// tool. A blank entry for a plugin that is not added is left out too.
+func TestExecWithoutSDKNamesLeavesBlankEntriesOut(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	f.installOnDisk(t, "plain", "1.0.0", "plaintool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"),
+		[]byte("[tools]\nalpha = \"1.0.0\"\nplain = \"\"\nspaced = \"  \"\nvendored = { vendor = \"x\" }\nghost = \"\"\n"), 0644))
+
+	res := f.runProcess(t, "exec", "--", "alphatool").mustSucceed(t, "exec with blank tool entries")
+	mustNotContain(t, "exec with blank tool entries", res.stderr, "plain", "spaced", "vendored", "ghost")
+}
+
+// Each tool runs the version its highest-priority scope names, as `vfox exec
+// <sdk>` picks it: the project's file wins over the global one.
+func TestExecWithoutSDKNamesUsesTheScopePrecedence(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphaone")
+	f.installOnDisk(t, "alpha", "2.0.0", "alphatwo")
+	must(t, os.WriteFile(filepath.Join(f.userHome, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\n"), 0644))
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"2.0.0\"\n"), 0644))
+
+	f.runProcess(t, "exec", "--", "alphatwo").mustSucceed(t, "exec of the project's version")
+	f.runHere(t, "exec", "--", "alphaone").mustFail(t, "exec of the global version the project overrides")
+}
+
+// sharedProbePlugin provides commonprobe and sets QK_SHARED, so the order
+// between two such SDKs decides both the command that runs and the variable's
+// value.
+func sharedProbePlugin(name string) string {
+	return `PLUGIN = {name="` + name + `", version="0.0.1", description="test", author="test", minRuntimeVersion="0.0.0"}
+function PLUGIN:Available(ctx) return {{version="1.0.0"}} end
+function PLUGIN:PreInstall(ctx) return {version=ctx.version} end
+function PLUGIN:EnvKeys(ctx)
+  return {{key="PATH", value=ctx.path .. "/bin"}, {key="QK_SHARED", value="` + name + `"}}
+end
+`
+}
+
+// sharedProbeLegacyPlugin is sharedProbePlugin with a legacy version file it can
+// read, so the unnamed form meets a tool that only that file names.
+func sharedProbeLegacyPlugin(name, file string) string {
+	return sharedProbePlugin(name) + `PLUGIN.legacyFilenames = {"` + file + `"}
+function PLUGIN:ParseLegacyFile(ctx)
+  local f = io.open(ctx.filepath, "r")
+  local content = f:read("*a")
+  f:close()
+  return {version=(content:gsub("%s+", ""))}
+end
+`
+}
+
+// writeSharedProbe installs commonprobe so that it prints the SDK that owns it
+// and the value QK_SHARED arrived with.
+func writeSharedProbe(t *testing.T, f *cliFixture, sdk string) {
+	t.Helper()
+	main := f.installOnDisk(t, sdk, "1.0.0")
+	path := filepath.Join(main, "bin", commandFile("commonprobe"))
+	content := "#!/bin/sh\nprintf '" + sdk + ":%s\\n' \"$QK_SHARED\"\n"
+	if runtime.GOOS == "windows" {
+		content = "@echo off\r\necho " + sdk + ":%QK_SHARED%\r\n"
+	}
+	must(t, os.WriteFile(path, []byte(content), 0755))
+}
+
+func writeToolsFile(t *testing.T, path string, tools ...string) {
+	t.Helper()
+	if len(tools) == 0 {
+		return
+	}
+	var b strings.Builder
+	b.WriteString("[tools]\n")
+	for _, tool := range tools {
+		b.WriteString(tool + " = \"1.0.0\"\n")
+	}
+	must(t, os.WriteFile(path, []byte(b.String()), 0644))
+}
+
+// Two SDKs that provide the same command and set the same variable merge the
+// way `vfox env` merges them, so the unnamed form and an activated shell pick
+// the same tool and the same value (#1254). The expected values are what
+// `vfox env -s bash` gives for each configuration.
+func TestExecWithoutSDKNamesMatchesTheEnvPrecedence(t *testing.T) {
+	cases := []struct {
+		name    string
+		global  []string
+		project []string
+		want    string
+	}{
+		{"the project's tool comes first", []string{"alpha"}, []string{"plain"}, "plain:plain"},
+		{"two project tools", nil, []string{"alpha", "plain"}, "alpha:plain"},
+		{"two global tools", []string{"alpha", "plain"}, nil, "alpha:plain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCLIFixture(t, false)
+			f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+			f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+			writeSharedProbe(t, f, "alpha")
+			writeSharedProbe(t, f, "plain")
+			writeToolsFile(t, filepath.Join(f.userHome, ".vfox.toml"), tc.global...)
+			writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), tc.project...)
+
+			res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec of two configured tools")
+			if got := strings.TrimSpace(res.stdout); got != tc.want {
+				t.Errorf("exec stdout = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Naming the SDKs keeps its leftmost-first precedence: the named order decides
+// the command and the variable, not the order the two unnamed forms merge in.
+func TestExecNamedSDKsKeepTheirOrder(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+	f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+	writeSharedProbe(t, f, "alpha")
+	writeSharedProbe(t, f, "plain")
+	writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), "alpha", "plain")
+
+	res := f.runProcess(t, "exec", "plain", "alpha", "--", "commonprobe").mustSucceed(t, "exec plain alpha")
+	if got := strings.TrimSpace(res.stdout); got != "plain:plain" {
+		t.Errorf("exec plain alpha stdout = %q, want %q", got, "plain:plain")
+	}
+	res = f.runProcess(t, "exec", "alpha", "plain", "--", "commonprobe").mustSucceed(t, "exec alpha plain")
+	if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+		t.Errorf("exec alpha plain stdout = %q, want %q", got, "alpha:alpha")
+	}
+}
+
+// `vfox env` merges a Project tool marked unlink at the Session scope, and a
+// tool whose project version is not installed in the scope that supplies the
+// installed one. The unnamed form orders its tools the same way, so an
+// activated shell and `vfox exec -- <command>` choose the same tool and the same
+// value (#1254).
+func TestExecWithoutSDKNamesOrdersToolsLikeEnv(t *testing.T) {
+	t.Run("a project tool marked unlink merges at the session scope", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+		f.writePlugin(t, "plain", sharedProbePlugin("plain"))
+		writeSharedProbe(t, f, "alpha")
+		writeSharedProbe(t, f, "plain")
+		project := "[tools]\nalpha = \"1.0.0\"\nplain = { version = \"1.0.0\", unlink = true }\n"
+		must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte(project), 0644))
+
+		res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec with a project tool marked unlink")
+		if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+			t.Errorf("exec stdout = %q, want %q", got, "alpha:alpha")
+		}
+	})
+
+	t.Run("an uninstalled project version merges at the scope that has one", func(t *testing.T) {
+		f := newCLIFixture(t, false)
+		f.writePlugin(t, "alpha", sharedProbePlugin("alpha"))
+		f.writePlugin(t, "plain", sharedProbeLegacyPlugin("plain", ".plain-version"))
+		writeSharedProbe(t, f, "alpha")
+		writeSharedProbe(t, f, "plain")
+		writeToolsFile(t, filepath.Join(f.work, ".vfox.toml"), "alpha")
+		writeToolsFile(t, filepath.Join(f.userHome, ".vfox.toml"), "plain")
+		must(t, os.WriteFile(filepath.Join(f.userHome, ".legacy_filenames"), []byte("plain true\n"), 0644))
+		must(t, os.WriteFile(filepath.Join(f.work, ".plain-version"), []byte("2.0.0\n"), 0644))
+
+		res := f.runProcess(t, "exec", "--", "commonprobe").mustSucceed(t, "exec with a legacy version that is not installed")
+		if got := strings.TrimSpace(res.stdout); got != "alpha:alpha" {
+			t.Errorf("exec stdout = %q, want %q", got, "alpha:alpha")
+		}
+	})
+}
+
+func TestExecWithoutSDKNamesNeedsAConfiguredTool(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+
+	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with nothing configured")
+	mustContain(t, "exec with nothing configured", res.stderr, "vfox use")
+}
+
+// A configured version that is not installed fails the run and installs nothing:
+// a CI step that asked for the project's tools must not fall through to another
+// version on PATH.
+func TestExecWithoutSDKNamesDoesNotInstallAMissingVersion(t *testing.T) {
+	f := newCLIFixture(t, false)
+	f.installOnDisk(t, "alpha", "1.0.0", "alphatool")
+	must(t, os.WriteFile(filepath.Join(f.work, ".vfox.toml"), []byte("[tools]\nalpha = \"1.0.0\"\nplain = \"1.0.0\"\n"), 0644))
+
+	res := f.runHere(t, "exec", "--", "alphatool").mustFail(t, "exec with a configured version that is not installed")
+	mustContain(t, "exec with a configured version that is not installed", res.stderr, "plain@1.0.0")
+
+	entries, err := os.ReadDir(filepath.Join(f.shared, "cache", "plain"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("exec installed %v for plain, want nothing installed", entries)
+	}
+}
+
 // A script that runs a command through exec sees what it would see without
 // vfox: the command's own output and the exit status a shell would give.
 func TestExecEndsLikeTheCommand(t *testing.T) {

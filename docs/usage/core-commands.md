@@ -805,9 +805,13 @@ vfox exec <sdk-name>[@<version>]... -- <command> [args...]
 
 vfox exec <sdk-name>[@<version>] <command> [args...]
 
+vfox exec -- <command> [args...]
+
 vfox x <sdk-name>[@<version>]... -- <command> [args...]
 
 vfox x <sdk-name>[@<version>] <command> [args...]
+
+vfox x -- <command> [args...]
 ```
 
 `sdk-name`: SDK name
@@ -817,6 +821,8 @@ vfox x <sdk-name>[@<version>] <command> [args...]
 For a single SDK, `--` is optional unless `<command>` or its arguments contain `--`: flags after `<command>` (such as `--version` or `--help`) are passed directly to `<command>`, except a trailing `--generate-shell-completion` probe. Any `vfox` flags for `exec` itself (`--help`/`-h`/`-help` and `--debug`/`-debug`) must come before `<sdk-name>` (`--debug`/`-debug` are also accepted right after the SDK specs and before `<command>` or `--`); `-v`, `-V`, and `--version` are root flags—use `vfox --version` to print the `vfox` version. In both the `--` and non-`--` forms, `vfox` intercepts a trailing `--generate-shell-completion` with empty output instead of running `<command>`, so the `--` form no longer lets `<command>` answer completion probes. A tool that itself needs the `--generate-shell-completion` flag can be invoked through a shell, for example `vfox exec <sdk> sh -c '<tool> --generate-shell-completion'`.
 
 The first `--` always separates SDK specs from `<command>`, so anything before the first `--` is read as an SDK spec. Multiple SDKs require `--` before `<command>`, and if `<command>` itself takes `--`, place `--` before `<command>` (for example, `vfox exec nodejs@24.14.0 -- npm run build -- --watch`). <Badge type="tip" text=">= 1.0.7" vertical="middle" /> Multiple SDKs are merged from left to right, and the leftmost SDK has higher priority when PATH or environment variables overlap. When a command run by `exec` runs `exec` again, the SDKs of the first one that the second does not name stay on `PATH`, behind its own. <Badge type="tip" text=">= 1.1.1" vertical="middle" />
+
+Without an SDK spec, `vfox exec -- <command>` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> runs with every SDK the version files configure: the Global, Session and Project files and the project's legacy version files, in the order and with the precedence `vfox env` reads them. Each SDK uses the version its highest-priority scope names, as `vfox exec <sdk-name>` without a version does, and one set to `system` is left to `PATH`. A configured version that is not installed, or an SDK whose plugin is not added, fails the command with exit status 1 and installs or adds nothing; when no SDK is configured, the error names `vfox use`. A version from a legacy version file is the exception: when it is not installed under that name, `exec` runs the installed version and says which on stderr only if a lower-priority scope names an installed version or the file's version stands for one that is installed (`20` for `20.19.5`), and fails as above otherwise; the tip on legacy version files below describes it. A tool whose version is blank is left out, also when the entry has attributes and no `version`, as `vfox env` leaves it out.
 
 When the plugin of an SDK declares that it [`depends`](../plugins/create/howto.md#depends) on others, `exec` adds those behind the SDKs you name, in the version `vfox env` would use here. It installs none of them: when no installed version is in effect, it says so on stderr and runs the command. A dependency set to `system` is left to `PATH`. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
@@ -869,6 +875,9 @@ vfox exec maven@3.9.1 -- mvn clean install
 
 # Use alias x (short for exec)
 vfox x maven@3.9.1 -- mvn clean
+
+# Run a command with the SDKs the version files configure
+vfox exec -- npm test
 
 ```
 

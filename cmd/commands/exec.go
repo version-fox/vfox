@@ -46,6 +46,7 @@ import (
 type execSDKSpec struct {
 	Name    string
 	Version sdk.Version
+	Scope   env.UseScope
 }
 
 type execOptions struct {
@@ -63,7 +64,7 @@ var Exec = &cli.Command{
 	Name:            execCommandName,
 	Aliases:         []string{execCommandAlias},
 	Usage:           "Execute a command in vfox managed environment",
-	ArgsUsage:       "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...]",
+	ArgsUsage:       "<sdk>[@<version>]... -- <command> [args...] | <sdk>[@<version>] <command> [args...] | -- <command> [args...]",
 	Description:     "The first '--' always separates SDK specs from the command. If <command> itself takes '--', pass '--' before <command>, for example: vfox exec nodejs@24.14.0 -- npm run build -- --watch",
 	SkipFlagParsing: true,
 	ShellComplete:   completeExec,
@@ -249,8 +250,13 @@ func parseExecInvocation(args []string) ([]execSDKSpec, string, []string, error)
 	if separatorIndex := slices.Index(args, "--"); separatorIndex >= 0 {
 		sdkArgs := args[:separatorIndex]
 		commandArgs := args[separatorIndex+1:]
-		if len(sdkArgs) == 0 || len(commandArgs) == 0 {
+		if len(commandArgs) == 0 {
 			return nil, "", nil, execUsageError()
+		}
+		if len(sdkArgs) == 0 {
+			// No SDK is named, so the command runs with the versions the
+			// version files configure, as `vfox env` reads them.
+			return nil, commandArgs[0], commandArgs[1:], nil
 		}
 
 		sdkSpecs := make([]execSDKSpec, 0, len(sdkArgs))
@@ -310,6 +316,7 @@ func parseExecSDKSpec(arg string) (execSDKSpec, error) {
 func execUsageLine() string {
 	return "usage: vfox exec <sdk>[@<version>]... -- <command> [args...]\n" +
 		"       vfox exec <sdk>[@<version>] <command> [args...]\n" +
+		"       vfox exec -- <command> [args...]\n" +
 		"The first '--' always separates SDK specs from the command. If <command> itself takes '--', pass '--' before <command> (for example: vfox exec nodejs@24.14.0 -- npm run build -- --watch).\n" +
 		"Example: vfox exec nodejs@24.14.0 golang@1.25.6 -- npm install -g pnpm"
 }
@@ -351,12 +358,21 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	restore := redirectStdoutToStderr()
 	defer restore()
 
+	fromConfig := len(sdkSpecs) == 0
+	if fromConfig {
+		configured, err := configuredExecSDKSpecs(manager)
+		if err != nil {
+			return nil, err
+		}
+		sdkSpecs = configured
+	}
+
 	sdkEnvs := make([]*env.Envs, 0, len(sdkSpecs))
 	selected := make(map[string]env.ExecSelection, len(sdkSpecs))
 	for i, sdkSpec := range sdkSpecs {
 		specEnvs, version, err := resolveExecSDKEnv(manager, sdkSpec)
 		if err != nil {
-			if hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
+			if !fromConfig && hasSeparator && len(sdkSpecs) > 1 && i > 0 && sdkSpec.Version == "" {
 				return nil, fmt.Errorf("%w\nnote: arguments before the first '--' are read as SDK names, so %q was treated as an SDK", err, sdkSpec.Name)
 			}
 			return nil, err
@@ -376,8 +392,17 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	// so do their directories on PATH, which splitting the system PATH takes out
 	// along with the rest of vfox's.
 	outer := env.ExecSelections()
-	sdkEnvs = append(sdkEnvs, selectExecDependencies(manager, sdkSpecs, selected, outer)...)
-	mergedEnvs := mergeExecEnvsByPriority(sdkEnvs)
+	dependencyEnvs := selectExecDependencies(manager, sdkSpecs, selected, outer)
+	var mergedEnvs *env.Envs
+	if fromConfig {
+		mergedEnvs = mergeConfiguredExecEnvs(sdkSpecs, sdkEnvs)
+		if len(dependencyEnvs) > 0 {
+			mergedEnvs = mergeExecEnvsByPriority([]*env.Envs{mergedEnvs, mergeExecEnvsByPriority(dependencyEnvs)})
+		}
+	} else {
+		sdkEnvs = append(sdkEnvs, dependencyEnvs...)
+		mergedEnvs = mergeExecEnvsByPriority(sdkEnvs)
+	}
 	maps.DeleteFunc(outer, func(name string, _ env.ExecSelection) bool {
 		_, named := selected[name]
 		return named
@@ -395,6 +420,92 @@ func resolveExecCommandEnv(manager *internal.Manager, sdkSpecs []execSDKSpec, ha
 	maps.Copy(outer, selected)
 	envMap[env.ExecVersionsFlag] = env.EncodeExecSelections(outer)
 	return envMap, nil
+}
+
+// configuredExecSDKSpecs names every tool the version files configure, in the
+// order `vfox env` reads them, so `vfox exec -- cmd` runs the way an activated
+// shell would. Each name keeps an empty version, so resolveExecSDKVersion picks
+// the configured one the way `vfox exec <sdk>` does.
+func configuredExecSDKSpecs(manager *internal.Manager) ([]execSDKSpec, error) {
+	chain, err := loadToolChain(manager, env.Global, env.Session, env.Project)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load config: %w", err)
+	}
+	names := chain.ToolNames()
+	// A blank version configures nothing, and GetRequestedTool is the reader that
+	// skips it, also for a table with attributes and no version: `vfox env`,
+	// `install --all` and `vfox exec <sdk>` leave such an entry out, so one blank
+	// entry does not fail the run of every other tool.
+	configured := make([]string, 0, len(names))
+	for _, name := range names {
+		if _, ok := chain.GetRequestedTool(name); ok {
+			configured = append(configured, name)
+		}
+	}
+	if len(configured) == 0 {
+		return nil, fmt.Errorf("no SDK is configured. Please use 'vfox use' to set a version first")
+	}
+	// Ordered as `vfox env` merges: Project, then Session, then Global, and the
+	// tools of one scope in name order, which is how ToolNames lists them.
+	byScope := map[env.UseScope][]string{}
+	for _, name := range configured {
+		scope := execMergeScope(manager, chain, name)
+		byScope[scope] = append(byScope[scope], name)
+	}
+	specs := make([]execSDKSpec, 0, len(names))
+	for _, scope := range []env.UseScope{env.Project, env.Session, env.Global} {
+		for _, name := range byScope[scope] {
+			specs = append(specs, execSDKSpec{Name: name, Scope: scope})
+		}
+	}
+	return specs, nil
+}
+
+// execMergeScope is the scope `vfox env` merges the tool in: the scope of the
+// configuration that supplies the version it puts on PATH, which is the highest
+// one that selects an installed version or `system`, and otherwise the highest
+// one that configures the tool. A Project tool marked `unlink` counts as
+// Session, because env links it at that scope instead.
+func execMergeScope(manager *internal.Manager, chain env.VfoxTomlChain, name string) env.UseScope {
+	configs := chain.GetToolConfigsByPriority(name)
+	if len(configs) == 0 {
+		return env.Global
+	}
+	chosen := configs[0]
+	if source, err := manager.LookupSdk(name); err == nil && source != nil {
+		for _, config := range configs {
+			version := sdk.Version(config.Config.Version)
+			if version == sdk.SystemVersion || source.CheckRuntimeExist(version) {
+				chosen = config
+				break
+			}
+		}
+	}
+	if chosen.Scope == env.Project && sdk.IsUseUnLink(chosen.Config.Attr) {
+		return env.Session
+	}
+	return chosen.Scope
+}
+
+// mergeConfiguredExecEnvs merges the configured SDKs the way `vfox env` does, so
+// the unnamed form puts the same tool first on PATH and gives the same value to
+// a variable two SDKs set. The tools of one scope merge in name order: the
+// earlier one comes first on PATH and a later one overrides its variables. The
+// scopes then merge Project over Session over Global, so a Project tool comes
+// before a Global one on PATH and a Project variable wins.
+func mergeConfiguredExecEnvs(specs []execSDKSpec, sdkEnvs []*env.Envs) *env.Envs {
+	byScope := map[env.UseScope]*env.Envs{}
+	for i, spec := range specs {
+		envs := byScope[spec.Scope]
+		if envs == nil {
+			envs = env.NewEnvs()
+			byScope[spec.Scope] = envs
+		}
+		envs.Merge(sdkEnvs[i])
+	}
+	merged := env.NewEnvs()
+	merged.MergeByScopePriority(byScope, []env.UseScope{env.Project, env.Session, env.Global})
+	return merged
 }
 
 // selectExecDependencies returns the environments of the SDKs that the plugins of
