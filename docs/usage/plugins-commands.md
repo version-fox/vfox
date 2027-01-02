@@ -107,7 +107,7 @@ vfox info [options] <plugin-name>
   - For version info: `Name`, `Version`, `Path`; `Home`, `Origin`, `Target` <Badge type="tip" text=">= 1.1.0" vertical="middle" />
 - `--json`: Output as JSON. <Badge type="tip" text=">= 1.1.0" vertical="middle" /> For a plugin it has `name`, `version`, `homepage`, `installPath` and `description`, plus `license`, `minRuntimeVersion`, `legacyFilenames`, `notes`, `shadowHints` (`match`, `message`, `url`) and `hooks`. <Badge type="tip" text=">= 1.1.2" vertical="middle" /> For a version it adds the environment the plugin sets up and the receipt `vfox` keeps.
 
-For a plugin, `Hooks` lists the optional [hooks](../plugins/create/howto.md) it implements: `PostInstall`, `PreUse`, `ParseLegacyFile`, `PreUninstall`, `Fingerprint`, `Detect`, `Paths` and `PostMigrate`. The text output shows `License`, `Min vfox`, `Legacy` and `Hooks` when they have a value. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+For a plugin, `Hooks` lists the optional [hooks](../plugins/create/howto.md) it implements: `PostInstall`, `PreUse`, `ParseLegacyFile`, `PreUninstall`, `Fingerprint`, `Detect`, `Paths`, `PostMigrate` and `RollbackInstall`. The text output shows `License`, `Min vfox`, `Legacy` and `Hooks` when they have a value. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 For a version, `Home` is the main runtime directory of the SDK, the one to point `JAVA_HOME` and the like at. `Path` is the directory that holds it (the version directory) and is kept as it always was. `Origin` is `installed` or `linked` (see [`vfox link`](./core-commands.md#link)), and `Target` is the directory a linked version points to.
 

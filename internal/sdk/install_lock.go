@@ -269,9 +269,9 @@ func MigratedSdkRoot(installRoot string) (string, error) {
 }
 
 // postInstallLocksEnv lists the version locks of the installations whose
-// PostInstall is running, in this process and in the vfox that started it, as a
-// JSON array. An install that would wait for one of them runs inside that
-// PostInstall, and the wait could only end when it times out. The list is JSON
+// PostInstall or RollbackInstall is running, in this process and in the vfox that
+// started it, as a JSON array. An install that would wait for one of them runs
+// inside that hook, and the wait could only end when it times out. The list is JSON
 // rather than a path list because a lock path can contain the path list separator,
 // a ':' in VFOX_HOME on Unix or a ';' on Windows. Each path is stored as bytes,
 // which encoding/json writes as base64, because it would replace bytes that are
@@ -491,7 +491,7 @@ func postInstallLocks() []string {
 }
 
 // inPostInstallOf reports whether lockPath belongs to an installation whose
-// PostInstall is running this one.
+// PostInstall or RollbackInstall is running this one.
 func inPostInstallOf(lockPath string) bool {
 	for _, path := range postInstallLocks() {
 		if filepath.Clean(path) == lockPath {

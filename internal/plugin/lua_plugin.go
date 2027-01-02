@@ -305,6 +305,16 @@ func (l *LuaPlugin) PostInstall(ctx *PostInstallHookCtx) error {
 	return err
 }
 
+func (l *LuaPlugin) RollbackInstall(ctx *RollbackInstallHookCtx) error {
+	L := l.vm.Instance
+	ctxTable, err := codec.Marshal(L, ctx)
+	if err != nil {
+		return err
+	}
+	_, err = l.CallFunction("RollbackInstall", ctxTable)
+	return err
+}
+
 func (l *LuaPlugin) PostMigrate(ctx *PostMigrateHookCtx) error {
 	L := l.vm.Instance
 	ctxTable, err := codec.Marshal(L, ctx)

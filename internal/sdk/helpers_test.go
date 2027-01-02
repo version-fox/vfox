@@ -34,17 +34,18 @@ import (
 // the code under test starts calling something new.
 type testPlugin struct {
 	plugin.Plugin
-	preInstall   func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error)
-	postInstall  func(*plugin.PostInstallHookCtx) error
-	postMigrate  func(*plugin.PostMigrateHookCtx) error
-	preUninstall func(*plugin.PreUninstallHookCtx) error
-	preUse       func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error)
-	envKeys      func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
-	fingerprint  func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
-	detect       func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
-	paths        func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
-	available    func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
-	envNames     []string
+	preInstall      func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error)
+	postInstall     func(*plugin.PostInstallHookCtx) error
+	rollbackInstall func(*plugin.RollbackInstallHookCtx) error
+	postMigrate     func(*plugin.PostMigrateHookCtx) error
+	preUninstall    func(*plugin.PreUninstallHookCtx) error
+	preUse          func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error)
+	envKeys         func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
+	fingerprint     func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
+	detect          func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
+	paths           func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
+	available       func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
+	envNames        []string
 
 	preInstallCalls  int
 	preUninstallCall int
@@ -65,6 +66,8 @@ func (p *testPlugin) HasFunction(name string) bool {
 	switch name {
 	case "PostInstall":
 		return p.postInstall != nil
+	case "RollbackInstall":
+		return p.rollbackInstall != nil
 	case "PostMigrate":
 		return p.postMigrate != nil
 	case "PreUninstall":
@@ -90,6 +93,10 @@ func (p *testPlugin) PreInstall(ctx *plugin.PreInstallHookCtx) (*plugin.PreInsta
 }
 
 func (p *testPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error { return p.postInstall(ctx) }
+
+func (p *testPlugin) RollbackInstall(ctx *plugin.RollbackInstallHookCtx) error {
+	return p.rollbackInstall(ctx)
+}
 
 func (p *testPlugin) PostMigrate(ctx *plugin.PostMigrateHookCtx) error { return p.postMigrate(ctx) }
 
