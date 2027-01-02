@@ -901,7 +901,6 @@ func TestWindowsListPathPreservesDevicePaths(t *testing.T) {
 	}
 }
 
-
 func TestCopyDirectoryJunction(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("junctions are Windows-only")
@@ -925,7 +924,7 @@ func TestCopyDirectoryJunction(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := filepath.Join(root, "copied")
-	if err := copy(tree, copied); err != nil {
+	if err := copyDirectory(tree, copied); err != nil {
 		t.Fatal(err)
 	}
 	if !env.IsDirSymlink(filepath.Join(copied, "lib-link")) {
@@ -935,12 +934,10 @@ func TestCopyDirectoryJunction(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied2 := filepath.Join(root, "copied2")
-	if err := copy(filepath.Join(tree, "lib-link"), copied2); err != nil {
+	if err := copyDirectory(filepath.Join(tree, "lib-link"), copied2); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(copied2, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
 }
-
-
