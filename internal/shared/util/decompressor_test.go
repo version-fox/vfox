@@ -2726,3 +2726,95 @@ func writeZipTimes(t *testing.T, path string, headers []zip.FileHeader) {
 		t.Fatal(err)
 	}
 }
+
+func TestTarDecompressorsReplaceDuplicateReadOnlyFile(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			archive := filepath.Join(t.TempDir(), format.archive)
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "demo-1.0/bin/tool", Typeflag: tar.TypeReg, Mode: 0555}, body: "first"},
+				{header: tar.Header{Name: "demo-1.0/bin/tool", Typeflag: tar.TypeReg, Mode: 0555}, body: "second"},
+			})
+			dest := filepath.Join(t.TempDir(), "dest")
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("Decompress() error = %v", err)
+			}
+			got, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
+			if err != nil {
+				t.Fatalf("ReadFile() error = %v", err)
+			}
+			if string(got) != "second" {
+				t.Errorf("content = %q, want %q", string(got), "second")
+			}
+		})
+	}
+}
+
+func TestTarDecompressorsDuplicateReadOnlyFileKeepsEarlierHardLinkContent(t *testing.T) {
+	for _, format := range tarFormats {
+		t.Run(format.archive, func(t *testing.T) {
+			archive := filepath.Join(t.TempDir(), format.archive)
+			writeTar(t, archive, format.compress, []tarEntry{
+				{header: tar.Header{Name: "demo-1.0/bin/tool", Typeflag: tar.TypeReg, Mode: 0555}, body: "first"},
+				{header: tar.Header{Name: "demo-1.0/bin/link", Typeflag: tar.TypeLink, Linkname: "demo-1.0/bin/tool"}},
+				{header: tar.Header{Name: "demo-1.0/bin/tool", Typeflag: tar.TypeReg, Mode: 0555}, body: "second"},
+			})
+			dest := filepath.Join(t.TempDir(), "dest")
+			if err := NewDecompressor(archive).Decompress(dest); err != nil {
+				t.Fatalf("Decompress() error = %v", err)
+			}
+			gotTool, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
+			if err != nil {
+				t.Fatalf("ReadFile(tool) error = %v", err)
+			}
+			if string(gotTool) != "second" {
+				t.Errorf("tool content = %q, want %q", string(gotTool), "second")
+			}
+			gotLink, err := os.ReadFile(filepath.Join(dest, "bin", "link"))
+			if err != nil {
+				t.Fatalf("ReadFile(link) error = %v", err)
+			}
+			if string(gotLink) != "first" {
+				t.Errorf("link content = %q, want %q", string(gotLink), "first")
+			}
+		})
+	}
+}
+
+func TestZipDecompressorReplacesDuplicateReadOnlyFile(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "test.zip")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	for _, body := range []string{"first", "second"} {
+		h := zip.FileHeader{Name: "demo-1.0/bin/tool"}
+		h.SetMode(0555)
+		w, err := zw.CreateHeader(&h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(t.TempDir(), "dest")
+	if err := NewDecompressor(archive).Decompress(dest); err != nil {
+		t.Fatalf("Decompress() error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "bin", "tool"))
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	if string(got) != "second" {
+		t.Errorf("content = %q, want %q", string(got), "second")
+	}
+}

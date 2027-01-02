@@ -157,6 +157,26 @@ func linkAll(dest string, links []hardlink) error {
 	return nil
 }
 
+// removeExistingFile removes an existing non-directory entry at path if it
+// cannot be opened for writing, before an archive entry of the same name is
+// written. Writable entries are overwritten in place.
+func removeExistingFile(path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if fi.IsDir() {
+		return nil
+	}
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		return f.Close()
+	}
+	return os.Remove(path)
+}
+
 // setAside keeps the content that earlier hard links point to when a later
 // entry replaces their target file, as GNU tar does: it moves the file at
 // target to a new name and points those links there. createHardLinks makes
@@ -262,6 +282,9 @@ loop:
 				return err
 			}
 			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			if err := removeExistingFile(target); err != nil {
+				return err
+			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -365,6 +388,9 @@ loop:
 				return err
 			}
 			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			if err := removeExistingFile(target); err != nil {
+				return err
+			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -469,6 +495,9 @@ loop:
 				return err
 			}
 			_ = os.MkdirAll(filepath.Dir(target), 0755)
+			if err := removeExistingFile(target); err != nil {
+				return err
+			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
 			if err != nil {
 				return err
@@ -577,6 +606,9 @@ loop:
 				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return err
+			}
+			if err := removeExistingFile(target); err != nil {
 				return err
 			}
 			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, os.FileMode(header.Mode))
@@ -1253,6 +1285,9 @@ func (z *ZipDecompressor) processZipFile(f *zip.File, dest string, rootFolderInZ
 			return err
 		}
 		modTime := zipModTime(f)
+		if err := removeExistingFile(fpath); err != nil {
+			return err
+		}
 		f, err := os.OpenFile(
 			fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
@@ -1417,6 +1452,9 @@ func (s *SevenZipDecompressor) extractFile(f *sevenzip.File, dest string, rootFo
 			return err
 		}
 		modTime := f.Modified
+		if err := removeExistingFile(fpath); err != nil {
+			return err
+		}
 		f, err := os.OpenFile(
 			fpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
 		if err != nil {
