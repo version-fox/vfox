@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,6 +32,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bodgit/sevenzip"
@@ -153,8 +155,8 @@ func resolveHardLinkPath(dest, path string) (string, error) {
 		return "", fmt.Errorf("archive entry %q is outside destination", path)
 	}
 	if fi, err := os.Lstat(parentAbs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		if _, err := os.Stat(parent); os.IsNotExist(err) {
-			return "", fmt.Errorf("archive entry %q parent symlink target %q does not exist", path, parent)
+		if _, err := os.Stat(parentAbs); os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			return "", fmt.Errorf("archive entry %q is under %q, a symbolic link whose target does not exist", path, parentAbs)
 		}
 	}
 	return filepath.Rel(destReal, filepath.Join(parent, filepath.Base(pathAbs)))

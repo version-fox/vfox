@@ -1306,6 +1306,51 @@ func TestTarDecompressorsExtractHardLinksThroughSymlinkToMissingDir(t *testing.T
 			})
 		}
 	})
+
+	// On POSIX systems, l -> nothing/../a and l -> f/../a (where f is a file)
+	// fail to resolve even though lexical cleaning yields dest/a, which exists.
+	// Windows collapses ".." lexically before filesystem resolution, so main
+	// installs both archives there.
+	brokenDotDotLayouts := []struct {
+		name     string
+		linkname string
+	}{
+		{name: "missing dir before dotdot", linkname: "nothing/../a"},
+		{name: "regular file before dotdot", linkname: "f/../a"},
+	}
+	for _, layout := range brokenDotDotLayouts {
+		t.Run(layout.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows collapses .. lexically before resolving symlink targets")
+			}
+			for _, format := range tarFormats {
+				t.Run(format.archive, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+
+					writeTar(t, archivePath, format.compress, []tarEntry{
+						{header: tar.Header{Name: "root/a/", Mode: 0755, Typeflag: tar.TypeDir}},
+						{header: tar.Header{Name: "root/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+						{header: tar.Header{Name: "root/f", Mode: 0644, Typeflag: tar.TypeReg}, body: "f\n"},
+						{header: tar.Header{Name: "root/l", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: layout.linkname}},
+						{header: tar.Header{Name: "root/l/z", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/b"}},
+					})
+
+					err := NewDecompressor(archivePath).Decompress(dest)
+					if err == nil {
+						t.Fatalf("expected error for hard link under broken symlink %s", layout.linkname)
+					}
+					if !strings.Contains(err.Error(), "does not exist") {
+						t.Errorf("expected 'does not exist' error, got: %v", err)
+					}
+					if _, statErr := os.Lstat(filepath.Join(dest, "a", "z")); !os.IsNotExist(statErr) {
+						t.Errorf("expected no hard link at a/z, got err: %v", statErr)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestResolveHardLinkPath(t *testing.T) {
@@ -1403,14 +1448,24 @@ func TestResolveHardLinkPath(t *testing.T) {
 		if err := os.Symlink("sub", filepath.Join(symDest, "l")); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(symDest, "f"), []byte("f"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("nothing/../a", filepath.Join(symDest, "missing-dotdot")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("f/../a", filepath.Join(symDest, "file-dotdot")); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Symlink("../outside", filepath.Join(symDest, "esc")); err != nil {
 			t.Fatal(err)
 		}
 		symCases := []struct {
-			name    string
-			path    string
-			want    string
-			wantErr string
+			name      string
+			path      string
+			want      string
+			wantErr   string
+			skipOnWin bool
 		}{
 			{
 				name: "relative parent symlink",
@@ -1428,6 +1483,18 @@ func TestResolveHardLinkPath(t *testing.T) {
 				wantErr: "does not exist",
 			},
 			{
+				name:      "missing dir before dotdot",
+				path:      filepath.Join(symDest, "missing-dotdot", "z"),
+				wantErr:   "does not exist",
+				skipOnWin: true,
+			},
+			{
+				name:      "regular file before dotdot",
+				path:      filepath.Join(symDest, "file-dotdot", "z"),
+				wantErr:   "does not exist",
+				skipOnWin: true,
+			},
+			{
 				name:    "escaping symlink to missing dir",
 				path:    filepath.Join(symDest, "esc", "deeper", "z"),
 				wantErr: "outside destination",
@@ -1435,6 +1502,9 @@ func TestResolveHardLinkPath(t *testing.T) {
 		}
 		for _, tc := range symCases {
 			t.Run(tc.name, func(t *testing.T) {
+				if tc.skipOnWin && runtime.GOOS == "windows" {
+					t.Skip("Windows collapses .. lexically before resolving symlink targets")
+				}
 				got, err := resolveHardLinkPath(symDest, tc.path)
 				if tc.wantErr != "" {
 					if err == nil {
