@@ -38,14 +38,14 @@ type testPlugin struct {
 	postInstall     func(*plugin.PostInstallHookCtx) error
 	rollbackInstall func(*plugin.RollbackInstallHookCtx) error
 	postMigrate     func(*plugin.PostMigrateHookCtx) error
-	preUninstall func(*plugin.PreUninstallHookCtx) error
-	preUse       func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error)
-	envKeys      func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
-	fingerprint  func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
-	detect       func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
-	paths        func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
-	available    func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
-	envNames     []string
+	preUninstall    func(*plugin.PreUninstallHookCtx) error
+	preUse          func(*plugin.PreUseHookCtx) (*plugin.PreUseHookResult, error)
+	envKeys         func(*plugin.EnvKeysHookCtx) ([]*plugin.EnvKeysHookResultItem, error)
+	fingerprint     func(*plugin.FingerprintHookCtx) (*plugin.FingerprintHookResult, error)
+	detect          func(*plugin.DetectHookCtx) ([]*plugin.DetectHookResultItem, error)
+	paths           func(*plugin.PathsHookCtx) (*plugin.PathsHookResult, error)
+	available       func(*plugin.AvailableHookCtx) ([]*plugin.AvailableHookResultItem, error)
+	envNames        []string
 
 	preInstallCalls  int
 	preUninstallCall int
