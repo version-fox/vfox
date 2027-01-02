@@ -910,9 +910,9 @@ The `exec` command sets the correct environment variables (such as PATH, JAVA_HO
 
 :::
 
-## Shell completion <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#completion}
+## Shell completion {#completion}
 
-With the completion script of Bash, Zsh, Fish <Badge type="tip" text=">= 1.0.13" vertical="middle" /> or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDKs a command takes:
+With the completion script of Bash, Zsh, Fish <Badge type="tip" text=">= 1.0.13" vertical="middle" /> or PowerShell loaded, Tab completes the commands and flags of `vfox`, and the SDKs a command takes: <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 | Command | What Tab offers |
 |---|---|

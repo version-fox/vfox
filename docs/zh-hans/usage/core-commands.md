@@ -910,9 +910,9 @@ vfox x maven@3.9.1 -- mvn clean
 
 :::
 
-## Shell 补全 <Badge type="tip" text=">= 1.1.2" vertical="middle" /> {#completion}
+## Shell 补全 {#completion}
 
-加载 Bash、Zsh、Fish <Badge type="tip" text=">= 1.0.13" vertical="middle" /> 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK：
+加载 Bash、Zsh、Fish <Badge type="tip" text=">= 1.0.13" vertical="middle" /> 或 PowerShell 的补全脚本后，按 Tab 可以补全 `vfox` 的命令和选项，以及命令所接受的 SDK： <Badge type="tip" text=">= 1.1.2" vertical="middle" />
 
 | 命令 | 按 Tab 时提供的内容 |
 |---|---|
