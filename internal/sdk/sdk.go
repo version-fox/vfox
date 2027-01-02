@@ -1642,8 +1642,8 @@ var credentialHeaders = []string{"Authorization", "Proxy-Authorization", "Cookie
 
 // downloadSource returns the URL and the headers to fetch a package with. An archive on
 // github.com comes from the GitHub mirror of the user, if there is one, and the
-// credentials that the plugin gave for GitHub are left out. info keeps the URL of the
-// plugin, which the receipt records.
+// credentials and Host override that the plugin gave for GitHub are left out. info keeps
+// the URL of the plugin, which the receipt records.
 func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[string]string) {
 	source := b.envContext.UserConfig.GitHub.DownloadURL(info.Path)
 	if source == info.Path {
@@ -1651,7 +1651,7 @@ func (b *impl) downloadSource(info *plugin.PreInstallPackageItem) (string, map[s
 	}
 	headers := maps.Clone(info.Headers)
 	maps.DeleteFunc(headers, func(key, _ string) bool {
-		return slices.Contains(credentialHeaders, http.CanonicalHeaderKey(key))
+		return strings.EqualFold(key, "Host") || slices.Contains(credentialHeaders, http.CanonicalHeaderKey(key))
 	})
 	return source, headers
 }

@@ -289,34 +289,84 @@ func TestWithHostOverrideProxyFix_HTTPSProxyAndEqualFold(t *testing.T) {
 }
 
 func TestWithHostOverrideProxyFix_HTTPSURLUsesConnect(t *testing.T) {
+	var gotHost, gotURI string
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotURI = r.RequestURI
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	defer ln.Close()
-	got := make(chan string, 1)
+	gotConnect := make(chan string, 1)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		tp := textproto.NewReader(bufio.NewReader(conn))
-		line, _ := tp.ReadLine()
-		got <- line
-		_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+		br := bufio.NewReader(conn)
+		tp := textproto.NewReader(br)
+		line, err := tp.ReadLine()
+		if err != nil {
+			return
+		}
+		if _, err := tp.ReadMIMEHeader(); err != nil {
+			return
+		}
+		gotConnect <- line
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
+			_, _ = io.WriteString(conn, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
+		dst, err := net.DialTimeout("tcp", parts[1], 5*time.Second)
+		if err != nil {
+			_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+			return
+		}
+		defer dst.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		errc := make(chan struct{}, 2)
+		go func() { _, _ = io.Copy(dst, br); errc <- struct{}{} }()
+		go func() { _, _ = io.Copy(conn, dst); errc <- struct{}{} }()
+		<-errc
 	}()
 
 	proxyURL, _ := url.Parse("http://" + ln.Addr().String())
-	client := &http.Client{Transport: WithHostOverrideProxyFix(&http.Transport{Proxy: http.ProxyURL(proxyURL)})}
-	req, _ := http.NewRequest(http.MethodGet, "https://10.0.0.5:443/archive.tar.gz", nil)
+	tr := upstream.Client().Transport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyURL(proxyURL)
+	client := &http.Client{Transport: WithHostOverrideProxyFix(tr)}
+
+	req, err := http.NewRequest(http.MethodGet, upstream.URL+"/archive.tar.gz", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
 	req.Host = "internal.example"
 	resp, err := client.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
+	if err != nil {
+		t.Fatalf("Do: %v", err)
 	}
-	line := <-got
-	if line != "CONNECT 10.0.0.5:443 HTTP/1.1" {
-		t.Fatalf("https target via proxy sent %q, want CONNECT 10.0.0.5:443 HTTP/1.1", line)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	tr.CloseIdleConnections()
+	<-done
+
+	wantConnect := "CONNECT " + upstreamURL.Host + " HTTP/1.1"
+	if line := <-gotConnect; line != wantConnect {
+		t.Fatalf("https target via proxy sent %q, want %q", line, wantConnect)
+	}
+	if gotHost != "internal.example" || gotURI != "/archive.tar.gz" {
+		t.Fatalf("upstream saw Host=%q RequestURI=%q, want %q %q", gotHost, gotURI, "internal.example", "/archive.tar.gz")
 	}
 }

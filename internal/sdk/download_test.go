@@ -1007,3 +1007,67 @@ func TestSdk_Download_HostHeaderOverrideThroughProxy(t *testing.T) {
 		t.Fatalf("proxy saw line=%q host=%q", pair[0], pair[1])
 	}
 }
+
+func TestSdk_FetchAndVerifyRemoteFile_GitHubMirrorDropsHostHeader(t *testing.T) {
+	var gotHost, gotAuth, gotControl string
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotAuth = r.Header.Get("Authorization")
+		gotControl = r.Header.Get("X-One")
+		_, _ = w.Write([]byte("archive-bytes"))
+	}))
+	defer mirror.Close()
+
+	mirrorURL, err := url.Parse(mirror.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sdk := newDownloadTestSDK(t)
+	sdk.envContext.UserConfig.GitHub = &config.GitHub{BaseURL: mirror.URL}
+
+	for _, key := range []string{"Host", "host", "HOST"} {
+		gotHost, gotAuth, gotControl = "", "", ""
+		info := &plugin.PreInstallPackageItem{
+			Version: "1.0.0",
+			Path:    "https://github.com/org/repo/archive/v1.0.0.tar.gz",
+			Headers: map[string]string{
+				key:             "github.com",
+				"Authorization": "Bearer secret",
+				"X-One":         "yes",
+			},
+		}
+		path, err := sdk.fetchAndVerifyRemoteFile(info, nil)
+		if err != nil {
+			t.Fatalf("fetchAndVerifyRemoteFile(%s): %v", key, err)
+		}
+		removeDownload(path)
+		if gotHost != mirrorURL.Host || gotAuth != "" || gotControl != "yes" {
+			t.Fatalf("key %s: mirror saw Host=%q Authorization=%q X-One=%q, want Host=%q Authorization=\"\" X-One=\"yes\"",
+				key, gotHost, gotAuth, gotControl, mirrorURL.Host)
+		}
+		if info.Headers[key] != "github.com" {
+			t.Fatalf("key %s: info.Headers mutated: %v", key, info.Headers)
+		}
+	}
+
+	// Non-rewritten URLs must still honor the plugin's Host override even when github.baseUrl is set.
+	gotHost, gotAuth, gotControl = "", "", ""
+	directInfo := &plugin.PreInstallPackageItem{
+		Version: "1.0.0",
+		Path:    mirror.URL + "/direct.tar.gz",
+		Headers: map[string]string{
+			"host":  "override.internal",
+			"X-One": "yes",
+		},
+	}
+	path, err := sdk.fetchAndVerifyRemoteFile(directInfo, nil)
+	if err != nil {
+		t.Fatalf("fetchAndVerifyRemoteFile(direct): %v", err)
+	}
+	removeDownload(path)
+	if gotHost != "override.internal" || gotControl != "yes" {
+		t.Fatalf("direct: server saw Host=%q X-One=%q, want Host=%q X-One=%q",
+			gotHost, gotControl, "override.internal", "yes")
+	}
+}
