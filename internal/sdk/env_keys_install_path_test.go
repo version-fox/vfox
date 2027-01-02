@@ -92,7 +92,7 @@ func TestEnvKeysGetsTheRealInstallPathNotTheScopeLink(t *testing.T) {
 	linkDir := s.envContext.PathMeta.Working.GlobalSdkDir
 	pkg := &RuntimePackage{
 		Runtime:     &Runtime{Name: "test-sdk", Version: "2.0.0", Path: scopeLink},
-		PackagePath: pkgPath,
+		PackagePath: linkDir,
 		Additions: []*Runtime{
 			{Name: "add-jre", Version: "8.1", Path: filepath.Join(linkDir, "add-jre")},
 			{Name: "add-tool", Path: filepath.Join(linkDir, "add-tool")},
