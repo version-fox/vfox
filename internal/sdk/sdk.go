@@ -2613,15 +2613,29 @@ func noSwitchError(errs []error) error {
 
 // EnvKeys Only return the really installed path of this SDK
 func (b *impl) EnvKeys(runtimePackage *RuntimePackage, options map[string]string) (*env.Envs, error) {
+	return b.envKeys(runtimePackage, options, "")
+}
+
+// envKeys is EnvKeys; mainInstallPath overrides the main install directory
+// (used when validating a link target that is not installed by vfox).
+func (b *impl) envKeys(runtimePackage *RuntimePackage, options map[string]string, mainInstallPath string) (*env.Envs, error) {
 	// Path may be the scope link, so also give the directories the version is
 	// really installed in.
 	pkgPath := b.packagePath(runtimePackage.Version)
 	main := convertRuntime2InstalledPackageItem(runtimePackage.Runtime)
-	main.InstallPath = b.mainRuntimePath(runtimePackage.Version)
+	if mainInstallPath == "" {
+		mainInstallPath = b.mainRuntimePath(runtimePackage.Version)
+	}
+	main.InstallPath = &mainInstallPath
 	additions := make([]*plugin.InstalledPackageItem, 0, len(runtimePackage.Additions))
 	for _, addition := range runtimePackage.Additions {
 		item := convertRuntime2InstalledPackageItem(addition)
-		item.InstallPath = filepath.Join(pkgPath, addition.Name)
+		dir := addition.Name
+		if addition.Version != "" {
+			dir += "-" + string(addition.Version)
+		}
+		additionPath := filepath.Join(pkgPath, dir)
+		item.InstallPath = &additionPath
 		additions = append(additions, item)
 	}
 	envKeysCtx := &plugin.EnvKeysHookCtx{
