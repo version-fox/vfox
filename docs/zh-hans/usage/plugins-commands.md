@@ -147,8 +147,12 @@ vfox info --json java@17.0.9
 **用法**
 
 ```shell
-vfox remove <plugin-name>
+vfox remove [options] <plugin-name>
 ```
+
+**选项**
+
+- `-y, --yes`: 跳过确认提示。
 
 ::: danger 注意
 删除插件，`vfox`会同步删除当前插件安装的所有版本运行时。

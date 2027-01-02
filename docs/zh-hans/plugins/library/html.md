@@ -4,7 +4,7 @@
 
 **使用**
 
-```shell
+```lua
 local html = require("html")
 local doc = html.parse("<html><body><div id='t2' name='123'>456</div><div>222</div></body></html>")
 local s = doc:find("div"):eq(1)

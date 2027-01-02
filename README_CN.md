@@ -36,7 +36,7 @@
 
 > 详细的安装指南请参见 [快速入门](https://vfox.dev/zh-hans/guides/quick-start.html)
 
-### 1.选择一个适合你的[安装方式](https://vfox.dev/zh-hans/guides/quick-start.html#_1-%E5%AE%89%E8%A3%85vfox)
+### 1.选择一个适合你的[安装方式](https://vfox.dev/zh-hans/guides/quick-start.html#_1-%E5%AE%89%E8%A3%85-vfox)
 
 ### 2. ⚠️ **挂载vfox到你的 Shell (从下面选择一条适合你 shell 的命令)** ⚠️
 

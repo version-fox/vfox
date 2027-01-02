@@ -22,7 +22,7 @@
 | Shell      | 支持 | 说明                                                                            |
 |------------|------|---------------------------------------------------------------------------------|
 | PowerShell | ✅   |                                                                                 |
-| Git Bash   | ✅   | [常见问题](./faq.md#how-do-i-select-a-version-with-use-and-search-in-gitbash) |
+| Git Bash   | ✅   | [常见问题](./faq.md#gitbash下如何用use和search命令选择版本) |
 | Bash       | ✅   |                                                                                 |
 | ZSH        | ✅   |                                                                                 |
 | Fish       | ✅   |                                                                                 |

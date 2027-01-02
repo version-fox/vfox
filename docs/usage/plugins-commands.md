@@ -147,8 +147,12 @@ Remove the installed plugin.
 **Usage**
 
 ```shell
-vfox remove <plugin-name>
+vfox remove [options] <plugin-name>
 ```
+
+**Options**
+
+- `-y, --yes`: Skip the confirmation prompt.
 
 ::: danger
 `vfox` will remove all versions of the runtime installed by the current plugin.
