@@ -25,6 +25,14 @@ export default defineConfig({
       md.use(tabsMarkdownPlugin)
     }
   },
+  vue: {
+    template: {
+      compilerOptions: {
+        // The controls of the contributors page are web components.
+        isCustomElement: (tag) => tag.startsWith('m3e-')
+      }
+    }
+  },
   head: [
     ['link', { rel: 'icon', type: 'image/svg+xml', href: '/logo.svg' }],
     ['link', { rel: 'icon', type: 'image/png', href: '/logo.png' }],

@@ -12,12 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import type { Texts } from './text.mts'
-
-export const en: Texts = {
-  count: 'Everyone who has contributed to a version-fox repository, by contributor number. {count} so far.',
+export const en = {
+  headline: 'One fox, ',
+  headlineEnd: 'many tails.',
+  count: 'Everyone who has contributed to a version-fox repository. {count} so far.',
   empty: 'The list is generated when the site is deployed.',
+  search: 'Search by name, login, title or repository',
+  clear: 'Clear search',
+  titles: 'Title',
+  everyone: 'Everyone',
+  sort: 'Sort by',
+  number: 'Number',
+  newest: 'Newest',
+  name: 'A–Z',
+  shown: 'Showing {shown} of {count}',
+  nobody: 'Nobody matches this search.',
+  reset: 'Show everyone',
+  maintainer: 'Maintainer',
   entry: '{name}, contributor No. {no}, {title}, since {monthName} {year}, {repositories}',
+  line: 'since {monthShort} {year} · {repositories}',
   repository: '{count} repository',
   repositories: '{count} repositories',
   'den-architect': 'Den Architect',

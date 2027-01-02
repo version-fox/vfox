@@ -12,22 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { defineLoader } from 'vitepress'
 import type { Contributor } from './model.mts'
+import { polygons } from './shape.mts'
 import { checkTexts } from './text.mts'
 import type { ListEntry } from './text.mts'
+import type { Title } from './title.mts'
 
-declare const data: ListEntry[]
+export interface ListData {
+  entries: ListEntry[]
+  /** The outline of the avatars, by title, and the circle they turn into. */
+  shapes: Record<Title | 'circle', string>
+}
+
+declare const data: ListData
 export { data }
 
 export default defineLoader({
-  // main.mts writes this file when the site is deployed. A build without it has an empty list.
+  // main.mts writes this file when the site is deployed, and avatars-main.mts the pictures next to it.
+  // A build without them has an empty list.
   watch: ['../../public/contributors/contributors.json'],
-  load([file]: string[]): ListEntry[] {
+  load([file]: string[]): ListData {
     checkTexts()
-    if (!file) return []
-    const contributors: Contributor[] = JSON.parse(readFileSync(file, 'utf8'))
-    return contributors.map(({ no, name, login, title, since, repos }) => ({ no, name, login, title, since, repos: repos.length }))
+    const contributors: Contributor[] = file ? JSON.parse(readFileSync(file, 'utf8')) : []
+    const hasAvatar = (no: number): boolean => existsSync(join(dirname(file), 'avatars', `${no}.webp`))
+    return {
+      entries: contributors.map(({ no, name, login, title, maintainer, since, repos, check }) => ({
+        no,
+        name,
+        login,
+        title,
+        maintainer: maintainer || undefined,
+        since,
+        repos: repos.map(([repo]) => repo),
+        check,
+        avatar: hasAvatar(no) || undefined,
+      })),
+      shapes: polygons(),
+    }
   },
 })

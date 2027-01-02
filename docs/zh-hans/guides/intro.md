@@ -36,10 +36,4 @@
 > [!TIP]
 > 感谢所有贡献者对本项目的支持与贡献！🎉🙏
 
-### 核心仓库
-
-![contributors](https://contrib.rocks/image?repo=version-fox/vfox)
-
-### 插件仓库
-
-![contributors](https://contrib.rocks/image?repo=version-fox/vfox-plugins)
+[查看所有贡献者](/zh-hans/contributors/)，包括 vfox、插件和 version-fox 其他仓库的贡献者。

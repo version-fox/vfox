@@ -16,12 +16,11 @@ import { createHash } from 'node:crypto'
 import { CORE } from './collect.mts'
 import { idOf } from './identify.mts'
 import type { Contribution, Kind, Person } from './identify.mts'
+import type { Title } from './title.mts'
 
 /** In the order of the title table of the design, which is also the order that settles a tie. */
 export const AREAS = ['core', 'plugins', 'registry', 'docs', 'tools', 'issues', 'reviews'] as const
 export type Area = (typeof AREAS)[number]
-
-export type Title = 'den-architect' | 'trail-maker' | 'map-keeper' | 'trail-guide' | 'toolsmith' | 'scout' | 'keen-eye' | 'nine-tailed-fox'
 
 export interface Contributor {
   /** The login in lower case, or "~name" for commits without an account. */

@@ -1,7 +1,13 @@
 {
   "devDependencies": {
+    "@fontsource-variable/roboto-flex": "5.3.2",
+    "@fontsource/noto-sans-sc": "5.3.2",
+    "@fontsource/roboto-mono": "5.3.1",
+    "@m3e/web": "2.14.1",
+    "@material-symbols/svg-400": "0.51.0",
     "@types/markdown-it": "14.1.2",
     "@types/node": "24.19.5",
+    "sharp": "0.35.6",
     "typescript": "6.0.3",
     "vitepress": "^1.6.4",
     "vitepress-plugin-tabs": "^0.7.3",
@@ -14,7 +20,8 @@
     "docs:preview": "vitepress preview",
     "docs:typecheck": "vue-tsc --noEmit",
     "docs:test": "vitest run",
-    "docs:contributors": "node .vitepress/contributors/main.mts"
+    "docs:contributors": "node .vitepress/contributors/main.mts",
+    "docs:avatars": "node .vitepress/contributors/avatars-main.mts"
   },
   "dependencies": {
     "axios": "^1.23.0"

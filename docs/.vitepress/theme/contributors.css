@@ -1,0 +1,534 @@
+/*
+ * Copyright 2026 Han Li and contributors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* The contributors page. Its colors are the Fox scheme of Material 3, whose roles the m3e elements read. */
+.contributors-page {
+  --md-sys-color-primary: #885200;
+  --md-sys-color-primary-container: #ffddbb;
+  --md-sys-color-on-primary-container: #673d00;
+  --md-sys-color-secondary-container: #ffddae;
+  --md-sys-color-on-secondary-container: #5b421a;
+  --md-sys-color-surface: #fff8f4;
+  --md-sys-color-surface-container: #ffead8;
+  --md-sys-color-on-surface: #241a0e;
+  --md-sys-color-on-surface-variant: #544433;
+  --md-sys-color-outline: #877460;
+  --md-sys-color-outline-variant: #dac2ac;
+
+  --md-sys-motion-spring-fast-spatial: 350ms linear(0, 0.072 4.2%, 0.238 8.3%, 0.44 12.5%, 0.638 16.7%, 0.806 20.8%, 0.934 25%, 1.021 29.2%, 1.071 33.3%, 1.092 37.5%, 1.093 41.7%, 1.081 45.8%, 1.063 50%, 1.044 54.2%, 1.026 58.3%, 1.012 62.5%, 1.002 66.7%, 0.995 70.8%, 0.992 75%, 0.991 79.2%, 0.992 83.3%, 0.993 87.5%, 0.995 91.7%, 0.997 95.8%, 1);
+  --md-sys-motion-spring-default-spatial: 500ms linear(0, 0.066 4.2%, 0.213 8.3%, 0.383 12.5%, 0.546 16.7%, 0.685 20.8%, 0.796 25%, 0.878 29.2%, 0.935 33.3%, 0.973 37.5%, 0.996 41.7%, 1.008 45.8%, 1.014 50%, 1.015 54.2%, 1.014 58.3%, 1.012 62.5%, 1.009 66.7%, 1.007 70.8%, 1.005 75%, 1.003 79.2%, 1.002 83.3%, 1.001 87.5%, 1 91.7%, 1 95.8%, 1);
+  --md-sys-motion-spring-default-effects: 200ms linear(0, 0.045 4.2%, 0.144 8.3%, 0.264 12.5%, 0.385 16.7%, 0.496 20.8%, 0.594 25%, 0.677 29.2%, 0.745 33.3%, 0.801 37.5%, 0.845 41.7%, 0.881 45.8%, 0.908 50%, 0.93 54.2%, 0.947 58.3%, 0.96 62.5%, 0.969 66.7%, 0.977 70.8%, 0.983 75%, 0.987 79.2%, 0.99 83.3%, 0.993 87.5%, 0.995 91.7%, 0.996 95.8%, 1);
+
+  --contributors-sans: 'Roboto Flex Variable', 'Noto Sans SC', var(--vp-font-family-base);
+  --contributors-mono: 'Roboto Mono', var(--vp-font-family-mono);
+
+  --vp-c-bg: var(--md-sys-color-surface);
+  --vp-c-bg-alt: var(--md-sys-color-surface-container);
+  --vp-c-bg-elv: var(--md-sys-color-surface-container);
+  --vp-c-bg-soft: var(--md-sys-color-surface-container);
+  --vp-c-text-1: var(--md-sys-color-on-surface);
+  --vp-c-text-2: var(--md-sys-color-on-surface-variant);
+  --vp-c-brand-1: var(--md-sys-color-primary);
+  --vp-nav-bg-color: var(--md-sys-color-surface);
+  --vp-nav-screen-bg-color: var(--md-sys-color-surface);
+  --vp-local-nav-bg-color: var(--md-sys-color-surface);
+  --m3e-focus-ring-color: var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+
+.dark .contributors-page {
+  --md-sys-color-primary: #ffb867;
+  --md-sys-color-primary-container: #673d00;
+  --md-sys-color-on-primary-container: #ffddbb;
+  --md-sys-color-secondary-container: #5b421a;
+  --md-sys-color-on-secondary-container: #ffddae;
+  --md-sys-color-surface: #1b1107;
+  --md-sys-color-surface-container: #291d12;
+  --md-sys-color-on-surface: #f4dfcc;
+  --md-sys-color-on-surface-variant: #dac2ac;
+  --md-sys-color-outline: #a28d79;
+  --md-sys-color-outline-variant: #544433;
+}
+
+.contributors-page .VPPage {
+  max-width: 1248px;
+  margin: 0 auto;
+  padding: 40px 24px 96px;
+  font-family: var(--contributors-sans);
+}
+
+.contributors-page .VPPage h1 {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.contributors-page .VPPage h1 .header-anchor {
+  display: none;
+}
+
+.contributors .headline {
+  margin: 4px 0 8px;
+  font-size: clamp(2rem, 1.4rem + 2.6vw, 3.25rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.contributors .headline em {
+  display: inline-block;
+  font-style: normal;
+  color: var(--md-sys-color-primary);
+}
+
+/* The height is there before the controls are, so that the cards do not move when they come. */
+.contributors .controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px 16px;
+  place-content: start stretch;
+  align-items: center;
+  min-height: 136px;
+  margin-top: 24px;
+}
+
+.contributors m3e-search-bar {
+  --m3e-search-bar-container-height: 52px;
+  --m3e-search-bar-container-color: var(--md-sys-color-surface-container);
+  min-width: 0;
+}
+
+.contributors m3e-search-bar:focus-within {
+  outline: 3px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+  border-radius: 26px;
+}
+
+.contributors m3e-search-bar input {
+  font-family: inherit;
+  text-overflow: ellipsis;
+}
+
+.contributors m3e-search-bar input::placeholder {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.contributors .titles {
+  grid-column: 1 / -1;
+}
+
+.contributors m3e-filter-chip[selected] {
+  --m3e-chip-selected-container-color: var(--md-sys-color-primary-container);
+  --m3e-chip-selected-label-text-color: var(--md-sys-color-on-primary-container);
+  --m3e-chip-selected-leading-icon-color: var(--md-sys-color-on-primary-container);
+  --m3e-chip-selected-outline-thickness: 2px;
+  --m3e-outlined-chip-outline-color: var(--md-sys-color-primary);
+}
+
+.contributors .shown {
+  min-height: 24px;
+  margin: 8px 0 16px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.contributors .nobody {
+  padding: 48px 0;
+  text-align: center;
+}
+
+.contributors .nobody button {
+  min-height: 48px;
+  padding: 0 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+}
+
+.contributors .icon {
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  background: currentcolor;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.contributors .icon-search {
+  --icon: url('@material-symbols/svg-400/rounded/search.svg');
+  width: 24px;
+  height: 24px;
+}
+
+.contributors .icon-den-architect {
+  --icon: url('@material-symbols/svg-400/rounded/foundation.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/foundation-fill.svg');
+}
+
+.contributors .icon-trail-maker {
+  --icon: url('@material-symbols/svg-400/rounded/extension.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/extension-fill.svg');
+}
+
+.contributors .icon-map-keeper {
+  --icon: url('@material-symbols/svg-400/rounded/map.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/map-fill.svg');
+}
+
+.contributors .icon-trail-guide {
+  --icon: url('@material-symbols/svg-400/rounded/menu_book.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/menu_book-fill.svg');
+}
+
+.contributors .icon-toolsmith {
+  --icon: url('@material-symbols/svg-400/rounded/build.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/build-fill.svg');
+}
+
+.contributors .icon-scout {
+  --icon: url('@material-symbols/svg-400/rounded/explore.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/explore-fill.svg');
+}
+
+.contributors .icon-keen-eye {
+  --icon: url('@material-symbols/svg-400/rounded/visibility.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/visibility-fill.svg');
+}
+
+.contributors .icon-nine-tailed-fox {
+  --icon: url('@material-symbols/svg-400/rounded/stars_2.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/stars_2-fill.svg');
+}
+
+.contributors .icon-everyone {
+  --icon: url('@material-symbols/svg-400/rounded/groups.svg');
+  --icon-filled: url('@material-symbols/svg-400/rounded/groups-fill.svg');
+}
+
+.contributors .title .icon,
+.contributors [selected] .icon {
+  --icon: var(--icon-filled);
+}
+
+.contributors ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 17.375rem), 1fr));
+  gap: 16px;
+}
+
+.contributors li {
+  display: grid;
+  justify-self: stretch;
+  aspect-ratio: 85.6 / 53.98;
+}
+
+.contributors li.moving {
+  transition: transform var(--md-sys-motion-spring-default-spatial), opacity var(--md-sys-motion-spring-default-effects);
+}
+
+.contributors .card {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  border-radius: 16px;
+  outline: 0 solid var(--md-sys-color-primary);
+  transition: transform var(--md-sys-motion-spring-fast-spatial), border-radius var(--md-sys-motion-spring-fast-spatial);
+}
+
+/* Only heard. Without a font of the system the browser would load the characters of every name at once. */
+.contributors .text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  font-family: sans-serif;
+  white-space: nowrap;
+}
+
+/* The Ink card: dark in both themes, with the colors of the dark scheme. Browsers skip the ones out of sight, but not their text version. */
+.contributors .face {
+  --accent: #ffb867;
+  --muted: #dac2ac;
+  --line: #544433;
+  position: relative;
+  display: grid;
+  grid-template: 'brand title' auto 'avatar who' 1fr 'line line' auto 'check ribbon' 1.375rem / auto minmax(0, 1fr);
+  gap: 3px 14px;
+  min-width: 0;
+  padding: 12px 16px 10px;
+  overflow: hidden;
+  content-visibility: auto;
+  border: 1px solid var(--line);
+  border-radius: inherit;
+  background:
+    repeating-radial-gradient(circle at 108% 128%, transparent 0 9px, rgb(122 102 80 / 0.22) 9px 10px),
+    linear-gradient(135deg, #241a0e, #3f3225);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  color: #f4dfcc;
+}
+
+.contributors .brand {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.contributors .brand::before {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #f4dfcc url('/logo.png') center / 128% no-repeat;
+  content: '';
+}
+
+.contributors .title {
+  grid-area: title;
+  justify-self: end;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 12px 4px 8px;
+  border-radius: 12px;
+  background: #673d00;
+  font-weight: 600;
+  color: #ffddbb;
+}
+
+.contributors .title .icon {
+  width: 16px;
+  height: 16px;
+}
+
+.contributors .avatar {
+  grid-area: avatar;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 80px;
+  height: 80px;
+  background: var(--accent);
+  clip-path: var(--shape);
+  font-size: 2rem;
+  font-weight: 700;
+  color: #482900;
+  transition: clip-path var(--md-sys-motion-spring-fast-spatial);
+}
+
+/* The rest of the shape is the ring around the picture. */
+.contributors .avatar img {
+  width: 100%;
+  height: 100%;
+  clip-path: inherit;
+  transform: scale(0.94);
+}
+
+.contributors .who {
+  grid-area: who;
+  align-self: center;
+  display: grid;
+  min-width: 0;
+}
+
+.contributors .number,
+.contributors .check {
+  font-family: var(--contributors-mono);
+  font-weight: 500;
+}
+
+.contributors .number {
+  font-size: 1.375rem;
+  line-height: 1.5rem;
+  color: var(--accent);
+}
+
+/* Without a line height of its own it would make the line taller. */
+.contributors .number small {
+  font-size: 0.875rem;
+  line-height: 0;
+}
+
+.contributors .name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.contributors .login {
+  overflow: hidden;
+  font-size: 0.8125rem;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contributors .line {
+  grid-area: line;
+}
+
+.contributors .check {
+  grid-area: check;
+  align-self: center;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.contributors .ribbon {
+  grid-area: ribbon;
+  justify-self: end;
+  margin-right: -16px;
+  padding: 3px 14px 3px 22px;
+  background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 10px 50%);
+  font-weight: 700;
+  color: #482900;
+}
+
+.contributors a.card:focus-visible {
+  outline-width: 3px;
+  outline-offset: 2px;
+  transform: translateY(-4px) scale(1.02);
+}
+
+@media (hover: hover) {
+  .contributors a.card:hover {
+    transform: translateY(-4px) scale(1.02);
+  }
+
+  .contributors a.card:hover .avatar {
+    clip-path: var(--shape-circle);
+  }
+}
+
+.contributors a.card:active {
+  border-radius: 20px;
+}
+
+@media (max-width: 767px) {
+  .contributors-page .VPPage {
+    padding: 24px 16px 64px;
+  }
+
+  .contributors .controls {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    min-height: 156px;
+  }
+
+  .contributors m3e-search-bar {
+    width: 100%;
+  }
+
+  /* The titles are one row that scrolls to the edges of the screen. */
+  .contributors .titles {
+    justify-self: stretch;
+    margin: -4px -16px;
+    padding: 8px 16px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .contributors m3e-filter-chip-set {
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+
+  .contributors ul {
+    column-gap: 12px;
+  }
+}
+
+/* All titles fit in one row. */
+@media (min-width: 1248px) {
+  .contributors .controls {
+    min-height: 96px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* The site turns every transition off, and a fade is what replaces the movement. */
+  .contributors li.moving {
+    transition: opacity 200ms linear !important;
+  }
+
+  .contributors .card,
+  .contributors .avatar {
+    transition: none;
+  }
+
+  .contributors a.card:hover,
+  .contributors a.card:focus-visible {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .contributors .icon {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .contributors m3e-filter-chip[selected] {
+    border-radius: 8px;
+    outline: 3px solid Highlight;
+  }
+}
+
+/* Without JavaScript the page is a plain list of the text versions. */
+@media (scripting: none) {
+  .contributors .controls,
+  .contributors .shown,
+  .contributors .face {
+    display: none;
+  }
+
+  .contributors ul {
+    display: block;
+    margin: 24px 0 0;
+    padding-left: 20px;
+    list-style: disc;
+  }
+
+  .contributors li {
+    display: list-item;
+    padding: 4px 0;
+    aspect-ratio: auto;
+  }
+
+  .contributors .card {
+    display: inline;
+  }
+
+  .contributors .text {
+    position: static;
+    clip-path: none;
+    font-family: inherit;
+    white-space: normal;
+  }
+
+  .contributors a.card {
+    color: var(--md-sys-color-primary);
+    text-decoration: underline;
+  }
+}

@@ -36,10 +36,4 @@ Traditional solutions require installing multiple version managers (such as `nvm
 > [!TIP]
 > Thanks to all contributors for their support and contributions to this project! 🎉🙏
 
-### Main Repository
-
-![contributors](https://contrib.rocks/image?repo=version-fox/vfox)
-
-### Plugins Repository
-
-![contributors](https://contrib.rocks/image?repo=version-fox/vfox-plugins)
+[See everyone who has contributed](/contributors/) to vfox, its plugins and the other version-fox repositories.
