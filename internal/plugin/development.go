@@ -353,6 +353,8 @@ func invokeDevelopmentHook(p Plugin, name string, decode func(any) error) (any, 
 		return callDevelopmentHook(decode, p.PreUse)
 	case "PostInstall":
 		return callDevelopmentHook(decode, func(ctx *PostInstallHookCtx) (any, error) { return nil, p.PostInstall(ctx) })
+	case "RollbackInstall":
+		return callDevelopmentHook(decode, func(ctx *RollbackInstallHookCtx) (any, error) { return nil, p.RollbackInstall(ctx) })
 	case "PostMigrate":
 		return callDevelopmentHook(decode, func(ctx *PostMigrateHookCtx) (any, error) { return nil, p.PostMigrate(ctx) })
 	case "PreUninstall":

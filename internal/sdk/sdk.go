@@ -60,8 +60,8 @@ type InstallOptions struct {
 	NoClipboard bool
 	// Name keeps the installation under this name, as InstallAs does.
 	Name Version
-	// ToolOptions is what PreInstall and PostInstall receive as ctx.options. A
-	// reinstall repeats the options in the receipt instead, if it has them.
+	// ToolOptions is what PreInstall, PostInstall and RollbackInstall receive as
+	// ctx.options. A reinstall repeats the receipt's options if it has them.
 	ToolOptions map[string]string
 	// Locked, when non-nil, enforces the version and source checksums recorded
 	// in vfox.lock before anything is unpacked or PostInstall runs.
@@ -973,8 +973,22 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	// marker behind (once replacement has begun) and releases the OS lock; the
 	// next attempt can retry.
 	var moves localMoves
+	var rollback *plugin.RollbackInstallHookCtx
 	defer func() {
 		if !success {
+			// The plugin may need files that moves.undo or restorePrevious
+			// would take away, including the installer itself.
+			if rollback != nil {
+				rollback.RestoresPrevious = setAside
+				err := withPostInstallLock(b.versionLockPath(key), func() error {
+					return b.plugin.RollbackInstall(rollback)
+				})
+				if err != nil {
+					hookErr := plugin.HookError("plugin [RollbackInstall] method error: ", err)
+					advice := b.rollbackInstallAdvice(label, version, name, setAside)
+					installErr = errors.Join(installErr, fmt.Errorf("%w\n%s", hookErr, advice))
+				}
+			}
 			if preserveExisting {
 				if markerWritten {
 					if err := os.Remove(markerPath); err != nil && !os.IsNotExist(err) {
@@ -1120,10 +1134,17 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if b.plugin.HasFunction("PostInstall") {
 		logger.Debugf("Running post-installation steps...\n")
 		err = withPostInstallLock(b.versionLockPath(key), func() error {
+			// Setting up the lock environment can fail before PostInstall starts.
+			if b.plugin.HasFunction("RollbackInstall") {
+				rollback = rollbackInstallContext(postCtx)
+			}
 			return b.plugin.PostInstall(postCtx)
 		})
 		if err != nil {
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
+		}
+		if rollback != nil {
+			rollback.Stage = plugin.RollbackStageFinalize
 		}
 	}
 	// The receipt goes in before the marker comes off, so a finished
@@ -1150,6 +1171,32 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 
 	return key, nil
+}
+
+// A restored version, including a copy, can be reinstalled by its own name.
+// Without a previous installation, recreate a copy from its original request.
+func (b *impl) rollbackInstallAdvice(label string, requested, name Version, setAside bool) string {
+	if setAside {
+		return fmt.Sprintf("To register the version again, run `vfox install --reinstall %s`", label)
+	}
+	install := "vfox install " + label
+	if name != "" {
+		install = fmt.Sprintf("vfox install %s --as %s", b.Label(requested), name)
+	}
+	return fmt.Sprintf("To let the plugin clean up what it registered, run `%s` and then `vfox uninstall %s`", install, label)
+}
+
+// rollbackInstallContext snapshots the inputs before PostInstall can change
+// the maps or the package items they point to.
+func rollbackInstallContext(post *plugin.PostInstallHookCtx) *plugin.RollbackInstallHookCtx {
+	ctx := &plugin.RollbackInstallHookCtx{PostInstallHookCtx: *post, Stage: plugin.RollbackStagePostInstall}
+	ctx.Options = maps.Clone(post.Options)
+	ctx.SdkInfo = make(map[string]*plugin.InstalledPackageItem, len(post.SdkInfo))
+	for name, item := range post.SdkInfo {
+		snapshot := *item
+		ctx.SdkInfo[name] = &snapshot
+	}
+	return ctx
 }
 
 // copyReceipt returns the receipt of a copy made by InstallAs, and nil for anything

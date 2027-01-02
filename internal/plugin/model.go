@@ -140,6 +140,20 @@ type PostInstallHookCtx struct {
 	Options  map[string]string                `json:"options"` // as in PreInstallHookCtx
 }
 
+const (
+	RollbackStagePostInstall = "PostInstall"
+	RollbackStageFinalize    = "finalize"
+)
+
+// RollbackInstallHookCtx carries the original PostInstall inputs and the stage that failed.
+type RollbackInstallHookCtx struct {
+	PostInstallHookCtx
+	Stage string `json:"stage"`
+	// RestoresPrevious says that the installation being replaced comes back to
+	// RootPath after the hook, so what is registered for that path stays valid.
+	RestoresPrevious bool `json:"restoresPrevious"`
+}
+
 // PostMigrateHookCtx describes a version after its install directory moved.
 type PostMigrateHookCtx struct {
 	RootPath    string                           `json:"rootPath"`

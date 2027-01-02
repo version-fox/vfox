@@ -42,6 +42,7 @@
 | [hooks/pre_install.lua](#preinstall)            | ✅       | 解析版本号并返回预安装信息,如下载地址等 |
 | [hooks/env_keys.lua](#envkeys)                  | ✅       | 配置环境变量                            |
 | [hooks/post_install.lua](#postinstall)          | ❌       | 执行额外的操作, 如编译源码等            |
+| [hooks/rollback_install.lua](#rollbackinstall) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | 安装失败时撤销安装目录外的改动 |
 | [hooks/pre_use.lua](#preuse)                    | ❌       | 在切换版本之前, 提供修改版本的机会      |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌       | 自定义解析遗留文件                      |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌       | 删除之前进行额外操作                    |
@@ -319,7 +320,19 @@ function PLUGIN:PostInstall(ctx)
 end
 ```
 
-用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 只会到达 `PostInstall`，以及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
+用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 会传给 `PostInstall`、`RollbackInstall` 及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
+
+### RollbackInstall
+
+<Badge type="tip" text=">= 1.1.2" />
+
+可在 `hooks/rollback_install.lua` 或 `main.lua` 中定义 `PLUGIN:RollbackInstall(ctx)`，撤销 `PostInstall` 对安装目录外的改动。如果本次安装已开始执行 `PostInstall`，但安装失败，vfox 会在移回本地文件、删除本次安装的文件或在 `--reinstall` 时恢复原版本之前调用一次此钩子。安装成功或恢复中断的安装时不会调用。
+
+`ctx.rootPath`、`ctx.sdkInfo` 和 `ctx.options` 保留传给 `PostInstall` 的原始值。`PostInstall` 失败时，`ctx.stage` 为 `"PostInstall"`。后续步骤（如删除安装标记）失败时，值为 `"finalize"`。
+
+如果 `--reinstall` 正在替换一个完整的安装，`ctx.restoresPrevious` 为 `true`，之后 vfox 会将原安装恢复到同一路径。请保留它仍需要的注册项。
+
+多个版本可能共用注册表项。请先核实归属，只撤销本次安装所做的改动。钩子必须幂等，可以运行其他 vfox 命令。清理失败时请抛出错误。vfox 会报告两个错误并继续常规清理。
 
 ### PostMigrate
 
