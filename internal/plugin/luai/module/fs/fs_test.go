@@ -460,8 +460,18 @@ func TestCopyDirectoryPreservesJunctions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != want {
-		t.Fatalf("junction target = %q, want %q", got, want)
+	// New-Item -ItemType Junction expands 8.3 short paths (e.g. RUNNER~1),
+	// so compare the normalized target paths.
+	gotResolved, err := env.EvalDirLinks(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResolved, err := env.EvalDirLinks(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotResolved != wantResolved {
+		t.Fatalf("junction target = %q (resolved %q), want %q (resolved %q)", got, gotResolved, want, wantResolved)
 	}
 	if info, err := os.Lstat(copied); err != nil || info.Mode()&os.ModeIrregular == 0 {
 		t.Fatalf("copy is not a junction: mode %v, %v", info.Mode(), err)

@@ -71,8 +71,8 @@ func (f *Operation) copy(L *lua.LState) int {
 // copyDirectory preserves symlinks without following them, including on Go 1.24.
 // Like os.CopyFS, it does not overwrite existing files.
 func copyDirectory(src, dest string) error {
-	// The source itself may name a directory through a symlink.
-	src, err := filepath.EvalSymlinks(src)
+	// The source itself may name a directory through a symlink or junction.
+	src, err := env.EvalDirLinks(src)
 	if err != nil {
 		return err
 	}
