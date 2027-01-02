@@ -33,8 +33,10 @@ import (
 
 type installTestPlugin struct {
 	plugin.Plugin
-	preInstall  func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error)
-	postInstall func(*plugin.PostInstallHookCtx) error
+	preInstall      func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error)
+	postInstall     func(*plugin.PostInstallHookCtx) error
+	rollbackInstall func(*plugin.RollbackInstallHookCtx) error
+	rollbackCalls   int
 }
 
 func (p *installTestPlugin) PreInstall(ctx *plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
@@ -46,11 +48,27 @@ func (p *installTestPlugin) PreInstall(ctx *plugin.PreInstallHookCtx) (*plugin.P
 
 func (p *installTestPlugin) AvailableEnv() []string { return nil }
 
-func (p *installTestPlugin) HasFunction(name string) bool { return name == "PostInstall" }
+func (p *installTestPlugin) HasFunction(name string) bool {
+	switch name {
+	case "PostInstall":
+		return true
+	case "RollbackInstall":
+		return p.rollbackInstall != nil
+	}
+	return false
+}
 
 func (p *installTestPlugin) PostInstall(ctx *plugin.PostInstallHookCtx) error {
 	if p.postInstall != nil {
 		return p.postInstall(ctx)
+	}
+	return nil
+}
+
+func (p *installTestPlugin) RollbackInstall(ctx *plugin.RollbackInstallHookCtx) error {
+	p.rollbackCalls++
+	if p.rollbackInstall != nil {
+		return p.rollbackInstall(ctx)
 	}
 	return nil
 }
@@ -171,6 +189,139 @@ func TestInstallFailureCanRetry(t *testing.T) {
 	}
 	if !s.CheckRuntimeExist("1.0") {
 		t.Fatal("retry did not finish installation")
+	}
+}
+
+// RollbackInstall runs once, before the failed payload is deleted, and only
+// after PostInstall started. The original install error stays, and a rollback
+// error is reported beside it.
+func TestRollbackInstallRunsBeforeTheFailedPayloadIsDeleted(t *testing.T) {
+	wantErr := errors.New("post-install failed")
+	rollbackErr := errors.New("undo failed")
+	var seen *plugin.RollbackInstallHookCtx
+	var payloadExisted bool
+	s := newInstallTestSDK(t.TempDir(), func(*plugin.PostInstallHookCtx) error { return wantErr })
+	p := s.plugin.Plugin.(*installTestPlugin)
+	p.rollbackInstall = func(ctx *plugin.RollbackInstallHookCtx) error {
+		seen = ctx
+		_, err := os.Stat(ctx.SdkInfo["test-sdk"].Path)
+		payloadExisted = err == nil
+		return rollbackErr
+	}
+
+	err := s.Install("1.0")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Install error = %v, want the original PostInstall error", err)
+	}
+	if !errors.Is(err, rollbackErr) || !strings.Contains(err.Error(), "plugin [RollbackInstall] method error") {
+		t.Fatalf("Install error = %v, want the rollback error reported beside it", err)
+	}
+	if p.rollbackCalls != 1 {
+		t.Fatalf("RollbackInstall ran %d times, want 1", p.rollbackCalls)
+	}
+	if !payloadExisted {
+		t.Fatal("RollbackInstall ran after the payload was deleted")
+	}
+	if seen == nil || seen.Version != "1.0" || seen.Stage != plugin.RollbackStagePostInstall {
+		t.Fatalf("RollbackInstall got %+v, want version 1.0 at stage %s", seen, plugin.RollbackStagePostInstall)
+	}
+	if seen.RootPath != s.packagePath("1.0") || seen.SdkInfo["test-sdk"].Path != filepath.Join(s.packagePath("1.0"), "test-sdk-1.0") {
+		t.Fatalf("RollbackInstall paths = root %q, sdk %q", seen.RootPath, seen.SdkInfo["test-sdk"].Path)
+	}
+	if !strings.Contains(seen.Error, "post-install failed") {
+		t.Fatalf("RollbackInstall error = %q, want the PostInstall failure", seen.Error)
+	}
+	if _, statErr := os.Stat(s.packagePath("1.0")); !os.IsNotExist(statErr) {
+		t.Fatalf("failed installation was not removed: %v", statErr)
+	}
+}
+
+// A failure after PostInstall returns, such as the marker that cannot be
+// removed, is the same one chance, at the finalize stage.
+func TestRollbackInstallRunsWhenFinalizingFails(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop its owner from removing a file")
+	}
+	var seen *plugin.RollbackInstallHookCtx
+	var payloadExisted bool
+	s := newInstallTestSDK(t.TempDir(), func(ctx *plugin.PostInstallHookCtx) error {
+		// The marker sits beside the version directory. Closing that directory
+		// makes removing the marker fail after this hook has returned.
+		return os.Chmod(filepath.Dir(ctx.RootPath), 0555)
+	})
+	t.Cleanup(func() { _ = os.Chmod(s.InstallPath, 0755) })
+	p := s.plugin.Plugin.(*installTestPlugin)
+	p.rollbackInstall = func(ctx *plugin.RollbackInstallHookCtx) error {
+		seen = ctx
+		_, err := os.Stat(ctx.SdkInfo["test-sdk"].Path)
+		payloadExisted = err == nil
+		// The directory was closed so the marker could not be removed. Open it
+		// again here, which also shows the hook still runs before that cleanup.
+		return os.Chmod(filepath.Dir(ctx.RootPath), 0755)
+	}
+
+	err := s.Install("1.0")
+	_ = os.Chmod(s.InstallPath, 0755)
+	if err == nil || !strings.Contains(err.Error(), "finish installation") {
+		t.Fatalf("Install error = %v, want the failure to finish the installation", err)
+	}
+	if p.rollbackCalls != 1 {
+		t.Fatalf("RollbackInstall ran %d times, want 1", p.rollbackCalls)
+	}
+	if !payloadExisted {
+		t.Fatal("RollbackInstall ran after the payload was deleted")
+	}
+	if seen == nil || seen.Version != "1.0" || seen.Stage != plugin.RollbackStageFinalize {
+		t.Fatalf("RollbackInstall got %+v, want version 1.0 at stage %s", seen, plugin.RollbackStageFinalize)
+	}
+	if !strings.Contains(seen.Error, "finish installation") {
+		t.Fatalf("RollbackInstall error = %q, want the finalize failure", seen.Error)
+	}
+	if _, statErr := os.Stat(s.packagePath("1.0")); !os.IsNotExist(statErr) {
+		t.Fatalf("failed installation was not removed: %v", statErr)
+	}
+}
+
+// A plugin that does not implement the hook is cleaned up as before, and the
+// hook is not called when PostInstall never started.
+func TestInstallWithoutRollbackInstallIsUnchanged(t *testing.T) {
+	wantErr := errors.New("post-install failed")
+	s := newInstallTestSDK(t.TempDir(), func(*plugin.PostInstallHookCtx) error { return wantErr })
+	p := s.plugin.Plugin.(*installTestPlugin)
+	p.rollbackInstall = nil
+
+	err := s.Install("1.0")
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Install error = %v, want the PostInstall error alone", err)
+	}
+	if strings.Contains(err.Error(), "RollbackInstall") {
+		t.Fatalf("Install error = %v, want no rollback error", err)
+	}
+	if p.rollbackCalls != 0 {
+		t.Fatalf("RollbackInstall ran %d times for a plugin without the hook", p.rollbackCalls)
+	}
+	if _, statErr := os.Stat(s.packagePath("1.0")); !os.IsNotExist(statErr) {
+		t.Fatalf("failed installation was not removed: %v", statErr)
+	}
+
+	// A failure before PostInstall, here a resolved version that is a path, never
+	// reaches the hook even when the plugin defines it.
+	root, notes := pathVersionHome(t)
+	early := newInstallTestSDK(root, nil)
+	earlyPlugin := early.plugin.Plugin.(*installTestPlugin)
+	earlyPlugin.preInstall = func(*plugin.PreInstallHookCtx) (*plugin.PreInstallHookResult, error) {
+		return &plugin.PreInstallHookResult{PreInstallPackageItem: &plugin.PreInstallPackageItem{Version: "x/../../../../Documents"}}, nil
+	}
+	earlyPlugin.rollbackInstall = func(*plugin.RollbackInstallHookCtx) error { return nil }
+	err = early.Install("1.0")
+	if err == nil {
+		t.Fatal("Install accepted a resolved version that is a path")
+	}
+	if earlyPlugin.rollbackCalls != 0 {
+		t.Fatalf("RollbackInstall ran %d times before PostInstall", earlyPlugin.rollbackCalls)
+	}
+	if _, statErr := os.Stat(notes); statErr != nil {
+		t.Errorf("a folder outside the SDK is gone: %v", statErr)
 	}
 }
 

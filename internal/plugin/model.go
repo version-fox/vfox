@@ -140,6 +140,29 @@ type PostInstallHookCtx struct {
 	Options  map[string]string                `json:"options"` // as in PreInstallHookCtx
 }
 
+// Rollback stages. A plugin uses them to tell a PostInstall that failed from an
+// install that failed afterwards, while the payload is still on disk.
+const (
+	RollbackStagePostInstall = "post_install"
+	RollbackStageFinalize    = "finalize"
+)
+
+// RollbackInstallHookCtx is what the optional RollbackInstall hook receives.
+// The paths are the ones PostInstall was given, still present: the hook runs
+// once, before the failed payload is deleted.
+type RollbackInstallHookCtx struct {
+	RootPath string                           `json:"rootPath"`
+	SdkInfo  map[string]*InstalledPackageItem `json:"sdkInfo"`
+	Options  map[string]string                `json:"options"` // as in PostInstallHookCtx
+	// Version is the resolved target, the name the installation is stored under.
+	Version string `json:"version"`
+	// Stage is RollbackStagePostInstall when PostInstall failed, and
+	// RollbackStageFinalize when the install failed after that hook returned.
+	Stage string `json:"stage"`
+	// Error is the install failure, without a rollback error of this hook.
+	Error string `json:"error"`
+}
+
 // PostMigrateHookCtx describes a version after its install directory moved.
 type PostMigrateHookCtx struct {
 	RootPath    string                           `json:"rootPath"`

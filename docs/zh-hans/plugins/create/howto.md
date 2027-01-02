@@ -42,6 +42,7 @@
 | [hooks/pre_install.lua](#preinstall)            | ✅       | 解析版本号并返回预安装信息,如下载地址等 |
 | [hooks/env_keys.lua](#envkeys)                  | ✅       | 配置环境变量                            |
 | [hooks/post_install.lua](#postinstall)          | ❌       | 执行额外的操作, 如编译源码等            |
+| [hooks/rollback_install.lua](#rollbackinstall) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | 在 `PostInstall` 已经开始后安装失败时，撤销 SDK 目录之外的改动 |
 | [hooks/pre_use.lua](#preuse)                    | ❌       | 在切换版本之前, 提供修改版本的机会      |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌       | 自定义解析遗留文件                      |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌       | 删除之前进行额外操作                    |
@@ -320,6 +321,28 @@ end
 ```
 
 用 `vfox install --as` 安装的副本，`sdkInfo.version` 是副本的名字（例如 `3.12-db`），也是它所在目录的名字。`PreInstall` 仍然以用户请求的版本（例如 `3.12`）调用，它返回的版本则是副本实际解析到的版本。`PostInstall` 不会另外收到这个解析后的版本号。如果钩子需要它，请在 `PreInstall` 中通过 `note` 返回，再读取 `sdkInfo.note`；`note` 会原样传递。普通安装的 `sdkInfo.version` 本身就是解析后的版本号。 `note` 只会到达 `PostInstall`，以及安装后的第一次 `Fingerprint` 调用；之后 `vfox doctor` 再次运行 `Fingerprint` 时，`sdkInfo.note` 是空字符串。
+
+### RollbackInstall
+
+<Badge type="tip" text=">= 1.1.2" />
+
+可选钩子，位于 `hooks/rollback_install.lua`（或 `main.lua`）。`vfox install` 在删除失败的安装内容**之前**调用它**一次**，并且只在 `PostInstall` 已经开始之后：该钩子返回错误时，以及安装在其后的收尾阶段失败时。未实现此钩子的插件，清理方式与以前完全相同。这不是 `PreUninstall`：那个钩子只在删除一个已经安装完成的版本时运行。多个版本可能共用注册表项，对一次未完成的安装调用它并不安全。
+
+```lua
+function PLUGIN:RollbackInstall(ctx)
+    local rootPath = ctx.rootPath                 -- 版本目录，此时仍在磁盘上
+    local main = ctx.sdkInfo[PLUGIN.name]         -- 与 PostInstall 收到的路径相同
+    local version = ctx.version                    -- 解析后的目标，即存储所用的名字
+    local stage = ctx.stage                        -- "post_install" 或 "finalize"
+    local cause = ctx.error                        -- 安装失败的原因，文本
+    local options = ctx.options or {}
+    -- 确认这次尝试拥有该改动，然后只撤销这一处。
+end
+```
+
+`ctx.sdkInfo` 和 `ctx.options` 就是 `PostInstall` 收到的表。`ctx.version` 是这次安装的存储名，`vfox install --as` 时为副本名。`ctx.stage` 在 `PostInstall` 失败时为 `"post_install"`，在该钩子返回之后安装失败时为 `"finalize"`。`ctx.error` 是那次失败，不包含本钩子自己的错误。
+
+返回值会被忽略。无法完成撤销时请抛出错误。vfox 保留原来的安装错误，并把回滚错误一并报告。之后版本目录无论如何都会被删除，因此请在这里撤销版本目录之外的改动。如果需要用户重新安装，请在错误信息中说明。钩子应保持幂等：每次失败的安装只调用一次，之后再次安装同一版本会从头开始。
 
 ### PostMigrate
 
