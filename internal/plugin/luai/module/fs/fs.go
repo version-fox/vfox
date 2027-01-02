@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -38,8 +39,34 @@ type Operation struct {
 	rootPath string
 }
 
-func (f *Operation) path(path string) string {
-	return filepath.Join(f.rootPath, path)
+// path is rawPath for the operations that change files, so that they reach the
+// file that exists and stat saw: outside Windows a ".." after a link leads out of
+// the directory the link points to. What comes after the last ".." is cleaned,
+// so a trailing separator still names a link and not its target.
+func (f *Operation) path(L *lua.LState, path string) string {
+	if runtime.GOOS == "windows" || !strings.Contains("/"+path+"/", "/../") {
+		return filepath.Join(f.rootPath, path)
+	}
+	resolved, err := env.AbsPhysical(f.rawPath(path))
+	raiseOnError(L, err)
+	return resolved
+}
+
+// pathToTake is path for an operation that takes away what is there. Like rm and
+// mv, it refuses a path that ends in "..", which names a directory above: with
+// "sub/.." that is the one the command runs in, normally the user's project.
+func (f *Operation) pathToTake(L *lua.LState, path string) string {
+	isSeparator := func(r rune) bool { return r == '/' || r == filepath.Separator }
+	elements := strings.FieldsFunc(path[len(filepath.VolumeName(path)):], isSeparator)
+	for _, element := range slices.Backward(elements) {
+		if element == ".." {
+			L.RaiseError("refusing to remove or move %q: the path ends in \"..\"", path)
+		}
+		if element != "." {
+			break
+		}
+	}
+	return f.path(L, path)
 }
 
 func raiseOnError(L *lua.LState, err error) {
@@ -56,15 +83,17 @@ func returnTrue(L *lua.LState) int {
 func (f *Operation) copy(L *lua.LState) int {
 	src := L.CheckString(1)
 	dest := L.CheckString(2)
-	info, err := os.Stat(f.path(src))
+	srcPath := f.path(L, src)
+	destPath := f.path(L, dest)
+	info, err := os.Stat(srcPath)
 	raiseOnError(L, err)
 	if info.IsDir() {
-		raiseOnError(L, copyDirectory(f.path(src), f.path(dest)))
+		raiseOnError(L, copyDirectory(srcPath, destPath))
 		return returnTrue(L)
 	}
-	content, err := os.ReadFile(f.path(src))
+	content, err := os.ReadFile(srcPath)
 	raiseOnError(L, err)
-	raiseOnError(L, os.WriteFile(f.path(dest), content, info.Mode().Perm()))
+	raiseOnError(L, os.WriteFile(destPath, content, info.Mode().Perm()))
 	return returnTrue(L)
 }
 
@@ -163,13 +192,13 @@ func refuseCopyIntoItself(src, dest string) error {
 }
 
 func (f *Operation) remove(L *lua.LState) int {
-	path := L.CheckString(1)
-	info, err := os.Lstat(f.path(path))
+	path := f.pathToTake(L, L.CheckString(1))
+	info, err := os.Lstat(path)
 	raiseOnError(L, err)
 	if info.IsDir() {
-		raiseOnError(L, os.RemoveAll(f.path(path)))
+		raiseOnError(L, os.RemoveAll(path))
 	} else {
-		raiseOnError(L, os.Remove(f.path(path)))
+		raiseOnError(L, os.Remove(path))
 	}
 	return returnTrue(L)
 }
@@ -177,8 +206,8 @@ func (f *Operation) remove(L *lua.LState) int {
 func (f *Operation) move(L *lua.LState) int {
 	src := L.CheckString(1)
 	dest := L.CheckString(2)
-	srcPath := f.path(src)
-	destPath := f.path(dest)
+	srcPath := f.pathToTake(L, src)
+	destPath := f.path(L, dest)
 	if info, err := os.Stat(destPath); err == nil && info.IsDir() {
 		destPath = filepath.Join(destPath, filepath.Base(srcPath))
 	}
@@ -300,9 +329,9 @@ func copyNextTo(srcPath string, srcInfo os.FileInfo, destPath string) (string, e
 func (f *Operation) symlink(L *lua.LState) int {
 	src := L.CheckString(1)
 	dest := L.CheckString(2)
-	srcPath, err := filepath.Abs(f.path(src))
+	srcPath, err := filepath.Abs(f.path(L, src))
 	raiseOnError(L, err)
-	raiseOnError(L, os.Symlink(srcPath, f.path(dest)))
+	raiseOnError(L, os.Symlink(srcPath, f.path(L, dest)))
 	return returnTrue(L)
 }
 

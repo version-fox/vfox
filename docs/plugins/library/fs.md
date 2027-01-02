@@ -2,6 +2,10 @@
 
 `vfox` exposes basic path utilities to Lua plugins. Use `require("fs")` to access them. Paths may be absolute or relative to the current working directory. The module does not expose file-content reading or writing.
 
+On Linux and macOS, `..` after a symbolic link leads out of the directory the link points to, as it does for `cp` and `rm`. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+`fs.remove` and the source of `fs.move` may not end in `..`, as with `rm` and `mv`. <Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 ## Inspect paths <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 - `fs.list(dir)` returns the absolute paths of the immediate entries, sorted by name, including dot files. It does not follow links in the listing. Use `fs.list(".")` for the working directory. An empty path returns `nil, message`, as do other failures.

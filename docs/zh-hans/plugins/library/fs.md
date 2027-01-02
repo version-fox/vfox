@@ -2,6 +2,10 @@
 
 `vfox` 为 Lua 插件提供基本的路径工具。使用 `require("fs")` 访问这些接口。路径可以是绝对路径，也可以相对于当前工作目录。模块不提供文件内容读写能力。
 
+在 Linux 和 macOS 上，符号链接后面的 `..` 表示链接目标目录的上级目录，与 `cp` 和 `rm` 一致。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
+与 `rm` 和 `mv` 一样，`fs.remove` 的路径和 `fs.move` 的源路径不能以 `..` 结尾。<Badge type="tip" text=">= 1.1.2" vertical="middle" />
+
 ## 查询路径 <Badge type="tip" text="&gt;= 1.1.2" vertical="middle" />
 
 - `fs.list(dir)` 按名称排序，返回目录下各项的绝对路径，包括以点开头的文件。只列出一层，不跟随目录中的链接。用 `fs.list(".")` 列出当前工作目录。路径为空字符串或读取失败时返回 `nil, message`。
