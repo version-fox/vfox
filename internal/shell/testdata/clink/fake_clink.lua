@@ -137,10 +137,10 @@ function clink.runcoroutineuntilcomplete(co)
     end
 end
 
-local function new_line_state(line, words, command_offset)
+local function new_line_state(line, words, command_offset, after_cursor)
     return {
         getline = function()
-            return line
+            return line .. after_cursor
         end,
         getcommandoffset = function()
             return command_offset
@@ -173,7 +173,12 @@ fakeclink = {}
 -- the first time the matcher is used in every edit line, not just once.
 -- Only the last command of the line is parsed, as in Clink. Quotes are not
 -- considered when the line is split at & and |.
+--
+-- The cursor is at the end of `line`, or at <Tab> if it contains that. As in
+-- Clink, only getline() returns what follows the cursor.
 local function parse(line)
+    local before_cursor, after_cursor = line:match("^(.-)<Tab>(.*)$")
+    line, after_cursor = before_cursor or line, after_cursor or ""
     local command_offset = line:match("^.*[&|]%s?()") or 1
     local words = {}
     for word in line:sub(command_offset):gmatch("%S+") do
@@ -192,7 +197,7 @@ local function parse(line)
         root.delayinit(root, command)
     end
 
-    local state = new_line_state(line, words, command_offset)
+    local state = new_line_state(line, words, command_offset, after_cursor)
     local user_data = {}
     local matcher, arg_index = root, 1
     local parents = {} -- where to go on when a linked matcher has all its arguments

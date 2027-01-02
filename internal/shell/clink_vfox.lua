@@ -150,7 +150,8 @@ clink.argmatcher("vfox"):nofiles():setdelayinit(function(vfox)
         :addarg(vfox_sdk_func)
         :addarg(function(word, word_index, line_state)
             -- With --detect the command takes no directory. The line can hold other commands too.
-            local line = line_state:getline():sub(line_state:getcommandoffset()):match("^[^&|]*")
+            -- The space is for a --detect that ends the line, after the cursor.
+            local line = line_state:getline():sub(line_state:getcommandoffset()):match("^[^&|]*") .. " "
             if line:find("%s%-%-detect%s") or line:find("%s%-%-detect=[1tT]") then
                 return {}
             end

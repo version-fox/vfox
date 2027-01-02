@@ -527,6 +527,11 @@ func TestClinkCompletesFiles(t *testing.T) {
 		"vfox link --detect nodejs & vfox link java ":     true,
 		"vfox link --detect nodejs && vfox ln java ":      true,
 		"vfox link nodejs dir & vfox link --detect java ": false,
+
+		// They count after the cursor too, up to the next command.
+		"vfox link nodejs <Tab> --detect":                  false,
+		"vfox link nodejs <Tab> --detect & vfox ls":        false,
+		"vfox link nodejs <Tab> & vfox link --detect java": true,
 	} {
 		if got := loadedClink(t).callFake("completes_files", lua.LString(line)); got != lua.LBool(want) {
 			t.Errorf("%q completes files: %v, want %v", line, got, want)
