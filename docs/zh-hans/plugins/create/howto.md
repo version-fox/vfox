@@ -330,6 +330,8 @@ end
 
 `ctx.rootPath`、`ctx.sdkInfo` 和 `ctx.options` 保留传给 `PostInstall` 的原始值。`PostInstall` 失败时，`ctx.stage` 为 `"PostInstall"`。后续步骤（如删除安装标记）失败时，值为 `"finalize"`。
 
+如果 `--reinstall` 正在替换一个完整的安装，`ctx.restoresPrevious` 为 `true`，之后 vfox 会将原安装恢复到同一路径。请保留它仍需要的注册项。
+
 多个版本可能共用注册表项。请先核实归属，只撤销本次安装所做的改动。钩子必须幂等，可以运行其他 vfox 命令。清理失败时请抛出错误。vfox 会报告两个错误并继续常规清理。
 
 ### PostMigrate

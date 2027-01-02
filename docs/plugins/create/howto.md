@@ -345,6 +345,8 @@ Define `PLUGIN:RollbackInstall(ctx)` in `hooks/rollback_install.lua` or `main.lu
 
 `ctx.rootPath`, `ctx.sdkInfo` and `ctx.options` have their original `PostInstall` values. `ctx.stage` is `"PostInstall"` if that hook failed or `"finalize"` if a later step failed, such as removing the installation marker.
 
+`ctx.restoresPrevious` is `true` if `--reinstall` was replacing a complete installation, which vfox then puts back at the same path. Keep the entries that installation still needs.
+
 Several versions may share registry keys. Check ownership and undo only changes made by this attempt. Make the hook idempotent. It may run other vfox commands. Raise an error if cleanup fails. vfox reports both errors and continues its normal cleanup.
 
 ### PostMigrate

@@ -53,7 +53,7 @@ function PLUGIN:PostInstall(ctx)
 end`)
 	mustWrite(t, filepath.Join(hooks, "rollback_install.lua"), `
 function PLUGIN:RollbackInstall(ctx)
-  assert(ctx.rootPath == self.root and ctx.options.flavor == "debug")
+  assert(ctx.rootPath == self.root and ctx.options.flavor == "debug" and ctx.restoresPrevious == false)
   local main = ctx.sdkInfo[PLUGIN.name]
   assert(main.version == "1.2.3" and main.note == "release")
   assert(ctx.sdkInfo.extra.note == "tools" and ctx.sdkInfo["add-extra"].version == "2")
@@ -113,7 +113,7 @@ func TestRollbackInstallOnFinalizeFailure(t *testing.T) {
 	p.rollbackInstall = func(ctx *plugin.RollbackInstallHookCtx) error {
 		calls++
 		main := ctx.SdkInfo["test-sdk"]
-		if ctx.Stage != "finalize" || ctx.RootPath != s.packagePath("3.12.7") || ctx.Options["flavor"] != "debug" ||
+		if ctx.Stage != "finalize" || ctx.RestoresPrevious || ctx.RootPath != s.packagePath("3.12.7") || ctx.Options["flavor"] != "debug" ||
 			main == nil || main.Version != "3.12.7" || main.Path != s.mainRuntimePath("3.12.7") {
 			t.Fatalf("wrong rollback context: %+v, main = %+v", ctx, main)
 		}
@@ -195,7 +195,7 @@ func TestRollbackInstallBeforeRestoringPrevious(t *testing.T) {
 	calls := 0
 	p.rollbackInstall = func(ctx *plugin.RollbackInstallHookCtx) error {
 		calls++
-		if ctx.Stage != "PostInstall" || ctx.RootPath != s.packagePath("1.0") || !s.hasPrevious("1.0") ||
+		if ctx.Stage != "PostInstall" || !ctx.RestoresPrevious || ctx.RootPath != s.packagePath("1.0") || !s.hasPrevious("1.0") ||
 			readHookLog(t, note) != "replacement" {
 			t.Error("rollback did not see the failed replacement with the previous version set aside")
 		}
@@ -260,7 +260,7 @@ func TestRollbackInstallOnFinalizeFailureOfCopyReinstall(t *testing.T) {
 	calls := 0
 	p.rollbackInstall = func(ctx *plugin.RollbackInstallHookCtx) error {
 		calls++
-		if ctx.Stage != "finalize" || ctx.SdkInfo["test-sdk"].Version != "mine" || !s.hasPrevious("mine") ||
+		if ctx.Stage != "finalize" || !ctx.RestoresPrevious || ctx.SdkInfo["test-sdk"].Version != "mine" || !s.hasPrevious("mine") ||
 			!exists(filepath.Join(ctx.RootPath, "replacement")) || !exists(s.copyMarkerPath("mine")) {
 			t.Error("rollback did not see the failed replacement under the copy's name")
 		}

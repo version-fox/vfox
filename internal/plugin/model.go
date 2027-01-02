@@ -149,6 +149,9 @@ const (
 type RollbackInstallHookCtx struct {
 	PostInstallHookCtx
 	Stage string `json:"stage"`
+	// RestoresPrevious says that the installation being replaced comes back to
+	// RootPath after the hook, so what is registered for that path stays valid.
+	RestoresPrevious bool `json:"restoresPrevious"`
 }
 
 // PostMigrateHookCtx describes a version after its install directory moved.

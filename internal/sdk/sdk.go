@@ -979,6 +979,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			// The plugin may need files that moves.undo or restorePrevious
 			// would take away, including the installer itself.
 			if rollback != nil {
+				rollback.RestoresPrevious = setAside
 				err := withPostInstallLock(b.versionLockPath(key), func() error {
 					return b.plugin.RollbackInstall(rollback)
 				})
