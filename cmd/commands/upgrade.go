@@ -403,7 +403,7 @@ func installRelease(httpClient *http.Client, exePath, binURL, diffURL, latestVer
 		if err := os.WriteFile(batchFile, []byte(batchContent), 0666); err != nil {
 			return cli.Exit("Failed to clear: "+err.Error(), 1)
 		}
-		cmd := util.PowerShellCommand(fmt.Sprintf("& '%s'", strings.ReplaceAll(batchFile, "'", "''")))
+		cmd := util.PowerShellCommand(upgradeBatchCommand(batchFile))
 		if err := cmd.Start(); err != nil {
 			return cli.Exit("Failed to launch shell: "+err.Error(), 1)
 		}
@@ -424,4 +424,11 @@ func installRelease(httpClient *http.Client, exePath, binURL, diffURL, latestVer
 		_, _ = os.Stdin.Read(b)
 	}
 	return nil
+}
+
+// upgradeBatchCommand builds the PowerShell command line that launches the
+// Windows post-upgrade cleanup batch file literally, even when its path holds
+// ASCII or typographic single quotes.
+func upgradeBatchCommand(batchFile string) string {
+	return "& " + util.PowerShellQuote(batchFile)
 }

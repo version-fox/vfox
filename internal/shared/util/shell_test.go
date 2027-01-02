@@ -23,7 +23,7 @@ import (
 	"unicode/utf16"
 )
 
-func TestPsSingleQuote(t *testing.T) {
+func TestPowerShellQuote(t *testing.T) {
 	tests := []struct {
 		input    string
 		expected string
@@ -34,12 +34,17 @@ func TestPsSingleQuote(t *testing.T) {
 		{`path with "quotes"`, `'path with "quotes"'`},
 		{`it's a path`, `'it''s a path'`},
 		{`C:\Users\Bob\it's vfox`, `'C:\Users\Bob\it''s vfox'`},
+		{"a'b", "'a''b'"},
+		{"a\u2018b", "'a\u2018\u2018b'"},
+		{"a\u2019b", "'a\u2019\u2019b'"},
+		{"a\u201ab", "'a\u201a\u201ab'"},
+		{"a\u201bb", "'a\u201b\u201bb'"},
 		{"", "''"},
 	}
 	for _, tc := range tests {
-		got := psSingleQuote(tc.input)
+		got := PowerShellQuote(tc.input)
 		if got != tc.expected {
-			t.Errorf("psSingleQuote(%q) = %q, want %q", tc.input, got, tc.expected)
+			t.Errorf("PowerShellQuote(%q) = %q, want %q", tc.input, got, tc.expected)
 		}
 	}
 }

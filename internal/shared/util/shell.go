@@ -25,20 +25,29 @@ import (
 	"unicode/utf16"
 )
 
-// psSingleQuote returns s wrapped in a PowerShell single-quoted string
-// literal. Inside a single-quoted literal the only special character is
-// the single quote itself, which is escaped by doubling it. Spaces, double
-// quotes, backslashes and angle brackets are all preserved literally, so
-// this is safe for embedding Windows paths.
-func psSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+var powerShellQuotes = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
+// PowerShellQuote returns s wrapped in a PowerShell single-quoted string
+// literal. PowerShell terminates a single-quoted literal on U+0027 and the
+// typographic single-quote characters U+2018..U+201B, so each of those five
+// characters is escaped by doubling it. Spaces, double quotes, backslashes,
+// and angle brackets are all preserved literally, so this is safe for
+// embedding Windows paths.
+func PowerShellQuote(s string) string {
+	return "'" + powerShellQuotes.Replace(s) + "'"
 }
 
 // PowerShellEncodedCommand encodes script as a UTF-16LE base64 string
 // suitable for powershell.exe -EncodedCommand. The result consists only of
 // [A-Za-z0-9+/=], so it survives the cmd-line layer unchanged even when the
 // script itself contains spaces, quotes, or backslashes. PowerShell-only
-// call sites (junction creation, upgrade launcher) use this transport via
+// call sites (such as the upgrade launcher) use this transport via
 // PowerShellCommand.
 func PowerShellEncodedCommand(script string) string {
 	utf16CodeUnits := utf16.Encode([]rune(script))
@@ -122,9 +131,9 @@ func needsOuterQuotes(command string, isProgram func(string) bool) bool {
 
 // PowerShellCommand builds an *exec.Cmd that runs the given PowerShell
 // script without any shell interpretation. Use this for PowerShell syntax
-// (for example New-Item or `& 'path'`). On Unix it falls back to
-// /bin/sh -c so callers remain testable; the Windows-only call sites guard
-// with IsWindows or runtime checks.
+// (for example `& 'path'`). On Unix it falls back to /bin/sh -c so callers
+// remain testable; the Windows-only call sites guard with IsWindows or
+// runtime checks.
 func PowerShellCommand(script string) *exec.Cmd {
 	if runtime.GOOS == "windows" {
 		return exec.Command("powershell.exe", powershellArgs(script)...)
