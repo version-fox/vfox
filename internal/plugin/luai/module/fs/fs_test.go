@@ -930,12 +930,36 @@ func TestCopyDirectoryJunction(t *testing.T) {
 	if !env.IsDirSymlink(filepath.Join(copied, "lib-link")) {
 		t.Fatal("copied lib-link is not a junction")
 	}
+	originalTarget, err := os.Readlink(filepath.Join(tree, "lib-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copiedTarget, err := os.Readlink(filepath.Join(copied, "lib-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if copiedTarget != originalTarget {
+		t.Fatalf("copied lib-link target = %q, want %q", copiedTarget, originalTarget)
+	}
 	if _, err := os.Stat(filepath.Join(copied, "zz", "z.txt")); err != nil {
 		t.Fatal(err)
 	}
+	occupied := filepath.Join(root, "occupied")
+	writeFile(t, filepath.Join(occupied, "lib-link"), "keep", 0o644)
+	if err := copyDirectory(tree, occupied); err == nil {
+		t.Fatal("copyDirectory replaced an existing destination entry")
+	}
+	assertFileContent(t, filepath.Join(occupied, "lib-link"), "keep")
 	copied2 := filepath.Join(root, "copied2")
 	if err := copyDirectory(filepath.Join(tree, "lib-link"), copied2); err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Lstat(copied2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() {
+		t.Fatal("copied2 is not a real directory")
 	}
 	if _, err := os.Stat(filepath.Join(copied2, "a.txt")); err != nil {
 		t.Fatal(err)
