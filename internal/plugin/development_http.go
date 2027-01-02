@@ -51,9 +51,12 @@ func (t *developmentTransport) RoundTrip(req *http.Request) (*http.Response, err
 	if L == nil {
 		return nil, fmt.Errorf("HTTP handler requires the invoking Lua thread")
 	}
-	headers := make(map[string]string, len(req.Header))
+	headers := make(map[string]string, len(req.Header)+1)
 	for name := range req.Header {
 		headers[name] = req.Header.Get(name)
+	}
+	if req.Host != "" {
+		headers["Host"] = req.Host
 	}
 	request, err := codec.Marshal(L, struct {
 		Method  string            `json:"method"`

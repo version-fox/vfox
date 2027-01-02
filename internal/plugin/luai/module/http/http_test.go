@@ -17,11 +17,17 @@
 package http
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
+	"crypto/tls"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -695,6 +701,8 @@ func TestGitHubTokenIsForTheGitHubAPIOnly(t *testing.T) {
 		{"blank token", " \n", api, "", ""},
 		{"header of the plugin", "secret", api, `["authorization"] = "token mine"`, "token mine"},
 		{"empty header of the plugin", "secret", api, `Authorization = ""`, ""},
+		{"host override", "secret", api, `Host = "mirror.example"`, ""},
+		{"host override with port", "secret", api, `Host = "api.github.com:443"`, ""},
 		{"not encrypted", "secret", "http://api.github.com/x", "", ""},
 		{"another port", "secret", "https://api.github.com:8443/x", "", ""},
 		{"longer host", "secret", "https://api.github.com.example/x", "", ""},
@@ -774,4 +782,230 @@ func TestGitHubTokenIsNotSentAfterARedirect(t *testing.T) {
 	if !slices.Equal(transport.sent, want) {
 		t.Errorf("sent %v, want %v", transport.sent, want)
 	}
+}
+
+type customRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (c customRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return c.base.RoundTrip(req)
+}
+
+func TestHostHeaderOverride(t *testing.T) {
+	var gotHost, gotControl string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.Host
+		gotControl = r.Header.Get("X-One")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer srv.Close()
+
+	for _, key := range []string{"Host", "host"} {
+		t.Run(key, func(t *testing.T) {
+			s := lua.NewState()
+			defer s.Close()
+			PreloadWithOptions(s, config.EmptyProxy, nil, Options{Output: &bytes.Buffer{}})
+			target := filepath.Join(t.TempDir(), "file")
+			s.SetGlobal("url", lua.LString(srv.URL+"/resource"))
+			s.SetGlobal("target", lua.LString(target))
+			s.SetGlobal("key", lua.LString(key))
+
+			for _, call := range []string{
+				`local r, err = http.get({url = url, headers = {[key] = "override.example", ["X-One"] = "1"}}); assert(err == nil and r.status_code == 200, tostring(err))`,
+				`local r, err = http.head({url = url, headers = {[key] = "override.example", ["X-One"] = "1"}}); assert(err == nil and r.status_code == 200, tostring(err))`,
+				`local err = http.download_file({url = url, headers = {[key] = "override.example", ["X-One"] = "1"}}, target); assert(err == nil, tostring(err))`,
+			} {
+				gotHost, gotControl = "", ""
+				if err := s.DoString("local http = require('http')\n" + call); err != nil {
+					t.Fatal(err)
+				}
+				if gotHost != "override.example" || gotControl != "1" {
+					t.Fatalf("call %q with key %q: got Host=%q X-One=%q", call, key, gotHost, gotControl)
+				}
+			}
+		})
+	}
+}
+
+func startRawProxy(t *testing.T) (addr string, got <-chan [3]string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	ch := make(chan [3]string, 2)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			reqLine, err := tp.ReadLine()
+			if err == nil {
+				if hdrs, err := tp.ReadMIMEHeader(); err == nil {
+					ch <- [3]string{reqLine, hdrs.Get("Host"), hdrs.Get("Authorization")}
+				}
+			}
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+			_ = conn.Close()
+		}
+	}()
+	return ln.Addr().String(), ch
+}
+
+func TestHostHeaderOverrideAndWrapTransportProxy(t *testing.T) {
+	const script = `
+		local http = require("http")
+		local resp, err = http.get({
+			url = "http://10.0.0.5/index.json?a=1",
+			headers = {
+				Host = "internal.example",
+				Authorization = "Bearer test",
+			}
+		})
+		assert(err == nil, err)
+		assert(resp.status_code == 200)
+		assert(resp.body == "ok")
+	`
+
+	t.Run("without WrapTransport", func(t *testing.T) {
+		addr, got := startRawProxy(t)
+		s := lua.NewState()
+		defer s.Close()
+		PreloadWithOptions(s, &config.Proxy{Enable: true, Url: "http://" + addr}, nil, Options{})
+		if err := s.DoString(script); err != nil {
+			t.Fatal(err)
+		}
+		wire := <-got
+		if wire[0] != "GET http://10.0.0.5/index.json?a=1 HTTP/1.1" || wire[1] != "internal.example" || wire[2] != "Bearer test" {
+			t.Fatalf("proxy saw line=%q host=%q auth=%q", wire[0], wire[1], wire[2])
+		}
+	})
+
+	t.Run("with WrapTransport returning custom RoundTripper", func(t *testing.T) {
+		addr, got := startRawProxy(t)
+		wrapCalled := false
+		s := lua.NewState()
+		defer s.Close()
+		PreloadWithOptions(s, &config.Proxy{Enable: true, Url: "http://" + addr}, nil, Options{
+			WrapTransport: func(base http.RoundTripper) http.RoundTripper {
+				wrapCalled = true
+				return customRoundTripper{base: base}
+			},
+		})
+		if err := s.DoString(script); err != nil {
+			t.Fatal(err)
+		}
+		if !wrapCalled {
+			t.Fatalf("expected WrapTransport to be called")
+		}
+		wire := <-got
+		if wire[0] != "GET http://10.0.0.5/index.json?a=1 HTTP/1.1" || wire[1] != "internal.example" || wire[2] != "Bearer test" {
+			t.Fatalf("proxy saw line=%q host=%q auth=%q", wire[0], wire[1], wire[2])
+		}
+
+		// Invalid Host header fails without leaking embedded secrets.
+		bad := `
+			local http = require("http")
+			local _, err = http.get({
+				url = "http://10.0.0.5/index.json",
+				headers = { host = "https://user:TOKEN@mirror.corp" }
+			})
+			assert(err ~= nil, "expected error")
+			assert(not string.find(err, "TOKEN", 1, true), "leaked secret: " .. err)
+		`
+		if err := s.DoString(bad); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("doWithHostProxyFix supports https proxy", func(t *testing.T) {
+		certSrv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		cert := certSrv.TLS.Certificates[0]
+		certSrv.Close()
+
+		tlsLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tlsLn.Close()
+		got := make(chan [2]string, 1)
+		go func() {
+			conn, err := tlsLn.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			tp := textproto.NewReader(bufio.NewReader(conn))
+			reqLine, err := tp.ReadLine()
+			if err == nil {
+				if hdrs, err := tp.ReadMIMEHeader(); err == nil {
+					got <- [2]string{reqLine, hdrs.Get("Host")}
+				}
+			}
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+		}()
+
+		proxyURL, _ := url.Parse("https://" + tlsLn.Addr().String())
+		client := &http.Client{
+			Transport: &http.Transport{
+				Proxy:           http.ProxyURL(proxyURL),
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			},
+			Timeout: 2 * time.Second,
+		}
+		req, _ := http.NewRequest(http.MethodGet, "http://10.0.0.5/index.json", nil)
+		req.Host = "internal.example"
+		resp, err := doWithHostProxyFix(client, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		pair := <-got
+		if pair[0] != "GET http://10.0.0.5/index.json HTTP/1.1" || pair[1] != "internal.example" {
+			t.Fatalf("https proxy saw line=%q host=%q", pair[0], pair[1])
+		}
+	})
+
+	t.Run("doWithHostProxyFix keeps client timeout on stalling proxy", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		defer func() {
+			close(release)
+			_ = ln.Close()
+		}()
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = http.ReadRequest(bufio.NewReader(conn))
+			<-release
+		}()
+		proxyURL, _ := url.Parse("http://" + ln.Addr().String())
+		client := &http.Client{
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyURL(proxyURL),
+				ResponseHeaderTimeout: 5 * time.Second,
+			},
+			Timeout: 100 * time.Millisecond,
+		}
+		req, _ := http.NewRequest(http.MethodGet, "http://10.0.0.5/stall", nil)
+		req.Host = "internal.example"
+		start := time.Now()
+		_, err = doWithHostProxyFix(client, req)
+		if err == nil {
+			t.Fatal("expected timeout error from stalling proxy")
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("stalling proxy waited %v, want ~100ms timeout", elapsed)
+		}
+	})
 }

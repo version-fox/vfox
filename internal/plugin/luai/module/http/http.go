@@ -180,8 +180,8 @@ func (m *Module) request(L *lua.LState, method string) int {
 func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, error) {
 	token := strings.TrimSpace(m.getenv(githubToken))
 	_, authorized := req.Header["Authorization"]
-	if token == "" || authorized || !isGitHubAPI(req.URL) {
-		return client.Do(req)
+	if token == "" || authorized || !isGitHubAPI(req.URL) || (req.Host != "" && !strings.EqualFold(req.Host, req.URL.Host)) {
+		return doWithHostProxyFix(client, req)
 	}
 	withToken := req.Clone(req.Context())
 	withToken.Header.Set("Authorization", "Bearer "+token)
@@ -192,7 +192,7 @@ func (m *Module) do(client *http.Client, req *http.Request) (*http.Response, err
 		return resp, err
 	}
 	_ = resp.Body.Close() // Only the answer to the second request is used.
-	return client.Do(req)
+	return doWithHostProxyFix(client, req)
 }
 
 // isGitHubAPI reports whether a request for u goes to GitHub itself, encrypted.
@@ -212,9 +212,26 @@ func (m *Module) newRequest(L *lua.LState, method string, param *lua.LTable) (*h
 		return nil, util.RedactError(err)
 	}
 	if table, ok := param.RawGetString("headers").(*lua.LTable); ok {
+		var headerErr error
 		table.ForEach(func(key lua.LValue, value lua.LValue) {
-			req.Header.Add(key.String(), value.String())
+			if headerErr != nil {
+				return
+			}
+			k := key.String()
+			v := value.String()
+			if strings.EqualFold(k, "Host") {
+				if err := util.ValidateHostHeader(v); err != nil {
+					headerErr = err
+					return
+				}
+				req.Host = v
+				return
+			}
+			req.Header.Add(k, v)
 		})
+		if headerErr != nil {
+			return nil, headerErr
+		}
 	}
 	m.ensureUserAgent(L, req)
 	return req, nil
@@ -357,11 +374,28 @@ func newModule(proxy *config.Proxy, settings *config.HTTP) *Module {
 	}
 }
 
+func doWithHostProxyFix(client *http.Client, req *http.Request) (*http.Response, error) {
+	if req.Host != "" && req.URL != nil && req.URL.Scheme == "http" && !strings.EqualFold(req.Host, req.URL.Host) {
+		if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil {
+			if proxyURL, err := tr.Proxy(req); err == nil && proxyURL != nil && (proxyURL.Scheme == "http" || proxyURL.Scheme == "https") {
+				proxyClient := &http.Client{
+					Transport:     util.WithHostOverrideProxyFix(tr),
+					Timeout:       client.Timeout,
+					CheckRedirect: client.CheckRedirect,
+					Jar:           client.Jar,
+				}
+				return proxyClient.Do(req)
+			}
+		}
+	}
+	return client.Do(req)
+}
+
 func createModule(proxy *config.Proxy, settings *config.HTTP, options Options) lua.LGFunction {
 	return func(L *lua.LState) int {
 		m := newModule(proxy, settings)
 		if options.WrapTransport != nil {
-			transport := options.WrapTransport(m.client.Transport)
+			transport := options.WrapTransport(util.WithHostOverrideProxyFix(m.client.Transport))
 			m.client.Transport = transport
 			m.downloadClient.Transport = transport
 		}
