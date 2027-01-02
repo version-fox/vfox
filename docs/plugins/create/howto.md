@@ -43,6 +43,7 @@ The full list of hooks callable from vfox.
 | [hooks/pre_install.lua](#preinstall)            | ✅           | Parse version and return pre-installation information                           |
 | [hooks/env_keys.lua](#envkeys)                  | ✅           | Configure environment variables                                                 |
 | [hooks/post_install.lua](#postinstall)          | ❌           | Execute additional operations after install, such as compiling source code, etc |
+| [hooks/rollback_install.lua](#rollbackinstall) <Badge type="tip" text=">= 1.1.2" vertical="middle" /> | ❌ | Undo changes outside the SDK directory when an install fails after `PostInstall` started |
 | [hooks/pre_use.lua](#preuse)                    | ❌           | An opportunity to change the version before using it                            |
 | [hooks/parse_legacy_file.lua](#parselegacyfile) | ❌           | Custom parser for legacy version files                                          |
 | [hooks/pre_uninstall.lua](#preuninstall)        | ❌           | Perform some operations before uninstalling targeted version                    |
@@ -335,6 +336,28 @@ end
 ```
 
 For a copy made with `vfox install --as`, `sdkInfo.version` is the name of the copy (for example `3.12-db`), the same name as its directory. `PreInstall` is still called with the version the user asked for, and the version it returns is the one the copy resolved to. `PostInstall` is not given that resolved release separately. If it needs the release, return it as `note` from `PreInstall` and read `sdkInfo.note`; `note` is passed through unchanged. For a normal install, `sdkInfo.version` is already the resolved release. The `note` value reaches `PostInstall` and only the first `Fingerprint` call after the install; when `vfox doctor` runs `Fingerprint` again later, `sdkInfo.note` is an empty string.
+
+### RollbackInstall
+
+<Badge type="tip" text=">= 1.1.2" />
+
+An optional hook in `hooks/rollback_install.lua` (or `main.lua`). `vfox install` calls it **once**, before it deletes the failed payload, and only if `PostInstall` had already started: when that hook returns an error, and when the install fails later while it is being finished. A plugin that does not implement it is cleaned up exactly as before. This is not `PreUninstall`: that hook runs only for a finished version that is being removed, and calling it on a partial installation would be unsafe when several versions share registry keys.
+
+```lua
+function PLUGIN:RollbackInstall(ctx)
+    local rootPath = ctx.rootPath                 -- version directory, still on disk
+    local main = ctx.sdkInfo[PLUGIN.name]         -- same paths PostInstall received
+    local version = ctx.version                    -- resolved target, the stored name
+    local stage = ctx.stage                        -- "post_install" or "finalize"
+    local cause = ctx.error                        -- the install failure, as text
+    local options = ctx.options or {}
+    -- Check that this attempt owns the change, then undo only that change.
+end
+```
+
+`ctx.sdkInfo` and `ctx.options` are the tables `PostInstall` received. `ctx.version` is the name the installation is stored under, which for `vfox install --as` is the copy name. `ctx.stage` is `"post_install"` when `PostInstall` failed and `"finalize"` when the install failed after that hook returned. `ctx.error` is that failure; it does not include an error from this hook.
+
+The return value is ignored. Raise an error if the undo cannot be completed. vfox keeps the original install error and reports the rollback error beside it. The payload is deleted afterwards either way, so undo what lives outside the version directory here. A plugin that needs to install again says so in the error. Keep the hook idempotent: it runs once per failed attempt, and a later install of the same version starts over.
 
 ### PostMigrate
 

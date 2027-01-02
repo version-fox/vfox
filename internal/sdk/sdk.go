@@ -943,6 +943,18 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 		}
 	}
 	success := false
+	// Set once PostInstall is about to run, so a failure of that hook and a
+	// failure while finishing afterwards both get one rollback chance. The
+	// items stay nil until the payload exists, which is before that flag.
+	// rollbackStage is set when that hook returns an error; anything later is
+	// a finalize failure.
+	postInstallStarted := false
+	rollbackStage := plugin.RollbackStageFinalize
+	var (
+		mainItem         *plugin.InstalledPackageItem
+		additionItems    []*plugin.InstalledPackageItem
+		installedPackage map[string]*plugin.InstalledPackageItem
+	)
 	logger.Debugf("Installing to path: %s\n", newDirPath)
 	// The old directory is only moved aside, so that it can be put back if the new
 	// installation fails. What an interrupted installation left is not worth that.
@@ -975,6 +987,26 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	var moves localMoves
 	defer func() {
 		if !success {
+			// One chance, before the payload is deleted, and only after PostInstall
+			// started. A plugin without the hook is left as before. A rollback error
+			// is reported beside the install error, which stays the original one.
+			if postInstallStarted && mainItem != nil && b.plugin.HasFunction("RollbackInstall") {
+				cause := ""
+				if installErr != nil {
+					cause = installErr.Error()
+				}
+				rollbackErr := b.plugin.RollbackInstall(&plugin.RollbackInstallHookCtx{
+					RootPath: newDirPath,
+					SdkInfo:  installedPackage,
+					Options:  opts.ToolOptions,
+					Version:  string(key),
+					Stage:    rollbackStage,
+					Error:    cause,
+				})
+				if rollbackErr != nil {
+					installErr = errors.Join(installErr, plugin.HookError("plugin [RollbackInstall] method error: ", rollbackErr))
+				}
+			}
 			if preserveExisting {
 				if markerWritten {
 					if err := os.Remove(markerPath); err != nil && !os.IsNotExist(err) {
@@ -1083,13 +1115,12 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	if err != nil {
 		return "", err
 	}
-	mainItem := &plugin.InstalledPackageItem{
+	mainItem = &plugin.InstalledPackageItem{
 		Name:    mainSdk.Name,
 		Version: string(key),
 		Path:    path,
 		Note:    mainSdk.Note,
 	}
-	var additionItems []*plugin.InstalledPackageItem
 	if len(installInfo.Addition) > 0 {
 		pterm.Printf("There are %d additional files that need to be downloaded...\n", len(installInfo.Addition))
 		for i, oSdk := range installInfo.Addition {
@@ -1111,7 +1142,7 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 			})
 		}
 	}
-	installedPackage := hookSdkInfo(mainItem, additionItems)
+	installedPackage = hookSdkInfo(mainItem, additionItems)
 	postCtx := &plugin.PostInstallHookCtx{
 		RootPath: newDirPath,
 		SdkInfo:  installedPackage,
@@ -1119,10 +1150,12 @@ func (b *impl) install(version, name Version, opts InstallOptions) (installed Ve
 	}
 	if b.plugin.HasFunction("PostInstall") {
 		logger.Debugf("Running post-installation steps...\n")
+		postInstallStarted = true
 		err = withPostInstallLock(b.versionLockPath(key), func() error {
 			return b.plugin.PostInstall(postCtx)
 		})
 		if err != nil {
+			rollbackStage = plugin.RollbackStagePostInstall
 			return "", plugin.HookError("plugin [PostInstall] method error: ", err)
 		}
 	}

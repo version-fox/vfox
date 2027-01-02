@@ -103,10 +103,11 @@ function PLUGIN:PreUninstall(ctx) end
 function PLUGIN:ParseLegacyFile(ctx) return {} end
 function PLUGIN:PreUse(ctx) return {} end
 function PLUGIN:PostInstall(ctx) end
+function PLUGIN:RollbackInstall(ctx) end
 function PLUGIN:PostMigrate(ctx) end
 `
 
-const allOptionalHooks = "PostInstall PreUse ParseLegacyFile PreUninstall Fingerprint Detect Paths PostMigrate"
+const allOptionalHooks = "PostInstall RollbackInstall PreUse ParseLegacyFile PreUninstall Fingerprint Detect Paths PostMigrate"
 
 func TestInfoShowsWhatAPluginDeclares(t *testing.T) {
 	f := newCLIFixture(t, false)
