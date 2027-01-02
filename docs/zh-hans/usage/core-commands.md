@@ -668,6 +668,8 @@ $ vfox current ninja
 no current version of ninja (1.11.1 in project scope, not installed)
 ```
 
+没有任何作用域设置版本，而项目的旧版本文件无法读取时，`vfox current <sdk>` 会指出该文件并给出原因。
+
 使用 `--long` 时，每个版本后面会显示它的作用域和需要编辑的文件：
 
 ```shell

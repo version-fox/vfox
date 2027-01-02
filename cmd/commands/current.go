@@ -18,6 +18,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/pterm/pterm"
@@ -126,7 +127,15 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	defer manager.Close()
 	sdkName := cmd.Args().First()
 	long := cmd.Bool("long")
-	chain, err := loadToolChainForSDK(manager, sdkName, env.Global, env.Session, env.Project)
+	// A legacy version file that cannot be read configures nothing, as before. Keep
+	// the failures so that `vfox current <sdk>` can say why it found no version.
+	var legacyFailures []*sdk.LegacyFileError
+	chain, err := loadToolChainWithLegacyErrors(manager, sdkName, func(_ string, err error) {
+		var failure *sdk.LegacyFileError
+		if errors.As(err, &failure) {
+			legacyFailures = append(legacyFailures, failure)
+		}
+	}, env.Global, env.Session, env.Project)
 	if err != nil {
 		// as Sdk.Current did: version files that cannot be read configure nothing
 		logger.Debugf("Cannot read the version files: %v\n", err)
@@ -177,6 +186,20 @@ func currentCmd(ctx context.Context, cmd *cli.Command) error {
 	if !current.Installed && !current.isSystem() {
 		if current.Required != nil {
 			return fmt.Errorf("no current version of %s (%s)", sdkName, current.notInstalled(long))
+		}
+		if len(legacyFailures) > 0 {
+			// Skip the legacy file reason when .vfox.toml already names this SDK
+			// (e.g. an empty string or a table without version), matching prune.go.
+			if projectToml, ok := chain.GetTomlByScope(env.Project); ok && projectToml != nil {
+				if _, set := projectToml.GetToolVersion(sdkName); set {
+					return fmt.Errorf("no current version of %s", sdkName)
+				}
+			}
+			failure := legacyFailures[0]
+			if reason := failure.Reason(); reason != "" {
+				return fmt.Errorf("no current version of %s (%s could not be read: %s)", sdkName, failure.Filename, reason)
+			}
+			return fmt.Errorf("no current version of %s (%s could not be read)", sdkName, failure.Filename)
 		}
 		return fmt.Errorf("no current version of %s", sdkName)
 	}
