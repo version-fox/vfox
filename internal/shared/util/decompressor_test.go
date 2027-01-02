@@ -1123,6 +1123,409 @@ func TestTarDecompressorsExtractHardLinksThroughSymlinksInsideDest(t *testing.T)
 	}
 }
 
+// Regression test for issue #1352: on Windows, os.Root.MkdirAll panics in Go
+// 1.26/1.27 when a trailing directory symlink collapses back to its parent
+// directory (such as a/x -> ../a or a/x -> . with a hard link at a/x/z).
+func TestTarDecompressorsExtractHardLinksThroughRelativeParentSymlink(t *testing.T) {
+	skipWithoutSymlinks(t)
+	layouts := []struct {
+		name     string
+		linkname string
+	}{
+		{name: "parent-dotdot", linkname: "../a"},
+		{name: "self-dot", linkname: "."},
+	}
+	for _, layout := range layouts {
+		t.Run(layout.name, func(t *testing.T) {
+			for _, format := range tarFormats {
+				t.Run(format.archive, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+					assertExtractHardLinkThroughRelativeParent(t, archivePath, dest, format.compress, layout.linkname)
+				})
+			}
+		})
+	}
+}
+
+func assertExtractHardLinkThroughRelativeParent(t *testing.T, archivePath, dest string, compress func(io.Writer) (io.WriteCloser, error), linkname string) {
+	t.Helper()
+	writeTar(t, archivePath, compress, []tarEntry{
+		{header: tar.Header{Name: "demo-1.0/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+		{header: tar.Header{Name: "demo-1.0/a/x", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: linkname}},
+		{header: tar.Header{Name: "demo-1.0/a/x/z", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "demo-1.0/b"}},
+	})
+
+	if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+		t.Fatalf("Failed to decompress: %v", err)
+	}
+	srcInfo, err := os.Stat(filepath.Join(dest, "b"))
+	if err != nil {
+		t.Fatalf("source file b missing: %v", err)
+	}
+	linkPath := filepath.Join(dest, "a", "z")
+	linkInfo, err := os.Stat(linkPath)
+	if err != nil {
+		t.Fatalf("hard link a/z missing: %v", err)
+	}
+	if !os.SameFile(srcInfo, linkInfo) {
+		t.Errorf("a/z is not a hard link to b")
+	}
+	content, err := os.ReadFile(linkPath)
+	if err != nil {
+		t.Fatalf("Failed to read a/z: %v", err)
+	}
+	if string(content) != "b\n" {
+		t.Errorf("a/z: expected %q, got %q", "b\n", string(content))
+	}
+}
+
+// Regression test for issue #1352 when the destination lives below a Windows
+// junction (for example VFOX_HOME moved with mklink /J). filepath.EvalSymlinks
+// fails for paths with a junction in the middle, so resolveHardLinkPath must
+// not rely on it.
+func TestTarDecompressorsExtractHardLinksBelowJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows junction test")
+	}
+	skipWithoutSymlinks(t)
+	layouts := []struct {
+		name     string
+		linkname string
+	}{
+		{name: "parent-dotdot", linkname: "../a"},
+		{name: "self-dot", linkname: "."},
+	}
+	for _, layout := range layouts {
+		t.Run(layout.name, func(t *testing.T) {
+			for _, format := range tarFormats {
+				t.Run(format.archive, func(t *testing.T) {
+					tempDir := t.TempDir()
+					realRoot := filepath.Join(tempDir, "real")
+					if err := os.MkdirAll(realRoot, 0755); err != nil {
+						t.Fatal(err)
+					}
+					juncRoot := filepath.Join(tempDir, "junc")
+					if err := MkSymlink(realRoot, juncRoot); err != nil {
+						t.Fatalf("MkSymlink junction failed: %v", err)
+					}
+					t.Cleanup(func() { _ = os.Remove(juncRoot) })
+
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(juncRoot, "dest")
+					assertExtractHardLinkThroughRelativeParent(t, archivePath, dest, format.compress, layout.linkname)
+				})
+			}
+		})
+	}
+}
+
+// Verify compatibility with main on archives where a parent symlink points to a
+// directory inside dest that does not exist yet: deeper paths (l/deeper/z)
+// succeed and create the directory, while a hard link directly under the
+// dangling symlink (l/z) is refused with a clear error.
+func TestTarDecompressorsExtractHardLinksThroughSymlinkToMissingDir(t *testing.T) {
+	skipWithoutSymlinks(t)
+	allowedLayouts := []struct {
+		name        string
+		symlinkName string
+		linkname    string
+		hardlink    string
+	}{
+		{
+			name:        "top-level symlink deeper path",
+			symlinkName: "root/l",
+			linkname:    "sub",
+			hardlink:    "root/l/deeper/z",
+		},
+		{
+			name:        "relative symlink deeper path",
+			symlinkName: "root/a/l",
+			linkname:    "../sub",
+			hardlink:    "root/a/l/deeper/z",
+		},
+	}
+	for _, layout := range allowedLayouts {
+		t.Run(layout.name, func(t *testing.T) {
+			for _, format := range tarFormats {
+				t.Run(format.archive, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+
+					writeTar(t, archivePath, format.compress, []tarEntry{
+						{header: tar.Header{Name: "root/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+						{header: tar.Header{Name: layout.symlinkName, Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: layout.linkname}},
+						{header: tar.Header{Name: layout.hardlink, Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/b"}},
+					})
+
+					if err := NewDecompressor(archivePath).Decompress(dest); err != nil {
+						t.Fatalf("Failed to decompress: %v", err)
+					}
+					srcInfo, err := os.Stat(filepath.Join(dest, "b"))
+					if err != nil {
+						t.Fatalf("source file b missing: %v", err)
+					}
+					linkPath := filepath.Join(dest, "sub", "deeper", "z")
+					linkInfo, err := os.Stat(linkPath)
+					if err != nil {
+						t.Fatalf("hard link sub/deeper/z missing: %v", err)
+					}
+					if !os.SameFile(srcInfo, linkInfo) {
+						t.Errorf("sub/deeper/z is not a hard link to b")
+					}
+				})
+			}
+		})
+	}
+
+	t.Run("directly under dangling symlink refused", func(t *testing.T) {
+		for _, format := range tarFormats {
+			t.Run(format.archive, func(t *testing.T) {
+				tempDir := t.TempDir()
+				archivePath := filepath.Join(tempDir, format.archive)
+				dest := filepath.Join(tempDir, "dest")
+
+				writeTar(t, archivePath, format.compress, []tarEntry{
+					{header: tar.Header{Name: "root/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+					{header: tar.Header{Name: "root/l", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: "sub"}},
+					{header: tar.Header{Name: "root/l/z", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/b"}},
+				})
+
+				err := NewDecompressor(archivePath).Decompress(dest)
+				if err == nil {
+					t.Fatal("expected error for hard link directly under dangling symlink")
+				}
+				if !strings.Contains(err.Error(), "does not exist") {
+					t.Errorf("expected 'does not exist' error, got: %v", err)
+				}
+				if _, statErr := os.Lstat(filepath.Join(dest, "sub", "z")); !os.IsNotExist(statErr) {
+					t.Errorf("expected no hard link at sub/z, got err: %v", statErr)
+				}
+			})
+		}
+	})
+
+	// On POSIX systems, l -> nothing/../a and l -> f/../a (where f is a file)
+	// fail to resolve even though lexical cleaning yields dest/a, which exists.
+	// Windows collapses ".." lexically before filesystem resolution, so main
+	// installs both archives there.
+	brokenDotDotLayouts := []struct {
+		name     string
+		linkname string
+	}{
+		{name: "missing dir before dotdot", linkname: "nothing/../a"},
+		{name: "regular file before dotdot", linkname: "f/../a"},
+	}
+	for _, layout := range brokenDotDotLayouts {
+		t.Run(layout.name, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows collapses .. lexically before resolving symlink targets")
+			}
+			for _, format := range tarFormats {
+				t.Run(format.archive, func(t *testing.T) {
+					tempDir := t.TempDir()
+					archivePath := filepath.Join(tempDir, format.archive)
+					dest := filepath.Join(tempDir, "dest")
+
+					writeTar(t, archivePath, format.compress, []tarEntry{
+						{header: tar.Header{Name: "root/a/", Mode: 0755, Typeflag: tar.TypeDir}},
+						{header: tar.Header{Name: "root/b", Mode: 0644, Typeflag: tar.TypeReg}, body: "b\n"},
+						{header: tar.Header{Name: "root/f", Mode: 0644, Typeflag: tar.TypeReg}, body: "f\n"},
+						{header: tar.Header{Name: "root/l", Mode: 0777, Typeflag: tar.TypeSymlink, Linkname: layout.linkname}},
+						{header: tar.Header{Name: "root/l/z", Mode: 0644, Typeflag: tar.TypeLink, Linkname: "root/b"}},
+					})
+
+					err := NewDecompressor(archivePath).Decompress(dest)
+					if err == nil {
+						t.Fatalf("expected error for hard link under broken symlink %s", layout.linkname)
+					}
+					if !strings.Contains(err.Error(), "does not exist") {
+						t.Errorf("expected 'does not exist' error, got: %v", err)
+					}
+					if _, statErr := os.Lstat(filepath.Join(dest, "a", "z")); !os.IsNotExist(statErr) {
+						t.Errorf("expected no hard link at a/z, got err: %v", statErr)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestResolveHardLinkPath(t *testing.T) {
+	dest := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dest, "a"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	type hardLinkCase struct {
+		name    string
+		dest    string
+		path    string
+		want    string
+		wantErr string
+	}
+	cases := []hardLinkCase{
+		{
+			name: "plain file inside dest",
+			dest: dest,
+			path: filepath.Join(dest, "a", "z"),
+			want: filepath.Join("a", "z"),
+		},
+		{
+			name: "missing parent inside dest",
+			dest: dest,
+			path: filepath.Join(dest, "a", "sub", "z"),
+			want: filepath.Join("a", "sub", "z"),
+		},
+		{
+			name:    "path outside dest",
+			dest:    dest,
+			path:    filepath.Join(filepath.Dir(dest), "outside"),
+			wantErr: "outside destination",
+		},
+	}
+
+	if runtime.GOOS == "windows" {
+		juncBase := t.TempDir()
+		realRoot := filepath.Join(juncBase, "real")
+		if err := os.MkdirAll(filepath.Join(realRoot, "dest", "a"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		juncRoot := filepath.Join(juncBase, "junc")
+		if err := MkSymlink(realRoot, juncRoot); err != nil {
+			t.Fatalf("MkSymlink junction failed: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(juncRoot) })
+		juncDest := filepath.Join(juncRoot, "dest")
+		cases = append(cases,
+			hardLinkCase{
+				name: "below junction plain file",
+				dest: juncDest,
+				path: filepath.Join(juncDest, "a", "z"),
+				want: filepath.Join("a", "z"),
+			},
+			hardLinkCase{
+				name:    "below junction outside dest",
+				dest:    juncDest,
+				path:    filepath.Join(juncRoot, "outside"),
+				wantErr: "outside destination",
+			},
+		)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveHardLinkPath(tc.dest, tc.path)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got %q", tc.wantErr, got)
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Errorf("expected error containing %q, got: %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("symlinks", func(t *testing.T) {
+		skipWithoutSymlinks(t)
+		symDest := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(symDest, "a"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../a", filepath.Join(symDest, "a", "x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("sub", filepath.Join(symDest, "l")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(symDest, "f"), []byte("f"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("nothing/../a", filepath.Join(symDest, "missing-dotdot")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("f/../a", filepath.Join(symDest, "file-dotdot")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../outside", filepath.Join(symDest, "esc")); err != nil {
+			t.Fatal(err)
+		}
+		symCases := []struct {
+			name      string
+			path      string
+			want      string
+			wantErr   string
+			skipOnWin bool
+		}{
+			{
+				name: "relative parent symlink",
+				path: filepath.Join(symDest, "a", "x", "z"),
+				want: filepath.Join("a", "z"),
+			},
+			{
+				name: "dangling symlink deeper path",
+				path: filepath.Join(symDest, "l", "deeper", "z"),
+				want: filepath.Join("sub", "deeper", "z"),
+			},
+			{
+				name:    "dangling symlink direct child",
+				path:    filepath.Join(symDest, "l", "z"),
+				wantErr: "does not exist",
+			},
+			{
+				name:      "missing dir before dotdot",
+				path:      filepath.Join(symDest, "missing-dotdot", "z"),
+				wantErr:   "does not exist",
+				skipOnWin: true,
+			},
+			{
+				name:      "regular file before dotdot",
+				path:      filepath.Join(symDest, "file-dotdot", "z"),
+				wantErr:   "does not exist",
+				skipOnWin: true,
+			},
+			{
+				name:    "escaping symlink to missing dir",
+				path:    filepath.Join(symDest, "esc", "deeper", "z"),
+				wantErr: "outside destination",
+			},
+		}
+		for _, tc := range symCases {
+			t.Run(tc.name, func(t *testing.T) {
+				if tc.skipOnWin && runtime.GOOS == "windows" {
+					t.Skip("Windows collapses .. lexically before resolving symlink targets")
+				}
+				got, err := resolveHardLinkPath(symDest, tc.path)
+				if tc.wantErr != "" {
+					if err == nil {
+						t.Fatalf("expected error containing %q, got %q", tc.wantErr, got)
+					}
+					if !strings.Contains(err.Error(), tc.wantErr) {
+						t.Errorf("expected error containing %q, got: %v", tc.wantErr, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got != tc.want {
+					t.Errorf("got %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+}
+
 // writeEscapeZip builds a zip whose second entry is a symbolic link pointing
 // outside the destination and whose third entry is written through it.
 func writeEscapeZip(t *testing.T, path string, linkTarget string) {

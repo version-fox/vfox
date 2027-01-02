@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -31,6 +32,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/bodgit/sevenzip"
@@ -119,6 +121,47 @@ func createHardLinks(dest string, links []hardlink, asides []string) error {
 	return nil
 }
 
+// resolveHardLinkPath resolves symbolic links in the parent directory of path
+// while verifying that each step stays within dest, and returns the path
+// relative to dest. Leaving the final component untouched allows a hard link
+// to name a symlink itself, while keeping symlink-plus-".." segments out of
+// os.Root (which panics on Windows in Go 1.26/1.27 when a trailing symlink
+// collapses back to its parent directory).
+//
+// It uses resolveEntryPath instead of splitFromDest (which calls
+// filepath.EvalSymlinks) so that destinations below a Windows junction still
+// have their parent symlinks resolved, and so that a parent symlink pointing to
+// a directory that does not exist yet still resolves inside dest when deeper
+// subdirectories are created via os.Root.MkdirAll.
+func resolveHardLinkPath(dest, path string) (string, error) {
+	destAbs, err := filepath.Abs(dest)
+	if err != nil {
+		return "", err
+	}
+	pathAbs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	destReal, err := resolveEntryPath(destAbs)
+	if err != nil {
+		return "", err
+	}
+	parentAbs := filepath.Dir(pathAbs)
+	parent, err := resolveEntryPath(parentAbs)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureLexicalWithin(destReal, parent); err != nil {
+		return "", fmt.Errorf("archive entry %q is outside destination", path)
+	}
+	if fi, err := os.Lstat(parentAbs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(parentAbs); os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			return "", fmt.Errorf("archive entry %q is under %q, a symbolic link whose target does not exist", path, parentAbs)
+		}
+	}
+	return filepath.Rel(destReal, filepath.Join(parent, filepath.Base(pathAbs)))
+}
+
 func linkAll(dest string, links []hardlink) error {
 	if len(links) == 0 {
 		return nil
@@ -129,11 +172,11 @@ func linkAll(dest string, links []hardlink) error {
 	}
 	defer func() { _ = root.Close() }()
 	for _, l := range links {
-		oldname, err := filepath.Rel(dest, l.oldname)
+		oldname, err := resolveHardLinkPath(dest, l.oldname)
 		if err != nil {
 			return err
 		}
-		newname, err := filepath.Rel(dest, l.newname)
+		newname, err := resolveHardLinkPath(dest, l.newname)
 		if err != nil {
 			return err
 		}
