@@ -153,6 +153,10 @@ type InstalledPackageItem struct {
 	Version string `json:"version"`
 	Name    string `json:"name"`
 	Note    string `json:"note"` // optional, additional note from PreInstall
+	// InstallPath is the directory the version is really installed in, never the
+	// scope link. It is only set for EnvKeys.
+	// A pointer so the Lua codec leaves the key out when it is not set.
+	InstallPath *string `json:"installPath"`
 }
 
 type EnvKeysHookCtx struct {

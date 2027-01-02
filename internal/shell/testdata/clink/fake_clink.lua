@@ -101,9 +101,18 @@ function clink.argmatcher(name)
     return matcher
 end
 
+-- Completing files or directories sets this, for fakeclink.completes_files().
+local files_requested = false
+
+function clink.filematches(_)
+    files_requested = true
+    return {}
+end
+
 -- The directories in the current directory. Clink matches word itself, here
 -- fakeclink.complete filters by it.
 function clink.dirmatches(_)
+    files_requested = true
     return { "project\\", "vfox-alpha\\" }
 end
 
@@ -128,10 +137,13 @@ function clink.runcoroutineuntilcomplete(co)
     end
 end
 
-local function new_line_state(line, words)
+local function new_line_state(line, words, command_offset, after_cursor)
     return {
         getline = function()
-            return line
+            return line .. after_cursor
+        end,
+        getcommandoffset = function()
+            return command_offset
         end,
         getwordcount = function()
             return #words
@@ -155,15 +167,21 @@ end
 -- The control surface used by the Go tests.
 fakeclink = {}
 
--- Returns what pressing <Tab> would offer after `line` (a command line whose
--- last word is the one being completed; end it with a space to complete a new
--- word). Matches are filtered by the typed prefix, as Clink does.
+-- Finds the matcher and the slot that complete the last word of `line`.
 --
 -- Each call is one edit line: Clink runs an argmatcher's delay-init function
 -- the first time the matcher is used in every edit line, not just once.
-function fakeclink.complete(line)
+-- Only the last command of the line is parsed, as in Clink. Quotes are not
+-- considered when the line is split at & and |.
+--
+-- The cursor is at the end of `line`, or at <Tab> if it contains that. As in
+-- Clink, only getline() returns what follows the cursor.
+local function parse(line)
+    local before_cursor, after_cursor = line:match("^(.-)<Tab>(.*)$")
+    line, after_cursor = before_cursor or line, after_cursor or ""
+    local command_offset = line:match("^.*[&|]%s?()") or 1
     local words = {}
-    for word in line:gmatch("%S+") do
+    for word in line:sub(command_offset):gmatch("%S+") do
         table.insert(words, word)
     end
     if #words == 0 or line:find("%s$") then
@@ -179,9 +197,10 @@ function fakeclink.complete(line)
         root.delayinit(root, command)
     end
 
-    local state = new_line_state(line, words)
+    local state = new_line_state(line, words, command_offset, after_cursor)
     local user_data = {}
     local matcher, arg_index = root, 1
+    local parents = {} -- where to go on when a linked matcher has all its arguments
 
     -- Parse the words before the one under the cursor.
     for index = 2, #words - 1 do
@@ -190,6 +209,7 @@ function fakeclink.complete(line)
         local slot = flag and matcher.flags or matcher.args[arg_index]
         local link = slot and slot.links[word]
         if link then
+            table.insert(parents, { matcher, flag and arg_index or arg_index + 1 })
             matcher, arg_index = link, 1
         elseif not flag then
             local advance = slot and slot.onadvance and slot.onadvance(arg_index, word, index, state, user_data)
@@ -197,6 +217,9 @@ function fakeclink.complete(line)
                 arg_index = arg_index + 1
             elseif advance ~= 0 then
                 error("unsupported onadvance result: " .. tostring(advance), 2)
+            end
+            while arg_index > #matcher.args and not matcher.dead_end and #parents > 0 do
+                matcher, arg_index = unpack(table.remove(parents))
             end
         end
     end
@@ -210,6 +233,16 @@ function fakeclink.complete(line)
         slot = matcher.args[arg_index]
     end
 
+    return matcher, slot, words, state, user_data
+end
+
+-- Returns what pressing <Tab> would offer after `line` (a command line whose
+-- last word is the one being completed; end it with a space to complete a new
+-- word). Matches are filtered by the typed prefix, as Clink does. For files,
+-- see fakeclink.completes_files().
+function fakeclink.complete(line)
+    local _, slot, words, state, user_data = parse(line)
+    local word = words[#words]
     local matches = {}
     for _, item in ipairs(slot and slot.items or {}) do
         local offered = { item }
@@ -231,6 +264,15 @@ function fakeclink.complete(line)
         end
     end
     return matches
+end
+
+-- Tells whether pressing <Tab> after `line` would complete files or directories:
+-- the argument asks for them, or the matcher has no arguments and no :nofiles().
+function fakeclink.completes_files(line)
+    files_requested = false
+    fakeclink.complete(line)
+    local matcher, slot = parse(line)
+    return files_requested or (slot == nil and #matcher.args == 0 and not matcher.dead_end)
 end
 
 -- Runs the prompt filters the way Clink does when it draws a prompt: each

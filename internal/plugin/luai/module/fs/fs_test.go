@@ -434,6 +434,96 @@ func TestCopyDirectorySymlinkSourceAndNestedLinks(t *testing.T) {
 	assertFileContent(t, filepath.Join(root, "destination", "nested", "data"), "keep")
 }
 
+func TestCopyDirectoryPreservesJunctions(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	lib := filepath.Join(root, "source", "lib")
+	missing := filepath.Join(root, "missing")
+	writeFile(t, filepath.Join(lib, "a.txt"), "a", 0600)
+	writeFile(t, filepath.Join(root, "source", "zz", "z.txt"), "z", 0600)
+	junction := filepath.Join(root, "source", "lib-link")
+	if err := env.CreateDirSymlink(lib, junction); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(root, "source", "dangling-link")
+	if err := env.CreateDirSymlink(missing, dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	runLua(t, root, `assert(require("fs").copy("source", "copied"))`)
+
+	assertFileContent(t, filepath.Join(root, "copied", "lib", "a.txt"), "a")
+	assertFileContent(t, filepath.Join(root, "copied", "zz", "z.txt"), "z")
+	for _, tc := range []struct {
+		name   string
+		source string
+	}{
+		{"lib-link", junction},
+		{"dangling-link", dangling},
+	} {
+		copied := filepath.Join(root, "copied", tc.name)
+		got, err := os.Readlink(copied)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.Readlink(tc.source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%s target = %q, want %q", tc.name, got, want)
+		}
+		if info, err := os.Lstat(copied); err != nil || info.Mode()&os.ModeIrregular == 0 {
+			t.Fatalf("%s copy is not a junction: mode %v, %v", tc.name, info.Mode(), err)
+		}
+	}
+
+	existingTarget := filepath.Join(root, "existing-target")
+	if err := os.MkdirAll(existingTarget, 0755); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(root, "existing", "lib-link")
+	if err := env.CreateDirSymlink(existingTarget, existing); err != nil {
+		t.Fatal(err)
+	}
+	wantExisting, err := os.Readlink(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runLua(t, root, `
+		local ok = pcall(require("fs").copy, "source", "existing")
+		assert(not ok, "expected copy over existing junction to fail")
+	`)
+	gotExisting, err := os.Readlink(existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotExisting != wantExisting {
+		t.Fatalf("existing junction target changed: got %q, want %q", gotExisting, wantExisting)
+	}
+}
+
+func TestCopyJunctionSourceCopiesTargetContent(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("junctions exist only on Windows")
+	}
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	writeFile(t, filepath.Join(lib, "a.txt"), "a", 0600)
+	if err := env.CreateDirSymlink(lib, filepath.Join(root, "lib-link")); err != nil {
+		t.Fatal(err)
+	}
+
+	runLua(t, root, `assert(require("fs").copy("lib-link", "copied"))`)
+
+	assertFileContent(t, filepath.Join(root, "copied", "a.txt"), "a")
+	if info, err := os.Lstat(filepath.Join(root, "copied")); err != nil || !info.IsDir() {
+		t.Fatalf("copy of a junction source is not a directory: %v", err)
+	}
+}
+
 func TestCopyDirectoryIntoItselfIsRefused(t *testing.T) {
 	for _, paths := range []string{"absolute", "relative"} {
 		for _, destination := range []string{"source", "source/copy", "source/new/copy", "source-link/copy", "nested-link/copy"} {

@@ -273,6 +273,8 @@ function PLUGIN:EnvKeys(ctx)
 end
 ```
 
+在 `EnvKeys` 中，`ctx.main.installPath` 和 `ctx.sdkInfo` 各项的 `installPath` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 是所请求版本真正的安装目录，而 `ctx.path` 可能是仍指向其他版本的作用域链接。执行 `vfox link` 时，`ctx.main.installPath` 是要链接的目录。其他钩子中没有这个键。旧版 vfox 不会设置它，请先判断是否为 `nil`。
+
 在所有能拿到 `ctx.sdkInfo` 的钩子里，主运行时以插件名为键，每个 `addition` 以 `PreInstall` 返回的 `name` 为键。在 `vfox` 1.1.1 及更早的版本中，安装完成之后运行的钩子（例如 `EnvKeys` 和 `PreUninstall`）只用 `add-<name>` 列出附加包。现在所有钩子里都同时有这个键，因此遍历整个表的插件会遇到同一个附加包两次。
 
 `ctx.options` <Badge type="tip" text=">= 1.1.2" vertical="middle" /> 包含 `.vfox.toml` 中的[属性](../../guides/quick-start.md#tool-attributes)，与 [`PreInstall`](#preinstall) 中一样，值都是字符串，且不包含 `version` 和 `unlink`。具体是哪些属性取决于命令：
