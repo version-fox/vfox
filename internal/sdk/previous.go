@@ -119,7 +119,7 @@ func (b *impl) recoverReinstall(version Version) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
-	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 	if IsInstallLockHeld(err) {
 		return nil
 	}
@@ -144,7 +144,7 @@ func (b *impl) RestorePreviousForMigration(version Version, expected os.FileInfo
 		return err
 	}
 	defer func() { err = errors.Join(err, rootLock.Close()) }()
-	lock, err := AcquireInstallLock(b.versionLockPath(version))
+	lock, err := AcquireInstallLock(b.versionLockPath(version), b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return err
 	}

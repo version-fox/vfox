@@ -383,7 +383,7 @@ func TestRestorePreviousForMigration(t *testing.T) {
 				}
 			}
 			if mode == "locked" {
-				lock, err := AcquireInstallLock(sdk.versionLockPath(version))
+				lock, err := AcquireInstallLock(sdk.versionLockPath(version), sdk.envContext.PathMeta.Shared.DirAuth())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -431,7 +431,7 @@ func TestRestorePreviousForMigrationRefusesMissingIdentityAndLocks(t *testing.T)
 				if err := os.Rename(pkg, previous); err != nil {
 					t.Fatal(err)
 				}
-				lock, err := AcquireInstallLock(sdk.rootLockPath())
+				lock, err := AcquireInstallLock(sdk.rootLockPath(), sdk.envContext.PathMeta.Shared.DirAuth())
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -328,7 +328,7 @@ func TestInstallGivesUpWaitingForTheSDK(t *testing.T) {
 	wait := installLockWait
 	installLockWait = 5 * installLockPoll
 	t.Cleanup(func() { installLockWait = wait })
-	held, err := acquireInstallLock(filepath.Join(s.InstallPath, sdkInstallLockName), exclusiveLock)
+	held, err := acquireInstallLock(filepath.Join(s.InstallPath, sdkInstallLockName), exclusiveLock, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}

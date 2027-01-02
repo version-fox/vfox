@@ -381,7 +381,7 @@ func (m *Manager) Remove(pluginName string) (err error) {
 	// Uninstall does) before clearing config or deleting the plugin or SDK
 	// directory, so a removal cannot race with or write under a migrating root.
 	installsRoot := m.RuntimeEnvContext.PathMeta.Shared.Installs
-	rootLock, err := sdk.ClaimSdkRootLock(installsRoot)
+	rootLock, err := sdk.ClaimSdkRootLock(installsRoot, m.RuntimeEnvContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return fmt.Errorf("cannot remove %s: %w", pluginName, err)
 	}
@@ -867,8 +867,8 @@ func (e *dirNotReadableError) Unwrap() error { return e.err }
 // home directly. A home the user running vfox cannot read would therefore
 // strand every plugin installed in it, so Add refuses the install before
 // anything is downloaded or moved into place.
-func ensureManageableDir(dir string) error {
-	if err := os.MkdirAll(dir, pathmeta.ReadWriteAuth); err != nil {
+func ensureManageableDir(dir string, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, mode); err != nil {
 		return err
 	}
 	if err := ensureReadableDir(dir); err != nil {
@@ -948,6 +948,11 @@ func (m *Manager) matchPluginsDirMode(path string) {
 		if chmodErr := os.Chmod(path, info.Mode().Perm()); chmodErr != nil {
 			logger.Debugf("Failed to set directory permissions %v on %s: %v\n", info.Mode().Perm(), path, chmodErr)
 		}
+		// A moved-in plugin keeps its creator group (rename does not inherit
+		// the setgid parent group); inherit the plugin/ group best-effort so
+		// other group members can update or remove it. Runs whether or not
+		// the chmod above succeeded.
+		_ = util.InheritGroupAll(path, pluginsDir)
 	}
 }
 
@@ -1027,7 +1032,7 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 			}
 			replace = true
 		}
-		if err := ensureManageableDir(pluginsDir); err != nil {
+		if err := ensureManageableDir(pluginsDir, m.RuntimeEnvContext.PathMeta.Shared.DirAuth()); err != nil {
 			return "", preparePluginDirError(pluginsDir, err)
 		}
 		dirChecked = true
@@ -1070,7 +1075,7 @@ func (m *Manager) add(pluginName, url, alias string, manifest *RegistryPluginMan
 		}
 	}
 	if !dirChecked {
-		if err := ensureManageableDir(pluginsDir); err != nil {
+		if err := ensureManageableDir(pluginsDir, m.RuntimeEnvContext.PathMeta.Shared.DirAuth()); err != nil {
 			return "", preparePluginDirError(pluginsDir, err)
 		}
 	}
@@ -1159,7 +1164,7 @@ func (m *Manager) AddLink(dir, name string) (err error) {
 	if plugin.IsAdded(link) {
 		return errAdded
 	}
-	if err := ensureManageableDir(pluginsDir); err != nil {
+	if err := ensureManageableDir(pluginsDir, m.RuntimeEnvContext.PathMeta.Shared.DirAuth()); err != nil {
 		return preparePluginDirError(pluginsDir, err)
 	}
 	if err := env.NewDirSymlink(target, link); err != nil {

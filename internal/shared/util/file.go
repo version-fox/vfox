@@ -104,17 +104,28 @@ func MoveFilesRecorded(src, targetDir string) ([]Move, error) {
 	if err != nil {
 		return nil, err
 	}
+	source := src
+	if link, lstatErr := os.Lstat(src); lstatErr == nil &&
+		link.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 && info.IsDir() {
+		if resolved, resolveErr := filepath.EvalSymlinks(src); resolveErr == nil {
+			source = resolved
+			info, err = os.Stat(source)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	if !info.IsDir() {
-		moved, err := MoveAll([]Move{{Src: src, Dst: filepath.Join(targetDir, filepath.Base(src))}})
+		moved, err := MoveAll([]Move{{Src: source, Dst: filepath.Join(targetDir, filepath.Base(src))}})
 		return taken(moved), err
 	}
-	files, err := os.ReadDir(src)
+	files, err := os.ReadDir(source)
 	if err != nil {
 		return nil, err
 	}
 	var moves []Move
 	for _, file := range files {
-		moves = append(moves, Move{Src: filepath.Join(src, file.Name()), Dst: filepath.Join(targetDir, file.Name())})
+		moves = append(moves, Move{Src: filepath.Join(source, file.Name()), Dst: filepath.Join(targetDir, file.Name())})
 	}
 	moved, err := MoveAll(moves)
 	return taken(moved), err

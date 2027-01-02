@@ -18,9 +18,11 @@ package sdk
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -91,9 +93,14 @@ func TestReceiptIgnoresUnknownFields(t *testing.T) {
 	}
 }
 
-func TestWriteReceiptReplacesAtomically(t *testing.T) {
+func TestWriteReceiptReplacesExistingFile(t *testing.T) {
 	dir := t.TempDir()
 	for _, head := range []string{"one", "two"} {
+		if head == "two" {
+			if err := os.Chmod(receiptPath(dir), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := writeReceipt(dir, &Receipt{Schema: receiptSchema, Facts: map[string]string{"head": head}}); err != nil {
 			t.Fatal(err)
 		}
@@ -118,6 +125,59 @@ func TestWriteReceiptReplacesAtomically(t *testing.T) {
 func TestWriteReceiptFailsInAMissingDirectory(t *testing.T) {
 	if err := writeReceipt(filepath.Join(t.TempDir(), "missing"), &Receipt{}); err == nil {
 		t.Error("writing into a directory that does not exist must fail")
+	}
+}
+
+func TestKeepReceiptReplacesAnOwnerOnlyFile(t *testing.T) {
+	s := newTestSDK(t, &testPlugin{})
+	if err := os.MkdirAll(s.InstallPath, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := s.keptReceiptPath("1.0")
+	if err := os.WriteFile(path, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.keepReceipt("1.0", &Receipt{Schema: receiptSchema}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0644 {
+		got := info.Mode().Perm()
+		t.Errorf("kept receipt mode = %04o, want 0644", got)
+	}
+}
+
+func TestWriteFileReplacingKeepsOldFileWhenTempWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".v-1.0.installing")
+	if err := os.WriteFile(path, []byte("old marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	createClosedTemp := func(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+		file, err := createTempFileWithMode(dir, prefix, mode)
+		if err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
+		return file, nil
+	}
+	if err := writeFileReplacingWith(path, []byte("new marker"), 0600, createClosedTemp); err == nil {
+		t.Fatal("writeFileReplacingWith() error = nil, want temp write failure")
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "old marker" {
+		t.Errorf("marker after failed replacement = %q, want original content", got)
 	}
 }
 

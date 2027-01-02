@@ -271,7 +271,7 @@ func (m *Manager) migrateSdkPath(dest string, outcome **migrationOutcome, finger
 	// the root cannot start either. The entries are listed under the lock, so
 	// an SDK directory claimed in the root before the lock is taken is
 	// included and moved, not left behind with its lock untaken.
-	rootLock, err := sdk.AcquireInstallLock(filepath.Join(source, sdk.SdkRootLockName))
+	rootLock, err := sdk.AcquireInstallLock(filepath.Join(source, sdk.SdkRootLockName), 0755)
 	if err != nil {
 		if sdk.IsInstallLockHeld(err) {
 			return fmt.Errorf("cannot migrate while the installation root %s is locked, another installation, uninstall or migration may be running: %w", source, err)
@@ -1379,7 +1379,7 @@ func acquireMigrateInstallLocks(sdkDirs []string) ([]*os.File, error) {
 
 	locks := make([]*os.File, 0, len(lockPaths))
 	for _, lockPath := range lockPaths {
-		file, err := sdk.AcquireInstallLock(lockPath)
+		file, err := sdk.AcquireInstallLock(lockPath, 0755)
 		if err != nil {
 			closeInstallLocks(locks)
 			if sdk.IsInstallLockHeld(err) {

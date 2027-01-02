@@ -763,10 +763,10 @@ func TestPostMigrateReceiptGuard(t *testing.T) {
 				fact = "modified"
 				switch mode {
 				case "root locked":
-					locked, err = AcquireInstallLock(sdk.rootLockPath())
+					locked, err = AcquireInstallLock(sdk.rootLockPath(), sdk.envContext.PathMeta.Shared.DirAuth())
 					return err
 				case "version locked":
-					locked, err = AcquireInstallLock(sdk.versionLockPath(version))
+					locked, err = AcquireInstallLock(sdk.versionLockPath(version), sdk.envContext.PathMeta.Shared.DirAuth())
 					return err
 				case "removed":
 					return os.Rename(pkg, pkg+"-old")

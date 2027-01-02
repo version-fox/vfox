@@ -27,7 +27,6 @@ import (
 	"github.com/pterm/pterm"
 
 	"github.com/version-fox/vfox/internal/env"
-	"github.com/version-fox/vfox/internal/pathmeta"
 	"github.com/version-fox/vfox/internal/plugin"
 	"github.com/version-fox/vfox/internal/shared/logger"
 )
@@ -107,7 +106,7 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 	if err != nil {
 		return fmt.Errorf("cannot link %s: %w", label, err)
 	}
-	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 	// The version lock is what the link holds from the claim on, so the root
 	// lock can go: a migration that starts now finds the version lock, as one
 	// that starts later during the link does.
@@ -145,7 +144,7 @@ func (b *impl) Link(version Version, target string, opts LinkOptions) (linkErr e
 	if err := b.dropKeptReceipt(version); err != nil {
 		return fmt.Errorf("cannot link %s: %w", label, err)
 	}
-	if err := os.MkdirAll(packagePath, pathmeta.ReadWriteAuth); err != nil {
+	if err := os.MkdirAll(packagePath, b.envContext.PathMeta.Shared.DirAuth()); err != nil {
 		return fmt.Errorf("create %s: %w", packagePath, err)
 	}
 	linked := false

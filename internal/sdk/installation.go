@@ -563,7 +563,7 @@ func (b *impl) PostMigrate(version Version, oldRootPath string, snapshot *Migrat
 	if !b.CheckRuntimeExist(version) {
 		return nil, fmt.Errorf("installation changed during PostMigrate")
 	}
-	versionLock, err := AcquireInstallLock(b.versionLockPath(version))
+	versionLock, err := AcquireInstallLock(b.versionLockPath(version), b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return nil, err
 	}

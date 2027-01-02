@@ -782,7 +782,7 @@ func TestMigrateRefusesWhenInstallLockIsHeld(t *testing.T) {
 	installs := filepath.Join(root, "cache")
 	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
 	lockPath := filepath.Join(installs, "alpha", ".v-1.0.0.lock")
-	held, err := sdk.AcquireInstallLock(lockPath)
+	held, err := sdk.AcquireInstallLock(lockPath, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,7 +816,7 @@ func TestMigrateRefusesWhenInstallLockIsHeld(t *testing.T) {
 	prevRename := renameEntry
 	renameEntry = func(src, dst string) error {
 		if runtime.GOOS != "windows" && filepath.Base(src) == "alpha" {
-			if f, lerr := sdk.AcquireInstallLock(lockPath); lerr == nil {
+			if f, lerr := sdk.AcquireInstallLock(lockPath, 0755); lerr == nil {
 				_ = f.Close()
 				t.Errorf("install lock was not held during move")
 			} else if sdk.IsInstallLockHeld(lerr) {
@@ -835,7 +835,7 @@ func TestMigrateRefusesWhenInstallLockIsHeld(t *testing.T) {
 	}
 	// Verify the moved lock file is released after MigrateSdkPath returns.
 	movedLock := filepath.Join(dest, "alpha", ".v-1.0.0.lock")
-	after, err := sdk.AcquireInstallLock(movedLock)
+	after, err := sdk.AcquireInstallLock(movedLock, 0755)
 	if err != nil {
 		t.Fatalf("lock still held after migration completed: %v", err)
 	}
@@ -855,7 +855,7 @@ func TestMigrateHoldsTheRootLockForTheWholeMoveAndTheConfigCommit(t *testing.T) 
 	writeFakeSdkVersion(t, installs, "alpha", "1.0.0", "stay")
 	rootLockPath := filepath.Join(installs, sdk.SdkRootLockName)
 
-	held, err := sdk.AcquireInstallLock(rootLockPath)
+	held, err := sdk.AcquireInstallLock(rootLockPath, 0755)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +883,7 @@ func TestMigrateHoldsTheRootLockForTheWholeMoveAndTheConfigCommit(t *testing.T) 
 	prevRename := renameEntry
 	renameEntry = func(src, dst string) error {
 		if filepath.Base(src) == "alpha" {
-			if f, lerr := sdk.AcquireInstallLock(rootLockPath); lerr == nil {
+			if f, lerr := sdk.AcquireInstallLock(rootLockPath, 0755); lerr == nil {
 				_ = f.Close()
 				t.Errorf("the root lock was not held during the move")
 			} else if sdk.IsInstallLockHeld(lerr) {
@@ -894,7 +894,7 @@ func TestMigrateHoldsTheRootLockForTheWholeMoveAndTheConfigCommit(t *testing.T) 
 	}
 	prevRewrite := env.RewriteInstallRootInRegistry
 	env.RewriteInstallRootInRegistry = func(string, string) error {
-		if f, lerr := sdk.AcquireInstallLock(rootLockPath); lerr == nil {
+		if f, lerr := sdk.AcquireInstallLock(rootLockPath, 0755); lerr == nil {
 			_ = f.Close()
 			t.Errorf("the root lock was not held when the config was committed")
 		} else if sdk.IsInstallLockHeld(lerr) {
@@ -917,7 +917,7 @@ func TestMigrateHoldsTheRootLockForTheWholeMoveAndTheConfigCommit(t *testing.T) 
 		t.Fatal("expected the root lock to be held through the config commit")
 	}
 	// The lock of the old root is free again once the migration has returned.
-	after, err := sdk.AcquireInstallLock(rootLockPath)
+	after, err := sdk.AcquireInstallLock(rootLockPath, 0755)
 	if err != nil {
 		t.Fatalf("the root lock was still held after the migration: %v", err)
 	}
@@ -1345,7 +1345,7 @@ func TestMigrateListsTheRootUnderItsLock(t *testing.T) {
 
 	previous := afterMigrateRootLock
 	afterMigrateRootLock = func() {
-		if f, err := sdk.AcquireInstallLockShared(filepath.Join(installs, sdk.SdkRootLockName)); err == nil {
+		if f, err := sdk.AcquireInstallLockShared(filepath.Join(installs, sdk.SdkRootLockName), 0755); err == nil {
 			_ = f.Close()
 			t.Error("a claim of the root succeeded while the migration held its lock")
 		} else if !sdk.IsInstallLockHeld(err) {
@@ -1900,7 +1900,7 @@ func TestRemoveClaimsInstallRootBeforeDeletingPluginOrSdk(t *testing.T) {
 		f, s := setupGlobalAlphaForRemove(t)
 		meta := s.Metadata()
 
-		held, err := sdk.AcquireInstallLock(filepath.Join(f.meta.Shared.Installs, sdk.SdkRootLockName))
+		held, err := sdk.AcquireInstallLock(filepath.Join(f.meta.Shared.Installs, sdk.SdkRootLockName), f.meta.Shared.DirAuth())
 		if err != nil {
 			t.Fatal(err)
 		}

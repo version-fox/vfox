@@ -17,12 +17,16 @@
 package sdk
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/version-fox/vfox/internal/plugin"
@@ -108,37 +112,54 @@ func readReceiptFile(path string) (*Receipt, error) {
 	return &receipt, nil
 }
 
-// writeReceipt replaces the receipt atomically, so a reader never sees half of one.
+// writeReceipt writes a complete temporary receipt before replacing the old one,
+// so a reader sees either a complete receipt or no receipt, never a partial one.
 func writeReceipt(packagePath string, receipt *Receipt) error {
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(packagePath, ".vfox-receipt-*.tmp")
+	tmp, err := os.CreateTemp(packagePath, ".vfox-receipt-*")
 	if err != nil {
 		return err
 	}
 	tmpName := tmp.Name()
-	cleanup := func() { _ = os.Remove(tmpName) }
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+	}
+	defer cleanup()
+	closeWithError := func(err error) error {
+		return errors.Join(err, tmp.Close())
+	}
+	if err := tmp.Chmod(0644); err != nil {
+		return closeWithError(err)
+	}
 	if _, err := tmp.Write(append(data, '\n')); err != nil {
-		_ = tmp.Close()
-		cleanup()
-		return err
+		return closeWithError(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return closeWithError(err)
 	}
 	if err := tmp.Close(); err != nil {
-		cleanup()
-		return err
-	}
-	// Installations can be shared between users, so make the receipt readable.
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		cleanup()
 		return err
 	}
 	if err := os.Rename(tmpName, receiptPath(packagePath)); err != nil {
-		cleanup()
 		return err
 	}
-	return nil
+	return syncReceiptDirectory(packagePath)
+}
+
+func syncReceiptDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	return errors.Join(syncErr, closeErr)
 }
 
 // keptReceiptPath is where a reinstall keeps the receipt of a version, beside its
@@ -152,7 +173,59 @@ func (b *impl) keepReceipt(version Version, receipt *Receipt) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(b.keptReceiptPath(version), data, 0644)
+	return writeFileReplacing(b.keptReceiptPath(version), data, 0644)
+}
+
+func checkReplaceTarget(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("cannot replace %s: it is a directory", path)
+	}
+	return nil
+}
+
+func writeFileReplacing(path string, data []byte, mode fs.FileMode) error {
+	return writeFileReplacingWith(path, data, mode, createTempFileWithMode)
+}
+
+func writeFileReplacingWith(path string, data []byte, mode fs.FileMode, createTemp func(string, string, fs.FileMode) (*os.File, error)) error {
+	if err := checkReplaceTarget(path); err != nil {
+		return err
+	}
+	tmp, err := createTemp(filepath.Dir(path), "."+filepath.Base(path)+"-", mode)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if err := errors.Join(writeErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func createTempFileWithMode(dir, prefix string, mode fs.FileMode) (*os.File, error) {
+	for range 100 {
+		var suffix [12]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, prefix+hex.EncodeToString(suffix[:]))
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		return file, err
+	}
+	return nil, fmt.Errorf("create temporary file in %s: %w", dir, fs.ErrExist)
 }
 
 // dropKeptReceipt removes what keepReceipt kept, which no longer describes version
@@ -174,7 +247,7 @@ func (b *impl) keptReceiptLeft(version Version) bool {
 // deleteKeptReceipt deletes what keptReceiptLeft reports. An installation holds the lock
 // of its version as long as it can need the receipt.
 func (b *impl) deleteKeptReceipt(version Version) error {
-	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock)
+	lock, err := acquireInstallLock(b.versionLockPath(version), exclusiveLock, b.envContext.PathMeta.Shared.DirAuth())
 	if err != nil {
 		return fmt.Errorf("cannot delete the receipt kept of %s: %w", b.Label(version), err)
 	}

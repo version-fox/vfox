@@ -1481,7 +1481,7 @@ func TestUninstallLeavesTheReceiptToARunningReinstall(t *testing.T) {
 	capturePterm(t)
 	hold := func(t *testing.T, s channelSDK) {
 		t.Helper()
-		lock, err := acquireInstallLock(s.versionLockPath("3.2.0"), exclusiveLock)
+		lock, err := acquireInstallLock(s.versionLockPath("3.2.0"), exclusiveLock, 0755)
 		if err != nil {
 			t.Fatal(err)
 		}

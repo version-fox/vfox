@@ -643,7 +643,7 @@ func TestAddFromMirroredManifest(t *testing.T) {
 func TestEnsureManageableDir(t *testing.T) {
 	t.Run("creates missing parents and removes probe file", func(t *testing.T) {
 		target := filepath.Join(t.TempDir(), "missing", "plugin")
-		if err := ensureManageableDir(target); err != nil {
+		if err := ensureManageableDir(target, 0755); err != nil {
 			t.Fatalf("ensureManageableDir(%q) error = %v", target, err)
 		}
 		entries, err := os.ReadDir(target)
@@ -660,7 +660,7 @@ func TestEnsureManageableDir(t *testing.T) {
 		if err := os.WriteFile(blocker, []byte("file"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := ensureManageableDir(filepath.Join(blocker, "plugin")); err == nil {
+		if err := ensureManageableDir(filepath.Join(blocker, "plugin"), 0755); err == nil {
 			t.Fatal("expected error when parent is a regular file")
 		}
 	})
@@ -678,7 +678,7 @@ func TestEnsureManageableDir(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
 
-		if err := ensureManageableDir(dir); err == nil {
+		if err := ensureManageableDir(dir, 0755); err == nil {
 			t.Fatal("expected error when directory is 0555")
 		}
 	})
@@ -696,7 +696,7 @@ func TestEnsureManageableDir(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0755) })
 
-		err := ensureManageableDir(dir)
+		err := ensureManageableDir(dir, 0755)
 		if err == nil {
 			t.Fatal("expected error when directory is 0311")
 		}

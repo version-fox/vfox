@@ -202,6 +202,42 @@ func TestApplyStoragePath(t *testing.T) {
 	})
 }
 
+func TestSameDirForNonexistentPaths(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+
+	meta := ReadPathMeta(home, "", root, 42)
+	if meta.Shared.Separate {
+		t.Fatal("a missing default shared root was detected as separate from the missing user root")
+	}
+
+	parent := filepath.Join(root, "parent")
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(parent, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if !sameDir(filepath.Join(parent, "new", "..", "new"), filepath.Join(link, "new/")) {
+		t.Fatal("equivalent missing paths through a symlink and trailing separator were not recognized")
+	}
+	if sameDir(filepath.Join(root, "one"), filepath.Join(root, "two")) {
+		t.Fatal("different missing directories were detected as the same directory")
+	}
+}
+
+func TestSameDirCaseInsensitivePathsOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows path comparison")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "Shared", "Root")
+	if !sameDir(path, filepath.Join(root, "shared", "root")) {
+		t.Fatal("case-insensitive equivalent missing paths were not recognized")
+	}
+}
+
 func TestApplyStoragePathRejectsNonAbsoluteWithoutSideEffects(t *testing.T) {
 	for _, storagePath := range []string{"sdks", "./sdks", "../sdks", "~/vfox-sdks", "~", "C:sdks"} {
 		t.Run(storagePath, func(t *testing.T) {
